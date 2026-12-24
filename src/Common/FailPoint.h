@@ -2,7 +2,8 @@
 
 #include <Core/Types.h>
 
-#include <chrono>
+/// `fiu.h` includes `<stdatomic.h>` inside `extern "C"`, which compiles only if `<atomic>` comes first.
+#include <atomic>
 #include <mutex>
 #include <optional>
 
@@ -20,12 +21,15 @@
 #else // USE_LIBFIU
 
 // stubs from fiu-local.h
+// The code under a failpoint is kept in a dead branch instead of being dropped, so that the variables and functions
+// used only there are not reported as unused. The extra parentheses tell the compiler that the code is dead on purpose
+// (otherwise `-Wunreachable-code` reports it).
 #define fiu_init(flags) 0
-#define fiu_fail(name) 0
+#define fiu_fail(name) (0)
 #define fiu_failinfo() NULL
-#define fiu_do_on(name, action)
+#define fiu_do_on(name, action) do { if ((false)) { action; } } while (0)
 #define fiu_exit_on(name)
-#define fiu_return_on(name, retval)
+#define fiu_return_on(name, retval) do { if ((false)) { return retval; } } while (0)
 
 #endif // USE_LIBFIU
 
@@ -86,8 +90,8 @@ public:
         /// Whether the failpoint is currently active (i.e., present in fail_point_wait_channels).
         bool enabled;
 
-        /// Whether at least one thread is currently paused at this failpoint (pause_epoch > resume_epoch).
-        /// Only meaningful for pauseable failpoints; false for non-pauseable ones or when no channel exists.
+        /// Whether at least one thread is currently paused at this failpoint.
+        /// Based on a live count of paused threads, not on epoch comparison.
         bool paused;
     };
 
@@ -98,7 +102,7 @@ public:
     static void pauseFailPoint(const String & fail_point_name);
 
     /** Fast-path check used to avoid even local failpoint guards when no failpoint
-      * has ever been enabled in this process.
+      * is enabled.
       */
     static bool hasAnyFailPointBeenRegistered();
 

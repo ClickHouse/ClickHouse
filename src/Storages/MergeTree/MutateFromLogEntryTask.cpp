@@ -3,6 +3,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/FailPoint.h>
 #include <Common/ErrorCodes.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -62,6 +63,14 @@ MutateFromLogEntryTask::~MutateFromLogEntryTask()
     zero_copy_lock.reset();
 }
 
+ContextMutablePtr MutateFromLogEntryTask::createTaskContext() const
+{
+    auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
+    context->makeQueryContextForMutate(*storage.getSettings());
+    context->setCurrentQueryId(getQueryId());
+    return context;
+}
+
 ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 {
     const String & source_part_name = entry.source_parts.at(0);
@@ -81,7 +90,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
     auto part_log_writer = [this](const ExecutionStatus & execution_status)
     {
-        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(profile_counters.getPartiallyAtomicSnapshot());
+        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(thread_group->performance_counters.getPartiallyAtomicSnapshot());
         storage.writePartLog(
             PartLogElement::MUTATE_PART, execution_status, stopwatch_ptr->elapsed(),
             entry.new_part_name, new_part, future_mutated_part->parts, merge_mutate_entry.get(), std::move(profile_counters_snapshot),
@@ -185,8 +194,18 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
     Strings mutation_ids;
     commands = std::make_shared<MutationCommands>(storage.queue.getMutationCommands(source_part, new_part_info.mutation, mutation_ids));
-    LOG_TRACE(log, "Mutating part {} with mutation commands from {} mutations ({}): {}",
-              entry.new_part_name, commands->size(), fmt::join(mutation_ids, ", "), commands->toString(true));
+    if (log->is(Poco::Message::PRIO_TRACE))
+    {
+        /// The commands of hundreds of pending mutations can be megabytes long (e.g. long `IN` lists): do not log commands that are too large.
+        constexpr size_t max_commands_length_to_log = 4096;
+        const String commands_text = commands->ast(true)->formatForLogging();
+        if (commands_text.size() <= max_commands_length_to_log)
+            LOG_TRACE(log, "Mutating part {} with mutation commands from {} mutations ({}): {}",
+                      entry.new_part_name, commands->size(), fmt::join(mutation_ids, ", "), commands_text);
+        else
+            LOG_TRACE(log, "Mutating part {} with {} mutation commands ({} bytes, not logged) from {} mutations ({})",
+                      entry.new_part_name, commands->size(), commands_text.size(), mutation_ids.size(), fmt::join(mutation_ids, ", "));
+    }
 
     /// mutation_ids can be empty here.
     mutation_ids_for_log = mutation_ids;
@@ -265,14 +284,14 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
         }
     }
 
-    task_context = Context::createCopy(storage.getContext()->getBackgroundContext());
-    task_context->makeQueryContextForMutate(*storage.getSettings());
-    task_context->setCurrentQueryId(getQueryId());
+    /// The mutation has been listed in `system.merges` since the task was created; from now on the new element lists it.
+    waiting_merge_list_entry.reset();
 
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_mutated_part,
-        task_context);
+        task_context,
+        thread_group);
 
     storage.writePartLog(
         PartLogElement::MUTATE_PART_START, {}, 0,
@@ -296,7 +315,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
 bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWriter write_part_log)
 {
-    new_part = mutate_task->getFuture().get();
+    new_part = mutate_task->takeResultPart();
 
     /// A `KILL MUTATION` can land after `MutateTask::execute()` returned (which only re-checks
     /// cancellation before handing the part over) but before this part is renamed and committed. The
@@ -340,6 +359,7 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
     /// LOGICAL_ERROR if the old guard is still alive. Resetting the task here
     /// releases these guards before the fallback fetch can run.
     auto hardlinked_files = mutate_task->getHardlinkedFiles();
+    auto affected_rows = mutate_task->getAffectedRows();
     mutate_task->updateProfileEvents();
     mutate_task.reset();
 
@@ -348,11 +368,12 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
     /// while with the old ordering it is still on disk and the cleanup thread removes it.
     FailPointInjection::pauseFailPoint(FailPoints::rmt_mutate_task_pause_after_temporary_part_released);
 
-    /// Re-check `is_cancelled` at the actual publication point. A `KILL MUTATION` that lands after
-    /// the check at the top of this method (but before the part is committed into the active set)
-    /// must not publish the part either. The part directory has already been renamed to its final
-    /// name by `renameParts()` above, so roll the transaction back to return the part to its
-    /// temporary name before the thrown exception propagates and the caller's `cancel()` removes it.
+    /// Re-check `is_cancelled` before handing the part over for ZooKeeper publication. The part
+    /// directory has already been renamed to its final name by `renameParts()` above, so roll the
+    /// transaction back to return the part to its temporary name before the thrown exception
+    /// propagates and the caller's `cancel()` removes it. The same check is repeated by
+    /// `checkPartChecksumsAndCommit` right before the ZooKeeper `multi`, after this last window of
+    /// local preparation.
     if ((*merge_mutate_entry)->is_cancelled)
     {
         transaction_ptr->rollback();
@@ -363,13 +384,14 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
 
     try
     {
-        /// Pass the cancellation check into the commit path itself: `checkPartChecksumsAndCommit` runs
-        /// the ZooKeeper `multi`, then `Transaction::commit`. Re-checking only on the caller side above
-        /// leaves a window in which a `KILL MUTATION` landing after that check still publishes the part
-        /// during `Transaction::commit`'s PreActive -> Active handoff. Forwarded to `commit`, the check
-        /// runs under the parts lock immediately before the handoff. The part directory has already been
-        /// renamed to its final name, so roll the transaction back to return the part to its temporary
-        /// name before throwing; the caller's `cancel()` then removes the files on disk.
+        /// Pass the cancellation check into `checkPartChecksumsAndCommit`. It is invoked before the
+        /// ZooKeeper `multi` that publishes the part, so a `KILL MUTATION` that lands after the
+        /// caller-side check above still aborts before anything is advertised in ZooKeeper. Once the
+        /// `multi` succeeds, the local `Transaction::commit` proceeds without the cancellation check:
+        /// aborting after the ZooKeeper commit would leave the part advertised by this replica but
+        /// rolled back locally. The part directory has already been renamed to its final name, so the
+        /// callback rolls the transaction back to return it to its temporary name before throwing;
+        /// the caller's `cancel()` then removes the files on disk.
         storage.checkPartChecksumsAndCommit(*transaction_ptr, new_part, hardlinked_files, /*replace_zero_copy_lock=*/ false, [&]
         {
             if ((*merge_mutate_entry)->is_cancelled)
@@ -408,6 +430,9 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
 
         throw;
     }
+
+    /// Register the number of affected rows by each delete and update command.
+    storage.queue.addAffectedRowsToMutations(affected_rows);
 
     if (zero_copy_lock)
     {

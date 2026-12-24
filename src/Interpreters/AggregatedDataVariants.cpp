@@ -6,12 +6,17 @@
 #include <DataTypes/IDataType.h>
 #include <Poco/Logger.h>
 #include <Common/HashTable/HashTableTraits.h>
+#include <Common/MemoryTracker.h>
 #include <Common/logger_useful.h>
+
+#include <bit>
+#include <optional>
 
 namespace ProfileEvents
 {
     extern const Event AggregationPreallocatedElementsInHashTables;
     extern const Event AggregationConvertedToTwoLevel;
+    extern const Event AggregationIndexedTables;
 }
 
 namespace DB
@@ -43,19 +48,27 @@ AggregatedDataVariants::~AggregatedDataVariants()
 }
 
 template <typename Method>
-auto constructWithReserveIfPossible(size_t size_hint)
+auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
 {
     if constexpr (HasConstructorOfNumberOfElements<typename Method::Data>::value)
     {
-        ProfileEvents::increment(ProfileEvents::AggregationPreallocatedElementsInHashTables, size_hint);
-        return std::make_unique<Method>(size_hint);
+        ProfileEvents::increment(ProfileEvents::AggregationPreallocatedElementsInHashTables, size_hint.keys);
+        return std::make_unique<Method>(size_hint.keys);
+    }
+    else if constexpr (is_keys_and_packed_string<typename Method::Data::key_type>)
+    {
+        if (!size_hint.keys_with_empty_string)
+            return std::make_unique<Method>();
+        ProfileEvents::increment(ProfileEvents::AggregationPreallocatedElementsInHashTables, size_hint.keys);
+        return std::make_unique<Method>(size_hint.keys, *size_hint.keys_with_empty_string);
     }
     else
         return std::make_unique<Method>();
 }
 
-void AggregatedDataVariants::init(Type type_, std::optional<size_t> size_hint)
+void AggregatedDataVariants::init(Type type_, const std::optional<SizeHint> & size_hint)
 {
+    cell_index.reset();
     /// `init` also reinitializes a table after an external-aggregation flush, so preserve
     /// whether the heap rejected anything before the old method is replaced.
     top_k_heap_ever_rejected = topKHeapEverRejected();
@@ -97,6 +110,31 @@ size_t AggregatedDataVariants::size() const
     }
 }
 
+template <typename Method>
+size_t sizeWithEmptyStringOf(const Method & method)
+{
+    if constexpr (is_keys_and_packed_string<typename Method::Data::key_type>)
+        return method.data.sizeWithEmptyString();
+    else
+        return 0;
+}
+
+size_t AggregatedDataVariants::sizeWithEmptyString() const
+{
+    switch (type)
+    {
+        case Type::EMPTY:
+        case Type::without_key:
+            return 0;
+
+    #define M(NAME, IS_TWO_LEVEL) \
+        case Type::NAME: \
+            return sizeWithEmptyStringOf(*(NAME));
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
+    #undef M
+    }
+}
+
 bool AggregatedDataVariants::topKHeapEverRejected() const
 {
     if (top_k_heap_ever_rejected)
@@ -126,7 +164,7 @@ bool AggregatedDataVariants::topKHeapInactive() const
 
     #define M(NAME, IS_TWO_LEVEL) \
         case Type::NAME: \
-            return (NAME)->top_k_heap.frozen || (NAME)->top_k_heap.shouldFreeze();
+            return (NAME)->top_k_heap.willBeInactive();
         APPLY_FOR_AGGREGATED_VARIANTS(M)
     #undef M
     }
@@ -135,6 +173,7 @@ bool AggregatedDataVariants::topKHeapInactive() const
 void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 {
     chassert(!aggregator);
+    cell_index.reset();
     switch (type)
     {
         case Type::EMPTY:
@@ -160,24 +199,41 @@ void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 
 size_t AggregatedDataVariants::allocatedBytes() const
 {
-    size_t res = 0;
+    size_t res = hashTableBufferBytes();
     for (const auto & pool : aggregates_pools)
         res += pool->allocatedBytes();
+    return res;
+}
 
+size_t AggregatedDataVariants::hashTableBufferBytes() const
+{
     switch (type)
     {
         case Type::EMPTY:
         case Type::without_key:
-            break;
+            return 0;
 
     #define M(NAME, IS_TWO_LEVEL) \
         case Type::NAME: \
-            res += (NAME)->data.getBufferSizeInBytes(); \
-            break;
+            return (NAME)->data.getBufferSizeInBytes();
         APPLY_FOR_AGGREGATED_VARIANTS(M)
     #undef M
     }
+}
+
+size_t AggregatedDataVariants::usedArenaBytes() const
+{
+    size_t res = 0;
+    for (const auto & pool : aggregates_pools)
+        res += pool->usedBytes();
     return res;
+}
+
+size_t AggregatedDataVariants::memoryUsage() const
+{
+    if (memory_tracker)
+        return std::max<Int64>(memory_tracker->get(), 0);
+    return allocatedBytes();
 }
 
 size_t AggregatedDataVariants::sizeWithoutOverflowRow() const
@@ -252,9 +308,69 @@ bool AggregatedDataVariants::isConvertibleToTwoLevel(Type type_)
     }
 }
 
+bool AggregatedDataVariants::isKeysAndPackedString(Type type_)
+{
+    switch (type_)
+    {
+        case Type::keys32_packed_string:
+        case Type::keys64_packed_string:
+        case Type::keys128_packed_string:
+        case Type::keys32_packed_string_two_level:
+        case Type::keys64_packed_string_two_level:
+        case Type::keys128_packed_string_two_level:
+        case Type::keys32_packed_string_void:
+        case Type::keys64_packed_string_void:
+        case Type::keys128_packed_string_void:
+        case Type::keys32_packed_string_void_two_level:
+        case Type::keys64_packed_string_void_two_level:
+        case Type::keys128_packed_string_void_two_level:
+            return true;
+        default:
+            return false;
+    }
+}
+
+AggregatedDataVariants::Type AggregatedDataVariants::serializedMethodOfKeysAndPackedString(Type type_, bool has_nullable_keys)
+{
+    switch (type_)
+    {
+        case Type::keys32_packed_string:
+        case Type::keys64_packed_string:
+        case Type::keys128_packed_string:
+            return has_nullable_keys ? Type::nullable_prealloc_serialized : Type::prealloc_serialized;
+        case Type::keys32_packed_string_void:
+        case Type::keys64_packed_string_void:
+        case Type::keys128_packed_string_void:
+            return has_nullable_keys ? Type::nullable_prealloc_serialized_void : Type::prealloc_serialized_void;
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Not a single-level method of fixed-width keys and one String key.");
+    }
+}
+
+void AggregatedDataVariants::resetToSingleLevel()
+{
+    chassert(!hasData());
+    switch (type)
+    {
+#define M(NAME) \
+        case Type::NAME ## _two_level: \
+            init(Type::NAME); \
+            (NAME ## _two_level).reset(); \
+            break;
+
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+
+    #undef M
+
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong data variant passed.");
+    }
+}
+
 void AggregatedDataVariants::convertToTwoLevel()
 {
     ProfileEvents::increment(ProfileEvents::AggregationConvertedToTwoLevel);
+    cell_index.reset();
 
     if (aggregator)
         LOG_TRACE(aggregator->log, "Converting aggregation data to two-level.");
@@ -278,6 +394,17 @@ void AggregatedDataVariants::convertToTwoLevel()
     }
 }
 
+void AggregatedDataVariants::setCellIndex(AggregationCellIndex && index)
+{
+    ProfileEvents::increment(ProfileEvents::AggregationIndexedTables);
+    cell_index = std::move(index);
+}
+
+void AggregatedDataVariants::throwCannotIndexCells() const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot index the cells of aggregated data variant {}", getMethodName());
+}
+
 bool AggregatedDataVariants::isLowCardinality() const
 {
     switch (type)
@@ -293,9 +420,9 @@ bool AggregatedDataVariants::isLowCardinality() const
     }
 }
 
-bool AggregatedDataVariants::isSerialized() const
+bool AggregatedDataVariants::isSerialized(Type type_)
 {
-    switch (type)
+    switch (type_)
     {
         case Type::serialized:
         case Type::nullable_serialized:
@@ -415,6 +542,43 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
         }
     }
 
+    /// If fixed-width keys of 1, 2, 4, 8 or 16 bytes and one string key - will use a hash table keyed by the
+    /// fixed-width values packed into 32, 64 or 128 bits and a packed reference to the string, which keeps
+    /// strings of up to 15 bytes inline after 32 bits and of up to 11 bytes otherwise (see
+    /// `KeysAndPackedString`). The string key is the one with value size 0. With a nullable key, a byte of
+    /// null flags follows the values, with one bit per key. The Aggregator may remap this to a serialized
+    /// method (see `Params::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take these methods
+    /// as well (see `HashMethodKeysAndPackedString`): with another method, the shards of a distributed query
+    /// that store a column as `String` and as `LowCardinality(String)` would number the two-level buckets
+    /// differently and return a group once per numbering.
+    const auto choose_keys_and_packed_string = [&](bool nullable) -> std::optional<Type>
+    {
+        const size_t packed_bytes = keys_bytes + (nullable ? keys_and_packed_string_null_flags_bytes : 0);
+        if (keys_size <= 1 || num_fixed_contiguous_keys + 1 != keys_size || packed_bytes > 16
+            || (nullable && keys_size > keys_and_packed_string_max_keys_with_null_flags))
+            return {};
+
+        std::optional<size_t> string_key;
+        bool fixed_sizes_are_powers_of_two = true;
+        for (size_t j = 0; j < keys_size; ++j)
+        {
+            if (isString(types_removed_nullable[j]))
+                string_key = j;
+            else
+                fixed_sizes_are_powers_of_two &= std::has_single_bit(out_key_sizes[j]);
+        }
+
+        if (!string_key || !fixed_sizes_are_powers_of_two)
+            return {};
+
+        out_key_sizes[*string_key] = 0;
+        if (packed_bytes <= 4)
+            return Type::keys32_packed_string;
+        if (packed_bytes <= 8)
+            return Type::keys64_packed_string;
+        return Type::keys128_packed_string;
+    };
+
     if (has_nullable_key)
     {
         /// Optimization for one key
@@ -473,6 +637,10 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
                 return Type::low_cardinality_key_fixed_string;
         }
 
+        /// Fixed-width keys and one string key, with null flags (see `choose_keys_and_packed_string`).
+        if (const auto type = choose_keys_and_packed_string(/*nullable=*/true))
+            return *type;
+
         if (keys_size > 1 && all_keys_are_numbers_or_strings)
             return Type::nullable_prealloc_serialized;
 
@@ -482,8 +650,9 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
 
     /// No key has been found to be nullable.
 
-    /// Single numeric key.
-    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber())
+    /// Single numeric key. The 512-bit numbers have no method of their own and take the generic one below.
+    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber()
+        && types_removed_nullable[0]->getSizeOfValueInMemory() <= 32)
     {
         size_t size_of_field = types_removed_nullable[0]->getSizeOfValueInMemory();
 
@@ -558,6 +727,10 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
             return Type::low_cardinality_key_string;
         return Type::key_packed_string;
     }
+
+    /// Fixed-width keys and one string key (see `choose_keys_and_packed_string`).
+    if (const auto type = choose_keys_and_packed_string(/*nullable=*/false))
+        return *type;
 
     if (keys_size > 1 && all_keys_are_numbers_or_strings)
         return Type::prealloc_serialized;

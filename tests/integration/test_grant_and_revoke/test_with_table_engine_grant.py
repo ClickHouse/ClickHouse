@@ -1,5 +1,6 @@
 import pytest
 
+from helpers.ci_logs_export import without_sender_user
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV
 
@@ -193,7 +194,7 @@ def test_grant_all_on_table():
     instance.query("GRANT ALL ON test.table TO B", user="A")
     assert (
         instance.query("SHOW GRANTS FOR B")
-        == "GRANT CHECK, SHOW TABLES, SHOW COLUMNS, SHOW DICTIONARIES, SELECT, INSERT, ALTER TABLE, ALTER VIEW, CREATE TABLE, CREATE VIEW, CREATE DICTIONARY, DROP TABLE, DROP VIEW, DROP DICTIONARY, UNDROP TABLE, TRUNCATE, OPTIMIZE, BACKUP, CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY, SHOW ROW POLICIES, SYSTEM DROP TIME SERIES CACHES, SYSTEM MERGES, SYSTEM TTL MERGES, SYSTEM FETCHES, SYSTEM MOVES, SYSTEM PULLING REPLICATION LOG, SYSTEM CLEANUP, SYSTEM BACKGROUND, SYSTEM SENDS, SYSTEM REPLICATION QUEUES, SYSTEM VIRTUAL PARTS UPDATE, SYSTEM REDUCE BLOCKING PARTS, SYSTEM DROP REPLICA, SYSTEM SYNC REPLICA, SYSTEM RESTART REPLICA, SYSTEM RESTORE REPLICA, SYSTEM RESTORE DATABASE REPLICA, SYSTEM WAIT LOADING PARTS, SYSTEM WAIT QUERY RUNNER, SYSTEM FLUSH DISTRIBUTED, SYSTEM FLUSH OBJECT STORAGE QUEUE, SYSTEM LOAD PRIMARY KEY, SYSTEM UNLOAD PRIMARY KEY, SYSTEM RESET FILELOG, dictGet ON test.`table` TO B\n"
+        == "GRANT CHECK, SHOW TABLES, SHOW COLUMNS, SHOW DICTIONARIES, SELECT, INSERT, ALTER TABLE, ALTER VIEW, CREATE TABLE, CREATE VIEW, CREATE DICTIONARY, DROP TABLE, DROP VIEW, DROP DICTIONARY, UNDROP TABLE, TRUNCATE, OPTIMIZE, BACKUP, CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY, SHOW ROW POLICIES, SYSTEM DROP VECTOR SIMILARITY INDEX CACHE, SYSTEM DROP TIME SERIES CACHES, SYSTEM MERGES, SYSTEM TTL MERGES, SYSTEM FETCHES, SYSTEM MOVES, SYSTEM PULLING REPLICATION LOG, SYSTEM CLEANUP, SYSTEM BACKGROUND, SYSTEM SENDS, SYSTEM REPLICATION QUEUES, SYSTEM VIRTUAL PARTS UPDATE, SYSTEM REDUCE BLOCKING PARTS, SYSTEM DROP REPLICA, SYSTEM SYNC REPLICA, SYSTEM RESTART REPLICA, SYSTEM RESTORE REPLICA, SYSTEM RESTORE DATABASE REPLICA, SYSTEM WAIT LOADING PARTS, SYSTEM WAIT QUERY RUNNER, SYSTEM FLUSH DISTRIBUTED, SYSTEM FLUSH OBJECT STORAGE QUEUE, SYSTEM LOAD PRIMARY KEY, SYSTEM UNLOAD PRIMARY KEY, SYSTEM RESET FILELOG, dictGet, INHERIT TABLE SECRETS ON test.`table` TO B\n"
     )
     instance.query("REVOKE ALL ON test.table FROM B", user="A")
     assert instance.query("SHOW GRANTS FOR B") == ""
@@ -414,7 +415,11 @@ def test_introspection():
     instance.query("GRANT SELECT ON test.table TO A")
     instance.query("GRANT CREATE ON *.* TO B WITH GRANT OPTION")
 
-    assert instance.query("SHOW USERS") == TSV(["A", "B", "default"])
+    # The CI logs export adds the `ci_logs_sender` user to every instance, see
+    # helpers/ci_logs_export.py
+    assert without_sender_user(instance.query("SHOW USERS")) == TSV(
+        ["A", "B", "default"]
+    )
     assert instance.query("SHOW CREATE USERS A") == TSV(
         ["CREATE USER A IDENTIFIED WITH no_password"]
     )
@@ -427,7 +432,7 @@ def test_introspection():
             "CREATE USER B IDENTIFIED WITH no_password",
         ]
     )
-    assert instance.query("SHOW CREATE USERS") == TSV(
+    assert without_sender_user(instance.query("SHOW CREATE USERS")) == TSV(
         [
             "CREATE USER A IDENTIFIED WITH no_password",
             "CREATE USER B IDENTIFIED WITH no_password",
@@ -456,7 +461,7 @@ def test_introspection():
             "GRANT CREATE ON *.* TO B WITH GRANT OPTION",
         ]
     )
-    assert instance.query("SHOW GRANTS FOR ALL") == TSV(
+    assert without_sender_user(instance.query("SHOW GRANTS FOR ALL")) == TSV(
         [
             "GRANT SELECT ON test.`table` TO A",
             "GRANT CREATE ON *.* TO B WITH GRANT OPTION",
@@ -477,7 +482,7 @@ def test_introspection():
     assert instance.query("SHOW GRANTS FOR ALL", user="B") == TSV(
         ["GRANT CREATE ON *.* TO B WITH GRANT OPTION"]
     )
-    assert instance.query("SHOW GRANTS FOR ALL") == TSV(
+    assert without_sender_user(instance.query("SHOW GRANTS FOR ALL")) == TSV(
         [
             "GRANT SELECT ON test.`table` TO A",
             "GRANT CREATE ON *.* TO B WITH GRANT OPTION",
@@ -498,8 +503,8 @@ def test_introspection():
         "GRANT CREATE ON *.* TO B WITH GRANT OPTION\n"
         "GRANT ALL ON *.* TO default WITH GRANT OPTION\n"
     )
-    assert expected_access1 in instance.query("SHOW ACCESS")
-    assert expected_access2 in instance.query("SHOW ACCESS")
+    assert expected_access1 in without_sender_user(instance.query("SHOW ACCESS"))
+    assert expected_access2 in without_sender_user(instance.query("SHOW ACCESS"))
 
     assert instance.query(
         "SELECT name, storage, auth_type, auth_params, host_ip, host_names, host_names_regexp, host_names_like, default_roles_all, default_roles_list, default_roles_except from system.users WHERE name IN ('A', 'B') ORDER BY name"
@@ -538,8 +543,8 @@ def test_introspection():
         "SELECT * from system.grants WHERE user_name IN ('A', 'B') ORDER BY user_name, access_type, grant_option"
     ) == TSV(
         [
-            ["A", "\\N", "SELECT", "", "test", "table", "\\N", 0, 0, 0],
-            ["B", "\\N", "CREATE", "", "\\N", "\\N", "\\N", 0, 1, 0],
+            ["A", "\\N", "SELECT", "", "test", "table", "\\N", 0, 0, 0, 0],
+            ["B", "\\N", "CREATE", "", "\\N", "\\N", "\\N", 0, 1, 0, 0],
         ]
     )
 
@@ -702,7 +707,8 @@ def test_grant_current_grants_with_partial_revoke():
     assert instance.query("SHOW GRANTS FOR C") == TSV(
         [
             "GRANT SELECT ON *.* TO C",
-            "GRANT CREATE TABLE ON test.`table` TO C",
+            "REVOKE SELECT ON test.* FROM C",
+            "GRANT SELECT, CREATE TABLE ON test.`table` TO C",
         ]
     )
 
@@ -749,12 +755,16 @@ def test_current_grants_override():
         ["GRANT SELECT ON test.`table` TO B"]
     )
 
-    instance.query("GRANT CURRENT GRANTS ON *.* TO B WITH REPLACE OPTION", user="A")
+    # CURRENT GRANTS ... WITH REPLACE now authorizes its implicit REVOKE ALL like plain WITH REPLACE:
+    # A lacks grant option on test.`table`, so wiping B's grant there is denied and B is unchanged (#60304).
+    expected_error = (
+        "it's necessary to have the grant SELECT ON test.`table` WITH GRANT OPTION"
+    )
+    assert expected_error in instance.query_and_get_error(
+        "GRANT CURRENT GRANTS ON *.* TO B WITH REPLACE OPTION", user="A"
+    )
     assert instance.query("SHOW GRANTS FOR B") == TSV(
-        [
-            "GRANT SELECT ON *.* TO B",
-            "REVOKE SELECT ON test.* FROM B",
-        ]
+        ["GRANT SELECT ON test.`table` TO B"]
     )
 
 
@@ -951,3 +961,45 @@ def test_table_function_engine_grant_does_not_regress_wrappers_pseudo_and_source
     assert "Not enough privileges" not in error
     assert "TABLE ENGINE" not in error
     instance.query("REVOKE READ ON URL FROM A")
+
+
+def test_create_table_as_inherits_table_secrets():
+    """With `inherit_table_secrets_requires_grant`, `CREATE TABLE ... AS` needs `INHERIT TABLE SECRETS` on a source
+    with secrets in its definition, and nothing else."""
+    try:
+        # The server does not contact the URL, it only copies the definition.
+        instance.query("CREATE TABLE test.url_src (id UInt64) ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV')")
+        instance.query(
+            "CREATE TABLE test.key_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) "
+            "ENGINE = MergeTree ORDER BY s"
+        )
+        instance.query("CREATE TABLE test.key_alias ENGINE = Alias('test', 'key_src')")
+        instance.query("CREATE USER A")
+        instance.query("GRANT CREATE TABLE, SHOW COLUMNS ON test.* TO A")
+        instance.query("GRANT URL ON *.* TO A")
+        instance.query("GRANT TABLE ENGINE ON MergeTree TO A")
+        instance.query("GRANT SELECT ON test.url_src TO A")
+        instance.query("GRANT displaySecretsInShowAndSelect ON *.* TO A")
+
+        # `SELECT` on the source is not what is required. `displaySecretsInShowAndSelect` does not replace
+        # the privilege either, because the server setting `display_secrets_in_show_and_select` is off.
+        assert "necessary to have the grant INHERIT TABLE SECRETS ON test.url_src" in instance.query_and_get_error(
+            "CREATE TABLE test.url_copy AS test.url_src", user="A"
+        )
+
+        # The privilege alone is enough: `SELECT` is not needed, and a row policy does not prevent the copy.
+        instance.query("REVOKE SELECT ON test.url_src FROM A")
+        instance.query("GRANT INHERIT TABLE SECRETS ON test.url_src TO A")
+        instance.query("CREATE ROW POLICY url_src_filter ON test.url_src USING id = 1 TO A")
+        instance.query("CREATE TABLE test.url_copy AS test.url_src", user="A")
+
+        # An `Alias` gives the definition of its target, so the privilege is required on both of them.
+        instance.query("GRANT INHERIT TABLE SECRETS ON test.key_alias TO A")
+        assert "requires the grant INHERIT TABLE SECRETS on its target" in instance.query_and_get_error(
+            "CREATE TABLE test.key_copy AS test.key_alias ENGINE = MergeTree ORDER BY s", user="A"
+        )
+        instance.query("GRANT INHERIT TABLE SECRETS ON test.key_src TO A")
+        instance.query("CREATE TABLE test.key_copy AS test.key_alias ENGINE = MergeTree ORDER BY s", user="A")
+    finally:
+        instance.query("DROP ROW POLICY IF EXISTS url_src_filter ON test.url_src")
+        instance.query("DROP TABLE IF EXISTS test.url_copy, test.url_src, test.key_copy, test.key_alias, test.key_src")

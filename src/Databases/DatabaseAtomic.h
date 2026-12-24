@@ -22,14 +22,14 @@ class DatabaseAtomic : public DatabaseOrdinary
 {
 public:
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         const String & logger_name,
         ContextPtr context_,
         DatabaseMetadataDiskSettings database_metadata_disk_settings_ = {});
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         ContextPtr context_,
@@ -82,7 +82,8 @@ public:
 protected:
     void commitAlterTable(const StorageID & table_id, const String & table_metadata_tmp_path, const String & table_metadata_path, const String & statement, ContextPtr query_context) override;
     void commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
-                           const String & table_metadata_tmp_path, const String & table_metadata_path, ContextPtr query_context) override;
+                           const String & table_metadata_tmp_path, const String & table_metadata_path,
+                           const String & statement, ContextPtr query_context) override;
 
     void assertDetachedTableNotInUse(const UUID & uuid) TSA_REQUIRES(mutex);
     using DetachedTables = std::unordered_map<UUID, StoragePtr>;

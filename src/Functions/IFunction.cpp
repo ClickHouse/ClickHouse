@@ -2,18 +2,23 @@
 #include <Functions/FunctionVariantAdaptor.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -52,6 +57,7 @@ extern const SettingsBool use_variant_default_implementation_for_comparisons;
 
 namespace ErrorCodes
 {
+extern const int BAD_FUNCTION_SIGNATURE;
 extern const int ILLEGAL_COLUMN;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int LOGICAL_ERROR;
@@ -87,12 +93,38 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
-        if (!memoryIsZero(null_map.data(), 0, input_rows_count))
+        auto null_map = assert_cast<const ColumnNullable &>(*arg.column).tryGetNullMapData();
+        if (null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
             return true;
     }
 
     return false;
+}
+
+/// Average size of the String values the rows use, counted once per row; 0 for other types.
+size_t bytesPerRowOfUsedValues(const ColumnLowCardinality & column)
+{
+    const auto * strings = typeid_cast<const ColumnString *>(column.getDictionary().getNestedNotNullableColumn().get());
+    const IColumn & positions = column.getIndexes();
+    if (!strings || positions.empty())
+        return 0;
+
+    size_t bytes = 0;
+    auto add = [&](const auto & data)
+    {
+        for (const auto position : data)
+            bytes += strings->byteSizeAt(position);
+    };
+    if (const auto * positions8 = typeid_cast<const ColumnUInt8 *>(&positions))
+        add(positions8->getData());
+    else if (const auto * positions16 = typeid_cast<const ColumnUInt16 *>(&positions))
+        add(positions16->getData());
+    else if (const auto * positions32 = typeid_cast<const ColumnUInt32 *>(&positions))
+        add(positions32->getData());
+    else
+        for (size_t row = 0; row < positions.size(); ++row)
+            bytes += strings->byteSizeAt(positions.getUInt(row));
+    return bytes / positions.size();
 }
 
 /// If the single-dictionary fast path applies (exactly one full LowCardinality argument and every
@@ -102,7 +134,7 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
 /// constness that was lost at a pipeline boundary (e.g. a merged aggregation key), and the caller
 /// falls back to full materialization.
 ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
-    ColumnsWithTypeAndName & args, bool can_be_executed_on_default_arguments)
+    ColumnsWithTypeAndName & args, bool can_be_executed_on_default_arguments, bool result_is_independent_of_values)
 {
     /// Scan first, mutate after: a second LowCardinality column may be discovered after the first
     /// one, and args must stay intact for the caller's fallback.
@@ -129,8 +161,19 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     if (!low_cardinality_type)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Incompatible type for LowCardinality column: {}", column.type->getName());
 
+    /// A block can carry a dictionary much larger than itself; then only the keys its rows use are evaluated, unless the
+    /// result does not depend on the values. That hashes the indexes and copies the used values. The ratio is where the
+    /// cheapest functions break even (measured in #134030): `=` on short values at about 16 times the block's rows,
+    /// `empty` at one more per 16 bytes of value, taken both as the dictionary's average and as the average over the rows.
+    const size_t block_rows = low_cardinality_column->size();
+    const auto & dictionary = low_cardinality_column->getDictionary();
+    auto is_much_larger_than_block = [&](size_t value_bytes) { return dictionary.size() > (16 + value_bytes / 16) * block_rows; };
+    const bool dictionary_is_much_larger_than_block = !result_is_independent_of_values && block_rows != 0
+        && is_much_larger_than_block(dictionary.byteSize() / dictionary.size())
+        && is_much_larger_than_block(bytesPerRowOfUsedValues(*low_cardinality_column));
+
     ColumnPtr indexes;
-    if (can_be_executed_on_default_arguments)
+    if (can_be_executed_on_default_arguments && !dictionary_is_much_larger_than_block)
     {
         /// Normal case, when function can be executed on values' default.
         indexes = low_cardinality_column->getIndexesPtr();
@@ -138,9 +181,9 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     }
     else
     {
-        /// Special case when default value can't be used. Example: 1 % LowCardinality(Int).
+        /// Large dictionary, or default value can't be used. Example: 1 % LowCardinality(Int).
         /// LowCardinality always contains default, so 1 % 0 will throw exception in normal case.
-        auto dict_encoded = low_cardinality_column->getMinimalDictionaryEncodedColumn(0, low_cardinality_column->size());
+        auto dict_encoded = low_cardinality_column->getMinimalDictionaryEncodedColumn(0, block_rows);
         indexes = dict_encoded.indexes;
         column.column = dict_encoded.dictionary;
     }
@@ -160,6 +203,19 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
+bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
+{
+    for (const auto & arg : args)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(arg.column.get()))
+        {
+            const IColumn * dictionary_values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            return (typeid_cast<const ColumnString *>(dictionary_values) || typeid_cast<const ColumnFixedString *>(dictionary_values))
+                && low_cardinality->getDictionary().size() * 2 <= input_rows_count;
+        }
+    }
+    return false;
+}
 
 }
 
@@ -233,32 +289,36 @@ namespace
 /// happens to define it. A function that reads the nested column of such an argument - `like`,
 /// `match`, anything that turns an `Enum` into its name - is then handed a code that does not exist
 /// and throws `UNKNOWN_ELEMENT_OF_ENUM` for a row whose result is NULL anyway.
+/// The same applies to an enum nested in a tuple or a typed object path.
 ///
 /// Normalize the null slots to the default of the nested type, which for an `Enum` is a declared
-/// value. With `only_enums` the other argument types are left alone, which is what the paths that
+/// value. With the flag set, the other argument types are left alone, which is what the paths that
 /// discard the values of null rows afterwards want; the path that has to produce `f(default(input))`
 /// for a null row (see below) passes false and normalizes everything.
 ///
-/// `only_enums` is deliberately not "every type whose payload some function might reject". An `Enum`
+/// `isDefaultInsertTrivial()` currently identifies non-trivial defaults for Enum and recursively for Tuple/Object.
+/// Revisit this check if another type gains a non-trivial default.
+///
+/// This mode is deliberately not "every type whose payload some function might reject". An `Enum`
 /// payload is outside the domain of its own type - no valid `Enum` column can hold it - so
 /// `createBlockWithNestedColumns` hands the function a malformed column, and installing the type's
 /// default repairs a type invariant. A `String` or a number under a null map, in contrast, is a well
 /// formed value of its type, and a function that rejects it - `match` handed an invalid regular
 /// expression, `hasToken` handed a token separator - rejects it as data, exactly as it would in a
 /// non-null row. Installing the type default there would only swap one arbitrary value for another,
-/// while costing a per-row copy of every `Nullable` argument on paths whose whole point is to avoid
-/// even a `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows,
-/// which is what the short-circuit branch below already does when
+/// while costing a copy of every `Nullable` argument on paths whose whole point is to avoid even a
+/// `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows, which is
+/// what the short-circuit branch below already does when
 /// `short_circuit_function_evaluation_for_nulls_threshold` lets it;
 /// see https://github.com/ClickHouse/ClickHouse/issues/119614.
 void patchNullSlots(
-    const ColumnsWithTypeAndName & args, ColumnsWithTypeAndName & nested_args, size_t input_rows_count, bool only_enums)
+    const ColumnsWithTypeAndName & args, ColumnsWithTypeAndName & nested_args, size_t input_rows_count, bool only_enum_containing_types)
 {
     for (size_t i = 0; i < args.size(); ++i)
     {
         if (!args[i].type->isNullable())
             continue;
-        if (only_enums && !isEnum(removeNullable(args[i].type)))
+        if (only_enum_containing_types && removeNullable(args[i].type)->isDefaultInsertTrivial())
             continue;
 
         const auto & nested_type = nested_args[i].type;
@@ -270,29 +330,21 @@ void patchNullSlots(
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*args[i].column).getNullMapData();
-
-        bool has_any_null = false;
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-            {
-                has_any_null = true;
-                break;
-            }
-        }
-        if (!has_any_null)
+        auto null_map_ptr = assert_cast<const ColumnNullable &>(*args[i].column).tryGetNullMapData();
+        if (!null_map_ptr)
             continue;
+        const auto & null_map = *null_map_ptr;
+        if (memoryIsZero(null_map.data(), 0, input_rows_count))
+            continue;
+
+        /// The default as `insertDefaultInto` defines it, which for an `Enum` is its lowest value, not 0.
+        auto default_value = nested_type->createColumn();
+        nested_type->insertDefaultInto(*default_value);
 
         auto patched = nested_type->createColumn();
         patched->reserve(input_rows_count);
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-                nested_type->insertDefaultInto(*patched);
-            else
-                patched->insertFrom(*nested_args[i].column, row);
-        }
+        patched->insertFromEither(
+            *default_value, /*src_true_is_const=*/ true, *nested_args[i].column, /*src_false_is_const=*/ false, null_map);
         nested_args[i].column = std::move(patched);
     }
 }
@@ -353,7 +405,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             /// produces a Nullable column whose nested data still contains `'x'`, so running the
             /// function on it would return `f('x')` instead of the desired `f('')`.
             ColumnsWithTypeAndName patched_columns = createBlockWithNestedColumns(args);
-            patchNullSlots(args, patched_columns, input_rows_count, /*only_enums=*/ false);
+            patchNullSlots(args, patched_columns, input_rows_count, /*only_enum_containing_types=*/ false);
             auto temporary_result_type = removeNullable(result_type);
 
             return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run);
@@ -369,7 +421,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
         /// argument that is `Nullable` but has no NULL in it keeps every regular path, including the
         /// numeric fast path below.
         const bool must_filter_null_rows
-            = !canBeExecutedOnDefaultArguments() && anyArgumentHasNullRows(args, input_rows_count);
+            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
 
         bool all_columns_constant = true;
         bool all_numeric_types = true;
@@ -404,7 +456,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             /// When all columns are constant or numeric, the cost of [[countBytesInFilter]] or [[ColumnUInt8::create]] should not be ignored.
             /// That's why we add a fast path for this case.
             ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enums=*/ true);
+            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto temporary_result_type = removeNullable(result_type);
 
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run);
@@ -416,11 +468,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
         {
             if (arg.type->isNullable() && !isColumnConst(*arg.column))
             {
+                /// The arguments without a null map have no NULLs.
+                const auto & arg_nullable = assert_cast<const ColumnNullable &>(*arg.column);
+                if (!arg_nullable.hasNullMap())
+                    continue;
+
                 if (result_null_map)
                 {
                     MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                     auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                    const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
+                    NullMapView null_map = *arg_nullable.tryGetNullMapData();
                     for (size_t i = 0; i < input_rows_count; ++i)
                         result_null_map_data[i] |= null_map[i];
                     result_null_map = std::move(mut);
@@ -428,7 +485,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 else
                 {
                     /// If only one arg is nullable, share its null map between the arg and the result.
-                    result_null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapColumnPtr();
+                    result_null_map = arg_nullable.tryGetNullMapColumnPtr();
                 }
             }
         }
@@ -453,19 +510,20 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                     && null_ratio >= short_circuit_function_evaluation_for_nulls_threshold));
 
         ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-        patchNullSlots(args, temporary_columns, input_rows_count, /*only_enums=*/ true);
         auto temporary_result_type = removeNullable(result_type);
 
         if (!should_short_circuit)
         {
             /// Each row should be evaluated if there are no nulls or short circuiting is disabled.
+            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run);
             auto new_res = wrapInNullable(res, std::move(result_null_map));
             return new_res;
         }
         else
         {
-            /// If short circuit is enabled, we only execute the function on rows with all arguments not null
+            /// If short circuit is enabled, we only execute the function on rows with all arguments not null.
+            /// The null slots are among the rows filtered out below, so there is nothing to patch.
 
             /// Generate Filter
             IColumn::Filter filter_mask(input_rows_count);
@@ -584,9 +642,12 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
     {
         if (const auto * res_low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(result_type.get()))
         {
+            if (auto res = executeForLowCardinalityResultImpl(arguments, result_type, input_rows_count))
+                return res;
+
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
 
-            bool can_be_executed_on_default_arguments = canBeExecutedOnDefaultArguments();
+            bool can_be_executed_on_default_arguments = canBeExecutedOnDefaultArguments(arguments);
 
             const auto & dictionary_type = res_low_cardinality_type->getDictionaryType();
 
@@ -599,7 +660,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             ColumnPtr indexes;
             if (isDeterministicInScopeOfQuery())
                 indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
-                    columns_without_low_cardinality, can_be_executed_on_default_arguments);
+                    columns_without_low_cardinality, can_be_executed_on_default_arguments, isResultIndependentOfArgumentValues(arguments));
 
             /// Fast path: the row count comes from the (resized) nested dictionary column. Fallback:
             /// the constants keep their original row counts, so it is the original input_rows_count,
@@ -641,6 +702,10 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             bool has_low_cardinality = false;
             for (const auto & argument : arguments)
             {
+                /// Only types with subtypes and `LowCardinality` itself can change, skip the type copy for the rest.
+                if (!argument.type->haveSubtypes() && !argument.type->lowCardinality())
+                    continue;
+
                 if (recursiveRemoveLowCardinality(argument.type).get() != argument.type.get())
                 {
                     has_low_cardinality = true;
@@ -652,6 +717,24 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
                 return executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run);
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
+
+            /// Run the function once per dictionary value the rows use and expand the result to the rows.
+            if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
+                && isCallDeterministicInScopeOfQuery(arguments)
+                && lowCardinalityStringArgumentHasRepeatedValues(arguments, input_rows_count))
+            {
+                if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
+                        columns_without_low_cardinality,
+                        /*can_be_executed_on_default_arguments=*/ false,
+                        /*result_is_independent_of_values=*/ false))
+                {
+                    size_t num_values = columns_without_low_cardinality.front().column->size();
+                    checkFunctionArgumentSizes(columns_without_low_cardinality, num_values);
+                    return executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, num_values, dry_run)
+                        ->index(*indexes, 0);
+                }
+            }
+
             convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
             result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run);
         }
@@ -870,11 +953,21 @@ void IFunctionOverloadResolver::checkNumberOfArguments(size_t number_of_argument
 
     if (number_of_arguments != expected_number_of_arguments)
         throw Exception(
-            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            getWrongNumberOfArgumentsErrorCode(number_of_arguments),
             "Number of arguments for function {} doesn't match: passed {}, should be {}",
             getName(),
             number_of_arguments,
             expected_number_of_arguments);
+}
+
+int IFunctionOverloadResolver::getWrongNumberOfArgumentsErrorCode(size_t /*number_of_arguments*/) const
+{
+    return ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+}
+
+int IFunction::getWrongNumberOfArgumentsErrorCode(size_t /*number_of_arguments*/) const
+{
+    return ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndName & arguments) const
@@ -915,7 +1008,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return std::make_shared<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(removeSimpleAggregateFunction(type_without_low_cardinality));
         return type_without_low_cardinality;
     }
 
@@ -924,20 +1017,23 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
+    checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
+
     FunctionBasePtr base;
 
     /// Use FunctionBaseDynamicAdaptor if default implementation for Dynamic is enabled and we have Dynamic type in arguments.
     if (useDefaultImplementationForDynamic())
     {
         checkNumberOfArguments(arguments.size());
-        for (const auto & arg : arguments)
+        for (size_t i = 0; i != arguments.size(); ++i)
         {
-            if (isDynamic(arg.type))
+            if (isDynamic(arguments[i].type) && useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
             {
                 DataTypes data_types(arguments.size());
-                for (size_t i = 0; i < arguments.size(); ++i)
-                    data_types[i] = arguments[i].type;
-                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types));
+                for (size_t j = 0; j < arguments.size(); ++j)
+                    data_types[j] = arguments[j].type;
+                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types), i);
                 break;
             }
         }
@@ -957,6 +1053,8 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
                 /// handles it directly and keeps the custom name, while ordinary `Variant` inputs still go
                 /// through the adaptor. Keep scanning: another argument may still need the adaptor.
                 if (type->hasCustomName() && !useDefaultImplementationForVariantWithCustomName(type))
+                    continue;
+                if (!useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
                     continue;
 
                 ColumnsWithTypeAndName args_copy = arguments;
@@ -993,7 +1091,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
     }
 
@@ -1003,7 +1101,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
 
         if (null_presence.has_null_constant)
         {
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         }
         if (null_presence.has_nullable)
         {
@@ -1030,6 +1128,120 @@ FunctionBasePtr IFunctionOverloadResolver::buildImpl(const ColumnsWithTypeAndNam
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "buildImpl is not implemented for {}", getName());
 }
 
+namespace
+{
+    /// Parse and cache function signatures globally.
+    DataTypePtr applyFunctionSignature(const String & signature_str, const String & function_name, const ColumnsWithTypeAndName & arguments, bool types_only = false, bool propagate_nullability = false, int wrong_arity_error_code = ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH)
+    {
+        static std::mutex cache_mutex;
+        static std::unordered_map<String, std::shared_ptr<FunctionSignature>> cache; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+
+        /// Parsing *and* applying a signature resolves its internal type and aggregate-function
+        /// names through `DataTypeFactory` / `AggregateFunctionFactory`, which record them in
+        /// `query_log.used_data_type_families` / `used_aggregate_functions` via
+        /// `Context::addQueryFactoriesInfo`. These names come from the signature text, not from the
+        /// user's query (e.g. parsing resolves a literal `UInt8`, and evaluating `bitmapBuild`'s
+        /// return type resolves `AggregateFunction('groupBitmap', T)`), so suppress factory-usage
+        /// tracking for the whole parse + check — otherwise analyzing a converted function pollutes
+        /// the user-facing factory attribution (`01656_test_query_log_factories_info`). User-written
+        /// types and aggregates are resolved on other paths (CAST, DDL, the analyzer's aggregate
+        /// resolution) and keep being recorded.
+        Context::SuppressQueryFactoriesInfoScope suppress_factory_info;
+
+        std::shared_ptr<FunctionSignature> sig;
+        {
+            std::lock_guard lock(cache_mutex);
+            auto it = cache.find(signature_str);
+            if (it == cache.end())
+            {
+                sig = std::make_shared<FunctionSignature>(signature_str);
+                cache.emplace(signature_str, sig);
+            }
+            else
+                sig = it->second;
+        }
+
+        /// See IFunction::signaturePropagatesNullability: apply the signature to the arguments with
+        /// the outer Nullable removed and re-wrap the result, instead of letting the signature match
+        /// Nullable literally.
+        if (propagate_nullability)
+        {
+            const NullPresence null_presence = getNullPresense(arguments);
+            if (null_presence.has_null_constant)
+                return makeNullable(make_intrusive<DataTypeNothing>());
+            if (null_presence.has_nullable)
+            {
+                const ColumnsWithTypeAndName nested_columns = createBlockWithNestedColumns(arguments);
+                return makeNullable(applyFunctionSignature(signature_str, function_name, nested_columns, types_only, /*propagate_nullability=*/false, wrong_arity_error_code));
+            }
+        }
+
+        std::string reason;
+        DataTypePtr result = sig->check(arguments, reason, types_only);
+        if (!result)
+        {
+            /// Surface the legacy arity code (`NUMBER_OF_ARGUMENTS_DOESNT_MATCH` by default,
+            /// or whatever the function's `getWrongNumberOfArgumentsErrorCode` selects) when every
+            /// alternative failed for arity reasons only. The DSL phrases arity
+            /// problems with one of three exact prefixes ("too few arguments...",
+            /// "too many arguments...", "number of arguments..."); type problems
+            /// never start with those words. So: if the reason contains any of
+            /// those phrases *and* nothing that looks like a type mismatch
+            /// (a matcher's "value provided as Nth argument ... has type X that is not Y" prefix),
+            /// we're confident this is an arity-only failure. This keeps the arity
+            /// diagnostics of a function unchanged after it adopts a declarative signature.
+            const bool mentions_arity =
+                reason.contains("too few arguments")
+                || reason.contains("too many arguments")
+                || reason.contains("number of arguments");
+            /// `has type ` and `must be of type ` are produced by the type-matcher
+            /// `ArgumentDescription` wrapper for every type-mismatch; arity-only
+            /// reasons never include them. `doesn't match` appears in the
+            /// outer alternatives wrapper (`Variant ... doesn't match because ...`)
+            /// even for pure-arity failures, so we cannot use it as the type-marker.
+            const bool mentions_type_mismatch =
+                reason.contains(" has type ")
+                || reason.contains("must be of type ");
+            /// `ArgumentDescription::match` produces "must be ..., but it is not constant"
+            /// when the only problem is that a `const` matcher position received a
+            /// non-constant column. Map that to the legacy `ILLEGAL_COLUMN` so existing
+            /// `serverError ILLEGAL_COLUMN` test annotations keep working.
+            const bool mentions_non_const = reason.contains("but it is not constant");
+
+            /// Authoritative arity signal: when the call has more or fewer arguments than
+            /// *any* alternative of the signature can accept, this is unambiguously an
+            /// arity error regardless of which per-alternative reason the matcher reported
+            /// (a too-many-arguments alternative and a type-mismatch alternative can both
+            /// appear in the combined reason for a multi-`OR` signature). The string
+            /// heuristic below still handles in-range arity problems the bounds can't see,
+            /// such as a parity requirement (`caseWithExpression`: `4 + n * 2`).
+            const bool argument_count_out_of_range = !sig->isArgumentCountInRange(arguments.size());
+
+            int code = ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT;
+            if (argument_count_out_of_range || (mentions_arity && !mentions_type_mismatch && !mentions_non_const))
+                code = wrong_arity_error_code;
+            else if (mentions_non_const && !mentions_type_mismatch)
+                code = ErrorCodes::ILLEGAL_COLUMN;
+
+            throw Exception(code,
+                "Arguments of function {} do not match its signature ({}): {}",
+                function_name, signature_str, reason);
+        }
+        return result;
+    }
+}
+
+DataTypePtr IFunctionOverloadResolver::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
+{
+    if (auto signature_str = getSignatureString(); !signature_str.empty())
+        return applyFunctionSignature(signature_str, getName(), arguments, /*types_only=*/false, signaturePropagatesNullability(), getWrongNumberOfArgumentsErrorCode(arguments.size()));
+
+    DataTypes data_types(arguments.size());
+    for (size_t i = 0; i < arguments.size(); ++i)
+        data_types[i] = arguments[i].type;
+    return getReturnTypeImpl(data_types);
+}
+
 DataTypePtr IFunctionOverloadResolver::getReturnTypeImpl(const DataTypes & /*arguments*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "getReturnType is not implemented for {}", getName());
@@ -1050,9 +1262,50 @@ FieldIntervalPtr IFunction::getPreimage(const IDataType & /*type*/, const Field 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} has no information about its preimage", getName());
 }
 
-DataTypePtr IFunction::getReturnTypeImpl(const DataTypes & /*arguments*/) const
+DataTypePtr IFunction::getReturnTypeImpl(const DataTypes & arguments) const
 {
+    /// Several call sites (e.g. EXISTS decorrelation, MergeTree text-index pruning that
+    /// constructs a synthetic `like` call) reach the function through the `DataTypes`
+    /// overload directly, without column-level information. Honor the declarative
+    /// signature here too — the `ColumnsWithTypeAndName` overload already does so —
+    /// so functions that only declare `getSignatureString` keep working on this path.
+    if (auto signature_str = getSignatureString(); !signature_str.empty())
+    {
+        ColumnsWithTypeAndName columns;
+        columns.reserve(arguments.size());
+        for (const auto & type : arguments)
+            columns.emplace_back(nullptr, type, String{});
+        try
+        {
+            return applyFunctionSignature(signature_str, getName(), columns, /*types_only=*/true, signaturePropagatesNullability(), getWrongNumberOfArgumentsErrorCode(arguments.size()));
+        }
+        catch (const Exception & e)
+        {
+            /// A documentation-only signature can spell a result type the DSL cannot construct
+            /// from argument types alone — e.g. `(const String) -> Any` for `getSetting`, where
+            /// the result type is the dynamic type of the setting's value. On this column-less
+            /// path such a return-side `Any` is an uncaptured variable, and the signature engine
+            /// reports it as `BAD_FUNCTION_SIGNATURE`. The authoritative resolver of these
+            /// functions lives in their `ColumnsWithTypeAndName` override, so fall back to the
+            /// legacy behavior of this entry point instead of surfacing an internal error.
+            /// Genuine mismatches of the arguments against the signature are thrown with
+            /// user-facing codes and propagate.
+            if (e.code() != ErrorCodes::BAD_FUNCTION_SIGNATURE)
+                throw;
+        }
+    }
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "getReturnType is not implemented for {}", getName());
+}
+
+DataTypePtr IFunction::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
+{
+    if (auto signature_str = getSignatureString(); !signature_str.empty())
+        return applyFunctionSignature(signature_str, getName(), arguments, /*types_only=*/false, signaturePropagatesNullability(), getWrongNumberOfArgumentsErrorCode(arguments.size()));
+
+    DataTypes data_types(arguments.size());
+    for (size_t i = 0; i < arguments.size(); ++i)
+        data_types[i] = arguments[i].type;
+    return getReturnTypeImpl(data_types);
 }
 
 void IFunction::getLambdaArgumentTypes(DataTypes & /*arguments*/) const

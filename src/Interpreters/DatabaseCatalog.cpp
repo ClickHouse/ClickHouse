@@ -1,5 +1,7 @@
+#include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
 
@@ -16,6 +18,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TableNameHints.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Storages/IStorage.h>
 #include <Storages/MemorySettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -46,7 +50,7 @@
 #endif
 
 #include <base/isSharedPtrUnique.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <fmt/ranges.h>
 
 #include <config.h>
@@ -60,6 +64,9 @@
 namespace CurrentMetrics
 {
     extern const Metric TablesToDropQueueSize;
+    extern const Metric DatabaseCatalogThreads;
+    extern const Metric DatabaseCatalogThreadsActive;
+    extern const Metric DatabaseCatalogThreadsScheduled;
 }
 
 namespace DB
@@ -69,13 +76,11 @@ namespace ServerSetting
 {
     extern const ServerSettingsUInt64 database_atomic_delay_before_drop_table_sec;
     extern const ServerSettingsUInt64 database_catalog_drop_error_cooldown_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_cleanup_period_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_hide_timeout_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_rm_timeout_sec;
 }
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
@@ -106,6 +111,14 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char database_catalog_drop_finally_before_id_erase[];
+    extern const char database_catalog_drop_finally_after_notify[];
+}
+
+/// The host of a distributed DDL entry replays it without the initiator's user (see `DDLTaskBase::makeQueryContext`):
+/// its full access says nothing about what the initiator may see, and its error is sent back to the initiator.
+static bool isReplayWithoutUser(const Context & context)
+{
+    return context.getClientInfo().is_restricted_replay && !context.getUserID();
 }
 
 class DatabaseNameHints : public IHints<>
@@ -117,10 +130,10 @@ public:
         : database_catalog(database_catalog_)
     {}
 
-    VectorWithMemoryTracking<String> getAllRegisteredNames() const override
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         auto context = CurrentThread::tryGetQueryContext();
-        if (!context)
+        if (!context || isReplayWithoutUser(*context))
             return {};
 
         const auto access = context->getAccess();
@@ -128,7 +141,7 @@ public:
 
         VectorWithMemoryTracking<String> result;
         auto databases_list = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
-        for (const auto & database_name : databases_list | boost::adaptors::map_keys)
+        for (const auto & database_name : databases_list | std::views::keys)
         {
             if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
                 continue;
@@ -167,8 +180,18 @@ TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryT
         global_name = "_tmp_" + toString(id);
     }
     auto table_id = StorageID(DatabaseCatalog::TEMPORARY_DATABASE, global_name, id);
-    auto table = creator(table_id);
+    /// Reserve the UUID first, so the storage constructor never registers the UUID of another table (e.g. in `DefinerDependencies`).
     DatabaseCatalog::instance().addUUIDMapping(id);
+    StoragePtr table;
+    try
+    {
+        table = creator(table_id);
+    }
+    catch (...)
+    {
+        DatabaseCatalog::instance().removeUUIDMappingFinally(id);
+        throw;
+    }
     getDatabase()->createTable(getContext(), global_name, table, original_create);
     table->startup();
 }
@@ -257,13 +280,6 @@ void DatabaseCatalog::initializeAndLoadTemporaryDatabase()
 void DatabaseCatalog::createBackgroundTasks()
 {
     /// It has to be done before databases are loaded (to avoid a race condition on initialization)
-    if (Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER && getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_cleanup_period_sec])
-    {
-        auto cleanup_task_holder
-            = getContext()->getSchedulePool()->createTask(StorageID::createEmpty(), "DatabaseCatalogCleanupStoreDirectoryTask", [this]() { this->cleanupStoreDirectoryTask(); });
-        cleanup_task = std::make_unique<BackgroundSchedulePoolTaskHolder>(std::move(cleanup_task_holder));
-    }
-
     auto drop_task_holder = getContext()->getSchedulePool()->createTask(StorageID::createEmpty(), "DatabaseCatalogDropTableTask", [this](){ this->dropTableDataTask(); });
     drop_task = std::make_unique<BackgroundSchedulePoolTaskHolder>(std::move(drop_task_holder));
 
@@ -273,14 +289,6 @@ void DatabaseCatalog::createBackgroundTasks()
 
 void DatabaseCatalog::startupBackgroundTasks()
 {
-    /// And it has to be done after all databases are loaded, otherwise cleanup_task may remove something that should not be removed
-    if (cleanup_task)
-    {
-        (*cleanup_task)->activate();
-        /// Do not start task immediately on server startup, it's not urgent.
-        (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]) * 1000);
-    }
-
     (*drop_task)->activate();
     std::lock_guard lock{tables_marked_dropped_mutex};
     if (!tables_marked_dropped.empty())
@@ -291,9 +299,6 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
 {
     is_shutting_down = true;
     wait_table_finally_dropped.notify_all();
-
-    if (cleanup_task)
-        (*cleanup_task)->deactivate();
 
     if (drop_task)
         (*drop_task)->deactivate();
@@ -312,11 +317,62 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
 
     /// We still hold "databases" (instead of std::move) for Buffer tables to flush data correctly.
 
+    /// Delay shutdown of temporary and system databases. They will be shutdown last.
+    /// Because some databases might use them until their shutdown is called, but calling shutdown
+    /// on temporary database means clearing its set of tables, which will lead to unnecessary errors like "table not found".
+    std::vector<DatabasePtr> databases_with_delayed_shutdown;
+    std::vector<DatabasePtr> databases_to_shutdown;
+    for (const auto & database : current_databases)
+    {
+        if (database.first == TEMPORARY_DATABASE || database.first == SYSTEM_DATABASE)
+            databases_with_delayed_shutdown.push_back(database.second);
+        else
+            databases_to_shutdown.push_back(database.second);
+    }
+
+    /// Runs the shutdown work whose order does not matter: stopping background writers and shutting databases down.
+    /// Each database waits for its tables in the shared shutdown pool, so as many threads as that pool keep it busy.
+    /// Its threads are not from the global pool, as the table workers that a database waits for are taken from there.
+    auto & tables_pool = getDatabaseCatalogShutdownTablesThreadPool();
+    tables_pool.initializeWithDefaultSettingsIfNotInitialized();
+    FreeThreadPool shutdown_pool(
+        CurrentMetrics::DatabaseCatalogThreads,
+        CurrentMetrics::DatabaseCatalogThreadsActive,
+        CurrentMetrics::DatabaseCatalogThreadsScheduled,
+        tables_pool.get().getMaxThreads(),
+        /*max_free_threads=*/ 0,
+        /*queue_size=*/ 0,
+        /*shutdown_on_exception=*/ false);
+
+    /// Runs inline if the OS refuses a new thread, so the work is still done.
+    auto run_concurrently = [&](const std::function<void()> & task)
+    {
+        auto job = [task]
+        {
+            ThreadStatus thread_status;
+            task();
+        };
+
+        if (!shutdown_pool.trySchedule(job))
+            task();
+    };
+
+    auto wait_for_concurrent_work = [&]
+    {
+        try
+        {
+            shutdown_pool.wait();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Failed to wait for the shutdown work");
+        }
+    };
+
     /** Hand the buffered rows over before any database goes away.
       *
-      * A `Buffer` table flushes into its destination when its own database shuts down, and databases
-      * shut down one at a time in name order: a destination in an earlier-sorting database is already
-      * gone by then ("Destination table ... doesn't exist. Block of data is discarded."), and a chain
+      * A `Buffer` table flushes into its destination when it is prepared for shutdown below, one table
+      * at a time: its destination can already be prepared and reject the rows by then, and a chain
       * of `Buffer` tables moves rows at most one link per pass, so the rows left in an
       * already-prepared `Buffer` die with it. Both are silent losses of acknowledged rows on a
       * graceful shutdown.
@@ -326,60 +382,171 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
       * `Buffer` whose destination is itself would otherwise keep the loop alive forever.
       */
     {
-        size_t total_tables = 0;
-        std::vector<StoragePtr> buffered_tables;
-        for (const auto & database : current_databases)
+        auto list_user_tables = [&]
         {
-            /// Only user databases: enumerating a predefined one can materialize a lazily created
-            /// system table during shutdown, and none of them holds a `Buffer` table anyway.
-            if (isPredefinedDatabase(database.first))
-                continue;
+            std::vector<StoragePtr> tables;
+            for (const auto & database : current_databases)
+            {
+                /// The predefined databases shut down last, and `list_tables` takes their tables.
+                if (isPredefinedDatabase(database.first))
+                    continue;
 
-            try
-            {
-                for (auto it = database.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
-                {
-                    ++total_tables;
-                    buffered_tables.push_back(it->table());
-                }
-            }
-            catch (...)
-            {
-                tryLogCurrentException(
-                    log, fmt::format("Failed to list tables of database {} before shutdown", backQuoteIfNeed(database.first)));
-            }
-        }
+                /// Neither a data lake catalog nor a `Remote` database: listing their tables is a request
+                /// to another server, which can be retried for minutes when that server is unreachable,
+                /// and their tables hold no buffered rows.
+                if (database.second->isDatalakeCatalog() || database.second->isRemoteDatabase())
+                    continue;
 
-        for (size_t pass = 0; pass <= total_tables; ++pass)
-        {
-            size_t flushed = 0;
-            for (const auto & table : buffered_tables)
-            {
-                if (!table)
+                /// Nor an `Overlay` database: it forwards the listing to its sources, which can be the databases
+                /// skipped above, and returns `StorageAlias` tables, which hold no buffered rows either.
+                /// Its sources are visited by this loop on their own.
+                if (!database.second->ownsTables())
                     continue;
 
                 try
                 {
-                    flushed += table->flushBufferedRowsBeforeShutdown();
+                    for (auto it = database.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
+                        tables.push_back(it->table());
                 }
                 catch (...)
                 {
                     tryLogCurrentException(
-                        log, fmt::format("Failed to flush buffered rows of table {}", table->getStorageID().getNameForLogs()));
+                        log, fmt::format("Failed to list tables of database {} before shutdown", backQuoteIfNeed(database.first)));
                 }
             }
+            return tables;
+        };
 
-            if (flushed == 0)
-                break;
+        /// Also the tables already attached to the predefined databases, such as a user's `Buffer` table.
+        /// Enumerating such a database would create its lazily created system tables during shutdown.
+        auto list_tables = [&]
+        {
+            auto tables = list_user_tables();
+            for (const auto & database : current_databases)
+            {
+                if (!isPredefinedDatabase(database.first))
+                    continue;
+                if (const auto * own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.second.get()))
+                    for (const auto & [_, table] : own_tables->getAttachedTables())
+                        tables.push_back(table);
+            }
+            return tables;
+        };
 
-            LOG_TRACE(log, "Flushed {} buffers of tables before shutdown (pass {})", flushed, pass + 1);
+        /// Background writers do not depend on each other, so they stop concurrently, and all of them before returning.
+        /// Returns whether it stopped a writer for the first time.
+        std::unordered_set<StoragePtr> stopped_writers;
+        auto stop_background_writes = [&](const std::vector<StoragePtr> & tables)
+        {
+            bool stopped_new = false;
+            for (const auto & table : tables)
+            {
+                try
+                {
+                    if (!table || stopped_writers.contains(table) || !table->hasBackgroundWrites())
+                        continue;
+                    stopped_writers.insert(table);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Failed to check whether a table writes in the background");
+                    continue;
+                }
+
+                stopped_new = true;
+                run_concurrently([this, table]
+                {
+                    auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::shutdown");
+                    try
+                    {
+                        table->stopBackgroundWrites();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(log, fmt::format("Failed to stop background writes of table {}", table->getStorageID().getNameForLogs()));
+                    }
+                });
+            }
+            wait_for_concurrent_work();
+            return stopped_new;
+        };
+
+        /// Returns whether a pass moved nothing.
+        auto drain_buffers = [&](const std::vector<StoragePtr> & tables)
+        {
+            for (size_t pass = 0; pass <= tables.size(); ++pass)
+            {
+                size_t flushed = 0;
+                for (const auto & table : tables)
+                {
+                    if (!table)
+                        continue;
+
+                    try
+                    {
+                        flushed += table->flushBufferedRowsBeforeShutdown();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(
+                            log, fmt::format("Failed to flush buffered rows of table {}", table->getStorageID().getNameForLogs()));
+                    }
+                }
+
+                if (flushed == 0)
+                    return true;
+
+                LOG_TRACE(log, "Flushed {} buffers of tables before shutdown (pass {})", flushed, pass + 1);
+            }
+            return false;
+        };
+
+        drain_buffers(list_tables());
+
+        /// After the drain, which can wait for a destination that is still starting, nothing may load,
+        /// start or replicate tables anymore. Replicated DDL must not drop or detach a table prepared below.
+        for (const auto & database : databases_to_shutdown)
+        {
+            try
+            {
+                database->stopLoading();
+                if (database->hasReplicationThread())
+                    database->stopReplication();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Failed to stop loading or replication of database {}", backQuoteIfNeed(database->getDatabaseName())));
+            }
+        }
+
+        /// Collect what was written until loading and replication stopped.
+        bool drained = drain_buffers(list_tables());
+
+        /// Background writers stop before all tables are prepared, and what they wrote is drained while destinations still accept it.
+        /// Every call lists the tables anew, so a writer that a stop creates or a drain loads is found by the next stop.
+        while (stop_background_writes(list_tables()))
+            drained = drain_buffers(list_tables());
+
+        if (!drained)
+            LOG_WARNING(log, "Buffered rows still move between tables after all flush passes, the tables likely write into each other in a loop");
+
+        /// List again to include the tables that finished loading meanwhile.
+        for (const auto & table : list_user_tables())
+        {
+            if (!table)
+                continue;
+
+            try
+            {
+                table->flushAndPrepareForShutdown();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Failed to prepare to shut down table {}", table->getStorageID().getNameForLogs()));
+            }
         }
     }
 
-    /// Delay shutdown of temporary and system databases. They will be shutdown last.
-    /// Because some databases might use them until their shutdown is called, but calling shutdown
-    /// on temporary database means clearing its set of tables, which will lead to unnecessary errors like "table not found".
-    std::vector<DatabasePtr> databases_with_delayed_shutdown;
     /// A database shutdown() can throw (e.g. a table flushAndShutdown hitting a ZooKeeper timeout).
     /// It must not skip the steps below: shutdown_system_logs() joins the system log flush threads,
     /// and if one stays alive into the static thread pool teardown in `main` its lazy backing-table
@@ -387,23 +554,23 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
     /// user databases -> system logs -> system / temporary databases. The throwing shutdown() still
     /// releases that database's table references (see DatabaseWithOwnTablesBase::shutdown), so the
     /// UUID mappings below are emptied as usual.
-    for (auto & database : current_databases)
+    for (const auto & database : databases_to_shutdown)
     {
-        if (database.first == TEMPORARY_DATABASE || database.first == SYSTEM_DATABASE)
+        run_concurrently([this, database]
         {
-            databases_with_delayed_shutdown.push_back(database.second);
-            continue;
-        }
-        LOG_TRACE(log, "Shutting down database {}", database.first);
-        try
-        {
-            database.second->shutdown();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, fmt::format("Failed to shut down database {}", backQuoteIfNeed(database.first)));
-        }
+            auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::shutdown");
+            try
+            {
+                LOG_TRACE(log, "Shutting down database {}", database->getDatabaseName());
+                database->shutdown();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Failed to shut down database {}", backQuoteIfNeed(database->getDatabaseName())));
+            }
+        });
     }
+    wait_for_concurrent_work();
 
     LOG_TRACE(log, "Shutting down system logs");
     shutdown_system_logs();
@@ -623,8 +790,12 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
 
 bool DatabaseCatalog::isPredefinedTable(const StorageID & table_id) const
 {
-    static const char * information_schema_views[] = {"schemata", "tables", "views", "columns"};
-    static const char * information_schema_views_uppercase[] = {"SCHEMATA", "TABLES", "VIEWS", "COLUMNS"};
+    static const char * information_schema_views[] = {
+        "schemata", "tables", "views", "columns", "key_column_usage", "referential_constraints", "statistics",
+        "engines", "character_sets", "collations", "user_privileges", "schema_privileges", "table_privileges", "column_privileges"};
+    static const char * information_schema_views_uppercase[] = {
+        "SCHEMATA", "TABLES", "VIEWS", "COLUMNS", "KEY_COLUMN_USAGE", "REFERENTIAL_CONSTRAINTS", "STATISTICS",
+        "ENGINES", "CHARACTER_SETS", "COLLATIONS", "USER_PRIVILEGES", "SCHEMA_PRIVILEGES", "TABLE_PRIVILEGES", "COLUMN_PRIVILEGES"};
 
     auto check_database_and_table_name = [&](const String & database_name, const String & table_name)
     {
@@ -633,15 +804,14 @@ bool DatabaseCatalog::isPredefinedTable(const StorageID & table_id) const
             auto storage = getSystemDatabase()->tryGetTable(table_name, getContext());
             return storage && storage->isSystemStorage();
         }
-        if (database_name == INFORMATION_SCHEMA)
+        /// Each view is attached under both its lowercase and its UPPERCASE name in both databases
+        /// (see attachInformationSchema), so both spellings are predefined in both databases.
+        if (database_name == INFORMATION_SCHEMA || database_name == INFORMATION_SCHEMA_UPPERCASE)
         {
             return std::find(std::begin(information_schema_views), std::end(information_schema_views), table_name)
-                != std::end(information_schema_views);
-        }
-        if (database_name == INFORMATION_SCHEMA_UPPERCASE)
-        {
-            return std::find(std::begin(information_schema_views_uppercase), std::end(information_schema_views_uppercase), table_name)
-                != std::end(information_schema_views_uppercase);
+                    != std::end(information_schema_views)
+                || std::find(std::begin(information_schema_views_uppercase), std::end(information_schema_views_uppercase), table_name)
+                    != std::end(information_schema_views_uppercase);
         }
         return false;
     };
@@ -731,6 +901,14 @@ void DatabaseCatalog::assertDatabaseDoesntExistUnlocked(const String & database_
 void DatabaseCatalog::attachDatabase(const String & database_name, const DatabasePtr & database)
 {
     std::lock_guard lock{databases_mutex};
+    /// Shutdown sets the flag before it copies the databases under this mutex, so a database attached later never shuts down.
+    if (is_shutting_down)
+        throw Exception(ErrorCodes::ABORTED, "Cannot attach database {}, the server is shutting down", backQuoteIfNeed(database_name));
+    attachDatabaseUnlocked(database_name, database);
+}
+
+void DatabaseCatalog::attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database)
+{
     assertDatabaseDoesntExistUnlocked(database_name);
     databases.emplace(database_name, database);
     if (!database->isDatalakeCatalog())
@@ -795,7 +973,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         }
         catch (...)
         {
-            attachDatabase(database_name, db);
+            std::lock_guard lock{databases_mutex};
+            attachDatabaseUnlocked(database_name, db);
             throw;
         }
     }
@@ -813,7 +992,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         }
         catch (...)
         {
-            attachDatabase(database_name, db);
+            std::lock_guard lock{databases_mutex};
+            attachDatabaseUnlocked(database_name, db);
             throw;
         }
 
@@ -829,8 +1009,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         {
             /// Old ClickHouse versions did not store database.sql files
             /// Remove metadata dir (if exists) to avoid recreation of .sql file on server startup
-            default_db_disk->removeDirectoryIfExists(getMetadataDirPath(database_name));
-            default_db_disk->removeFileIfExists(getMetadataFilePath(database_name));
+            default_db_disk->removeDirectoryIfExists(pathToGenericString(getMetadataDirPath(database_name)));
+            default_db_disk->removeFileIfExists(pathToGenericString(getMetadataFilePath(database_name)));
         }
 
         if (db_uuid != UUIDHelpers::Nil)
@@ -842,6 +1022,12 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
 void DatabaseCatalog::updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database)
 {
     std::lock_guard lock{databases_mutex};
+
+    /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
+    /// have added an edge to a table under the new name since the preflight check of the caller.
+    /// Nothing is modified yet, so the exception leaves the catalog intact.
+    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_name, new_name, tables_in_database);
+
     chassert(!databases.contains(new_name));
     auto it = databases.find(old_name);
     chassert(it != databases.end());
@@ -879,14 +1065,14 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
         for (const auto & the_table_from : tables_from)
         {
             view_dependencies.removeDependency(the_table_from, StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-            view_dependencies.addDependency(the_table_from, StorageID{new_name, table_name});
+            addViewDependencyUnlocked(the_table_from, StorageID{new_name, table_name});
         }
 
         auto views_from = view_dependencies.getDependencies(StorageID{old_name, table_name});
         for (const auto & view : views_from)
         {
             view_dependencies.removeDependency(StorageID{old_name, table_name}, view, /* remove_isolated_tables= */ true);
-            view_dependencies.addDependency(StorageID{new_name, table_name}, view);
+            addViewDependencyUnlocked(StorageID{new_name, table_name}, view);
         }
     }
 }
@@ -912,18 +1098,18 @@ void DatabaseCatalog::updateMetadataFile(const String & database_name, const AST
 
     writeMetadataFile(
         default_db_disk,
-        /*file_path=*/metadata_tmp_file_path,
+        pathToGenericString(metadata_tmp_file_path),
         /*content=*/statement,
         getContext()->getSettingsRef()[Setting::fsync_metadata]);
 
     try
     {
         /// rename atomically replaces the old file with the new one.
-        default_db_disk->replaceFile(metadata_tmp_file_path, metadata_file_path);
+        default_db_disk->replaceFile(pathToGenericString(metadata_tmp_file_path), pathToGenericString(metadata_file_path));
     }
     catch (...)
     {
-        default_db_disk->removeFileIfExists(metadata_tmp_file_path);
+        default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file_path));
         throw;
     }
 }
@@ -1011,10 +1197,21 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
+{
+    if (database_name == TEMPORARY_DATABASE)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE);
+}
+
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
+
+    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
+    /// it is the name of a temporary table of some session, not necessarily of this one.
+    if (table_id.database_name == TEMPORARY_DATABASE)
+        return false;
 
     DatabasePtr db;
     {
@@ -1118,6 +1315,22 @@ void DatabaseCatalog::updateUUIDMapping(const UUID & uuid, DatabasePtr database,
     prev_table = std::move(table);
 }
 
+bool DatabaseCatalog::replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table)
+{
+    chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
+    chassert(old_table && new_table);
+    UUIDToStorageMapPart & map_part = uuid_map[getFirstLevelIdx(uuid)];
+    std::lock_guard lock{map_part.mutex};
+    auto it = map_part.map.find(uuid);
+    if (it == map_part.map.end() || it->second.second != old_table)
+        return false;
+    /// The mapping and the caller.
+    if (old_table.use_count() != 2)
+        return false;
+    it->second.second = std::move(new_table);
+    return true;
+}
+
 bool DatabaseCatalog::hasUUIDMapping(const UUID & uuid)
 {
     chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
@@ -1177,6 +1390,12 @@ DatabasePtr DatabaseCatalog::getDatabase(const String & database_name, ContextPt
     return getDatabase(resolved_database);
 }
 
+void DatabaseCatalog::addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id)
+{
+    /// By name only, see the comment for `view_dependencies`.
+    view_dependencies.addDependency(StorageID{source_table_id.getQualifiedName()}, StorageID{view_id.getQualifiedName()});
+}
+
 void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, const StorageID & view_id)
 {
     std::lock_guard lock{databases_mutex};
@@ -1186,7 +1405,10 @@ void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, co
 std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & source_table_id) const
 {
     std::lock_guard lock{databases_mutex};
-    return view_dependencies.getDependencies(source_table_id);
+    auto views = view_dependencies.getDependencies(source_table_id);
+    /// See the comment for `view_dependencies`.
+    chassert(std::ranges::none_of(views, &StorageID::hasUUID));
+    return views;
 }
 
 std::vector<StorageID> DatabaseCatalog::takeSourceViewDependencies(const StorageID & source_table_id)
@@ -1204,7 +1426,7 @@ void DatabaseCatalog::addSourceViewDependencies(const StorageID & source_table_i
         return;
     std::lock_guard lock{databases_mutex};
     for (const auto & view_id : view_ids)
-        view_dependencies.addDependency(source_table_id, view_id);
+        addViewDependencyUnlocked(source_table_id, view_id);
 }
 
 std::vector<StorageID> DatabaseCatalog::getReadyDependentViews(const StorageID & source_table_id, const ContextPtr & query_context) const
@@ -1410,13 +1632,11 @@ DatabaseAndTable DatabaseCatalog::tryGetDatabaseAndTable(const StorageID & table
 
 void DatabaseCatalog::loadMarkedAsDroppedTables()
 {
-    chassert(!cleanup_task);
-
     auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::loadMarkedAsDroppedTables");
     // Because some DBs might have a `disk` setting defining the disk to store the table metadata files,
     // we need to check the dropped metadata on these disks, not just the default database disk.
     std::map<String, std::pair<StorageID, DiskPtr>> dropped_metadata;
-    String path = fs::path("metadata_dropped") / "";
+    String path = pathToGenericString(fs::path("metadata_dropped") / "");
 
     auto db_map = getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
     std::set<DiskPtr> metadata_disk_list;
@@ -1429,6 +1649,16 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
         metadata_disk_list.insert(std::move(db_disk));
     }
 
+    /// Startup may already have dropped tables, e.g. `SystemLog::prepareUnionTable` replaces union tables.
+    /// They are queued with their storage and their UUID mapping is still registered, so only drops of previous runs are loaded here.
+    auto is_drop_queued = [this](const DiskPtr & disk, const String & metadata_path)
+    {
+        std::lock_guard lock(tables_marked_dropped_mutex);
+        return std::ranges::any_of(tables_marked_dropped, [&](const TableMarkedAsDropped & dropped)
+        {
+            return dropped.metadata_path == metadata_path && dropped.db_disk->getName() == disk->getName();
+        });
+    };
 
     /// /clickhouse_root/metadata_dropped/ contains files with metadata of tables,
     /// which where marked as dropped by Atomic databases.
@@ -1469,6 +1699,12 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
             dropped_id.uuid = parse<UUID>(sub_path_filename.substr(prev_dot_pos + 1, dot_pos - prev_dot_pos - 1));
 
             String full_path = path + sub_path_filename;
+            if (is_drop_queued(db_disk, full_path))
+            {
+                LOG_DEBUG(log, "Table {} was dropped during this startup and is already queued for removal", dropped_id.getNameForLogs());
+                continue;
+            }
+
             dropped_metadata.emplace(std::move(full_path), std::pair{std::move(dropped_id), db_disk});
         }
     }
@@ -1491,12 +1727,12 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
 
 String DatabaseCatalog::getPathForDroppedMetadata(const StorageID & table_id) const
 {
-    return fs::path("metadata_dropped")
+    return pathToGenericString(fs::path("metadata_dropped")
         / fmt::format(
                "{}.{}.{}.sql",
                escapeForFileName(table_id.getDatabaseName()),
                escapeForFileName(table_id.getTableName()),
-               toString(table_id.uuid));
+               toString(table_id.uuid)));
 }
 
 String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
@@ -1515,7 +1751,7 @@ String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
 }
 
 void DatabaseCatalog::enqueueDroppedTableCleanup(
-    StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
+    const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
 {
     chassert(table_id.hasUUID());
     chassert(!table || table->getStorageID().uuid == table_id.uuid);
@@ -1523,6 +1759,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
     /// Table was removed from database. Enqueue removal of its data from disk.
     time_t drop_time = 0;
+    bool skip_disk_cleanup = false;
     if (table)
     {
         chassert(hasUUIDMapping(table_id.uuid));
@@ -1542,7 +1779,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
         if (create)
         {
-            String data_path = getStoreDirPath(table_id.uuid);
+            String data_path = pathToGenericString(getStoreDirPath(table_id.uuid));
             create->setDatabase(table_id.database_name);
             create->setTable(table_id.table_name);
             try
@@ -1557,6 +1794,37 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
                                             ". Parsed query: " + create->formatForLogging() +
                                             ". Will remove metadata and " + data_path +
                                             ". Garbage may be left in ZooKeeper.");
+            }
+
+            /// Fail close: if the storage object could not be materialized but the
+            /// metadata declares `leader_election = 1`, the table's data lives on
+            /// shared object storage owned by another node. `removeRecursive` here
+            /// would delete data the live leader still owns. Skip per-disk cleanup
+            /// instead — leaking the metadata file is preferable to destroying
+            /// shared data on a transient load failure.
+            if (!table && create->storage && create->storage->settings)
+            {
+                /// The last occurrence of the setting: a definition may state it several times, and the last
+                /// one is the value that the table had.
+                const Field * value = nullptr;
+                for (const auto & change : create->storage->settings->changes)
+                    if (change.name == "leader_election")
+                        value = &change.value;
+
+                if (value)
+                {
+                    try
+                    {
+                        skip_disk_cleanup = !value->isNull() && applyVisitor(FieldVisitorConvertToNumber<bool>(), *value);
+                    }
+                    catch (...) /// Ok: fail close on any parse error
+                    {
+                        /// Treat an unparsable `leader_election` value as fail close: we
+                        /// cannot prove the table is local, so do not risk a destructive
+                        /// `removeRecursive` against shared object storage.
+                        skip_disk_cleanup = true;
+                    }
+                }
             }
         }
         else
@@ -1574,7 +1842,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         /// Insert it before first_async_drop_in_queue, so sync drop queries will have priority over async ones,
         /// but the queue will remain fair for multiple sync drop queries.
         tables_marked_dropped.emplace(
-            first_async_drop_in_queue, TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time});
+            first_async_drop_in_queue,
+            TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time, skip_disk_cleanup});
     }
     else
     {
@@ -1584,7 +1853,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
              db_disk,
              dropped_metadata_path,
              drop_time
-                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec])});
+                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec]),
+             skip_disk_cleanup});
         if (first_async_drop_in_queue == tables_marked_dropped.end())
             --first_async_drop_in_queue;
     }
@@ -1597,7 +1867,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         (*drop_task)->schedule();
 }
 
-void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> throw_if_cancelled)
+void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled)
 {
     auto database = getDatabase(table_id.database_name);
     auto db_disk = database->getDisk();
@@ -1616,7 +1886,9 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
         for (auto it = tables_marked_dropped.begin(); it != tables_marked_dropped.end(); ++it)
         {
             auto storage_ptr = it->table;
-            if (it->table_id.uuid == table_id.uuid)
+            if (it->table_id.uuid == table_id.uuid &&
+                it->table_id.database_name == table_id.database_name &&
+                it->table_id.table_name == table_id.table_name)
             {
                 it_dropped_table = it;
                 dropped_table = *it;
@@ -1792,6 +2064,9 @@ void DatabaseCatalog::dropTablesParallel(TablesMarkedAsDropped tables_to_drop)
                 /// tables_marked_dropped_ids until the guarded erase below: window for a same-UUID re-drop.
                 FailPointInjection::pauseFailPoint(FailPoints::database_catalog_drop_finally_before_id_erase);
 
+                /// The dropped storage is destroyed before the waiters of `DROP ... SYNC` see the drop finished.
+                table_iterator->table.reset();
+
                 TableMarkedAsDropped table_to_delete_without_lock;
                 {
                     std::lock_guard lock(tables_marked_dropped_mutex);
@@ -1809,6 +2084,8 @@ void DatabaseCatalog::dropTablesParallel(TablesMarkedAsDropped tables_to_drop)
 
                     wait_table_finally_dropped.notify_all();
                 }
+
+                FailPointInjection::pauseFailPoint(FailPoints::database_catalog_drop_finally_after_notify);
             }
             catch (...)
             {
@@ -1872,7 +2149,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
     auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
     {
-        bool is_disk_eligible = !disk->isReadOnly();
+        bool is_disk_eligible = !disk->isBroken() && !disk->isReadOnly();
 
         /// Disk is not actually used by MergeTree table
         if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
@@ -1884,20 +2161,43 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
         return is_disk_eligible;
     };
 
-    /// Even if table is not loaded, try remove its data from disks.
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+    /// Storages whose data lives on shared object storage (for example, `MergeTree`
+    /// with `leader_election = 1`) manage cleanup externally. Their own `drop()` has
+    /// already skipped local cleanup; iterating disks here would have us retry the
+    /// `removeRecursive` against a prefix that the leader has already deleted, and
+    /// the per-table dropper retries indefinitely on every failure — hanging
+    /// `DROP TABLE ... SYNC` on every node except the one that actually owned the
+    /// data when it was dropped.
+    ///
+    /// If the storage object itself could not be materialized (`table.table` is
+    /// null because `createTableFromAST` failed during dropped-metadata recovery),
+    /// `enqueueDroppedTableCleanup` precomputes the same skip from the metadata
+    /// AST — see `TableMarkedAsDropped::skip_disk_cleanup`.
+    bool skip_disk_cleanup = table.skip_disk_cleanup
+        || (table.table && table.table->dropSkipsDataDirectoryCleanup());
+    if (skip_disk_cleanup)
     {
-        String data_path = getStoreDirPath(table.table_id.uuid);
-        auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
-        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
-            continue;
+        LOG_INFO(log,
+            "Skipping per-disk data cleanup of dropped table {}: storage manages its data externally",
+            table.table_id.getNameForLogs());
+    }
+    else
+    {
+        /// Even if table is not loaded, try remove its data from disks.
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+        {
+            String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
+            auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
+            if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
+                continue;
 
-        LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
-        disk->removeRecursive(data_path);
+            LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
+            disk->removeRecursive(data_path);
+        }
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
-    db_disk->removeFileIfExists(fs::path(table.metadata_path));
+    db_disk->removeFileIfExists(pathToGenericString(fs::path(table.metadata_path)));
 
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
@@ -1948,7 +2248,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            view_dependencies.addDependency(new_view_dependency, table_id);
+            addViewDependencyUnlocked(new_view_dependency, table_id);
     }
 }
 
@@ -1969,7 +2269,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            view_dependencies.addDependency(StorageID{new_view_dependency}, StorageID{table_name});
+            addViewDependencyUnlocked(StorageID{new_view_dependency}, StorageID{table_name});
     }
     view_dependencies.log();
 }
@@ -1986,7 +2286,7 @@ void DatabaseCatalog::addDependencies(
     for (auto & table_id : new_view_dependencies.getTables())
     {
         for (auto & dependency : new_view_dependencies.getDependencies(table_id))
-            view_dependencies.addDependency(table_id, dependency);
+            addViewDependencyUnlocked(table_id, dependency);
     }
 }
 
@@ -2044,19 +2344,22 @@ void DatabaseCatalog::updateDependencies(
     const TableNamesSet & new_view_dependencies)
 {
     std::lock_guard lock{databases_mutex};
-    referential_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
-    loading_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
+    /// By name only, like every other edge of these graphs.
+    const StorageID table_name_id{table_id.getQualifiedName()};
+    referential_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
+    loading_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
     if (!new_referential_dependencies.empty())
-        referential_dependencies.addDependencies(table_id, new_referential_dependencies);
+        referential_dependencies.addDependencies(table_name_id, new_referential_dependencies);
     if (!new_loading_dependencies.empty())
-        loading_dependencies.addDependencies(table_id, new_loading_dependencies);
+        loading_dependencies.addDependencies(table_name_id, new_loading_dependencies);
     auto tables_from = view_dependencies.getDependents(table_id);
     for (const auto & the_table_from : tables_from)
         view_dependencies.removeDependency(the_table_from, table_id, /* remove_isolated_tables= */ true);
     if (!new_view_dependencies.empty())
     {
         chassert(new_view_dependencies.size() == 1);
-        view_dependencies.addDependency(StorageID{*new_view_dependencies.begin()}, table_id);
+        /// `table_id` comes from `ALTER` and has the UUID of the view, unlike the ids of the other queries.
+        addViewDependencyUnlocked(StorageID{*new_view_dependencies.begin()}, table_id);
     }
 }
 
@@ -2213,126 +2516,48 @@ void DatabaseCatalog::checkTablesCanBeExchangedWithNoCyclicDependencies(const St
     check(loading_dependencies);
 }
 
-void DatabaseCatalog::cleanupStoreDirectoryTask()
+/// `RENAME DATABASE` re-keys every table of the database under the new name (see `updateDatabaseName`),
+/// which can merge a renamed table into a node that other tables already reference by the future name -
+/// the simplest case being a table `db.t = Alias(<new name>, t)` accepted at `CREATE` because the target
+/// database did not exist yet, and thus becoming a self-reference. Such a cycle in the server-wide
+/// dependency graph then makes every later DDL statement that adds a dependency edge fail with
+/// `INFINITE_LOOP`, anywhere on the server, and the database stops being listable after a restart.
+/// The check applies the rename to a copy of the graph and refuses the rename if it becomes cyclic, the
+/// same way `RENAME TABLE` and `EXCHANGE TABLES` do for a single table. The caller passes the exact set
+/// of tables it is about to re-key and holds the locks that keep that set stable until `updateDatabaseName`.
+/// This is a preflight check that lets the rename fail before anything is modified; `updateDatabaseName`
+/// repeats it in the same critical section as the rewrite, because DDL in other databases can add edges
+/// to the dependency graph in between.
+void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependencies(
+    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database)
 {
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
-    {
-        if (!disk->supportsStat() || !disk->supportsChmod())
-            continue;
-
-        size_t affected_dirs = 0;
-        size_t checked_dirs = 0;
-        for (auto it = disk->iterateDirectory("store"); it->isValid(); it->next())
-        {
-            String prefix = it->name();
-            bool expected_prefix_dir = disk->existsDirectory(it->path()) && prefix.size() == 3 && isHexDigit(prefix[0]) && isHexDigit(prefix[1])
-                && isHexDigit(prefix[2]);
-
-            if (!expected_prefix_dir)
-            {
-                LOG_WARNING(log, "Found invalid directory {} on disk {}, will try to remove it", it->path(), disk_name);
-                checked_dirs += 1;
-                affected_dirs += maybeRemoveDirectory(disk_name, disk, it->path());
-                continue;
-            }
-
-            for (auto jt = disk->iterateDirectory(it->path()); jt->isValid(); jt->next())
-            {
-                String uuid_str = jt->name();
-                UUID uuid;
-                bool parsed = tryParse(uuid, uuid_str);
-
-                bool expected_dir = disk->existsDirectory(jt->path()) && parsed && uuid != UUIDHelpers::Nil && uuid_str.starts_with(prefix);
-
-                if (!expected_dir)
-                {
-                    LOG_WARNING(log, "Found invalid directory {} on disk {}, will try to remove it", jt->path(), disk_name);
-                    checked_dirs += 1;
-                    affected_dirs += maybeRemoveDirectory(disk_name, disk, jt->path());
-                    continue;
-                }
-
-                /// Order is important
-                if (!hasUUIDMapping(uuid))
-                {
-                    /// We load uuids even for detached and permanently detached tables,
-                    /// so it looks safe enough to remove directory if we don't have uuid mapping for it.
-                    /// No table or database using this directory should concurrently appear,
-                    /// because creation of new table would fail with "directory already exists".
-                    checked_dirs += 1;
-                    affected_dirs += maybeRemoveDirectory(disk_name, disk, jt->path());
-                }
-            }
-        }
-
-        if (affected_dirs)
-            LOG_INFO(log, "Cleaned up {} directories from store/ on disk {}", affected_dirs, disk_name);
-        if (checked_dirs == 0)
-            LOG_TEST(log, "Nothing to clean up from store/ on disk {}", disk_name);
-    }
-
-    (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_cleanup_period_sec]) * 1000);
+    std::lock_guard lock{databases_mutex};
+    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_database_name, new_database_name, tables_in_database);
 }
 
-bool DatabaseCatalog::maybeRemoveDirectory(const String & disk_name, const DiskPtr & disk, const String & unused_dir)
+void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
+    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const
 {
-    /// "Safe" automatic removal of some directory.
-    /// At first we do not remove anything and only revoke all access right.
-    /// And remove only if nobody noticed it after, for example, one month.
-
-    try
+    auto check = [&](const TablesDependencyGraph & dependencies)
     {
-        struct stat st = disk->stat(unused_dir);
-
-        if (st.st_uid != geteuid())
+        TablesDependencyGraph after_rename = dependencies;
+        for (const auto & table_name : tables_in_database)
         {
-            /// Directory is not owned by clickhouse, it's weird, let's ignore it (chmod will likely fail anyway).
-            LOG_WARNING(log, "Found directory {} with unexpected owner (uid={}) on disk {}", unused_dir, st.st_uid, disk_name);
-            return false;
+            auto old_dependencies = after_rename.removeDependencies(StorageID{old_database_name, table_name}, /* remove_isolated_tables= */ true);
+            after_rename.addDependencies(StorageID{new_database_name, table_name}, old_dependencies);
         }
 
-        time_t max_modification_time = std::max({st.st_atime, st.st_mtime, st.st_ctime});
-        time_t current_time = time(nullptr);
-        if (st.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO))
-        {
-            if (current_time <= max_modification_time + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]))
-                return false;
+        if (after_rename.hasCyclicDependencies())
+            throw Exception(
+                ErrorCodes::INFINITE_LOOP,
+                "Cannot rename database {} to {}, because it will lead to cyclic dependencies: {}",
+                backQuoteIfNeed(old_database_name),
+                backQuoteIfNeed(new_database_name),
+                after_rename.describeCyclicDependencies());
+    };
 
-            LOG_INFO(log, "Removing access rights for unused directory {} from disk {} (will remove it when timeout exceed)", unused_dir, disk_name);
-
-            /// Explicitly update modification time just in case
-
-            disk->setLastModified(unused_dir, Poco::Timestamp::fromEpochTime(current_time));
-
-            /// Remove all access right
-            disk->chmod(unused_dir, 0);
-
-            return true;
-        }
-
-        auto unused_dir_rm_timeout_sec = static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_rm_timeout_sec]);
-
-        if (!unused_dir_rm_timeout_sec)
-            return false;
-
-        if (current_time <= max_modification_time + unused_dir_rm_timeout_sec)
-            return false;
-
-        LOG_INFO(log, "Removing unused directory {} from disk {}", unused_dir, disk_name);
-
-        /// We have to set these access rights to make recursive removal work
-        disk->chmod(unused_dir, S_IRWXU);
-
-        disk->removeRecursive(unused_dir);
-
-        return true;
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log, fmt::format("Failed to remove unused directory {} from disk {} ({})",
-                                                unused_dir, disk->getName(), disk->getPath()));
-        return false;
-    }
+    check(referential_dependencies);
+    check(loading_dependencies);
 }
 
 void DatabaseCatalog::reloadDisksTask()
@@ -2558,9 +2783,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 {
     /// load all available databases from the DatabaseCatalog instance
     auto & database_catalog = DatabaseCatalog::instance();
-    /// NOTE Skip cross-database data lake catalog hints to avoid unnecessary access to remote services (can be expensive).
-    /// Remote databases are checked in `TableNameHints::getAllRegisteredNames` before listing their tables.
-    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
+    /// Data lake catalogs and remote databases are skipped: listing their tables is a request to another server.
+    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false});
 
     /// Cross-database hints would otherwise leak existence of databases the user cannot `SHOW`.
     /// Match the access checks done by `DatabaseNameHints`: skip databases the user does not have
@@ -2579,6 +2803,10 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
     {
         /// this case should be covered already by getHintForTable
         if (database && db_name == database->getDatabaseName())
+            continue;
+
+        /// An `Overlay` database lists the tables of its sources, which can be remote databases; its sources are visited on their own.
+        if (!db->ownsTables())
             continue;
 
         if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, db_name))
@@ -2611,6 +2839,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 VectorWithMemoryTracking<String> TableNameHints::getAllRegisteredNames() const
 {
     if (!database)
+        return {};
+    if (context && isReplayWithoutUser(*context))
         return {};
     /// `DataLakeCatalog::getAllTableNames` lists all tables from remote catalog - expensive. Skip when user opted out.
     if (database->isDatalakeCatalog() && context && !context->getSettingsRef()[Setting::show_data_lake_catalogs_in_system_tables])
