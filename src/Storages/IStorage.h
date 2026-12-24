@@ -319,6 +319,9 @@ public:
     /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
+    /// `columns` without the unreadable ones, unless no other column is left.
+    NamesAndTypesList removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const;
+
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
     using IndexSizeByName = std::unordered_map<std::string, IndexSize>;

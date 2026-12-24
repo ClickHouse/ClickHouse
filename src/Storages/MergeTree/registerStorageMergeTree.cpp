@@ -110,6 +110,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ILLEGAL_STATISTICS;
     extern const int NOT_IMPLEMENTED;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 
@@ -1080,11 +1081,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// what a dynamic disk may do, such as using the server's own credentials
-        /// (setting `s3_allow_server_credentials_in_user_queries`).
+        /// what a dynamic disk may do, such as using an `include` (setting `dynamic_disk_allow_include`)
+        /// or the server's own credentials (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally relaxed because the disk configuration was already validated when the
+        /// intentionally skipped or relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
@@ -1470,15 +1471,38 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             create_query_zk_retries_info);
     }
 
-    return std::make_shared<StorageMergeTree>(
-        args.table_id,
-        args.relative_data_path,
-        metadata,
-        args.mode,
-        context,
-        date_column_name,
-        merging_params,
-        std::move(storage_settings));
+    /// A new construction reloads the metadata of readonly disks, so it loads a newer state of the table that owns the directory.
+    auto all_disks_are_readonly = [&]
+    {
+        const auto & disk = (*storage_settings)[MergeTreeSetting::disk];
+        auto storage_policy = disk.changed ? context->getStoragePolicyFromDisk(disk)
+                                           : context->getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        return std::ranges::all_of(storage_policy->getDisks(), [](const DiskPtr & d) { return d->isReadOnly(); });
+    };
+
+    static constexpr size_t max_tries = 5;
+    for (size_t try_no = 1;; ++try_no)
+    {
+        try
+        {
+            return std::make_shared<StorageMergeTree>(
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                args.mode,
+                context,
+                date_column_name,
+                merging_params,
+                std::make_unique<MergeTreeSettings>(*storage_settings));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST || try_no == max_tries || !all_disks_are_readonly())
+                throw;
+            LOG_INFO(
+                getLogger("registerStorageMergeTree"), "{} Loading the table again, attempt {} of {}", e.message(), try_no + 1, max_tries);
+        }
+    }
 }
 
 
@@ -1497,6 +1521,10 @@ void registerStorageMergeTree(StorageFactory & factory)
         .stores_data_on_disk = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        .supports_drop_without_loading = true,
+        /// Only the first argument, the name of a Graphite config, can be computed. Then come column names and the key
+        /// expressions over the columns of the deprecated syntax, which the engine does not evaluate.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 1; },
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -4713,11 +4741,14 @@ This is a very inefficient way to select data. Don't use it for large tables.
         .related = {"MergeTree", "CollapsingMergeTree", "ReplicatedVersionedCollapsingMergeTree"}});
 
     features.supports_replication = true;
+    features.supports_drop_without_loading = false;
     features.supports_deduplication = true;
     features.supports_schema_inference = true;
     features.supports_unique_key = false;
     /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
     features.supports_temporary = false;
+    /// The same after the ZooKeeper path and the replica name.
+    features.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; };
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
