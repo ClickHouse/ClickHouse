@@ -1,3 +1,5 @@
+import gzip
+import json
 import logging
 import time
 import uuid
@@ -329,11 +331,70 @@ def test_filtering_files_multinode(started_cluster, mode):
     else:
         log_line = lambda failed_file: f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed"
 
-    skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
-    if mode == "exclusive":
-        assert all(skips)
-    else:
-        assert any(skips)
+    def failed_files_skipped():
+        skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
+        return all(skips) if mode == "exclusive" else any(skips)
+
+    # The skip is logged by a later listing, on the node the hash ring assigns the file to.
+    for _ in range(30):
+        if failed_files_skipped():
+            break
+        time.sleep(1)
+    assert failed_files_skipped()
+
+
+def test_exclusive_replica_macro_after_restart(started_cluster):
+    node = started_cluster.instances["instance"]
+
+    table_name = f"test_exclusive_restart_{uuid.uuid4().hex[:8]}"
+    dst_table_name = f"{table_name}_dst"
+    files_path = f"{table_name}_data"
+    files_per_batch = 5
+
+    # The replica name of the database is not what the server config resolves `{replica}` to.
+    node.query("DROP DATABASE IF EXISTS r")
+    node.query(
+        f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')"
+    )
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "exclusive",
+        f"{files_path}{{replica}}",
+        additional_settings={
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+        },
+        database_name="r",
+    )
+    create_mv(node, f"r.{table_name}", dst_table_name)
+
+    # Processed files are kept only in memory and are read again after a restart, so count distinct files.
+    processed_files_query = f"SELECT uniqExact(_path) FROM default.{dst_table_name}"
+
+    generate_random_files(
+        started_cluster, f"{files_path}node1", files_per_batch, row_num=1
+    )
+    assert_eq_with_retry(
+        node, processed_files_query, f"{files_per_batch}\n", retry_count=60
+    )
+
+    node.restart_clickhouse()
+
+    generate_random_files(
+        started_cluster,
+        f"{files_path}node1",
+        files_per_batch,
+        row_num=1,
+        start_ind=files_per_batch,
+    )
+    assert_eq_with_retry(
+        node, processed_files_query, f"{2 * files_per_batch}\n", retry_count=60
+    )
+
+    node.query("DROP DATABASE r")
 
 
 def test_ordered_start_after_avoids_deep_relisting(started_cluster):
@@ -1472,6 +1533,77 @@ def test_select_after_failed_startup(started_cluster):
     assert_reports_table_is_dropped(node, table_name)
 
 
+def test_rename_after_failed_startup(started_cluster):
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    suffix = generate_random_string()
+    database = f"rename_after_failed_startup_{suffix}"
+    renamed_database = f"{database}_renamed"
+    failed = f"failed_{suffix}"
+    healthy = f"healthy_{suffix}"
+
+    node.query(f"CREATE DATABASE {database} ENGINE = Atomic")
+    try:
+        create_table(
+            started_cluster,
+            node,
+            healthy,
+            "unordered",
+            f"{healthy}_data",
+            database_name=database,
+        )
+        node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_fail_startup")
+        try:
+            assert "Failed to startup" in create_table(
+                started_cluster,
+                node,
+                failed,
+                "unordered",
+                f"{failed}_data",
+                database_name=database,
+                expect_error=True,
+            )
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_startup")
+
+        # Precondition: the failed table stays attached but is no longer registered.
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Unregistered table: {database}.{failed}"
+        )
+
+        node.query(f"RENAME TABLE {database}.{failed} TO {database}.{failed}_2")
+        node.query(f"RENAME DATABASE {database} TO {renamed_database}")
+        uuids = dict(
+            row.split("\t")
+            for row in node.query(
+                f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}'"
+            ).splitlines()
+        )
+        node.query(
+            f"EXCHANGE TABLES {renamed_database}.{failed}_2 AND {renamed_database}.{healthy}"
+        )
+
+        assert (
+            node.query(
+                f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}' ORDER BY name"
+            )
+            == f"{failed}_2\t{uuids[healthy]}\n{healthy}\t{uuids[failed + '_2']}\n"
+        )
+        # The running table is still tracked under each new name.
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Renamed table: {database}.{healthy}"
+        )
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Renamed table: {renamed_database}.{healthy} ({uuids[healthy]})"
+            f" -> {renamed_database}.{failed}_2 ({uuids[healthy]})"
+        )
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+        node.query(f"DROP DATABASE IF EXISTS {renamed_database} SYNC")
+
+    assert node.query("SELECT 1") == "1\n"
+    assert not node.contains_in_log(f"Table with storage id {database}.{failed}")
+
+
 def test_select_after_failed_drop(started_cluster):
     node = started_cluster.instances["instance"]
     suffix = generate_random_string()
@@ -1519,37 +1651,37 @@ def test_select_after_failed_drop(started_cluster):
 
 def test_select_racing_drop(started_cluster):
     node = started_cluster.instances["instance"]
+    table_name = f"test_select_racing_drop_{generate_random_string()}"
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "unordered",
+        f"{table_name}_data",
+        format="column1 UInt32, column2 String",
+        additional_settings={"keeper_path": f"/clickhouse/test_{table_name}"},
+    )
 
-    for i in range(10):
-        table_name = f"test_select_racing_drop_{generate_random_string()}"
-        create_table(
-            started_cluster,
-            node,
-            table_name,
-            "unordered",
-            f"{table_name}_data",
-            format="column1 UInt32, column2 String",
-            additional_settings={"keeper_path": f"/clickhouse/test_{table_name}"},
-        )
-
-        # DROP shuts the storage down without waiting for readers, so it can drop the
-        # metadata handle while this SELECT is still building its query plan. The
-        # subquery sleeps for 3 seconds, so the DROP lands while the plan is still open.
+    # DROP shuts the storage down without waiting for readers. Hold the SELECT in `read()`, after it
+    # opened the table and before it takes the metadata handle, until the DROP has returned.
+    failpoint = "object_storage_queue_pause_in_direct_select"
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
         select = node.get_query_request(
-            f"SELECT count() FROM {table_name} "
-            f"WHERE column1 > (SELECT sum(sleepEachRow(0.2)) FROM numbers(15)) "
-            f"SETTINGS stream_like_engine_allow_direct_select=1"
+            f"SELECT count() FROM {table_name} SETTINGS stream_like_engine_allow_direct_select=1"
         )
-        time.sleep(1.2)
-        node.query(f"DROP TABLE {table_name} SYNC")
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
+        # Not SYNC: that waits for the paused SELECT to release the table.
+        node.query(f"DROP TABLE {table_name}")
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
 
-        # Also accepting a clean result would make this arm pass against the unfixed
-        # server: a SELECT that finished first never reads the dropped metadata.
-        _, error = select.get_answer_and_error()
-        assert "TABLE_IS_DROPPED" in error, f"iteration {i}: {error}"
+    # A clean result would mean the SELECT read the metadata of a dropped table.
+    _, error = select.get_answer_and_error()
+    assert "TABLE_IS_DROPPED" in error, error
 
-        assert node.query("SELECT 1") == "1\n"
-        assert not node.contains_in_log(LOGICAL_ERROR_MARKER)
+    assert node.query("SELECT 1") == "1\n"
+    assert not node.contains_in_log(LOGICAL_ERROR_MARKER)
 
 
 def test_create_or_replace_table(started_cluster):
@@ -1929,8 +2061,10 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
     sizeof_file_status = cache_size_bytes
     logging.info(f"sizeof(FileStatus) = {sizeof_file_status} bytes")
 
-    # Sanity check: FileStatus has 2 mutexes + 6 atomics + 1 string + additional cache tracking fields
-    assert 200 <= sizeof_file_status <= 300, f"Unexpected sizeof(FileStatus) = {sizeof_file_status}"
+    # Sanity check: FileStatus has 2 mutexes + 6 atomics + 1 string + additional cache tracking fields.
+    # The weight also includes the capacity of the path string, which depends on the allocation
+    # rounding of the standard library (libc++ from LLVM 23 rounds long strings to 16 bytes instead of 8).
+    assert 200 <= sizeof_file_status <= 320, f"Unexpected sizeof(FileStatus) = {sizeof_file_status}"
 
     # Process 19 more files
     files_to_generate = 19
@@ -2444,3 +2578,212 @@ def test_failed_commit_after_success_select(started_cluster):
         assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
     finally:
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_commit_after_success")
+
+
+@pytest.mark.parametrize("with_buckets", [False, True])
+def test_ordered_retries_failed_file_before_newer_files(started_cluster, with_buckets):
+    """
+    In ordered mode a file whose insert failed must be retried before a newer file is
+    committed. Otherwise the newer file moves the processed pointer past the failed file,
+    and it is never read again, although it has retries left.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_ordered_retry_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    files_num = 4
+
+    # The first file has the value which the constraint of the destination table rejects.
+    values = [1000 if i == 1 else i for i in range(1, files_num + 1)]
+    for i, value in enumerate(values, start=1):
+        put_s3_file_content(
+            started_cluster, f"{files_path}/host_{i}.csv", f"{value}\n".encode()
+        )
+
+    settings = {
+        "keeper_path": keeper_path,
+        "s3queue_loading_retries": 100000,
+        # One file per batch, so the newer files are listed, but not read,
+        # when the insert of the first file fails.
+        "max_processed_files_before_commit": 1,
+        "polling_min_timeout_ms": 100,
+        "polling_max_timeout_ms": 100,
+        "polling_backoff_ms": 0,
+        "processing_threads_num": 1,
+    }
+    partitioning = {}
+    if with_buckets:
+        # All files have the same partition key, so they share one bucket
+        # and one processed pointer.
+        settings["processing_threads_num"] = 2
+        settings["buckets"] = 2
+        settings["bucketing_mode"] = "partition"
+        partitioning = {
+            "partitioning_mode": "regex",
+            "partition_regex": "^(?P<host>[a-z]+)_[0-9]+[.]csv$",
+            "partition_component": "host",
+        }
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="column1 UInt32",
+        additional_settings=settings,
+        **partitioning,
+    )
+
+    node.query(
+        f"""
+        CREATE TABLE {dst_table_name}
+        (column1 UInt32, _path String, CONSTRAINT no_thousand CHECK column1 != 1000)
+        ENGINE = MergeTree ORDER BY column1
+        """
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT column1, _path FROM {table_name}
+        """
+    )
+
+    def get_retriable_nodes():
+        try:
+            nodes = zk.get_children(f"{keeper_path}/failed")
+        except NoNodeError:
+            return []
+        return [name for name in nodes if name.endswith(".retriable")]
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT column1 FROM {dst_table_name} ORDER BY column1"
+            ).split()
+        ]
+
+    # The first file failed and was tried again: its retries count is at least 1.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failed_file = None
+    for _ in range(100):
+        retriable_nodes = get_retriable_nodes()
+        if len(retriable_nodes) == 1:
+            data, _ = zk.get(f"{keeper_path}/failed/{retriable_nodes[0]}")
+            failed_file = json.loads(data)
+            if int(failed_file["retries"]) >= 1:
+                break
+        time.sleep(0.5)
+
+    assert failed_file is not None, "The insert of the first file did not fail"
+    assert failed_file["file_path"].endswith("host_1.csv"), failed_file
+    assert int(failed_file["retries"]) >= 1, failed_file
+
+    # No newer file was committed while the first file waits for its retry.
+    assert len(get_retriable_nodes()) == 1
+    assert [] == get_values()
+
+    node.query(f"ALTER TABLE {dst_table_name} DROP CONSTRAINT no_thousand")
+
+    for _ in range(100):
+        if len(get_values()) >= files_num:
+            break
+        time.sleep(0.5)
+
+    # Every file is loaded exactly once, the failed one included.
+    assert sorted(values) == get_values()
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
+
+
+@pytest.mark.parametrize("loading_retries", [0, 3])
+def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
+    """
+    A file which cannot be opened (no row is read from it) must be counted as failed,
+    the same as a file with a read error. Otherwise nothing ends its retries:
+    it is either skipped without a record or taken again forever, blocking newer files.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_ordered_open_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+
+    # The first file is not a gzip file, so its header cannot be read.
+    put_s3_file_content(started_cluster, f"{files_path}/a.json.gz", b"not gzip")
+    put_s3_file_content(
+        started_cluster,
+        f"{files_path}/b.json.gz",
+        gzip.compress(b'{"value": 2}\n'),
+    )
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="value UInt64",
+        file_format="JSONEachRow",
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_loading_retries": loading_retries,
+            "max_processed_files_before_commit": 1,
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+            "processing_threads_num": 1,
+            # With parallel parsing the header is read when the reader is created.
+            "input_format_parallel_parsing": 1,
+        },
+    )
+
+    node.query(
+        f"CREATE TABLE {dst_table_name} (value UInt64) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT value FROM {table_name}
+        """
+    )
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT value FROM {dst_table_name} ORDER BY value"
+            ).split()
+        ]
+
+    # The second file is loaded after the first one is given up.
+    for _ in range(100):
+        if get_values():
+            break
+        time.sleep(0.5)
+    assert [2] == get_values()
+
+    # The first file failed while it was opened, not while it was read.
+    assert node.contains_in_log(
+        f"Got an error while opening file {files_path}/a.json.gz"
+    )
+
+    # The first file is failed for good, after all its retries.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failed_nodes = zk.get_children(f"{keeper_path}/failed")
+    assert len(failed_nodes) == 1, failed_nodes
+    assert not failed_nodes[0].endswith(".retriable"), failed_nodes
+    data, _ = zk.get(f"{keeper_path}/failed/{failed_nodes[0]}")
+    failed_file = json.loads(data)
+    assert failed_file["file_path"].endswith("a.json.gz"), failed_file
+    assert int(failed_file["retries"]) == loading_retries, failed_file
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
