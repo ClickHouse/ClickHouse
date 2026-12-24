@@ -47,11 +47,4 @@ BackupEntryPtr wrapBackupEntryWith(BackupEntryPtr && backup_entry, const T & cus
     return std::make_shared<BackupEntryWrappedWith<T>>(std::move(backup_entry), custom_value);
 }
 
-template <typename T>
-void wrapBackupEntriesWith(std::vector<std::pair<String, BackupEntryPtr>> & backup_entries, const T & custom_value)
-{
-    for (auto & [_, backup_entry] : backup_entries)
-        backup_entry = wrapBackupEntryWith(std::move(backup_entry), custom_value);
-}
-
 }
