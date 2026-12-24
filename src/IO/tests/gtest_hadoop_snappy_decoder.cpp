@@ -8,11 +8,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
-#include <Poco/Base64Decoder.h>
-#include <Poco/Base64Encoder.h>
-#include <Poco/MemoryStream.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/String.h>
+#include <Common/Base64.h>
 #include <Common/SipHash.h>
 #include <Common/Hex.h>
 using namespace DB;
@@ -48,10 +45,7 @@ TEST(HadoopSnappyDecoder, repeatNeedMoreInput)
                                    "hADSmYgChhAg2NjimeAIQMzkxLjiqyw4IOTkuDt8bpoYBDDk0LjamaQMO4hAIOTI3qqQYFDQyLjk1M6oxAAQ4NA7G"
                                    "HaZKIg6YCwwxNzYzpiQXFDkwLjk0OKqqAhQ5Ny4yNzSmvwQANg54GKq/CA4AIQg1MzOm/wMUNTYuNzQ2phcCHDM0N"
                                    "S4wOTEyoswHDoAQCDA5M6rOGRA5MS42N6ZPGyQyNzUuNzExMTIK";
-    String snappy_content;
-    Poco::MemoryInputStream istr(snappy_base64_content.data(), snappy_base64_content.size());
-    Poco::Base64Decoder decoder(istr);
-    Poco::StreamCopier::copyToString(decoder, snappy_content);
+    String snappy_content = base64Decode(snappy_base64_content);
     auto file_writer = std::make_unique<WriteBufferFromFile>("./test.snappy");
     file_writer->write(snappy_content.c_str(), snappy_content.size());
     file_writer->close();

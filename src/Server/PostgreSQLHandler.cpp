@@ -22,11 +22,15 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
+#include <Parsers/ASTExplainQuery.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Poco/String.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Server/PostgreSQLQuoting.h>
 #include <Server/TCPServer.h>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
@@ -74,10 +78,14 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_settings_after_format_in_insert;
+    extern const SettingsBool implicit_select;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
 }
 
 namespace ServerSetting
@@ -412,11 +420,8 @@ UInt32 generateRandomUInt32()
 /// keywords (`UNLISTEN`, `RESET`, `DISCARD`) is a valid ClickHouse statement
 /// start, so there are no false positives.
 ///
-/// This is applied only in the simple-query (`Q`) protocol path, consistent with the other
-/// driver-compatibility no-ops (`BEGIN` / `COMMIT` / `SET application_name`): drivers emit these
-/// session-management commands as plain, unparameterized statements, so there is no reason to run
-/// them through the extended `Parse` / `Bind` / `Execute` flow, and the extended path deliberately
-/// performs no such driver-specific rewriting.
+/// This is applied in both the simple-query path and the extended `Parse` / `Bind` / `Execute` path.
+/// `DISCARD ALL` is not a pure no-op: it also removes the prepared statements, see `processSessionCommand`.
 /// Whether a simple-query packet consists of a single statement, that is, whether it contains no `;`
 /// that separates statements. The check has to be SQL-aware: a `;` inside a string literal, a quoted
 /// identifier, a dollar-quoted string or a comment is ordinary text, not a separator. In particular
@@ -430,8 +435,8 @@ UInt32 generateRandomUInt32()
 bool isSingleStatementQuery(const String & query)
 {
     const size_t size = query.size();
-    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace and comments
-    /// may follow it, otherwise the packet holds more than one statement.
+    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace, comments and
+    /// more `;` may follow it, otherwise the packet holds more than one statement.
     bool statement_ended = false;
 
     size_t i = 0;
@@ -473,10 +478,10 @@ bool isSingleStatementQuery(const String & query)
         }
 
         /// Comments were skipped above, so any other non-whitespace character after the terminating
-        /// `;` starts a second statement.
+        /// `;` starts a second statement. Empty statements do not count, as in PostgreSQL.
         if (statement_ended)
         {
-            if (!isWhitespaceASCII(c))
+            if (!isWhitespaceASCII(c) && c != ';')
                 return false;
             ++i;
             continue;
@@ -484,20 +489,12 @@ bool isSingleStatementQuery(const String & query)
 
         if (c == '\'')
         {
-            /// A string literal: `''` stands for an embedded quote. In the `E'...'` form a backslash
-            /// escapes the next character as well; ClickHouse reports
-            /// `standard_conforming_strings = on`, so a backslash is an escape only in that form.
-            const bool backslash_escapes = i > 0 && (query[i - 1] == 'E' || query[i - 1] == 'e')
-                && (i == 1 || !isWordCharASCII(query[i - 2]));
+            /// A string literal: `''` stands for an embedded quote. The query has passed through
+            /// `convertPostgreSQLQuoting`, so a backslash never escapes the closing quote.
             ++i;
             bool closed = false;
             while (i < size)
             {
-                if (backslash_escapes && query[i] == '\\' && i + 1 < size)
-                {
-                    i += 2;
-                    continue;
-                }
                 if (query[i] == '\'')
                 {
                     if (i + 1 < size && query[i + 1] == '\'')
@@ -578,8 +575,42 @@ bool isSingleStatementQuery(const String & query)
     return true;
 }
 
+/// Whether the first word of the query is one of `keywords`. It reads only the first token, so it is a cheap check
+/// before a full scan of a statement.
+bool startsWithKeyword(const String & query, std::initializer_list<std::string_view> keywords)
+{
+    Lexer lexer(query.data(), query.data() + query.size());
+    Token token = lexer.nextToken();
+    while (!token.isSignificant())
+        token = lexer.nextToken();
+
+    const std::string_view word(token.begin, token.size());
+    return std::ranges::any_of(keywords, [&](std::string_view keyword) { return boost::iequals(word, keyword); });
+}
+
+String replaceCommentsWithSpaces(const String & query)
+{
+    String result;
+    result.reserve(query.size());
+    size_t pos = 0;
+    while (pos < query.size())
+    {
+        const std::string_view rest = std::string_view(query).substr(pos);
+        const size_t end = std::max(PostgreSQLProtocol::PostgresPreparedStatements::skipOpaqueSQLToken(query, pos), pos + 1);
+        if (rest.starts_with("--") || rest.starts_with("/*"))
+            result.push_back(' ');
+        else
+            result.append(query, pos, end - pos);
+        pos = end;
+    }
+    return result;
+}
+
 std::optional<String> classifyNoOpDriverCommand(const String & query)
 {
+    if (!startsWithKeyword(query, {"UNLISTEN", "RESET", "SET", "DISCARD"}))
+        return std::nullopt;
+
     /// Only treat the packet as a no-op when it consists of a single statement. A simple-query
     /// packet may contain several `;`-separated statements; if we shortcut on the leading keyword
     /// we would acknowledge the whole packet and silently skip the rest (e.g. `RESET ALL; SELECT 1`
@@ -592,7 +623,8 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
     /// byte budget would push a perfectly valid no-op past the cap and execute it as a real
     /// ClickHouse `SET`, breaking connection setup. Normalization never grows the text, and the
     /// single-statement scan above already walked the whole packet, so this stays linear.
-    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(query, query.size());
+    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(
+        replaceCommentsWithSpaces(query), query.size());
 
     /// The single-statement guard above rejected any statement after a terminating `;`, so the only
     /// `;` that can remain at the end is that terminator itself (with trailing whitespace already
@@ -1210,10 +1242,8 @@ void PostgreSQLHandler::sendParameterStatusData(PostgreSQLProtocol::Messaging::S
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("server_version", VERSION_STRING));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("server_encoding", "UTF8"));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("DateStyle", "ISO"));
-    /// The simple-query scanner treats a backslash in a plain string literal as an ordinary character
-    /// (only the `E'...'` form escapes), which is PostgreSQL's `standard_conforming_strings = on`
-    /// behavior - report it, so libpq-based clients do not double backslashes in plain literals
-    /// (libpq assumes `off` when the parameter is not reported). `current_setting` reports the same.
+    /// Clients escape values by the rules this parameter reports. `convertPostgreSQLQuoting` makes every
+    /// query follow them: a backslash in '...' is an ordinary character. `current_setting` reports the same.
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("standard_conforming_strings", "on"));
     message_transport->send(PostgreSQLProtocol::Messaging::ParameterStatus("integer_datetimes", "on"));
     message_transport->flush();
@@ -2242,7 +2272,7 @@ void PostgreSQLHandler::processQuery()
 
         /// PostgreSQL clients qualify catalog objects with the `pg_catalog` schema; the emulated
         /// catalog lives in per-session temporary views instead, so the qualifier is stripped here.
-        String query_text = rewritePgTableIsVisible(removePgCatalogQualifier(query->query));
+        String query_text = rewritePgTableIsVisible(removePgCatalogQualifier(convertPostgreSQLQuoting(query->query)));
 
         /// The message is split into statements without parsing them: a PostgreSQL simple-query
         /// message may mix ClickHouse SQL with statements only this handler understands (`BEGIN`,
@@ -2279,17 +2309,11 @@ void PostgreSQLHandler::processQuery()
 
             /// Accept driver-specific session-management commands (e.g. `RESET ALL`, `UNLISTEN *`, the
             /// JDBC handshake's `SET application_name` / `SET extra_float_digits`) as no-ops instead of
-            /// failing them with a syntax error.
-            if (auto noop_command_tag = classifyNoOpDriverCommand(sql_query))
-            {
-                message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*noop_command_tag)), true);
+            /// failing them with a syntax error, and `DEALLOCATE`.
+            if (processSessionCommand(sql_query))
                 continue;
-            }
 
             if (processPrepareStatement(sql_query))
-                continue;
-
-            if (processDeallocate(sql_query))
                 continue;
 
             const auto copy_result = processCopyQuery(sql_query);
@@ -2339,11 +2363,43 @@ void PostgreSQLHandler::processQuery()
     }
 }
 
+namespace
+{
+
+/// Inline rows after `INSERT ... FORMAT <name>` are not SQL, but `convertPostgreSQLQuoting` rewrites their quotes and
+/// the statement splitter cuts them at `;`. So they are rejected: a client sends rows with `COPY ... FROM STDIN`.
+/// `VALUES` rows are SQL literals and stay accepted.
+void throwIfInsertHasInlineData(const String & query, const Settings & settings)
+{
+    const char * begin = query.data();
+    const char * end = query.data() + query.size();
+    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+    String error_message;
+    const ASTPtr ast = tryParseQuery(parser, begin, end, error_message, /* hilite = */ false, /* description = */ "",
+        /* allow_multi_statements = */ false, /* max_query_size = */ 0, settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks], /* skip_insignificant = */ true);
+    /// A query that does not parse is rejected by `executeQuery` with the same parser.
+    if (!ast)
+        return;
+
+    const auto * insert = ast->as<ASTInsertQuery>();
+    if (const auto * explain = ast->as<ASTExplainQuery>(); explain && explain->getExplainedQuery())
+        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+    if (insert && insert->data && !boost::iequals(insert->format, "Values"))
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "Inline data after `INSERT ... FORMAT {}` is not supported over the PostgreSQL protocol, use `COPY ... FROM STDIN`",
+            insert->format);
+}
+
+}
+
 UInt64 PostgreSQLHandler::executeQueryWithTracking(
     String && sql_query,
     ContextMutablePtr query_context,
     PostgreSQLProtocol::Messaging::CommandComplete::Command command)
 {
+    throwIfInsertHasInlineData(sql_query, query_context->getSettingsRef());
+
     /// Track affected rows using a progress callback (similar to the MySQL handler). The callback must
     /// own the counters: `processQuery` reuses one query context for every statement of a multipart
     /// query, so a callback left installed on the context outlives this frame and may be invoked (as the
@@ -2422,6 +2478,10 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
 
     auto result_query = prepared_statements_manager.getStatement(prepare->as<ASTExecute>());
 
+    /// `Parse` also accepts the session commands, which are not ClickHouse SQL.
+    if (processSessionCommand(result_query))
+        return true;
+
     /// Refresh the emulated catalog against the resolved statement, not the outer `EXECUTE s` text:
     /// the prepared SQL is what may actually read `pg_*` catalog objects.
     prepareSystemTables(query_context, result_query);
@@ -2438,24 +2498,53 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
     return true;
 }
 
+namespace
+{
+
+ASTPtr tryParseDeallocate(const String & query)
+{
+    if (!startsWithKeyword(query, {"DEALLOCATE"}))
+        return nullptr;
+
+    ParserDeallocate parser;
+    const char * pos = query.data();
+    String error_message;
+    return tryParseQuery(parser, pos, query.data() + query.size(), error_message, /* hilite = */ false, /* description = */ "",
+        /* allow_multi_statements = */ false, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /* skip_insignificant = */ true);
+}
+
+}
+
+bool PostgreSQLHandler::processSessionCommand(const String & query)
+{
+    if (auto command_tag = classifyNoOpDriverCommand(query))
+    {
+        if (*command_tag == "DISCARD ALL")
+            prepared_statements_manager.deleteAllNamedStatements();
+        message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*command_tag)), true);
+        return true;
+    }
+
+    return processDeallocate(query);
+}
+
 bool PostgreSQLHandler::processDeallocate(const String & query)
 {
-    auto parser = ParserDeallocate();
-    ASTPtr deallocate;
-    try
-    {
-        deallocate = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    }
-    catch (const Exception &)
-    {
+    const ASTPtr deallocate = tryParseDeallocate(query);
+    if (!deallocate)
         return false;
-    }
 
-    prepared_statements_manager.deleteStatement(deallocate->as<ASTDeallocate>()->function_name);
+    const auto & statement = deallocate->as<ASTDeallocate &>();
+    if (statement.all)
+        prepared_statements_manager.deleteAllNamedStatements();
+    else
+        prepared_statements_manager.deleteStatement(statement.function_name);
 
-    PostgreSQLProtocol::Messaging::CommandComplete::Command command =
-        PostgreSQLProtocol::Messaging::CommandComplete::classifyQuery(query);
-    message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(command, 0), true);
+    /// PostgreSQL returns these tags. Some drivers, such as pgjdbc and psycopg since 3.3.6, forget their prepared statements
+    /// when they see `DEALLOCATE ALL`.
+    message_transport->send(
+        PostgreSQLProtocol::Messaging::CommandComplete(String(statement.all ? "DEALLOCATE ALL" : "DEALLOCATE")), true);
     return true;
 }
 
@@ -2465,6 +2554,7 @@ void PostgreSQLHandler::processParseQuery()
     {
         std::unique_ptr<PostgreSQLProtocol::Messaging::ParseQuery> query =
             message_transport->receive<PostgreSQLProtocol::Messaging::ParseQuery>();
+        query->sql_query = convertPostgreSQLQuoting(query->sql_query);
 
         /// Extended-protocol `COPY` needs the dedicated CopyIn/CopyOut message exchange. It is currently
         /// implemented only for the simple-query path, so reject it during `Parse` rather than executing it
@@ -2483,9 +2573,12 @@ void PostgreSQLHandler::processParseQuery()
 
         /// PostgreSQL rejects an invalid statement at `Parse` time. Validate it
         /// before registering its name so an invalid parse cannot poison a named
-        /// prepared statement slot.
-        ParserQuery parser(query->sql_query.data() + query->sql_query.size());
-        parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        /// prepared statement slot. The session commands are not ClickHouse SQL; `Execute` handles them.
+        if (!classifyNoOpDriverCommand(query->sql_query) && !tryParseDeallocate(query->sql_query))
+        {
+            ParserQuery parser(query->sql_query.data() + query->sql_query.size());
+            parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        }
 
         auto statement = make_intrusive<ASTPreparedStatement>();
         statement->function_name = query->function_name;
@@ -2562,10 +2655,13 @@ void PostgreSQLHandler::processExecuteQuery()
         if (query->max_rows != 0)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Bounded Execute is not supported in the PostgreSQL wire protocol");
 
+        auto sql_query = prepared_statements_manager.getStatmentFromBind();
+        if (processSessionCommand(sql_query))
+            return;
+
         auto query_context = session->makeQueryContext();
         assignStatementQueryId(query_context);
 
-        auto sql_query = prepared_statements_manager.getStatmentFromBind();
         prepareSystemTables(query_context, sql_query);
 
         QueryScope query_scope = QueryScope::create(query_context);
