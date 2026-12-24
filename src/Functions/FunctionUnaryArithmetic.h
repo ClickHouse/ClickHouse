@@ -40,20 +40,20 @@ struct UnaryOperationImpl
     using ResultType = typename Op::ResultType;
     using ColVecA = ColumnVectorOrDecimal<A>;
     using ColVecC = ColumnVectorOrDecimal<ResultType>;
-    using ArrayA = typename ColVecA::Container;
+    using ArrayA = typename ColVecA::ContainerView;
     using ArrayC = typename ColVecC::Container;
 
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((const ArrayA & a, ArrayC & c) /// NOLINT
+    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((ArrayA a, ArrayC & c) /// NOLINT
     {
         size_t size = a.size();
         for (size_t i = 0; i < size; ++i)
             c[i] = Op::apply(a[i]);
     }))
 
-    static void NO_INLINE vector(const ArrayA & a, ArrayC & c)
+    static void NO_INLINE vector(ArrayA a, ArrayC & c)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             vectorImpl_x86_64_v4(a, c);
@@ -75,7 +75,7 @@ template <typename Op>
 struct FixedStringUnaryOperationImpl
 {
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((const ColumnFixedString::Chars & a, /// NOLINT
+    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((ColumnFixedString::CharsView a, /// NOLINT
         ColumnFixedString::Chars & c)
     {
         size_t size = a.size();
@@ -84,9 +84,9 @@ struct FixedStringUnaryOperationImpl
             c[i] = Op::apply(a[i]);
     }))
 
-    static void NO_INLINE vector(const ColumnFixedString::Chars & a, ColumnFixedString::Chars & c)
+    static void NO_INLINE vector(ColumnFixedString::CharsView a, ColumnFixedString::Chars & c)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             vectorImpl_x86_64_v4(a, c);
@@ -114,7 +114,7 @@ struct StringUnaryOperationReduceImpl
 
     static UInt64 NO_INLINE vector(const UInt8 * start, const UInt8 * end)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             return vectorImpl_x86_64_v4(start, end);
@@ -140,6 +140,8 @@ class FunctionUnaryArithmetic : public IFunction
     static constexpr bool is_bit_count = IsUnaryOperation<Op>::bit_count;
     static constexpr bool is_sign_function = IsUnaryOperation<Op>::sign;
 
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
+
     ContextPtr context;
 
     template <typename F>
@@ -152,18 +154,21 @@ class FunctionUnaryArithmetic : public IFunction
             DataTypeUInt64,
             DataTypeUInt128,
             DataTypeUInt256,
+            DataTypeUInt512,
             DataTypeInt8,
             DataTypeInt16,
             DataTypeInt32,
             DataTypeInt64,
             DataTypeInt128,
             DataTypeInt256,
+            DataTypeInt512,
             DataTypeFloat32,
             DataTypeFloat64,
             DataTypeDecimal<Decimal32>,
             DataTypeDecimal<Decimal64>,
             DataTypeDecimal<Decimal128>,
             DataTypeDecimal<Decimal256>,
+            DataTypeDecimal<Decimal512>,
             DataTypeFixedString,
             DataTypeString,
             DataTypeInterval>(type, std::forward<F>(f));
@@ -193,19 +198,19 @@ public:
 
     explicit FunctionUnaryArithmetic(ContextPtr context_) : context(context_) {}
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return is_injective; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return is_injective; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return false;
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     /// Per-Op opt-in to declarative signatures:
     /// - `Op<UInt8>::signature` (authoritative): the DSL drives type-checking
@@ -214,7 +219,7 @@ public:
     ///   `system.functions` but the long-form `getReturnTypeImpl(DataTypes)`
     ///   stays authoritative — used when the legacy dispatch isn't expressible
     ///   in the DSL (e.g. `negate` routing tuples to `tupleNegate`).
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (requires { Op<UInt8>::signature; })
             return Op<UInt8>::signature;
@@ -224,7 +229,7 @@ public:
             return {};
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         /// Like `BinaryArithmeticOverloadResolver`, only `signature` (authoritative)
         /// drives the DSL path; `signature_documentation` is bypassed so the legacy
@@ -238,7 +243,7 @@ public:
         return getReturnTypeImpl(data_types);
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         return getReturnTypeImplStatic(arguments, context);
     }
@@ -269,13 +274,10 @@ public:
                 /// the sum of `bitCount` apply to each chars.
                 else
                 {
-                    /// UInt16 can save bitCount of FixedString less than 8192,
-                    /// it's should enough for almost all cases, and the setting
-                    /// `allow_suspicious_fixed_string_types` is disabled by default.
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt16>();
+                        result = make_intrusive<DataTypeUInt32>();
                     else
-                        result = std::make_shared<DataType>(type.getN());
+                        result = make_intrusive<DataType>(type.getN());
                 }
             }
             else if constexpr (std::is_same_v<DataTypeString, DataType>)
@@ -285,16 +287,16 @@ public:
                 else
                 {
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt64>();
+                        result = make_intrusive<DataTypeUInt64>();
                     else
-                        result = std::make_shared<DataType>();
+                        result = make_intrusive<DataType>();
                 }
             }
             else if constexpr (std::is_same_v<DataTypeInterval, DataType>)
             {
                 if constexpr (!IsUnaryOperation<Op>::negate)
                     return false;
-                result = std::make_shared<DataTypeInterval>(type.getKind());
+                result = make_intrusive<DataTypeInterval>(type.getKind());
             }
             else
             {
@@ -304,10 +306,10 @@ public:
                 {
                     if constexpr (!allow_decimal)
                         return false;
-                    result = std::make_shared<DataType>(type.getPrecision(), type.getScale());
+                    result = make_intrusive<DataType>(type.getPrecision(), type.getScale());
                 }
                 else
-                    result = std::make_shared<DataTypeNumber<typename Op<T0>::ResultType>>();
+                    result = make_intrusive<DataTypeNumber<typename Op<T0>::ResultType>>();
             }
             return true;
         });
@@ -317,7 +319,7 @@ public:
         return result;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         /// Special case when the function is negate, argument is tuple.
         if (auto function_builder = getFunctionForTupleArithmetic(arguments[0].type, context))
@@ -340,7 +342,7 @@ public:
                         {
                             auto size = col->size();
 
-                            auto col_res = ColumnUInt16::create(size);
+                            auto col_res = ColumnUInt32::create(size);
                             auto & vec_res = col_res->getData();
                             vec_res.resize(col->size());
 
@@ -348,7 +350,7 @@ public:
                             auto n = col->getN();
                             for (size_t i = 0; i < size; ++i)
                             {
-                                vec_res[i] = static_cast<UInt16>(
+                                vec_res[i] = static_cast<UInt32>(
                                     StringUnaryOperationReduceImpl<Op<UInt8>>::vector(chars.data() + n * i, chars.data() + n * (i + 1)));
                             }
                             result_column = std::move(col_res);
@@ -384,7 +386,7 @@ public:
                             for (size_t i = 0; i < size; ++i)
                             {
                                 vec_res[i] = StringUnaryOperationReduceImpl<Op<UInt8>>::vector(
-                                    chars.data() + offsets[i - 1], chars.data() + offsets[i]);
+                                    chars.data() + offsets[static_cast<ssize_t>(i) - 1], chars.data() + offsets[i]);
                             }
                             result_column = std::move(col_res);
                             return true;
@@ -460,7 +462,7 @@ public:
     }
 
 #if USE_EMBEDDED_COMPILER
-    bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    [[nodiscard]] bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
         if (1 != arguments.size())
             return false;
@@ -528,12 +530,12 @@ public:
     }
 #endif
 
-    bool hasInformationAboutMonotonicity() const override
+    [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
         return FunctionUnaryArithmeticMonotonicity<Name>::has();
     }
 
-    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         return FunctionUnaryArithmeticMonotonicity<Name>::get(type, left, right);
     }

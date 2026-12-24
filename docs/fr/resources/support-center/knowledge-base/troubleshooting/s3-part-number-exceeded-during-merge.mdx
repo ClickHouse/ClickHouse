@@ -1,0 +1,126 @@
+---
+title: 'Résoudre « Part number exceeded 10000 while writing to S3 » lors des fusions ou d’un OPTIMIZE FINAL'
+sidebarTitle: 'Nombre de parties S3 dépassé lors d’une fusion'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge
+description: 'Pourquoi une fusion ou un OPTIMIZE FINAL sur un disque S3 échoue avec INVALID_CONFIG_PARAMETER « Part number exceeded », quelle est la taille maximale d’un fichier et comment rester en dessous.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['Part number exceeded', 'INVALID_CONFIG_PARAMETER', 'S3 multipart upload', 's3_max_part_number', 'max_bytes_to_merge_at_max_space_in_pool', 'OPTIMIZE FINAL']
+---
+
+Cette erreur signifie qu’un fichier d’une partie de données est devenu trop volumineux pour être téléversé vers S3 avec les paramètres de téléversement en plusieurs parties configurés. Dans le message, le mot « part » désigne une partie d’un téléversement S3 en plusieurs parties, et non une partie de données ClickHouse. Pour résoudre le problème, limitez la taille des parties de données (n’exécutez pas `OPTIMIZE ... FINAL` sur de très grandes partitions et laissez `max_bytes_to_merge_at_max_space_in_pool` à sa valeur par défaut), ou modifiez les paramètres de téléversement du disque pour permettre aux parties téléversées d’être plus grandes.
+
+## L&#39;erreur {#the-error}
+
+Le message se présente sous la forme suivante (code 318, `INVALID_CONFIG_PARAMETER`). Les caractères de substitution correspondent au nombre d&#39;octets écrits jusqu&#39;ici et aux paramètres effectivement appliqués :
+
+```text
+Part number exceeded 10000 while writing <bytes> bytes to S3. Check min_upload_part_size = <...>, max_upload_part_size = <...>, upload_part_size_multiply_factor = <...>, upload_part_size_multiply_parts_count_threshold = <...>, max_single_part_upload_size = <...>
+```
+
+Elle survient lorsqu&#39;une fusion en arrière-plan ou un `OPTIMIZE` écrit son résultat sur un disque reposant sur S3. Une fusion en arrière-plan qui échoue est réessayée puis échoue de nouveau, si bien que les parts qu&#39;elle devait fusionner ne sont jamais fusionnées. La page [Comment trouver les fusions et mutations en échec](/fr/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations) indique où rechercher ce type d&#39;échecs.
+
+## Pourquoi cela se produit {#why-it-happens}
+
+Sur un disque S3, chaque fichier d&#39;une partie de données est stocké sous la forme d&#39;un objet distinct. Dans une partie de données `Wide`, chaque colonne possède son propre fichier de données ; les objets les plus volumineux sont donc les fichiers de données des plus grosses colonnes. Un fichier dont la taille dépasse `max_single_part_upload_size` est envoyé par téléversement en plusieurs parties, et un tel téléversement peut comporter au maximum `max_part_number` parties. La valeur par défaut de 10000 correspond à la limite propre à AWS S3.
+
+La taille des parties téléversées est déterminée comme suit :
+
+* La première partie a une taille de `max_single_part_upload_size` (32 Mio par défaut).
+* Les parties suivantes ont d&#39;abord une taille de `min_upload_part_size` (16 Mio par défaut). Toutes les `upload_part_size_multiply_parts_count_threshold` parties (500 par défaut), la taille est multipliée par `upload_part_size_multiply_factor` (2 par défaut), jusqu&#39;à `max_upload_part_size` (5 Gio par défaut).
+* Si `strict_upload_part_size` est défini, toutes les parties ont exactement cette taille, sans aucune augmentation.
+
+La taille maximale de fichier admise correspond à la somme de ces tailles de parties. Vous pouvez la calculer en fonction de vos paramètres. Les valeurs ci-dessous correspondent aux valeurs par défaut :
+
+```sql
+WITH
+    10000 AS max_part_number,
+    16777216 AS min_upload_part_size,
+    5368709120 AS max_upload_part_size,
+    2 AS upload_part_size_multiply_factor,
+    500 AS upload_part_size_multiply_parts_count_threshold,
+    33554432 AS max_single_part_upload_size
+SELECT formatReadableSize(sum(
+    if(part_number = 1,
+        greatest(min_upload_part_size, least(max_single_part_upload_size, max_upload_part_size)),
+        least(
+            min_upload_part_size * toUInt64(pow(upload_part_size_multiply_factor, intDiv(part_number - 1, upload_part_size_multiply_parts_count_threshold))),
+            max_upload_part_size)))) AS max_object_size
+FROM
+(
+    SELECT number + 1 AS part_number
+    FROM numbers(max_part_number)
+);
+```
+
+```text
+   ┌─max_object_size─┐
+1. │ 30.75 TiB       │
+   └─────────────────┘
+```
+
+Avec les valeurs par défaut, la limite est bien supérieure à la taille de toute partie de données raisonnable. Elle ne devient atteignable que lorsque la taille des parties de téléversement n&#39;augmente pas. Avec `upload_part_size_multiply_factor = 1`, la même requête renvoie 156.27 Gio, et avec `strict_upload_part_size`, la limite correspond à `max_part_number` multiplié par cette taille, soit 156.25 Gio pour 16 Mio.
+
+L&#39;erreur exige donc la réunion simultanée de deux conditions : des paramètres de téléversement qui maintiennent des parties de téléversement de petite taille, et une partie de données comportant un fichier de colonne très volumineux. Les fusions en arrière-plan plafonnent la taille totale des parties de données qu&#39;elles fusionnent via [`max_bytes_to_merge_at_max_space_in_pool`](/fr/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool) (150 Gio par défaut), ce qui correspond à peu près à la plus grande partie de données qu&#39;elles peuvent produire. Les fichiers très volumineux résultent soit d&#39;une augmentation de ce paramètre, soit de `OPTIMIZE ... FINAL`, qui l&#39;ignore et fusionne une partition entière en une seule partie de données.
+
+## Identifier les parts et les colonnes volumineuses {#find-the-large-parts-and-columns}
+
+Comparez les paramètres indiqués dans le message d’erreur à la taille des plus gros fichiers de colonnes de la table. La requête suivante les répertorie ; remplacez `db` et `events` par le nom de votre base de données et de votre table :
+
+```sql
+SELECT
+    partition,
+    name AS part,
+    column,
+    formatReadableSize(column_data_compressed_bytes) AS column_size
+FROM system.parts_columns
+WHERE database = 'db' AND table = 'events' AND active
+ORDER BY column_data_compressed_bytes DESC
+LIMIT 10;
+```
+
+Une fusion échoue lorsque le fichier de colonne de la part résultante dépasserait la limite, c&#39;est-à-dire, approximativement, lorsque la somme des tailles de cette colonne dans les parts sources est supérieure à la limite.
+
+## Limiter la taille des parts {#keep-the-data-parts-smaller}
+
+* N&#39;exécutez pas `OPTIMIZE TABLE ... FINAL` sur des partitions de cette taille. Consultez [Éviter `OPTIMIZE FINAL`](/fr/concepts/best-practices/avoid-optimize-final).
+
+* Si la valeur de `max_bytes_to_merge_at_max_space_in_pool` a été augmentée pour la table, rétablissez sa valeur par défaut, ou abaissez-la encore davantage afin que la fusion en échec ne soit plus sélectionnée :
+
+  ```sql
+  ALTER TABLE db.events RESET SETTING max_bytes_to_merge_at_max_space_in_pool;
+
+  ALTER TABLE db.events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 53687091200;
+  ```
+
+* Si vous avez réellement besoin d&#39;une seule part par partition, choisissez une clé de partitionnement qui maintient la taille des partitions en dessous de la limite.
+
+## Ou autoriser des objets plus volumineux {#or-allow-larger-objects}
+
+Sur un serveur autogéré, modifiez les paramètres de téléversement. Pour les données écrites lors des fusions, ces paramètres proviennent de la configuration du disque S3, où chacun porte le préfixe `s3_` :
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <s3_disk>
+                <type>s3</type>
+                <endpoint>https://example-bucket.s3.amazonaws.com/data/</endpoint>
+                <!-- credentials and the other parameters of your disk -->
+                <s3_upload_part_size_multiply_factor>2</s3_upload_part_size_multiply_factor>
+                <s3_upload_part_size_multiply_parts_count_threshold>500</s3_upload_part_size_multiply_parts_count_threshold>
+                <s3_max_upload_part_size>5368709120</s3_max_upload_part_size>
+            </s3_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+Les valeurs indiquées sont les valeurs par défaut. Recherchez dans votre configuration du disque d&#39;éventuelles autres valeurs pour ces paramètres, ainsi que pour `s3_strict_upload_part_size`. Si le stockage exige des parties de données de taille identique et que vous utilisez `s3_strict_upload_part_size`, augmentez sa valeur jusqu&#39;à ce que le produit de `s3_max_part_number` par cette valeur dépasse la taille de votre plus grand fichier de colonne. Des parties de téléversement plus grandes consomment davantage de mémoire pour chaque fichier en cours d&#39;écriture ; voir [`s3_max_inflight_parts_for_one_file`](/fr/reference/settings/session-settings/s3-max#s3_max_inflight_parts_for_one_file).
+
+La même erreur peut se produire avec une requête qui écrit un seul fichier très volumineux dans S3, par exemple `INSERT INTO FUNCTION s3(...)`. Dans ce cas, ce sont les paramètres au niveau de la requête qui s&#39;appliquent : augmentez [`s3_max_upload_part_size`](/fr/reference/settings/session-settings/s3-max#s3_max_upload_part_size) ou [`s3_upload_part_size_multiply_factor`](/fr/reference/settings/session-settings/s3-upload#s3_upload_part_size_multiply_factor), comme indiqué pour [`s3_max_part_number`](/fr/reference/settings/session-settings/s3-max#s3_max_part_number).
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+Dans ClickHouse Cloud, la configuration du serveur est gérée pour vous et les [paramètres système](/fr/products/cloud/guides/cloud-compatibility#system-settings) ne sont pas configurables. Limitez donc la taille des parts, comme décrit ci-dessus. Si les fusions en arrière-plan continuent d&#39;échouer avec cette erreur, contactez le ClickHouse Support.

@@ -237,14 +237,14 @@ static DataTypePtr getEnumTypeForProperty(UProperty prop)
     if (use_enum16)
     {
         if (enum16_values.empty())
-            return std::make_shared<DataTypeInt32>();
-        return std::make_shared<DataTypeEnum16>(enum16_values);
+            return make_intrusive<DataTypeInt32>();
+        return make_intrusive<DataTypeEnum16>(enum16_values);
     }
     else
     {
         if (enum8_values.empty())
-            return std::make_shared<DataTypeInt32>();
-        return std::make_shared<DataTypeEnum8>(enum8_values);
+            return make_intrusive<DataTypeInt32>();
+        return make_intrusive<DataTypeEnum8>(enum8_values);
     }
 }
 
@@ -252,9 +252,9 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 {
     NamesAndTypes names_and_types;
     auto prop_names = getPropNames();
-    names_and_types.emplace_back("code_point", std::make_shared<DataTypeString>());
-    names_and_types.emplace_back("code_point_value", std::make_shared<DataTypeInt32>());
-    names_and_types.emplace_back("notation", std::make_shared<DataTypeString>());
+    names_and_types.emplace_back("code_point", make_intrusive<DataTypeString>());
+    names_and_types.emplace_back("code_point_value", make_intrusive<DataTypeInt32>());
+    names_and_types.emplace_back("notation", make_intrusive<DataTypeString>());
     size_t prop_index = 0;
     // Process binary properties
     for (size_t i = 0; i < sizeof(binary_properties) / sizeof(binary_properties[0]); ++i)
@@ -274,21 +274,21 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
     for (size_t i = 0; i < sizeof(mask_properties) / sizeof(mask_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeInt32>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeInt32>());
     }
 
     // Process double properties
     for (size_t i = 0; i < sizeof(double_properties) / sizeof(double_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeFloat64>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeFloat64>());
     }
 
     // Process string properties
     for (size_t i = 0; i < sizeof(string_properties) / sizeof(string_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeString>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeString>());
     }
 
     // Process other properties
@@ -298,7 +298,7 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
         // UCHAR_SCRIPT_EXTENSIONS and UCHAR_IDENTIFIER_TYPE are arrays of LowCardinality(String)
         names_and_types.emplace_back(
             Poco::toLower(prop_name),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())));
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())));
     }
 
     auto result = ColumnsDescription::fromNamesAndTypes(names_and_types);
@@ -313,8 +313,8 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 Block StorageSystemUnicode::getFilterSampleBlock() const
 {
     return {
-        {{}, std::make_shared<DataTypeString>(), "code_point"},
-        {{}, std::make_shared<DataTypeInt32>(), "code_point_value"},
+        {{}, make_intrusive<DataTypeString>(), "code_point"},
+        {{}, make_intrusive<DataTypeInt32>(), "code_point_value"},
     };
 }
 
@@ -347,8 +347,8 @@ static Block getFilteredCodePoints(const ActionsDAG::Node * predicate, ContextPt
     }
 
     Block filter_block{
-        ColumnWithTypeAndName(std::move(code_point_column), std::make_shared<DataTypeString>(), "code_point"),
-        ColumnWithTypeAndName(std::move(code_point_value_column), std::make_shared<DataTypeInt32>(), "code_point_value")};
+        ColumnWithTypeAndName(std::move(code_point_column), make_intrusive<DataTypeString>(), "code_point"),
+        ColumnWithTypeAndName(std::move(code_point_value_column), make_intrusive<DataTypeInt32>(), "code_point_value")};
 
     VirtualColumnUtils::filterBlockWithPredicate(predicate, filter_block, context);
     return filter_block;
@@ -375,15 +375,14 @@ void StorageSystemUnicode::fillData(
         res_columns[column_index++] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
     }
 
-    const ColumnInt32::Container * filtered_code_points_ptr
-        = &assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
+    ColumnInt32::ContainerView filtered_code_points
+        = assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
     if (columns_mask[mask_index++])
     {
         res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(1).column));
-        filtered_code_points_ptr = &assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
+        filtered_code_points = assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
         ++column_index;
     }
-    const ColumnInt32::Container & filtered_code_points = *filtered_code_points_ptr;
 
     // First, process U+XXXX notation for all code points
     if (columns_mask[mask_index++])
