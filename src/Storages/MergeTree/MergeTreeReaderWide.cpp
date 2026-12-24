@@ -1859,8 +1859,23 @@ void MergeTreeReaderWide::readData(
                     if (auto it = bounds.find(name_and_type.name); it != bounds.end())
                         options.aggregate_bounds = it->second.get();
                 }
-                options.total_bytes_only = settings.string_aggregation == Aggregation::TotalBytes && name_and_type.isSubcolumn()
-                    && name_and_type.getSubcolumnName() == "size";
+                if (name_and_type.isSubcolumn() && name_and_type.getSubcolumnName() == "size")
+                {
+                    using SizeAggregation = StringGranules::ReadOptions::SizeAggregation;
+                    switch (settings.string_aggregation)
+                    {
+                        case Aggregation::None:
+                            break;
+                        case Aggregation::Min:
+                        case Aggregation::Max:
+                        case Aggregation::MinMax:
+                            options.size_aggregation = SizeAggregation::MinMax;
+                            break;
+                        case Aggregation::TotalBytes:
+                            options.size_aggregation = SizeAggregation::TotalBytes;
+                            break;
+                    }
+                }
             }
             if (settings.string_size_predicates && options.encoded_result && name_and_type.isSubcolumn()
                 && name_and_type.getSubcolumnName() == "size" && options.filters.empty() && !data_part_info_for_read->isProjectionPart())

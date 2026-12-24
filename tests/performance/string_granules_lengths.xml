@@ -7,7 +7,7 @@
 
     <!-- The longest value determines the width of a length. The title lengths fit in one
          byte and the URL lengths need two. Repeating each URL four times gives each granule
-         its own dictionary, so the last query reads the lengths of many dictionary keys. -->
+         its own dictionary, so the last two queries read the lengths of many dictionary keys. -->
     <create_query>
         CREATE TABLE string_lengths (title String, url String, repeated_url String)
         ENGINE = MergeTree ORDER BY tuple()
@@ -28,5 +28,6 @@
     <query>SELECT sum(url.size > 256) FROM string_lengths</query>
     <query>SELECT max(title.size), max(url.size) FROM string_lengths</query>
     <query>SELECT sum(repeated_url.size > 256) FROM string_lengths</query>
+    <query>SELECT max(repeated_url.size) FROM string_lengths</query>
     <drop_query>DROP TABLE IF EXISTS string_lengths</drop_query>
 </test>

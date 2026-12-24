@@ -63,8 +63,16 @@ struct ReadOptions
     /// Merges keep dictionary IDs and can reuse the layout of an unchanged direct granule.
     bool for_merge = false;
 
-    /// Only `sum` and `avg` of the length consume the result and every row participates.
-    bool total_bytes_only = false;
+    /// The caller guarantees that every row participates and only these aggregates use the lengths.
+    /// `TotalBytes` preserves the sum and count for `sum` and `avg`. `MinMax` preserves both extrema
+    /// for queries that use `min`, `max` or both.
+    enum class SizeAggregation : UInt8
+    {
+        None,
+        TotalBytes,
+        MinMax,
+    };
+    SizeAggregation size_aggregation = SizeAggregation::None;
     const StringSizePredicate * size_predicate = nullptr;
 };
 
