@@ -48,6 +48,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <Planner/PlannerJoinTree.h>
 
@@ -1501,7 +1502,7 @@ public:
         /// needChildVisit will update it to true when we descend into WHERE or PREWHERE.
         if (node->as<QueryNode>())
         {
-            outer_filter_reaches_stack.push_back(canOuterFilterReachSubquery());
+            outer_filter_reaches_stack.push_back(canOuterFilterReachSubquery(node->as<const QueryNode &>()));
             in_where_prewhere_stack.push_back(false);
             in_prewhere_stack.push_back(false);
             in_projection_stack.push_back(false);
@@ -1720,21 +1721,32 @@ private:
 
     /// The query plan pushes a filter or a join condition of a query down only into the subqueries of its join tree.
     /// Called on entering a subquery, before its own entries are pushed.
-    [[nodiscard]] bool canOuterFilterReachSubquery() const
+    [[nodiscard]] bool canOuterFilterReachSubquery(const QueryNode & subquery) const
     {
         if (query_nodes.empty() || !in_join_tree_stack.back())
             return false;
 
+        /// A filter is not pushed down below a `LIMIT`.
+        if (subquery.hasLimit() || subquery.hasOffset()
+            || subquery.hasLimitAfter() || subquery.hasLimitUntil())
+            return false;
+
         const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
 
-        /// An outer filter is not pushed down below an aggregation without `GROUP BY`.
-        if (outer_filter_reaches_stack.back()
-            && (outer_query.hasGroupBy() || !hasAggregateFunctionNodes(outer_query.getProjectionNode())))
+        const auto & join_tree = outer_query.getJoinTreeNode();
+        if (outer_query.hasWhere() || outer_query.hasPrewhere()
+            || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>())
             return true;
 
-        const auto & join_tree = outer_query.getJoinTreeNode();
-        return outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
-            || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>();
+        /// `HAVING`, `QUALIFY` and an outer filter run after the aggregation or window functions, so they are treated as
+        /// not pushed down below them. A filter on a `GROUP BY` or `PARTITION BY` key can still be pushed down, and then
+        /// it does not use the index of the key path.
+        bool has_aggregation_or_window = outer_query.hasGroupBy() || hasAggregateFunctionNodes(query_nodes.back())
+            || hasWindowFunctionNodes(query_nodes.back());
+        if (has_aggregation_or_window)
+            return false;
+
+        return outer_filter_reaches_stack.back() || outer_query.hasHaving() || outer_query.hasQualify();
     }
 
     [[nodiscard]] static bool isAggregationCall(const QueryTreeNodePtr & node)

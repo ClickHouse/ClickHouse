@@ -33,7 +33,7 @@ DROP TABLE IF EXISTS t_json_key_subscript_output;
 
 CREATE TABLE t_json_key_subscript_output (j JSON(k UInt64, payload String))
 ENGINE = MergeTree ORDER BY j['k']
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi';
 
 INSERT INTO t_json_key_subscript_output SELECT concat('{"k":', toString(number), ',"payload":"', repeat('x', 1024), '"}')::JSON FROM numbers(1000);
 
@@ -41,8 +41,13 @@ INSERT INTO t_json_key_subscript_output SELECT concat('{"k":', toString(number),
 SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
 
--- An outer filter does not reach a key path inside an aggregate function
+-- A filter after an aggregation does not reach a key path in its input
 SELECT s FROM (SELECT sum(j['k']) AS s FROM t_json_key_subscript_output) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
 SELECT s FROM (SELECT sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output)) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) HAVING s > 0 SETTINGS max_bytes_to_read = 100000;
+SELECT sum(s) FROM (SELECT k % 2 AS g, sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) GROUP BY g) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
+SELECT sum(s) FROM (SELECT sum(k) OVER () AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output)) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
+SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) QUALIFY row_number() OVER (ORDER BY k) = 1 SETTINGS max_bytes_to_read = 100000;
+SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output LIMIT 10) WHERE k < 1000 SETTINGS max_bytes_to_read = 100000;
 
 DROP TABLE t_json_key_subscript_output;
