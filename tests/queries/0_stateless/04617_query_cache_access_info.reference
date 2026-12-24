@@ -1,4 +1,12 @@
 6
 6
-0	1	1
-1	1	1
+6
+6
+7
+7
+04617_memory	0	1	1	1
+04617_memory	1	1	1	1
+04617_recursive_cte	0	1	1	1
+04617_recursive_cte	1	1	1	1
+04617_disk	0	1	1	1
+04617_disk	1	1	1	1
