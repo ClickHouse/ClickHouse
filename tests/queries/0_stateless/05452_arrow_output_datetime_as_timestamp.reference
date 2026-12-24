@@ -15,3 +15,6 @@ dt_lc	DateTime64(0, \'UTC\')
 dt	DateTime64(0, \'UTC\')					
 dt_after_2038	DateTime64(0, \'UTC\')					
 2026-01-02 03:04:05	2100-01-01 00:00:00
+0	1970-01-01 00:00:01	DateTime(\'UTC\')
+1	1970-01-01 00:00:02	DateTime64(0, \'UTC\')
+2	1970-01-01 00:00:02	DateTime64(0, \'UTC\')

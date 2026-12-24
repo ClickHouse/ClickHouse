@@ -31,3 +31,10 @@ INSERT INTO FUNCTION file(currentDatabase() || '_datetime_on.arrowstream', 'Arro
 SELECT toDateTime('2026-01-02 03:04:05', 'UTC') AS dt, toDateTime('2100-01-01 00:00:00', 'UTC') AS dt_after_2038;
 DESCRIBE file(currentDatabase() || '_datetime_on.arrowstream', 'ArrowStream');
 SELECT * FROM file(currentDatabase() || '_datetime_on.arrowstream', 'ArrowStream');
+
+-- A `DateTime` alternative of a `Variant` is told apart from a `DateTime64(0)` alternative with the same time zone.
+SET allow_suspicious_variant_types = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_datetime_variant.arrow', 'Arrow')
+SELECT number, if(number = 0, toDateTime(1, 'UTC')::Variant(DateTime('UTC'), DateTime64(0, 'UTC')), toDateTime64(2, 0, 'UTC')::Variant(DateTime('UTC'), DateTime64(0, 'UTC'))) AS v
+FROM numbers(3);
+SELECT number, v, variantType(v) FROM file(currentDatabase() || '_datetime_variant.arrow', 'Arrow') ORDER BY number;
