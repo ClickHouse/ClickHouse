@@ -47,7 +47,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
-    extern const int ACCESS_DENIED;
 }
 
 namespace
