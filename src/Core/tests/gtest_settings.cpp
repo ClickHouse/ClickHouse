@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
+#include <Common/logger_useful.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
 #include <Core/SettingsFields.h>
@@ -13,10 +14,14 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
+#include <base/scope_guard.h>
+#include <Poco/AutoPtr.h>
+#include <Poco/StreamChannel.h>
 
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <sstream>
 #include <tuple>
 #include <vector>
 
@@ -383,6 +388,45 @@ GTEST_TEST(Settings, SkipInvalidValuesKeepsTheDefaultsAndReadsTheRest)
     ASSERT_EQ(read_error_code(wire({{"log_queries", {}, "maybe"}}), false), ErrorCodes::CANNOT_PARSE_BOOL);
     ASSERT_EQ(read_error_code(wire({{"max_execution_time", BaseSettingsHelpers::Flags::IMPORTANT, "-1"}}), true), ErrorCodes::BAD_ARGUMENTS);
     ASSERT_EQ(read_error_code(wire({{"load_balancing", {}, "nonsense"}}), true), ErrorCodes::UNKNOWN_LOAD_BALANCING);
+}
+
+GTEST_TEST(Settings, UnknownSettingsAreLoggedInOneSummaryPerRead)
+{
+    std::ostringstream log_output; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    auto stream_channel = Poco::AutoPtr<Poco::StreamChannel>(new Poco::StreamChannel(log_output));
+    auto log = getLogger("Settings");
+    Poco::AutoPtr<Poco::Channel> previous_channel(log->getChannel(), /* shared */ true);
+    const int previous_level = log->getLevel();
+    log->setChannel(stream_channel.get());
+    log->setLevel("warning");
+    SCOPE_EXIT({
+        log->setChannel(previous_channel.get());
+        log->setLevel(previous_level);
+    });
+
+    auto read_settings = [](std::initializer_list<std::string_view> names)
+    {
+        WriteBufferFromOwnString out;
+        for (const auto & name : names)
+        {
+            BaseSettingsHelpers::writeString(name, out);
+            BaseSettingsHelpers::writeFlags({}, out);
+            BaseSettingsHelpers::writeString("1", out);
+        }
+        BaseSettingsHelpers::writeString("", out); /// end of settings
+        ReadBufferFromString in(out.str());
+        Settings settings;
+        settings.read(in);
+    };
+
+    read_settings({"unknown_setting_1", "max_threads", "unknown_setting_2", "unknown_setting_3", "unknown_setting_4"});
+    read_settings({"unknown_setting_5"});
+    read_settings({"max_threads"});
+
+    ASSERT_EQ(
+        log_output.str(),
+        "Unknown settings: `unknown_setting_1`, `unknown_setting_2`, `unknown_setting_3` and 1 more, skipping\n"
+        "Unknown settings: `unknown_setting_5`, skipping\n");
 }
 
 GTEST_TEST(SettingsCompatibility, MarkChangedByCompatibilityAsUnchangedKeepsTheValues)
