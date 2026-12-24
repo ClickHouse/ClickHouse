@@ -1,0 +1,4 @@
+--- The partitions that have messages, and their end offsets ---
+0 4
+3 4
+9 4

@@ -1,0 +1,31 @@
+-- String
+50000	1600000	32	32
+-- One thread
+50000	1600000	32	32
+-- Keys of the frozen table (a half of the rows) and other keys
+25005	1600000	32	160000	800000
+-- Nullable(String)
+50001	1600000	228572
+-- Keys of fixed width
+50001	1600000	228572
+50000	1600000	32	32
+100000	1600000	16	16
+-- Two keys
+100000	1600000	16	16
+-- A number and a string
+100000	1600000	16	16
+-- The largest counts
+631	5052
+630	5044
+629	5036
+-- Records written to disk
+50000	1600000	32	32
+-- JOIN
+50000	1600000	32	32
+-- Several threads
+50000	1600000	32	32
+-- Totals
+50000	1600000
+-- The repeated rows were skipped, and the frozen table staged records
+06155_number_and_string	1	1
+06155_one_thread	1	1
