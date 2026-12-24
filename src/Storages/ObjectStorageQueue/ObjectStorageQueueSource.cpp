@@ -1673,9 +1673,19 @@ void ObjectStorageQueueSource::FileIterator::registerUnresolvedSetProcessing(con
     if (mode != ObjectStorageQueueMode::ORDERED)
         return;
 
+    const auto domain = getOrderingDomain(path);
     std::lock_guard lock(next_mutex);
-    forgetInFlightReplay(path);
-    insertIntoDomainEntry(unresolved_set_processing_per_domain, getOrderingDomain(path), [&](auto & paths) { paths.insert(path); });
+    /// Register the new barrier before removing the old one: if the insertion throws, the lock is
+    /// released before the caller blocks the pass with `abandonOrderingBarrierHandOff`, and a file
+    /// of the domain already handed out could pass the gate in between if neither barrier was there.
+    /// The in-flight replay left behind on a failure is dropped together with the invalidated iterator.
+    insertIntoDomainEntry(unresolved_set_processing_per_domain, domain, [&](auto & paths) { paths.insert(path); });
+    if (const auto it = in_flight_replays_per_domain.find(domain); it != in_flight_replays_per_domain.end())
+    {
+        it->second.erase(path);
+        if (it->second.empty())
+            in_flight_replays_per_domain.erase(it);
+    }
 }
 
 void ObjectStorageQueueSource::FileIterator::onSetProcessingException(const ObjectInfoPtr & object)
