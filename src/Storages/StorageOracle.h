@@ -49,6 +49,10 @@ public:
 
     String getName() const override { return "Oracle"; }
 
+    /// `read` builds the query for the external database from the query tree in `SelectQueryInfo`
+    /// (see `transformQueryForExternalDatabase`).
+    bool readRequiresAnalyzedQuery() const override { return true; }
+
     bool isExternalDatabase() const override { return true; }
 
     static VirtualColumnsDescription createVirtuals();

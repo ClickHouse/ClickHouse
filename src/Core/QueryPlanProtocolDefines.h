@@ -154,6 +154,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`. A peer that does not know it rejects a plan that
 /// carries it.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 1 of `ReadFromTable`, which carries the row-level filter
+/// of a plan built for the query plan cache. Below it, a `ReadFromTable` step with a row-level filter is refused
+/// rather than sent without the filter.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.

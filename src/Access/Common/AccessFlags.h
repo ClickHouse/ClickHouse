@@ -169,7 +169,9 @@ public:
     /// The same as allColumnFlags().
     static AccessFlags allFlagsGrantableOnColumnLevel();
 
-    static constexpr size_t SIZE = 256;
+    /// Every access type that is not a group takes one bit. Raise it when the access types do not fit:
+    /// otherwise the server cannot start (`std::bitset::set` throws `std::out_of_range` at static initialization).
+    static constexpr size_t SIZE = 512;
 private:
     using Flags = std::bitset<SIZE>;
     Flags flags;
