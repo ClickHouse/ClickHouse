@@ -35,7 +35,7 @@ namespace
             return nullptr;
 
         /// `by (__name__)` keeps the metric name; the operator then drops it and must detect duplicate series.
-        if (groupsByMetricName(*aggregation))
+        if (aggregationOperatorKeepsMetricName(aggregation))
             return nullptr;
 
         return aggregation;

@@ -7,6 +7,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMathBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 #include <algorithm>
 #include <limits>
@@ -81,7 +82,7 @@ std::optional<RollupMatch> tryMatchRollup(const Node & node, DurationType step)
         return {};
 
     const auto * selector = static_cast<const PrometheusQueryTree::RangeSelector *>(args.back());
-    const bool group_by_name = aggregation && groupsByMetricName(*aggregation);
+    const bool group_by_name = aggregation && aggregationOperatorKeepsMetricName(aggregation);
 
     /// These two functions have their own translators outside `applyFunctionOverRange`.
     const auto & name = function.function_name;

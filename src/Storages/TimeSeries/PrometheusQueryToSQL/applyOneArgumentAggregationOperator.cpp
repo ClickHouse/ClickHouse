@@ -9,7 +9,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-#include <algorithm>
 #include <unordered_map>
 
 
@@ -128,12 +127,6 @@ bool canRollupAggregation(const PrometheusQueryTree::AggregationOperator & aggre
 {
     const auto * info = getImplInfo(aggregation.operator_name);
     return info && info->supports_rollup && aggregation.getArguments().size() == 1;
-}
-
-
-bool groupsByMetricName(const PrometheusQueryTree::AggregationOperator & aggregation)
-{
-    return aggregation.by && std::ranges::contains(aggregation.labels, kMetricName);
 }
 
 

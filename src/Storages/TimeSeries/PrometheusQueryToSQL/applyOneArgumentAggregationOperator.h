@@ -18,9 +18,6 @@ bool isOneArgumentAggregationOperator(std::string_view operator_name);
 /// Whether this aggregation can be evaluated over independent rollup blocks.
 bool canRollupAggregation(const PrometheusQueryTree::AggregationOperator & aggregation);
 
-/// Only an explicit `by (__name__)` preserves the input metric name.
-bool groupsByMetricName(const PrometheusQueryTree::AggregationOperator & aggregation);
-
 /// Returns nullptr if `operator_name` is not a one-argument aggregation operator.
 OneArgumentAggregationTransform getOneArgumentAggregationTransform(std::string_view operator_name);
 
