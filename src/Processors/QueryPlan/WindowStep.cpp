@@ -250,7 +250,7 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out, U
         serializeIntervalKind(*frame.end_offset_interval_kind, out);
 }
 
-static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
+static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version, int error_code)
 {
     WindowFrame frame;
 
@@ -280,12 +280,17 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
     if (begin_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame begin boundary type {}", static_cast<UInt16>(begin_type));
     frame.begin_type = static_cast<WindowFrame::BoundaryType>(begin_type);
+    /// The parser forbids these two boundaries, and `WindowFrame::checkValid` only asserts it.
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded && !frame.begin_preceding)
+        throw Exception(error_code, "WindowStep: window frame start cannot be UNBOUNDED FOLLOWING");
 
     UInt8 end_type = 0;
     readIntBinary(end_type, in);
     if (end_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame end boundary type {}", static_cast<UInt16>(end_type));
     frame.end_type = static_cast<WindowFrame::BoundaryType>(end_type);
+    if (frame.end_type == WindowFrame::BoundaryType::Unbounded && frame.end_preceding)
+        throw Exception(error_code, "WindowStep: window frame end cannot be UNBOUNDED PRECEDING");
 
     frame.begin_offset = readFieldBinary(in);
     frame.end_offset = readFieldBinary(in);
@@ -446,7 +451,7 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
     deserializeSortDescription(window_description.partition_by, ctx.in, ctx.max_type_complexity);
     deserializeSortDescription(window_description.order_by, ctx.in, ctx.max_type_complexity);
 
-    window_description.frame = deserializeWindowFrame(ctx.in, ctx.step_version);
+    window_description.frame = deserializeWindowFrame(ctx.in, ctx.step_version, ctx.header_mismatch_error_code);
 
     /// `full_sort_description` is not serialized: it is the concatenation of PARTITION BY and
     /// ORDER BY, reconstructed here exactly as the planner builds it (see PlannerWindowFunctions).
