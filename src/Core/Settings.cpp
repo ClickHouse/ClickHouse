@@ -8743,7 +8743,7 @@ Possible values:
     DECLARE(Bool, query_plan_top_k_through_join, true, R"(
 Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key only references columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows the preserved-side input must produce before joining.
 It also pushes `ORDER BY <prefix> LIMIT n` when only a leading part of the sort key references the preserved side and the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery. Through a chain of such joins, the sort goes to the first input where the prefix is unique.
-When that part is not proven unique and the join builds its hash table from the preserved side, the optimization adds a filter by the first sort key below the join instead. The filter takes its threshold from the first block with more than `n` rows and keeps the rows equal to the threshold. This filter requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering).
+When that part is not proven unique and the join builds its hash table from the preserved side, the optimization adds a filter by the first sort key below the join instead. The filter remembers the best `n` values of the key that it has read. It drops the rows that are worse than all of them and keeps the rows equal to the worst of them. This filter requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering).
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
