@@ -7,7 +7,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
-#include <unordered_set>
+#include <Common/re2.h>
+#include <unordered_map>
 
 
 namespace DB
@@ -15,6 +16,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_COMPILE_REGEXP;
     extern const int INVALID_GRANT;
     extern const int LOGICAL_ERROR;
 }
@@ -148,13 +150,18 @@ void AccessRightsElement::formatFilter(WriteBuffer & buffer) const
     buffer << "(" << backQuoteIfNeed(filter) << ")";
 }
 
-void AccessRightsElement::formatONClause(WriteBuffer & buffer) const
+void AccessRightsElement::formatONClause(WriteBuffer & buffer, bool precise) const
 {
     auto is_enabled_user_name_access_type = true;
-    if (const auto context = Context::getGlobalContextInstance())
+    /// In precise mode the backward-compatibility rewrites below must not fire, so keep the toggle enabled
+    /// regardless of the server configuration (see the declaration for the rationale).
+    if (!precise)
     {
-        const auto & access_control = context->getAccessControl();
-        is_enabled_user_name_access_type = access_control.isEnabledUserNameAccessType();
+        if (const auto context = Context::getGlobalContextInstance())
+        {
+            const auto & access_control = context->getAccessControl();
+            is_enabled_user_name_access_type = access_control.isEnabledUserNameAccessType();
+        }
     }
 
     buffer << "ON ";
@@ -320,22 +327,24 @@ void AccessRightsElement::replaceDeprecated()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "replaceDeprecated() was called on an access element with multiple access flags: {}", access_flags.toString());
 
     static const auto deprecated_source_types = [] {
-        std::unordered_set<AccessType> result;
-        #define ADD_DEPRECATED_SOURCE_TYPE(name, alias) result.insert(AccessType::name);
+        std::unordered_map<AccessType, String> result;
+        #define ADD_DEPRECATED_SOURCE_TYPE(name, alias) \
+            result.emplace(AccessType::name, String{AccessTypeObjects::toStringSource(AccessTypeObjects::Source::name)});
         APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_TYPE)
         #undef ADD_DEPRECATED_SOURCE_TYPE
         return result;
     }();
 
     const auto current_access_type = access_flags.toAccessTypes()[0];
-    if (deprecated_source_types.contains(current_access_type))
+    if (auto it = deprecated_source_types.find(current_access_type); it != deprecated_source_types.end())
     {
         if (!anyDatabase())
             /// This will leave statements like `REVOKE S3 ON system.*` untouched
             /// These statements will be deleted afterwards with `eraseNotGrantable()`
             return;
         access_flags = AccessType::READ | AccessType::WRITE;
-        parameter = DB::toString(current_access_type);
+        /// Spelled like `READ ON <source>` is parsed (`unifySource`), e.g. `ARROW_FLIGHT`, not `ARROW FLIGHT`.
+        parameter = it->second;
     }
     else if (current_access_type == AccessType::SOURCES)
     {
@@ -408,10 +417,28 @@ bool AccessRightsElements::sameOptions() const
     return (size() < 2) || std::all_of(std::next(begin()), end(), [this](const AccessRightsElement & e) { return e.sameOptions(front()); });
 }
 
+void AccessRightsElement::throwIfFilterIsNotCompilable() const
+{
+    if (!hasFilter())
+        return;
+
+    re2::RE2::Options options;
+    options.set_log_errors(false);
+    if (const re2::RE2 compiled(filter, options); !compiled.ok())
+        throw Exception(
+            ErrorCodes::CANNOT_COMPILE_REGEXP, "The pattern '{}' cannot be compiled: {}", filter, compiled.error());
+}
+
 void AccessRightsElements::throwIfNotGrantable() const
 {
     for (const auto & element : *this)
         element.throwIfNotGrantable();
+}
+
+void AccessRightsElements::throwIfFilterIsNotCompilable() const
+{
+    for (const auto & element : *this)
+        element.throwIfFilterIsNotCompilable();
 }
 
 void AccessRightsElements::eraseNotGrantable()
@@ -490,7 +517,7 @@ namespace
     }
 }
 
-void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer) const
+void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer, bool precise) const
 {
     const AccessRightsElements merged = mergeReadWriteSiblings(*this);
 
@@ -503,7 +530,9 @@ void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer) co
     for (size_t i = 0; i != merged.size(); ++i)
     {
         auto element = merged[i];
-        element.makeBackwardCompatible();
+        /// The backward-compatibility conversion widens grants (see `formatONClause`); skip it in precise mode.
+        if (!precise)
+            element.makeBackwardCompatible();
 
         auto keywords = element.access_flags.toKeywords();
         if (keywords.empty() || (!element.anyColumn() && element.columns.empty()))
@@ -535,7 +564,8 @@ void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer) co
             /// Compare backward-compatible versions of both elements so that
             /// the parameter field (cleared by makeBackwardCompatible) matches on both sides.
             auto next_element = merged[i + 1];
-            next_element.makeBackwardCompatible();
+            if (!precise)
+                next_element.makeBackwardCompatible();
             if (element.sameDatabaseAndTableAndParameter(next_element))
             {
                 next_element_on_same_db_and_table = true;
@@ -545,13 +575,20 @@ void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer) co
         if (!next_element_on_same_db_and_table)
         {
             buffer << " ";
-            element.formatONClause(buffer);
+            element.formatONClause(buffer, precise);
             group_flags = {};
         }
     }
 
     if (no_output)
         buffer << "USAGE ON " << "*.*";
+}
+
+String AccessRightsElements::toStringPrecise() const
+{
+    WriteBufferFromOwnString buffer;
+    formatElementsWithoutOptions(buffer, /*precise=*/true);
+    return buffer.str();
 }
 
 }

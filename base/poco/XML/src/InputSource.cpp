@@ -20,23 +20,20 @@ namespace XML {
 
 
 InputSource::InputSource():
-	_bistr(0),
-	_cistr(0)
+	_pInput(0)
 {
 }
 
 
 InputSource::InputSource(const XMLString& systemId):
 	_systemId(systemId),
-	_bistr(0),
-	_cistr(0)
+	_pInput(0)
 {
 }
 
 
-InputSource::InputSource(XMLByteInputStream& bistr):
-	_bistr(&bistr),
-	_cistr(0)
+InputSource::InputSource(DB::XML::IInput& input):
+	_pInput(&input)
 {
 }
 
@@ -64,15 +61,9 @@ void InputSource::setEncoding(const XMLString& encoding)
 }
 
 
-void InputSource::setByteStream(XMLByteInputStream& bistr)
+void InputSource::setInput(DB::XML::IInput& input)
 {
-	_bistr = &bistr;
-}
-
-
-void InputSource::setCharacterStream(XMLCharInputStream& cistr)
-{
-	_cistr = &cistr;
+	_pInput = &input;
 }
 
 

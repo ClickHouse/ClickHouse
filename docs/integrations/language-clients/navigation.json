@@ -3,8 +3,9 @@
     {
       "group": "Home",
       "icon": "house",
-      "pages": [],
-      "root": "integrations/language-clients/index"
+      "pages": [
+        "integrations/language-clients/index"
+      ]
     },
     { "$ref": "js/navigation.json" },
     { "$ref": "python/navigation.json" },
@@ -18,11 +19,9 @@
       "group": "Third-party clients",
       "icon": "users",
       "pages": [
-        "integrations/language-clients/third-party/moose-olap",
         "integrations/language-clients/third-party/client-libraries"
       ]
     }
   ],
-  "icon": "/images/icons/icon-language-clients.svg",
   "item": "Language clients"
 }

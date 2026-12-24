@@ -1,8 +1,7 @@
 ---
 description: 'Documentation for the ClickHouse C++ client library and integration
   with u-server framework'
-sidebarTitle: 'C++'
-slug: /interfaces/cpp
+sidebarTitle: 'Overview'
 title: 'C++ client library'
 doc_type: 'reference'
 ---
@@ -35,7 +34,7 @@ set(WITH_OPENSSL YES CACHE BOOL "Enable OpenSSL in clickhouse-cpp" FORCE)
 FetchContent_Declare(
     clickhouse-cpp
     GIT_REPOSITORY https://github.com/ClickHouse/clickhouse-cpp.git
-    GIT_TAG v2.6.0   # can also be `master` or other banch
+    GIT_TAG v2.6.0   # can also be `master` or other branch
 )
 FetchContent_MakeAvailable(clickhouse-cpp)
 ```
