@@ -121,6 +121,9 @@ public:
     /// will actually drop.
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
+    /// `DROP` and `TRUNCATE` change the inner tables one by one, so all of them are checked before the first one is changed.
+    void checkTableCanBeDropped(ContextPtr query_context) const override { checkTableSizeBelowDropLimit(query_context); }
+
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
     /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `truncate`),
