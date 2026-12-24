@@ -57,7 +57,7 @@ struct SchemaConverter
     /// Nullable(Tuple(...)), outermost first. Copied onto every leaf below
     /// (PrimitiveColumnInfo::nullable_group_defs), which is what lets the reader derive one null map
     /// per group from that leaf's definition levels.
-    std::vector<UInt8> nullable_group_defs;
+    VectorWithMemoryTracking<UInt8> nullable_group_defs;
 
     /// Whether a null Nullable(Tuple(...)) group in this file can be trusted to be encoded at the
     /// group's own definition level. True for any producer other than ClickHouse, and for ClickHouse

@@ -165,11 +165,11 @@ struct Reader
         /// outermost first. A group is NULL exactly where `def[i] < group_def`, a different threshold
         /// from this leaf's own null map at max_def, so one leaf's levels answer both questions.
         /// See OutputColumnInfo::nullable_group_def.
-        std::vector<UInt8> nullable_group_defs;
+        VectorWithMemoryTracking<UInt8> nullable_group_defs;
         /// Levels of the groups whose null maps this leaf derives, one per consumer (an output's
         /// nullable_group_map_idx below), so entries may repeat.
         /// ColumnSubchunk::group_null_maps is parallel to this.
-        std::vector<UInt8> derive_group_defs;
+        VectorWithMemoryTracking<UInt8> derive_group_defs;
         /// Whether an enclosing group tells apart the nulls of this leaf that are the group's from
         /// the ones the element itself carries (OutputColumnInfo::element_null_check_leaves). If not,
         /// a null in this leaf is rejected as soon as it is decoded.
@@ -285,7 +285,7 @@ struct Reader
         /// apart: a null where the group is NULL is the group's, any other is the element's own and
         /// cannot go into a non-Nullable column. Checked here, not on the leaf, because the map comes
         /// from nullable_group_source, whose levels may disagree with the leaf that saw the null.
-        std::vector<size_t> element_null_check_leaves;
+        VectorWithMemoryTracking<size_t> element_null_check_leaves;
 
         /// If type is Array, this is the repetition level of that array.
         /// `rep - 1` is index in ColumnChunk::arrays_offsets.
