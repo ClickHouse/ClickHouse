@@ -21,6 +21,11 @@ RedisConnection::RedisConnection(RedisPoolPtr pool_, RedisClientPtr client_)
 
 RedisConnection::~RedisConnection()
 {
+    /// A connection where a command failed in the middle of its reply cannot be used again:
+    /// the slot is returned empty, and its next user connects again.
+    if (client && !client->isUsable())
+        client.reset();
+
     pool->returnObject(std::move(client));
 }
 
@@ -62,7 +67,7 @@ RedisConnectionPtr getRedisConnection(RedisPoolPtr pool, const RedisConfiguratio
 {
     RedisClientPtr client;
     bool ok = pool->tryBorrowObject(client,
-        [] { return std::make_unique<Poco::Redis::Client>(); },
+        [] { return RedisClientPtr(); },
         REDIS_LOCK_ACQUIRE_TIMEOUT_MS);
 
     if (!ok)
@@ -70,39 +75,44 @@ RedisConnectionPtr getRedisConnection(RedisPoolPtr pool, const RedisConfiguratio
                         "Could not get connection from pool, timeout exceeded {} seconds",
                         REDIS_LOCK_ACQUIRE_TIMEOUT_MS);
 
-    if (!client->isConnected())
+    /// The slot is empty, or the server has closed the connection while it was idle.
+    if (!client || !client->isReusable())
     {
         try
         {
-            /// Resolve the host through the DNS cache instead of letting Poco resolve it on connect.
-            client->connect(DNSResolver::instance().resolveAddress(configuration.host, static_cast<UInt16>(configuration.port)));
+            client.reset();
+
+            /// Resolve the host through the DNS cache.
+            client = std::make_unique<RedisClient::Connection>(
+                DNSResolver::instance().resolveAddress(configuration.host, static_cast<UInt16>(configuration.port)),
+                RedisClient::ConnectionSettings{});
 
             if (!configuration.password.empty())
             {
                 RedisCommand command("AUTH");
-                command << configuration.password;
-                String reply = client->execute<String>(command);
-                if (reply != "OK")
+                command.add(configuration.password);
+                const RedisReply reply = client->execute(command);
+                if (reply.getSimpleString() != "OK")
                     throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR,
-                                    "Authentication failed with reason {}", reply);
+                                    "Authentication failed with reason {}", reply.getSimpleString());
             }
 
             if (configuration.db_index != 0)
             {
                 RedisCommand command("SELECT");
-                command << std::to_string(configuration.db_index);
-                String reply = client->execute<String>(command);
-                if (reply != "OK")
+                command.add(std::to_string(configuration.db_index));
+                const RedisReply reply = client->execute(command);
+                if (reply.getSimpleString() != "OK")
                     throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR,
                                     "Selecting database with index {} failed with reason {}",
-                                    configuration.db_index, reply);
+                                    configuration.db_index, reply.getSimpleString());
             }
         }
         catch (...)
         {
-            if (client->isConnected())
-                client->disconnect();
-
+            /// The slot is returned empty: a connection that is not authenticated or has another database selected
+            /// must not be used.
+            client.reset();
             pool->returnObject(std::move(client));
             throw;
         }
@@ -112,34 +122,35 @@ RedisConnectionPtr getRedisConnection(RedisPoolPtr pool, const RedisConfiguratio
 }
 
 
-RedisArrayPtr getRedisHashMapKeys(const RedisConnectionPtr & connection, RedisArray & keys)
+RedisHashMapKeys getRedisHashMapKeys(const RedisConnectionPtr & connection, const RedisKeys & keys)
 {
-    RedisArrayPtr hkeys = std::make_shared<RedisArray>();
+    RedisHashMapKeys hkeys;
     for (const auto & key : keys)
     {
         RedisCommand command_for_secondary_keys("HKEYS");
-        command_for_secondary_keys.addRedisType(key);
+        command_for_secondary_keys.add(key);
 
-        auto secondary_keys = connection->client->execute<RedisArray>(command_for_secondary_keys);
-        if (secondary_keys.isNull())
+        RedisReply reply = connection->client->execute(command_for_secondary_keys);
+        auto & secondary_keys = reply.getArray();
+        if (secondary_keys.empty())
             continue;
 
-        RedisArray primary_with_secondary;
-        primary_with_secondary.addRedisType(key);
-        for (const auto & secondary_key : secondary_keys)
+        RedisKeys primary_with_secondary;
+        primary_with_secondary.push_back(key);
+        for (auto & secondary_key : secondary_keys)
         {
-            primary_with_secondary.addRedisType(secondary_key);
+            primary_with_secondary.push_back(std::move(secondary_key.getBulkString()));
             /// Do not store more than max_block_size values for one request.
             if (primary_with_secondary.size() == REDIS_MAX_BLOCK_SIZE + 1)
             {
-                hkeys->add(primary_with_secondary);
+                hkeys.push_back(std::move(primary_with_secondary));
                 primary_with_secondary.clear();
-                primary_with_secondary.addRedisType(key);
+                primary_with_secondary.push_back(key);
             }
         }
 
         if (primary_with_secondary.size() > 1)
-            hkeys->add(primary_with_secondary);
+            hkeys.push_back(std::move(primary_with_secondary));
     }
 
     return hkeys;

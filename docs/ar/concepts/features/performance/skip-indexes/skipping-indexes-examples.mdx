@@ -3,7 +3,7 @@ slug: /optimize/skipping-indexes/examples
 sidebarTitle: 'فهارس تخطي البيانات - أمثلة'
 description: 'أمثلة مجمّعة لفهارس التخطي'
 title: 'أمثلة على فهارس تخطي البيانات'
-doc_type: 'دليل'
+doc_type: 'guide'
 keywords: ['فهارس التخطي', 'تخطي البيانات', 'الأداء', 'الفهرسة', 'أفضل الممارسات']
 ---
 
@@ -234,8 +234,12 @@ SET send_logs_level = 'trace';
 -- Ignore an index by name
 SELECT * FROM logs
 WHERE hasToken(lower(msg), 'exception')
-SETTINGS ignore_data_skipping_indices = 'msg_token';
+SETTINGS ignore_data_skipping_indexes = 'msg_token';
 ```
+
+<Note>
+  في الإصدارات من 23.5 إلى 26.9، يحمل هذا الإعداد اسم `ignore_data_skipping_indices`.
+</Note>
 
 ## ملاحظات ومحاذير {#notes-and-caveats}
 

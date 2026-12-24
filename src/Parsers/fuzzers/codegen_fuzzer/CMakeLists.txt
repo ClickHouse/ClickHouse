@@ -37,6 +37,7 @@ file(GLOB_RECURSE CODEGEN_DICT_SCANNED_SOURCES CONFIGURE_DEPENDS
 )
 list(APPEND CODEGEN_DICT_SCANNED_SOURCES
     "${ClickHouse_SOURCE_DIR}/src/Storages/ObjectStorage/StorageObjectStorageDefinitions.h"
+    "${ClickHouse_SOURCE_DIR}/src/Core/Streaming/StreamColumns.cpp"
 )
 
 add_custom_command(
