@@ -303,11 +303,11 @@ struct MockSegmentState
         , committed((file_size_ + segment_size_ - 1) / segment_size_, 0)
         , late_committed((file_size_ + segment_size_ - 1) / segment_size_, 0) {}
 
-    size_t segmentEnd(size_t seg) const { return std::min(file_size, (seg + 1) * segment_size); }
+    [[nodiscard]] size_t segmentEnd(size_t seg) const { return std::min(file_size, (seg + 1) * segment_size); }
 
     /// The frontier a writer reports; `resolve` reads `committed` alone, so a late commit surfaces
     /// only at claim time.
-    size_t writerFrontier(size_t seg) const { return std::max(committed[seg], late_committed[seg]); }
+    [[nodiscard]] size_t writerFrontier(size_t seg) const { return std::max(committed[seg], late_committed[seg]); }
 
     /// Commit a prefix of one segment, filling the store with the file's pattern.
     void commitPrefix(size_t seg, size_t bytes) { fillPrefix(seg, bytes, committed); }
@@ -336,9 +336,9 @@ class MockSegmentCacheProvider : public ICacheProvider
 public:
     explicit MockSegmentCacheProvider(std::shared_ptr<MockSegmentState> state_) : state(std::move(state_)) {}
 
-    CacheTier tier() const override { return CacheTier::FilesystemCache; }
-    bool fillsWholeSegment() const override { return false; }   /// appends, like the filesystem cache
-    String name() const override { return "MockSegmentCache"; }
+    [[nodiscard]] CacheTier tier() const override { return CacheTier::FilesystemCache; }
+    [[nodiscard]] bool fillsWholeSegment() const override { return false; }   /// appends, like the filesystem cache
+    [[nodiscard]] String name() const override { return "MockSegmentCache"; }
 
     VectorWithMemoryTracking<CacheResolution> resolve(const StoredObject &, size_t, ByteRange range) override
     {
@@ -379,7 +379,7 @@ private:
     {
     public:
         Reader(ByteRange r_, std::shared_ptr<MockSegmentState> s_) : r(r_), state(std::move(s_)) {}
-        ByteRange range() const override { return r; }
+        [[nodiscard]] ByteRange range() const override { return r; }
         ChainedBuffers read(ByteRange sub) override
         {
             const size_t lo = std::max(sub.offset, r.offset);
@@ -402,8 +402,8 @@ private:
     public:
         Writer(ByteRange r_, size_t seg_, std::shared_ptr<MockSegmentState> s_)
             : r(r_), seg(seg_), state(std::move(s_)) {}
-        ByteRange range() const override { return r; }
-        size_t committed() const override { return r.offset + state->writerFrontier(seg); }
+        [[nodiscard]] ByteRange range() const override { return r; }
+        [[nodiscard]] size_t committed() const override { return r.offset + state->writerFrontier(seg); }
         ChainedBuffers read(ByteRange sub) override
         {
             return Reader{ByteRange{r.offset, state->writerFrontier(seg)}, state}.read(sub);
