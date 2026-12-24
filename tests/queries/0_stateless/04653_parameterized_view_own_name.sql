@@ -1,12 +1,5 @@
 -- Tags: need-query-parameters
 
--- The fix is in the query-tree analyzer, so pin it: the `old analyzer` CI jobs link
--- `users.d/analyzer.xml` and the randomized `compatibility='<24.3'` setting also reverts
--- `allow_experimental_analyzer`, and on the legacy path a JOINed parameterized view is not
--- expanded at all (only the left table storage is), so these rows would assert a different
--- code path's behaviour.
-SET enable_analyzer = 1;
-
 DROP TABLE IF EXISTS local_data;
 DROP VIEW IF EXISTS pv;
 DROP VIEW IF EXISTS pv2;
@@ -47,9 +40,9 @@ SELECT host_id FROM pv(tenants = ['t1']);
 
 SELECT '-- controls: a regular table function and an ordinary view must not gain a bindable name';
 SELECT numbers.number FROM numbers(3); -- { serverError UNKNOWN_IDENTIFIER }
-SELECT count() FROM local_data JOIN numbers(3) ON 1 = 1; -- { serverError ALIAS_REQUIRED }
+SELECT number FROM numbers(2) AS n JOIN numbers(3) ON 1 = 1; -- { serverError ALIAS_REQUIRED }
 SELECT view.dummy FROM view(SELECT 1 AS dummy); -- { serverError UNKNOWN_IDENTIFIER }
-SELECT count() FROM local_data JOIN view(SELECT 1 AS dummy) ON 1 = 1; -- { serverError ALIAS_REQUIRED }
+SELECT host_id FROM local_data JOIN view(SELECT 1 AS host_id) ON 1 = 1; -- { serverError ALIAS_REQUIRED }
 -- `tenant_id` collides with `local_data`'s, so the matcher must decide whether to qualify it;
 -- an ordinary view contributes no qualification parts, so the second one stays bare.
 DESCRIBE (SELECT * FROM local_data, view(SELECT 't1' AS tenant_id)) SETTINGS joined_subquery_requires_alias = 0;

@@ -74,11 +74,11 @@ private:
         bool is_integer_read_as_text = false;
     };
 
-    ColumnReadInfo createColumnReadInfoForNative(
+    [[nodiscard]] ColumnReadInfo createColumnReadInfoForNative(
         const ColumnWithTypeAndName & column,
         ValueType native_value_type,
         bool is_nullable) const;
-    ColumnReadInfo createColumnReadInfoForText(const ColumnWithTypeAndName & column) const;
+    [[nodiscard]] ColumnReadInfo createColumnReadInfoForText(const ColumnWithTypeAndName & column) const;
 
     /// A result column with a declared SQLite type (a direct column of a table) is read as the ClickHouse type
     /// mapped from it. A result column without one - an expression, a literal, an aggregate - has no declared type to map from:

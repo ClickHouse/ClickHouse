@@ -45,6 +45,7 @@ public:
         MapOfASTs finished_asts;    /// already processed vertices (and by what they replaced)
         SetOfASTs current_asts;     /// vertices in the current call stack of this method
         std::string current_alias;  /// the alias referencing to the ancestor of ast (the deepest ancestor with aliases)
+        size_t expanded_elements = 0; /// the elements that the copies of the aliased expressions have added
         const bool ignore_alias; /// normalize query without any aliases
 
         /// It's Ok to have "c + 1 AS c" in queries, but not in table definition

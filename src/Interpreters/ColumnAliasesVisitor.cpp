@@ -67,6 +67,11 @@ void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data
             || data.private_aliases.contains(*column_name) || !data.columns.has(*column_name))
             return;
 
+        /// A field of a lambda argument, such as `z.v` in `arrayExists(z -> z.v = 'a', arr)`, is resolved through
+        /// the argument before any column, so it must not be replaced by an `ALIAS` column that happens to be named `z.v`.
+        if (node.compound() && data.private_aliases.contains(node.name_parts.front()))
+            return;
+
         const auto & col = data.columns.get(*column_name);
         if (col.default_desc.kind == ColumnDefaultKind::Alias)
         {

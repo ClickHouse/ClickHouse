@@ -50,7 +50,6 @@ SET query_plan_join_swap_table='false';
 -- present - this test is the only mode=1 APPLY coverage for that RIGHT JOIN plan shape.
 SET query_plan_optimize_join_order_randomize=0, enable_join_runtime_filters=1, join_runtime_filter_min_probe_rows=1000;
 -- For runs with the old analyzer
-SET enable_analyzer=1;
 -- Small blocks so enough are fed to the statistics collector.
 SET max_threads=4, max_block_size=128;
 -- Don't let the min-bytes gate or remote-read task sizing disable parallel replicas for this data.
@@ -84,7 +83,7 @@ SYSTEM FLUSH LOGS query_log;
 -- would also report 1.
 SELECT log_comment, ProfileEvents['ParallelReplicasUsedCount'] > 0 AS pr_used
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
   AND (current_database = currentDatabase()) AND (log_comment LIKE '04341_join_%') AND (type = 'QueryFinish')
 ORDER BY log_comment;
 
