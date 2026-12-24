@@ -306,6 +306,20 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
 }
 
 
+PostgreSQLReplicationHandler::~PostgreSQLReplicationHandler()
+{
+    /// The task holders are declared before the members their callbacks use, so their own destructors stop them too late.
+    try
+    {
+        shutdown();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+    }
+}
+
+
 void PostgreSQLReplicationHandler::addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage)
 {
     materialized_storages[table_name] = storage;
@@ -1551,15 +1565,15 @@ namespace
     DataTypePtr narrowDateAndTimeType(const DataTypePtr & type)
     {
         if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-            return std::make_shared<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
+            return make_intrusive<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
         if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-            return std::make_shared<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
+            return make_intrusive<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
 
         WhichDataType which(type);
         if (which.isDate32())
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
         if (which.isDateTime64())
-            return std::make_shared<DataTypeDateTime>();
+            return make_intrusive<DataTypeDateTime>();
         return type;
     }
 

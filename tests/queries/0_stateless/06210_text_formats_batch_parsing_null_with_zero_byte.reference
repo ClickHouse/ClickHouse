@@ -1,0 +1,86 @@
+--- input_format_text_batch_parsing = 0
+TSV: the representation of NULL is a zero byte
+1	00
+2	
+3	78
+4	0000
+5	00
+TSV: a zero byte inside the representation of NULL
+1	NULL
+2	4E004C
+3	4E4C
+4	78
+5	NULL
+TSV: a column that is not Nullable
+1	00
+2	
+3	78
+4	0000
+5	00
+TSVRaw: the representation of NULL is a zero byte
+1	00
+2	
+3	78
+4	0000
+5	00
+CSV: the representation of NULL is a zero byte
+1	00
+2	NULL
+3	78
+4	0000
+5	00
+CSV: a zero byte inside the representation of NULL
+1	NULL
+2	4E004C
+3	4E4C
+4	78
+5	NULL
+CSV: a column that is not Nullable
+1	00
+2	
+3	78
+4	0000
+5	00
+--- input_format_text_batch_parsing = 1
+TSV: the representation of NULL is a zero byte
+1	00
+2	
+3	78
+4	0000
+5	00
+TSV: a zero byte inside the representation of NULL
+1	NULL
+2	4E004C
+3	4E4C
+4	78
+5	NULL
+TSV: a column that is not Nullable
+1	00
+2	
+3	78
+4	0000
+5	00
+TSVRaw: the representation of NULL is a zero byte
+1	00
+2	
+3	78
+4	0000
+5	00
+CSV: the representation of NULL is a zero byte
+1	00
+2	NULL
+3	78
+4	0000
+5	00
+CSV: a zero byte inside the representation of NULL
+1	NULL
+2	4E004C
+3	4E4C
+4	78
+5	NULL
+CSV: a column that is not Nullable
+1	00
+2	
+3	78
+4	0000
+5	00

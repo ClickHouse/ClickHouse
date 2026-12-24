@@ -1,17 +1,13 @@
 # The debug sections of the separate files are compressed: nfpm cannot package files over 4 GiB into rpm.
-# zlib is the fallback for an objcopy built without zstd.
+# zstd needs an `objcopy` built with zstd, as the toolchain of CI is (`LLVM_ENABLE_ZSTD=FORCE_ON` in
+# ci/jobs/build_toolchain.py). `objcopy` is not probed for it: one without zstd fails the build
+# ("LLVM was not built with LLVM_ENABLE_ZSTD"); configure with -DSPLIT_DEBUG_COMPRESSION=zlib for it.
+set (SPLIT_DEBUG_COMPRESSION "zstd" CACHE STRING "Compression of the debug sections of split debug symbols: zstd or zlib")
+set_property (CACHE SPLIT_DEBUG_COMPRESSION PROPERTY STRINGS zstd zlib)
+if (NOT SPLIT_DEBUG_COMPRESSION MATCHES "^(zstd|zlib)$")
+    message (FATAL_ERROR "SPLIT_DEBUG_COMPRESSION must be one of: zstd, zlib (got '${SPLIT_DEBUG_COMPRESSION}')")
+endif ()
 if (SPLIT_DEBUG_SYMBOLS)
-    set (SPLIT_DEBUG_COMPRESSION_PROBE "${CMAKE_CURRENT_BINARY_DIR}/objcopy_zstd_probe")
-    execute_process (
-        COMMAND "${OBJCOPY_PATH}" --compress-debug-sections=zstd "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION_PROBE}"
-        RESULT_VARIABLE OBJCOPY_ZSTD_RESULT
-        OUTPUT_QUIET ERROR_QUIET)
-    file (REMOVE "${SPLIT_DEBUG_COMPRESSION_PROBE}")
-    if (OBJCOPY_ZSTD_RESULT EQUAL 0)
-        set (SPLIT_DEBUG_COMPRESSION "zstd")
-    else ()
-        set (SPLIT_DEBUG_COMPRESSION "zlib")
-    endif ()
     message (STATUS "Compressing debug sections of split debug symbols with ${SPLIT_DEBUG_COMPRESSION}")
 endif ()
 
@@ -89,11 +85,12 @@ macro(clickhouse_split_debug_symbols)
        COMMAND chmod 0644 "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
    )
    if (ADD_COMPACT_SYMBOLS_SECTION AND ADD_GNU_DEBUGDATA_SECTION)
-       # `compact-symbols` reads only the linked binary: write the debug file and the MiniDebugInfo in the background while it runs.
+       # `compact-symbols`, the debug file and the MiniDebugInfo read only the linked binary: write the three at once.
+       # GNU `objcopy` applies only the last of `--strip-debug` and `--only-keep-debug`, so the MiniDebugInfo takes two passes.
        set(DEBUG_FILE_COMMANDS
            # No `;` in the script: CMake would split the argument there.
-           # The background job is always joined, and the script fails if either side failed.
-           COMMAND sh -c [[( "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && "$0" --strip-debug "$3" "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
+           # Every background job is always joined, and the script fails if any job failed.
+           COMMAND sh -c [[( ( "$0" --strip-debug "$2" "$4" && "$0" --only-keep-debug "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && s=0 || s=$? && wait $! && exit $s ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
                "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
                "${MINI_DEBUGINFO_PATH}" "${XZ_PATH}" "${COMPACT_SYMBOLS_TOOL}" "${COMPACT_SYMBOLS_BLOB}"
        )

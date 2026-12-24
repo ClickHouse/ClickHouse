@@ -10,9 +10,11 @@
 #include <Poco/String.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,11 +28,11 @@ namespace ErrorCodes
 
 namespace
 {
-    std::vector<std::string> getTypeIndexToTypeName()
+    VectorWithMemoryTracking<std::string> getTypeIndexToTypeName()
     {
         constexpr std::size_t types_size = magic_enum::enum_count<ASTSystemQuery::Type>();
 
-        std::vector<std::string> type_index_to_type_name;
+        VectorWithMemoryTracking<std::string> type_index_to_type_name;
         type_index_to_type_name.resize(types_size);
 
         auto entries = magic_enum::enum_entries<ASTSystemQuery::Type>();
@@ -50,7 +52,7 @@ const char * ASTSystemQuery::typeToString(Type type)
     /** During parsing if SystemQuery is not parsed properly it is added to Expected variants as description check IParser.h.
       * Description string must be statically allocated.
       */
-    static std::vector<std::string> type_index_to_type_name = getTypeIndexToTypeName();
+    static VectorWithMemoryTracking<std::string> type_index_to_type_name = getTypeIndexToTypeName();
     const auto & type_name = type_index_to_type_name[static_cast<UInt64>(type)];
     return type_name.data();
 }
@@ -69,6 +71,13 @@ String ASTSystemQuery::getTable() const
     return name;
 }
 
+String ASTSystemQuery::getIndex() const
+{
+    String name;
+    tryGetIdentifierNameInto(index, name);
+    return name;
+}
+
 void ASTSystemQuery::setDatabase(const String & name)
 {
     reset(database);
@@ -81,6 +90,16 @@ void ASTSystemQuery::setTable(const String & name)
     reset(table);
     if (!name.empty())
         set(table, make_intrusive<ASTIdentifier>(name));
+}
+
+ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
+{
+    auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
+    if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
+        for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
+            if (entry.first.empty())
+                entry.first = params.default_database;
+    return query_ptr;
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -164,7 +183,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     print_keyword("SYSTEM") << " ";
     print_keyword(typeToString(type));
 
-    std::unordered_set<Type> queries_with_on_cluster_at_end = {
+    UnorderedSetWithMemoryTracking<Type> queries_with_on_cluster_at_end = {
         Type::CLEAR_FILESYSTEM_CACHE,
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
@@ -401,12 +420,18 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             }
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
             if (table)
             {
                 print_keyword(" FOR TABLE ");
                 print_database_table();
+                if (type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE && index)
+                {
+                    print_keyword(" INDEX ");
+                    index->format(ostr, settings, state, frame);
+                }
             }
             break;
         }
@@ -671,6 +696,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_CONNECTIONS_CACHE:
         case Type::CLEAR_MMAP_CACHE:
         case Type::CLEAR_QUERY_CONDITION_CACHE:
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         case Type::CLEAR_MARK_CACHE:
         case Type::CLEAR_PRIMARY_INDEX_CACHE:
@@ -688,6 +714,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_ICEBERG_METADATA_CACHE:
         case Type::CLEAR_PAIMON_METADATA_CACHE:
         case Type::CLEAR_PARQUET_METADATA_CACHE:
+        case Type::CLEAR_VORTEX_METADATA_CACHE:
         case Type::CLEAR_POINT_IN_POLYGON_CACHE:
         case Type::CLEAR_AVRO_SCHEMA_CACHE:
         case Type::RESET_COVERAGE:
@@ -750,6 +777,7 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
     w.writeString("query_type", magic_enum::enum_name(type));
     w.writeChild("database", database);
     w.writeChild("table", table);
+    w.writeChild("index", index);
     if (if_exists)
         w.writeBool("if_exists", true);
     w.writeChild("query_settings", query_settings);
@@ -925,8 +953,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     table = r.readIdentifierChild("table");
     if (table)
         children.push_back(table);
+    index = r.readIdentifierChild("index");
+    if (index)
+        children.push_back(index);
     if_exists = r.getBool("if_exists");
-    /// `query_settings` is parser-produced as an `ASTSetQuery`; `InterpreterSystemQuery` reads it as
+    /// `query_settings` is parser-produced as an `ASTSetQuery`; `SYSTEM FLUSH DISTRIBUTED` reads it as
     /// `query.query_settings->as<ASTSetQuery>()->changes`, so reject any other node type here.
     query_settings = r.readChildOfType<ASTSetQuery>("query_settings");
     if (query_settings)
@@ -939,7 +970,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     replica_zk_path = r.getString("replica_zk_path");
     /// For `SYSTEM DROP REPLICA ... FROM ZKPATH` the parser derives `zk_name` and `replica_zk_path`
     /// from `full_replica_zk_path`; they are a single invariant, not three independent inputs.
-    /// `formatImpl` prints `full_replica_zk_path`, while `InterpreterSystemQuery::dropReplica` /
+    /// `formatImpl` prints `full_replica_zk_path`, while `DropReplicaCommands::dropReplica` /
     /// `dropDatabaseReplica` operate on `replica_zk_path`/`zk_name`. Restoring them independently
     /// would let `clickhouse_json` display one ZooKeeper path and execute against another, so
     /// reject payloads where the derived fields disagree with (or appear without)
@@ -958,7 +989,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
     /// The parser sets `is_drop_whole_replica` only for `SYSTEM DROP [DATABASE] REPLICA 'r'` with no
     /// `FROM DATABASE`/`FROM TABLE`/`FROM ZKPATH` target (the replica name itself and `FROM SHARD`
-    /// are still allowed). `InterpreterSystemQuery::dropReplica`/`dropDatabaseReplica` check
+    /// are still allowed). `DropReplicaCommands::dropReplica`/`dropDatabaseReplica` check
     /// `is_drop_whole_replica` before the scoped ZooKeeper-path branch, so a `clickhouse_json`
     /// payload combining it with a target would execute the whole-replica drop while `formatImpl`
     /// prints the scoped form. Reject the parser-impossible combination.
@@ -967,6 +998,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'is_drop_whole_replica' cannot be combined with a database, table, or ZooKeeper-path target "
             "during AST JSON deserialization");
+    /// The parser accepts `FROM TABLE` only for `SYSTEM DROP REPLICA`; `dropDatabaseReplica` ignores `table`,
+    /// so a payload with it would print `FROM TABLE` while dropping the database replica.
+    if (type == Type::DROP_DATABASE_REPLICA && table)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`SYSTEM DROP DATABASE REPLICA` cannot have a 'table' target during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
@@ -1091,6 +1127,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         case Type::CANCEL:
         case Type::REFRESH:
         case Type::CLEAR_TIME_SERIES_CACHES:
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
             if (!table)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "`SYSTEM {}` requires 'table' during AST JSON deserialization", typeToString(type));
             break;

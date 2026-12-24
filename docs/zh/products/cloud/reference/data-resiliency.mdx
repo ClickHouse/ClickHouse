@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', '数据恢复能力', '灾难恢复']
 
 本页介绍 ClickHouse Cloud 的灾难恢复建议，以及客户在发生中断后进行恢复的指导。
 ClickHouse Cloud 目前不支持自动故障转移，也不支持跨多个地理区域的自动同步。
+[跨区域复制](/zh/products/cloud/features/infrastructure/cross-region-replication)可将服务的数据同步复制到第二个区域，并支持手动故障转移，该功能目前在 AWS 上处于私有预览阶段。
 
 <Tip>
   客户应定期执行 备份 恢复测试，以了解其服务规模和配置对应的具体 RTO。
