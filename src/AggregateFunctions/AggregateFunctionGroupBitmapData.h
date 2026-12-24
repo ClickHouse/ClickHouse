@@ -49,8 +49,9 @@ private:
     using UnsignedT = std::make_unsigned_t<T>;
     SmallSet<T, small_set_size> small;
     using ValueBuffer = VectorWithMemoryTracking<T>;
-    using RoaringBitmap = std::conditional_t<sizeof(T) >= 8, roaring::Roaring64Map, roaring::Roaring>;
-    using Value = std::conditional_t<sizeof(T) >= 8, UInt64, UInt32>;
+    static constexpr bool use_roaring64 = sizeof(T) >= 8;
+    using RoaringBitmap = std::conditional_t<use_roaring64, roaring::Roaring64Map, roaring::Roaring>;
+    using Value = std::conditional_t<use_roaring64, UInt64, UInt32>;
     std::shared_ptr<RoaringBitmap> roaring_bitmap;
 
     void toLarge()
@@ -62,10 +63,12 @@ private:
     }
 
 public:
-    bool isLarge() const { return roaring_bitmap != nullptr; }
-    bool isSmall() const { return roaring_bitmap == nullptr; }
+    [[nodiscard]] bool isLarge() const { return roaring_bitmap != nullptr; }
+    [[nodiscard]] bool isSmall() const { return roaring_bitmap == nullptr; }
 
-    void add(T value)
+    /// Inlined into the per-element loops of `bitmapBuild` and `groupBitmap`; clang 23 stopped doing that on its own
+    /// and paid a call per inserted element.
+    ALWAYS_INLINE void add(T value)
     {
         if (isSmall())
         {
@@ -113,7 +116,7 @@ public:
         }
     }
 
-    UInt64 size() const
+    [[nodiscard]] UInt64 size() const
     {
         if (isSmall())
             return small.size();
@@ -163,6 +166,11 @@ public:
             readStringGrowing(buf, size, in);
 
             roaring_bitmap = std::make_shared<RoaringBitmap>(RoaringBitmap::readSafe(buf.data(), size));
+
+            /// `readSafe` does not validate structure. Reject malformed bitmaps before any set operation.
+            const char * reason = nullptr;
+            if (!roaring_bitmap->internal_validate(&reason))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid roaring bitmap in groupBitmap state: {}", reason ? reason : "unknown reason");
         }
         else
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown type of roaring bitmap");
@@ -192,7 +200,7 @@ public:
     /**
      * Get a new RoaringBitmap from elements of small
      */
-    std::shared_ptr<RoaringBitmap> getNewRoaringBitmapFromSmall() const
+    [[nodiscard]] std::shared_ptr<RoaringBitmap> getNewRoaringBitmapFromSmall() const
     {
         std::shared_ptr<RoaringBitmap> ret = std::make_shared<RoaringBitmap>();
         for (const auto & x : small)
@@ -336,14 +344,9 @@ public:
                     ++ret;
             }
         }
-        else if constexpr (sizeof(T) < 8)
-        {
-            ret = roaring_bitmap->and_cardinality(*r1.roaring_bitmap);
-        }
         else
         {
-            /// Roaring64Map exposes no and_cardinality, so the intersection must be materialized.
-            ret = (*roaring_bitmap & *r1.roaring_bitmap).cardinality();
+            ret = roaring_bitmap->and_cardinality(*r1.roaring_bitmap);
         }
         return ret;
     }
@@ -423,15 +426,9 @@ public:
                     return 1;
             }
         }
-        else if constexpr (sizeof(T) < 8)
-        {
-            if (roaring_bitmap->intersect(*r1.roaring_bitmap))
-                return 1;
-        }
         else
         {
-            /// Roaring64Map exposes no intersect, so the intersection must be materialized.
-            if ((*roaring_bitmap & *r1.roaring_bitmap).cardinality() > 0)
+            if (roaring_bitmap->intersect(*r1.roaring_bitmap))
                 return 1;
         }
 
@@ -506,6 +503,110 @@ public:
             return small.find(static_cast<T>(x)) != small.end();
 
         return roaring_bitmap->contains(static_cast<Value>(static_cast<T>(x)));
+    }
+
+    /**
+     * Context for `rb_contains_bulk`. It caches the container found by the previous lookup in the same bitmap
+     * (or its absence), so consecutive lookups of values that share the high 16 bits skip the container search.
+     * It is bound to one bitmap: a context must not be reused with another bitmap.
+     */
+    struct BulkContext
+    {
+        const roaring::internal::container_t * container = nullptr;
+        /// High 16 bits of the previous lookup, -1 before the first lookup.
+        Int32 key = -1;
+        uint8_t typecode = 0;
+
+        struct Entry
+        {
+            const roaring::internal::container_t * container;
+            uint8_t typecode;
+        };
+
+        /// The containers indexed by their high 16 bits minus those of the first container, if filled by `buildLookupTable`.
+        UInt32 first_key = 0;
+        PODArray<Entry> table;
+    };
+
+    /**
+     * Same as `rb_contains`, but for a sequence of lookups in the same bitmap.
+     * Unlike `roaring::Roaring::containsBulk`, a change of the container is handled by the same search as in
+     * `rb_contains` (or by the table of `buildLookupTable`) rather than by galloping from the previous container,
+     * so unordered lookups are not slower.
+     */
+    ALWAYS_INLINE UInt8 rb_contains_bulk(UInt64 x, BulkContext & context) const /// NOLINT
+    {
+        if constexpr (use_roaring64)
+            return rb_contains(x);
+        else
+        {
+            if (x > static_cast<UInt64>(std::numeric_limits<UnsignedT>::max()))
+                return 0;
+
+            if (isSmall())
+                return small.find(static_cast<T>(x)) != small.end();
+
+            const Value value = static_cast<Value>(static_cast<T>(x));
+            const Int32 key = static_cast<Int32>(value >> 16);
+            if (key != context.key)
+                findContainer(key, context);
+            return context.container && roaring::internal::container_contains(context.container, value & 0xFFFF, context.typecode);
+        }
+    }
+
+    /// The slow path of `rb_contains_bulk`, kept out of line so that the per-row part stays small enough to inline.
+    NO_INLINE void findContainer(Int32 key, BulkContext & context) const
+    {
+        context.key = key;
+        if (!context.table.empty())
+        {
+            const UInt32 unsigned_key = static_cast<UInt32>(key);
+            if (unsigned_key < context.first_key || unsigned_key - context.first_key >= context.table.size())
+            {
+                context.container = nullptr;
+                return;
+            }
+            const auto & entry = context.table[unsigned_key - context.first_key];
+            context.container = entry.container;
+            context.typecode = entry.typecode;
+            return;
+        }
+
+        const auto & high_low_container = roaring_bitmap->roaring.high_low_container;
+        const Int32 index = roaring::internal::ra_get_index(&high_low_container, static_cast<UInt16>(key));
+        context.container = index < 0
+            ? nullptr
+            : roaring::internal::ra_get_container_at_index(&high_low_container, static_cast<UInt16>(index), &context.typecode);
+    }
+
+    /// Lets `findContainer` take containers from a table instead of searching. The table is built only if it is small compared to
+    /// the number of rows, so that it costs little even if the rows rarely change the container (e.g. sorted values).
+    /// A container takes about as long to add as 4 entries.
+    void buildLookupTable(BulkContext & context, size_t rows) const
+    {
+        if constexpr (!use_roaring64)
+        {
+            if (isSmall())
+                return;
+
+            const auto & high_low_container = roaring_bitmap->roaring.high_low_container;
+            const size_t containers = high_low_container.size;
+            if (containers == 0)
+                return;
+
+            const UInt32 first_key = high_low_container.keys[0];
+            const size_t size = high_low_container.keys[containers - 1] - first_key + 1;
+            if ((size + containers * 4) * 4 > rows)
+                return;
+
+            context.first_key = first_key;
+            context.table.resize_fill(size, {nullptr, 0});
+            for (size_t i = 0; i < containers; ++i)
+            {
+                auto & entry = context.table[high_low_container.keys[i] - first_key];
+                entry.container = roaring::internal::ra_get_container_at_index(&high_low_container, static_cast<UInt16>(i), &entry.typecode);
+            }
+        }
     }
 
     /**
@@ -1008,7 +1109,8 @@ struct AggregateFunctionGroupBitmapData
 {
     // If false, all bitmap operations will be treated as merge to initialize the state
     bool init = false;
-    RoaringBitmapWithSmallSet<T, 32> roaring_bitmap_with_small_set;
+    using Bitmap = RoaringBitmapWithSmallSet<T, 32>;
+    Bitmap roaring_bitmap_with_small_set;
     static const char * name() { return "groupBitmap"; }
 };
 

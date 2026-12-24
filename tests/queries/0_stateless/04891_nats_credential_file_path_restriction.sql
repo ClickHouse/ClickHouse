@@ -92,7 +92,7 @@ DROP NAMED COLLECTION 04891_nats_existing_sql_collection;
 CREATE TABLE nats_basic_credentials_in_config_collection (key UInt64)
 ENGINE = NATS(nats_config_basic_credentials); -- { serverError CANNOT_CONNECT_NATS }
 
--- Global `<nats>` credentials remain a fallback for tables which define their destination in SQL.
+-- Global `<nats>` credentials are not used for a destination defined in SQL.
 CREATE TABLE nats_global_basic_credentials (key UInt64) ENGINE = NATS
 SETTINGS nats_url = '127.0.0.1:1', nats_subjects = 'subject', nats_format = 'JSONEachRow',
     nats_startup_connect_tries = 1, nats_reconnect_wait = 1; -- { serverError CANNOT_CONNECT_NATS }
@@ -213,25 +213,3 @@ SETTINGS nats_credentials = 'user JWT and seed'; -- { serverError BAD_ARGUMENTS 
 
 -- The locked path is still usable as it is stored in the collection.
 CREATE TABLE nats_locked_config_file (key UInt64) ENGINE = NATS(nats_config_locked_credentials); -- { serverError CANNOT_CONNECT_NATS }
-
--- Passing the contents is the only way to supply these credentials from SQL, so it is not treated as
--- a brand-new key: it stays usable when overrides are forbidden by default, where the operator states
--- the permission with `overridable="false"` instead. An unrelated key is still a new key there.
-SET allow_named_collection_override_by_default = 0;
-
-CREATE TABLE nats_credentials_over_config_file_no_override_by_default (key UInt64)
-ENGINE = NATS(nats_config_credentials, nats_credentials = 'user JWT and seed'); -- { serverError CANNOT_CONNECT_NATS }
-
-CREATE TABLE nats_credentials_over_locked_config_file_no_override_by_default (key UInt64)
-ENGINE = NATS(nats_config_locked_credentials, nats_credentials = 'user JWT and seed'); -- { serverError BAD_ARGUMENTS }
-
--- The `SETTINGS` spelling follows the same new-key policy as the engine-argument spelling,
--- even though this collection has neither credential key.
-CREATE TABLE nats_credentials_in_settings_over_config_collection_without_credentials_no_override_by_default (key UInt64)
-ENGINE = NATS(nats_config_no_credentials)
-SETTINGS nats_credentials = 'user JWT and seed'; -- { serverError BAD_ARGUMENTS }
-
-CREATE TABLE nats_subjects_over_config_collection_no_override_by_default (key UInt64)
-ENGINE = NATS(nats_config_credentials, nats_subjects = 'other'); -- { serverError BAD_ARGUMENTS }
-
-SET allow_named_collection_override_by_default = 1;

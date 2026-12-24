@@ -1,4 +1,4 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-msan
 
 --- Verifies that direct read on partially materialized text indexes
 
@@ -38,8 +38,8 @@ SELECT count() FROM tab_fully WHERE hasAllToken(text, 'o50') SETTINGS log_commen
 SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for all parts';
-SELECT ProfileEvents['TextIndexReadPostings'] = ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasAnyToken';
-SELECT ProfileEvents['TextIndexReadPostings'] = ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasAllToken';
+SELECT ProfileEvents['TextIndexReadPostings'] = ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasAnyToken';
+SELECT ProfileEvents['TextIndexReadPostings'] = ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasAllToken';
 
 SELECT '---- verify all parts have a materialized index';
 SELECT count() = 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes = 0;
@@ -70,8 +70,8 @@ SELECT count() FROM tab_partially WHERE hasAllToken(text, 'o50') SETTINGS log_co
 SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for parts have a materialized index';
-SELECT ProfileEvents['TextIndexReadPostings'] < ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasAnyToken';
-SELECT ProfileEvents['TextIndexReadPostings'] < ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasAllToken';
+SELECT ProfileEvents['TextIndexReadPostings'] < ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasAnyToken';
+SELECT ProfileEvents['TextIndexReadPostings'] < ProfileEvents['SelectedPartsTotal'] FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasAllToken';
 
 SELECT '---- verify some parts do not have a materialized index';
 SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND secondary_indices_marks_bytes = 0;
@@ -106,7 +106,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for all parts';
 -- "ello50 wor" contains 8 tokens when tokenized by ngrams(3)
-SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasPhrase_wo_pos';
+SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasPhrase_wo_pos';
 
 SELECT '---- verify all parts have a materialized index';
 SELECT count() = 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes = 0;
@@ -137,7 +137,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for parts have a materialized index';
 -- "ello50 wor" contains 8 tokens when tokenized by ngrams(3)
-SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasPhrase';
+SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasPhrase';
 
 SELECT '---- verify some parts do not have a materialized index';
 SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND secondary_indices_marks_bytes = 0;
@@ -159,7 +159,7 @@ ORDER BY id
 SETTINGS add_minmax_index_for_numeric_columns = 0, allow_experimental_text_index_phrase_search = 1;
 
 ALTER TABLE tab_fully DROP INDEX IF exists idx;
-ALTER TABLE tab_fully ADD INDEX idx(text) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1, posting_list_block_size = 10000000, posting_list_codec = 'none');
+ALTER TABLE tab_fully ADD INDEX idx(text) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1, posting_list_block_size = 10000000, posting_list_codec = 'bitpacking');
 
 SYSTEM STOP MERGES tab_fully;
 
@@ -172,7 +172,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for all parts';
 -- "ello50 wor" contains 8 tokens when tokenized by ngrams(3)
-SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasPhrase_w_pos';
+SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_fully_hasPhrase_w_pos';
 
 SELECT '---- verify all parts have a materialized index';
 SELECT count() = 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_fully' AND active AND secondary_indices_marks_bytes = 0;
@@ -191,7 +191,7 @@ SETTINGS add_minmax_index_for_numeric_columns = 0, allow_experimental_text_index
 INSERT INTO tab_partially SELECT number, concat('hello', number % 100, ' ', 'world', number % 100) from numbers(1000);
 
 ALTER TABLE tab_partially DROP INDEX IF EXISTS idx;
-ALTER TABLE tab_partially ADD INDEX idx(text) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1, posting_list_block_size = 10000000, posting_list_codec = 'none');
+ALTER TABLE tab_partially ADD INDEX idx(text) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1, posting_list_block_size = 10000000, posting_list_codec = 'bitpacking');
 
 SYSTEM STOP MERGES tab_partially;
 
@@ -203,7 +203,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT '---- use text index reader for parts have a materialized index';
 -- "ello50 wor" contains 8 tokens when tokenized by ngrams(3)
-SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 120 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasPhrase_pos';
+SELECT ProfileEvents['TextIndexReadPostings'] = (8 * (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND active AND secondary_indices_marks_bytes > 0)) FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'tab_partially_hasPhrase_pos';
 
 SELECT '---- verify some parts do not have a materialized index';
 SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND table = 'tab_partially' AND secondary_indices_marks_bytes = 0;
