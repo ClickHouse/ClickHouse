@@ -3169,6 +3169,33 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     return res;
 }
 
+void MergeTreeData::MergingParams::checkNestedArraySizes(
+    const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const
+{
+    /// Merges of the other modes keep whole rows.
+    if ((mode != Aggregating && mode != Summing && mode != Coalescing) || !settings[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    Block nested_arrays;
+    for (const auto & column : stored_columns)
+        if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+            nested_arrays.insert(merged_block.getByName(column.name));
+
+    try
+    {
+        Nested::validateArraySizes(nested_arrays);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "while merging rows of {}MergeTree. A merge calculates each array on its own, but the arrays of a Nested structure "
+            "share their sizes in a data part, so the part is not written. If an array has a DEFAULT of another size, remove it with "
+            "ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT. Otherwise, copy the data with INSERT SELECT into a table with setting "
+            "share_nested_offsets = 0", getModeName());
+        throw;
+    }
+}
+
 String MergeTreeData::MergingParams::getModeName() const
 {
     switch (mode)
