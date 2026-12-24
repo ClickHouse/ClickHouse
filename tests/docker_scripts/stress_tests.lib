@@ -143,9 +143,9 @@ function configure()
 
     if [[ -n "$RANDOMIZE_KEEPER_FEATURE_FLAGS" ]] && [[ "$RANDOMIZE_KEEPER_FEATURE_FLAGS" -eq 1 ]]; then
         # transactions.xml is always installed here, and transactions require Keeper to advertise
-        # FILTERED_LIST, MULTI_READ, LIST_WITH_STAT_AND_DATA and CHECK_STAT (see TransactionManager).
+        # FILTERED_LIST, MULTI_READ, LIST_WITH_STAT_AND_DATA, CHECK_STAT, CREATE_IF_NOT_EXISTS and TRY_REMOVE
+        # (see TransactionManager), so those are not randomized.
         randomize_config_boolean_value check_not_exists keeper_port
-        randomize_config_boolean_value create_if_not_exists keeper_port
         randomize_config_boolean_value remove_recursive keeper_port
     fi
 
