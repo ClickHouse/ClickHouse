@@ -7,6 +7,7 @@
 #include <Compression/registerCompressionCodecs.h>
 #include <DataTypes/IDataType.h>
 #include <base/unaligned.h>
+#include <base/sanitizer_defs.h>
 
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTLiteral.h>
@@ -123,8 +124,8 @@ class CompressionCodecDoubleDelta : public ICompressionCodec
 public:
     explicit CompressionCodecDoubleDelta(UInt8 data_bytes_size_);
 
-    uint8_t getMethodByte() const override;
-    ASTPtr getCodecDescription() const override;
+    [[nodiscard]] uint8_t getMethodByte() const override;
+    [[nodiscard]] ASTPtr getCodecDescription() const override;
 
     void updateHash(SipHash & hash) const override;
 
@@ -134,12 +135,12 @@ protected:
 
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
 
-    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
+    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 
-    bool isCompression() const override { return true; }
-    bool isGenericCompression() const override { return false; }
-    bool isDeltaCompression() const override { return true; }
-    String getDescription() const override { return "Stores difference between neighboring delta values; suitable for time series data."; }
+    [[nodiscard]] bool isCompression() const override { return true; }
+    [[nodiscard]] bool isGenericCompression() const override { return false; }
+    [[nodiscard]] bool isDeltaCompression() const override { return true; }
+    [[nodiscard]] String getDescription() const override { return "Stores difference between neighboring delta values; suitable for time series data."; }
 
 private:
     UInt8 data_bytes_size;
@@ -276,8 +277,10 @@ UInt64 getCompressedDataSize(UInt8 data_bytes_size, UInt32 uncompressed_size)
     return (items_count * max_item_size_bits + 7) / 8;
 }
 
+/// Double delta coding is modular arithmetic by definition: the deltas wrap around, and the
+/// decoder recovers the original values by wrapping back.
 template <typename ValueType>
-UInt32 compressDataForType(const char * source, UInt32 source_size, char * dest)
+UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UInt32 source_size, char * dest)
 {
     // Since only unsigned int has granted 2-complement overflow handling,
     // we are doing math here only on unsigned types.
@@ -364,7 +367,7 @@ UInt32 compressDataForType(const char * source, UInt32 source_size, char * dest)
 }
 
 template <typename ValueType>
-UInt32 decompressDataForType(const char * source, UInt32 source_size, char * dest, UInt32 output_size)
+UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, UInt32 source_size, char * dest, UInt32 output_size)
 {
     static_assert(is_unsigned_v<ValueType>, "ValueType must be unsigned.");
     using UnsignedDeltaType = ValueType;
@@ -373,7 +376,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     const char * output_end = dest + output_size;
     const char * const original_dest = dest;
 
-    if (source + sizeof(UInt32) > source_end)
+    if (static_cast<size_t>(source_end - source) < sizeof(UInt32))
         return 0;
 
     const UInt32 items_count = unalignedLoadLittleEndian<UInt32>(source);
@@ -383,11 +386,11 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     UnsignedDeltaType prev_delta{};
 
     // decoding first item
-    if (source + sizeof(ValueType) > source_end || items_count < 1)
+    if (static_cast<size_t>(source_end - source) < sizeof(ValueType) || items_count < 1)
         return 0;
 
     prev_value = unalignedLoadLittleEndian<ValueType>(source);
-    if (dest + sizeof(prev_value) > output_end)
+    if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
     unalignedStoreLittleEndian<ValueType>(dest, prev_value);
 
@@ -395,12 +398,12 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     dest += sizeof(prev_value);
 
     // decoding second item
-    if (source + sizeof(UnsignedDeltaType) > source_end || items_count < 2)
+    if (static_cast<size_t>(source_end - source) < sizeof(UnsignedDeltaType) || items_count < 2)
         return static_cast<UInt32>(dest - original_dest);
 
     prev_delta = unalignedLoadLittleEndian<UnsignedDeltaType>(source);
     prev_value = prev_value + static_cast<ValueType>(prev_delta);
-    if (dest + sizeof(prev_value) > output_end)
+    if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
     unalignedStoreLittleEndian<ValueType>(dest, prev_value);
 
@@ -433,7 +436,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
 
         prev_delta += double_delta;
         prev_value += prev_delta;
-        if (dest + sizeof(prev_value) > output_end)
+        if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
         unalignedStoreLittleEndian<ValueType>(dest, prev_value);
         dest += sizeof(prev_value);
@@ -452,6 +455,8 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
 
         static_assert(sizeof(WRITE_SPEC_LUT)/sizeof(WRITE_SPEC_LUT[0]) == 32); // 5-bit prefix lookup table
         const auto write_spec = WRITE_SPEC_LUT[reader.peekByte() >> (8 - 5)]; // only 5 high bits of peeked byte value
+        if (write_spec.prefix_bits > reader.remaining())
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
 
         reader.skipBufferedBits(write_spec.prefix_bits); // discard the prefix value, since we've already used it
         if (write_spec.data_bits != 0)
@@ -468,7 +473,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
 
         const UnsignedDeltaType delta = double_delta + prev_delta;
         const ValueType curr_value = prev_value + delta;
-        if (dest + sizeof(curr_value) > output_end)
+        if (static_cast<size_t>(output_end - dest) < sizeof(curr_value))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
         unalignedStoreLittleEndian<ValueType>(dest, curr_value);
         dest += sizeof(curr_value);
