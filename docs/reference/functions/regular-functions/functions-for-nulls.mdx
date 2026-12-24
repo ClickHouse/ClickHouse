@@ -399,11 +399,11 @@ isZeroOrNull(x)
 
 **Arguments**
 
-- `x` — A numeric value. [`UInt`](/reference/data-types/int-uint)
+- `x` — A numeric value, possibly `Nullable`, or `NULL`. [`(U)Int8/16/32/64`](/reference/data-types/int-uint) or [`Float32/Float64`](/reference/data-types/float)
 
 **Returned value**
 
-Returns `1` if `x` is `NULL` or equal to zero, otherwise `0`. [`UInt8/16/32/64`](/reference/data-types/int-uint) or [`Float32/Float64`](/reference/data-types/float)
+Returns `1` if `x` is `NULL` or equal to zero, otherwise `0`. [`UInt8`](/reference/data-types/int-uint)
 
 **Examples**
 
