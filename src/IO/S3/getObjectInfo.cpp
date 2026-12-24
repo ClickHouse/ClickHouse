@@ -87,6 +87,11 @@ namespace
         ObjectInfo object_info;
         object_info.size = static_cast<size_t>(result.GetContentLength());
         object_info.is_size_known = result.ContentLengthHasBeenSet();
+        /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`. `PocoHTTPClient` detects it
+        /// from the response headers and marks the response in its user-defined metadata (dropping the same key
+        /// if it comes from the server). A transcoded response never has `Content-Length`.
+        const Aws::String transcoding_key(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
+        object_info.is_server_side_decompressed = !object_info.is_size_known && result.GetMetadata().contains(transcoding_key);
         object_info.last_modification_time = result.GetLastModified().Seconds();
         object_info.etag = result.GetETag();
         object_info.version_id = pinnableVersionId(result.GetVersionId());
@@ -100,7 +105,11 @@ namespace
         object_info.headers.website_redirect_location = result.GetWebsiteRedirectLocation();
 
         if (with_metadata)
+        {
             object_info.metadata = objectAttributesFromAwsMap(result.GetMetadata());
+            /// The marker is not a part of the metadata of the object.
+            object_info.metadata.erase(String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY));
+        }
 
         /// `HeadObject` reports the tag count, so untagged objects cost no `GetObjectTagging` call; callers that
         /// need tags hidden from a restricted `HeadObject` ask via `getObjectTags`.

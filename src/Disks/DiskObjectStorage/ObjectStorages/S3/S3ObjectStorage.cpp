@@ -779,6 +779,7 @@ std::optional<ObjectMetadata> S3ObjectStorage::tryGetObjectVersionMetadata(const
     ObjectMetadata result;
     result.size_bytes = object_info.size;
     result.is_size_known = object_info.is_size_known;
+    result.is_server_side_decompressed = object_info.is_server_side_decompressed;
     result.last_modified = Poco::Timestamp::fromEpochTime(object_info.last_modification_time);
     result.etag = object_info.etag;
     result.version_id = object_info.version_id;
@@ -821,6 +822,7 @@ ObjectMetadata S3ObjectStorage::getObjectMetadata(const std::string & path, bool
     ObjectMetadata result;
     result.size_bytes = object_info.size;
     result.is_size_known = object_info.is_size_known;
+    result.is_server_side_decompressed = object_info.is_server_side_decompressed;
     result.last_modified = Poco::Timestamp::fromEpochTime(object_info.last_modification_time);
     result.etag = object_info.etag;
     result.version_id = object_info.version_id;
