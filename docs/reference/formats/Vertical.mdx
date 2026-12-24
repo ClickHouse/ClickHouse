@@ -35,18 +35,41 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-Rows are not escaped in Vertical format:
+By default, the control characters in values and in column names are shown as visible symbols, so that the terminal neither swallows them nor interprets them:
+
+- The C0 controls `0x00`-`0x1F` and `DEL` `0x7F` are shown as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`).
+- The C1 controls (`U+0080`-`U+009F`) and the bytes that are not valid UTF-8 are shown as `U+FFFD` (`�`).
+
+For example, a NUL is shown as `␀`:
 
 ```sql
-SELECT 'string with \'quotes\' and \t with some special \n characters' AS test FORMAT Vertical
+SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
 ```
 
 ```response
 Row 1:
 ──────
-test: string with 'quotes' and      with some special
- characters
+test: string with a NUL ␀ character
 ```
+
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed in a value is printed as is and breaks the line. A line feed in a column name is replaced, because a name is rendered on a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what lets the data carry a visualization. Any other `ESC` is shown as `␛`, and the bytes after it are printed as text.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
+
+To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
+
+```sql
+SELECT 'string with a NUL \0 character' AS test
+FORMAT Vertical
+SETTINGS output_format_pretty_display_control_characters = 0
+```
+
+The response then contains the raw `NUL` byte instead. A terminal swallows it, so the value
+reads as if the character were simply missing.
 
 This format is only appropriate for outputting a query result, but not for parsing (retrieving data to insert in a table).
 
