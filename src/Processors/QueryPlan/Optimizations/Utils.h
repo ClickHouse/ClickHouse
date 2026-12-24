@@ -85,6 +85,9 @@ enum class FilterResult
 /// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
 [[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
 
+/// True for a step that sends or receives the data of an exchange of a distributed plan.
+[[nodiscard]] bool isExchangeEndpointStep(const IQueryPlanStep & step);
+
 /// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
 [[nodiscard]] std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);

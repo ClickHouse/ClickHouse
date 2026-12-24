@@ -8,6 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_06156 (x UInt8) ENGINE = MergeTree ORDER BY x"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO t_06156 VALUES (1), (2), (3)"
+
 python3 - <<'PYEOF'
 import os
 import socket
@@ -92,9 +95,12 @@ def node(step, payload, columns=(), children=(), settings=st(), version=0):
     return (vu(len(children)) + b"".join(children) + sb(step) + vu(version) + sb("") + header(columns)
             + settings + payload)
 
-def run(label, root):
+SENT = []
+
+def run(label, root, settings=st()):
     # The plan, then the empty block that ends the external tables of the query, so that the server builds
     # the pipeline of the plan and runs it.
+    SENT.append((label, root))
     plan = vu(VERSION) + vu(0) + NUL + root + vu(0)   # version, max_threads, concurrency, the steps, no sets
     qid = os.urandom(16).hex()
     info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
@@ -108,7 +114,7 @@ def run(label, root):
                   + sb(DATABASE) + sb(USER) + sb(PASSWORD))
         skip_hello(f)
         s.sendall(sb("") + sb("notchunked") + sb("notchunked") + vu(0)   # addendum
-                  + vu(1) + sb(qid) + info + sb("") + sb("") + sb("")
+                  + vu(1) + sb(qid) + info + settings + sb("") + sb("")
                   + vu(7) + NUL + sb("SELECT 1") + sb("")   # 7 == QueryProcessingStage::QueryPlan
                   + vu(13) + plan
                   + vu(2) + sb("") + b"\x01\x00\x02\xff\xff\xff\xff\x00" + vu(0) + vu(0))   # Data, an empty block
@@ -144,7 +150,23 @@ run("MergeRuntimeFilters", node("MergeRuntimeFilters", sb("f") + U8 + sb("in") +
 # fan-in) and the rendezvous key.
 run("BuildRuntimeFilter", node("BuildRuntimeFilter", sb("dummy") + U8 + sb("f") + b"\x01" + b"\x01" + sb("ex")
                                + vec(["0"]) + vu(1) + sb("k"), [("dummy", U8)], [ONE], GEOMETRY, version=1))
+
+# The same plans with `make_distributed_plan`, which sends the plan to a stateless worker as a task.
+for label, root in SENT[1:]:
+    run("make_distributed_plan " + label, root, st(make_distributed_plan=1))
+run("make_distributed_plan without fallback GatherReceive", SENT[1][1],
+    st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0))
+
+# Step version 1: database, table, the column, max_block_size, num_streams, no flags, the number of buckets, no
+# read in order, and the task parameter of a bucketed read.
+def read(buckets):
+    return node("ReadFromMergeTree", sb(DATABASE) + sb("t_06156") + vec(["x"]) + vu(65536) + vu(1) + NUL
+                + vu(buckets) + vu(0) + (sb("p") if buckets else b""), [("x", U8)], version=1)
+
+run("ReadFromMergeTree", read(0), st(make_distributed_plan=0))
+run("make_distributed_plan bucketed ReadFromMergeTree", read(2), st(make_distributed_plan=1))
 PYEOF
 
 # The server has to be serving after each refusal.
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM numbers(5)"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t_06156"
