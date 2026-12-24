@@ -120,16 +120,30 @@ inline ALWAYS_INLINE void unpackVertical32(const uint8_t * in, unsigned b, uint3
     }
 }
 
+/// The smallest of the deltas of two groups `x` and `y`, folded into `min_delta` for the check of `check_zero_delta` that
+/// no delta is zero. The first delta of a block, from the value before it, is not checked: `skip_first` is 1 in its lane
+/// in the first step, and zero after it.
+inline ALWAYS_INLINE void foldMinDelta(UInt32x4 & min_delta, UInt32x4 & skip_first, UInt32x4 x, UInt32x4 y) noexcept
+{
+    min_delta = __builtin_elementwise_min(min_delta, __builtin_elementwise_min(x | skip_first, y));
+    skip_first = UInt32x4{};
+}
+
 // SIMD delta reconstruction (inclusive prefix sum) over a contiguous uint32 residual
 // array, with a running carry across blocks. `plus` is 0 for d0 and 1 for d1 (gap-1).
 // Replaces the scalar prefix-sum: each 4-lane group does a 2-step in-vector scan
 // (lane-wise left shifts, which lower to a single byte-shift each) plus the carry.
-template <uint32_t plus>
-inline ALWAYS_INLINE void deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry) noexcept
+// With `check_zero_delta`, returns whether a delta is zero, except the first one, from the value before the block.
+// The sums overflow on corrupted input, which the order check detects.
+template <uint32_t plus, bool check_zero_delta = false>
+inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry) noexcept
 {
     const UInt32x4 plusv = UInt32x4{} + plus;
     UInt32x4 cv = UInt32x4{} + carry;
+    [[maybe_unused]] UInt32x4 min_delta = ~UInt32x4{};
+    [[maybe_unused]] UInt32x4 skip_first = {1, 0, 0, 0};
     unsigned i = 0;
+
     /// Two groups per step: their local sums do not depend on the carry, so the carry chain is one add and one broadcast per 8 values.
     for (; i + 8 <= cnt; i += 8)
     {
@@ -139,6 +153,8 @@ inline ALWAYS_INLINE void deltaDecode32(uint32_t * out, unsigned cnt, uint32_t &
         std::memcpy(&y, out + i + 4, 16);
         x += plusv;
         y += plusv;
+        if constexpr (check_zero_delta)
+            foldMinDelta(min_delta, skip_first, x, y);
         x += SIMD::shiftLanesUp<1>(x);
         y += SIMD::shiftLanesUp<1>(y);
         x += SIMD::shiftLanesUp<2>(x);
@@ -150,21 +166,43 @@ inline ALWAYS_INLINE void deltaDecode32(uint32_t * out, unsigned cnt, uint32_t &
         std::memcpy(out + i + 4, &y, 16);
         cv = SIMD::broadcastLane<3>(y);
     }
+
     uint32_t c = cv[0];
+    bool has_zero_delta = false;
+
+    if constexpr (check_zero_delta)
+    {
+        /// A block of less than 8 values has no vector step, and its first delta is in the tail.
+        has_zero_delta = cnt >= 8 && __builtin_reduce_min(min_delta) == 0;
+
+        if (i == 0)
+        {
+            c += out[0] + plus;
+            out[0] = c;
+            i = 1;
+        }
+    }
+
     for (; i < cnt; ++i) // tail of at most 7 values
     {
-        c += out[i] + plus;
+        const uint32_t delta = out[i] + plus;
+        /// Not a minimum: the compiler may turn it into a branch on the data.
+        if constexpr (check_zero_delta)
+            has_zero_delta |= delta == 0;
+
+        c += delta;
         out[i] = c;
     }
     carry = c;
+    return has_zero_delta;
 }
 
 // Fused single-pass unpack + delta: like unpackVertical32 but each row's 4 residuals are
 // prefix-summed with the running carry and stored as final values, so there is no second
 // pass over the output. Valid only for exception-free blocks (residuals == decoded base).
-// plus is 0 for d0, 1 for d1.
-template <uint32_t plus>
-inline ALWAYS_INLINE void unpackVertical32FusedDelta(
+// plus is 0 for d0, 1 for d1. With `check_zero_delta`, returns whether a delta is zero as `deltaDecode32` does.
+template <uint32_t plus, bool check_zero_delta = false>
+inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
     const uint8_t * in, unsigned b, uint32_t * out, uint32_t & carry) noexcept
 {
     const uint32_t m = (1u << b) - 1u; // b in [1,31]
@@ -174,6 +212,9 @@ inline ALWAYS_INLINE void unpackVertical32FusedDelta(
     unsigned bits = 0;
     const uint8_t * p = in;
     UInt32x4 cv = UInt32x4{} + carry;
+    [[maybe_unused]] UInt32x4 min_delta = ~UInt32x4{};
+    [[maybe_unused]] UInt32x4 skip_first = {1, 0, 0, 0};
+
     auto unpack_row = [&]() ALWAYS_INLINE
     {
         UInt32x4 v;
@@ -193,11 +234,16 @@ inline ALWAYS_INLINE void unpackVertical32FusedDelta(
         }
         return v + plusv;
     };
+
     /// Two rows per step, as in `deltaDecode32`: the carry chain is one add and one broadcast per 8 values.
     for (unsigned row = 0; row < 32; row += 2)
     {
         UInt32x4 x = unpack_row();
         UInt32x4 y = unpack_row();
+
+        if constexpr (check_zero_delta)
+            foldMinDelta(min_delta, skip_first, x, y);
+
         x += SIMD::shiftLanesUp<1>(x);
         y += SIMD::shiftLanesUp<1>(y);
         x += SIMD::shiftLanesUp<2>(x);
@@ -210,6 +256,7 @@ inline ALWAYS_INLINE void unpackVertical32FusedDelta(
         cv = SIMD::broadcastLane<3>(y);
     }
     carry = cv[0];
+    return check_zero_delta && __builtin_reduce_min(min_delta) == 0;
 }
 
 }
