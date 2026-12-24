@@ -50,7 +50,7 @@ struct SecretArgumentsSpec
 
     bool hasArgumentSecrets() const
     {
-        return !positional_secret_slots.empty() || !secret_keys.empty() || (settings_as_arguments && !secret_settings.empty()) || custom;
+        return !positional_secret_slots.empty() || !secret_keys.empty() || settings_as_arguments || custom;
     }
 };
 

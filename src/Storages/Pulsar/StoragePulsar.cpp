@@ -995,7 +995,7 @@ namespace
 
 SecretArgumentsSpec pulsarSecretArguments()
 {
-    return {.destination_keys = {"pulsar_service_url"}};
+    return {.settings_as_arguments = true, .destination_keys = {"pulsar_service_url"}};
 }
 
 }
