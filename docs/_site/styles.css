@@ -4437,7 +4437,12 @@ html:has(#ch-search[open]) { overflow: hidden; }
 }
 #ch-search :is(button, a) { cursor: pointer; }
 #ch-search :is(a, button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#ch-search .ch-search-body { overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+#ch-search .ch-search-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
 #ch-search .ch-search-note { padding: 18px 24px; color: var(--muted); font-size: 14px; }
 #ch-search .ch-search-body button { display: block; width: 100%; padding: 12px 24px; text-align: left; }
 #ch-search .ch-search-body button:last-child { margin-bottom: 10px; }

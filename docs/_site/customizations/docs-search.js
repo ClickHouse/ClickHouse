@@ -248,7 +248,14 @@
     // The close event is queued and may arrive after the dialog reopened.
     if (!dialog.open) cancel();
   });
-  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+  // A selection dragged out of the input can produce a click on the dialog.
+  let pressedBackdrop = false;
+  dialog.addEventListener('pointerdown', event => {
+    pressedBackdrop = event.target === dialog;
+  });
+  dialog.addEventListener('click', event => {
+    if (pressedBackdrop && event.target === dialog) dialog.close();
+  });
   function release() {
     if (pending && !body.querySelector('a:hover, a:focus')) render(pending);
   }
