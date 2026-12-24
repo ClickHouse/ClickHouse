@@ -12,6 +12,7 @@
 #include "Poco/Base64.h"
 #include "Poco/Exception.h"
 #include <array>
+#include <utility>
 
 
 namespace Poco
@@ -86,13 +87,25 @@ std::string base64Encode(std::string_view decoded, int options)
 
 std::string base64Decode(std::string_view encoded, int options)
 {
+    auto decoded = tryBase64Decode(encoded, options);
+    if (!decoded)
+        throw DataFormatException();
+    return std::move(*decoded);
+}
+
+
+std::optional<std::string> tryBase64Decode(std::string_view encoded, int options)
+{
     static constexpr int END = -1;
 
     const auto & in_encoding = (options & BASE64_URL_ENCODING) ? IN_ENCODING_URL : IN_ENCODING;
-    const bool skip_whitespace = !(options & BASE64_URL_ENCODING);
+    const bool strict = (options & BASE64_STRICT) != 0;
+    const bool skip_whitespace = !(options & BASE64_URL_ENCODING) && !strict;
     const bool no_padding = (options & BASE64_NO_PADDING) != 0;
 
     size_t size = encoded.size();
+    if (strict && size % 4 != 0 && (!no_padding || size % 4 == 1 || encoded.back() == '='))
+        return std::nullopt;
     size_t pos = 0;
 
     /// Returns the next character that is not skipped, or END.
@@ -120,13 +133,13 @@ std::string base64Decode(std::string_view encoded, int options)
             break;
         group[0] = static_cast<unsigned char>(c);
         if (in_encoding[group[0]] == INVALID)
-            throw DataFormatException();
+            return std::nullopt;
 
         if ((c = read_one()) == END)
             break;
         group[1] = static_cast<unsigned char>(c);
         if (in_encoding[group[1]] == INVALID)
-            throw DataFormatException();
+            return std::nullopt;
 
         for (size_t i = 2; i < 4; ++i)
         {
@@ -134,12 +147,25 @@ std::string base64Decode(std::string_view encoded, int options)
             if (c == END)
             {
                 if (!no_padding)
-                    throw DataFormatException();
+                    return std::nullopt;
                 c = '=';
             }
             group[i] = static_cast<unsigned char>(c);
             if (in_encoding[group[i]] == INVALID)
-                throw DataFormatException();
+                return std::nullopt;
+        }
+
+        if (strict)
+        {
+            if (group[0] == '=' || group[1] == '=')
+                return std::nullopt;
+            if (group[2] == '=')
+            {
+                if (group[3] != '=' || (in_encoding[group[1]] & 0x0F) || pos != size)
+                    return std::nullopt;
+            }
+            else if (group[3] == '=' && ((in_encoding[group[2]] & 0x03) || pos != size))
+                return std::nullopt;
         }
 
         decoded += static_cast<char>((in_encoding[group[0]] << 2) | (in_encoding[group[1]] >> 4));
