@@ -18,13 +18,9 @@ using ClosedPanes = MapWithMemoryTracking<Int64, Chunks>;
 std::pair<std::optional<ClosedWindow>, Int64> tryCloseOldestTumbleWindow(const PaneGrid & grid, Int64 watermark, PaneStates & pane_states)
 {
     if (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
-    {
-        const Int64 window_end = addTimeUnits(closed_pane->pane, grid.size);
-        const Int64 next_window_end = addTimeUnits(window_end, grid.slide);
-        return {ClosedWindow{closed_pane->pane, std::move(closed_pane->chunks)}, next_window_end};
-    }
+        return {ClosedWindow{closed_pane->pane, std::move(closed_pane->chunks)}, nextWindowStart(grid, closed_pane->pane)};
 
-    return {std::nullopt, firstWindowEnd(grid, watermark)};
+    return {std::nullopt, firstWindowStart(grid, watermark)};
 }
 
 void closePanes(Int64 watermark, PaneStates & pane_states, ClosedPanes & closed_panes)
@@ -33,16 +29,15 @@ void closePanes(Int64 watermark, PaneStates & pane_states, ClosedPanes & closed_
         closed_panes[closed_pane->pane].append_range(closed_pane->chunks | std::views::as_rvalue);
 }
 
-std::optional<Int64> tryGetOldestClosedWindowEnd(const PaneGrid & grid, Int64 watermark, const ClosedPanes & closed_panes, const std::optional<Int64> & next_window_end)
+std::optional<Int64> tryGetOldestClosedWindowStart(const PaneGrid & grid, Int64 watermark, const ClosedPanes & closed_panes, Int64 min_window_start)
 {
     if (!closed_panes.empty())
     {
-        Int64 window_end = firstWindowEnd(grid, closed_panes.begin()->first);
-        if (next_window_end)
-            window_end = std::max(window_end, *next_window_end);
-
-        if (window_end <= watermark)
-            return window_end;
+        const Int64 oldest_pane_start = closed_panes.begin()->first;
+        const Int64 oldest_window_start = std::max(firstWindowStart(grid, oldest_pane_start), min_window_start);
+        const Int64 oldest_window_end = windowEnd(grid, oldest_window_start);
+        if (oldest_window_end <= watermark)
+            return oldest_window_start;
     }
 
     return std::nullopt;
@@ -65,25 +60,21 @@ std::pair<std::optional<ClosedWindow>, Int64> tryCloseOldestHopWindow(
     Int64 watermark,
     PaneStates & pane_states,
     ClosedPanes & closed_panes,
-    const std::optional<Int64> & min_window_end)
+    Int64 min_window_start)
 {
     closePanes(watermark, pane_states, closed_panes);
 
-    if (const auto window_end = tryGetOldestClosedWindowEnd(grid, watermark, closed_panes, min_window_end))
+    if (const auto window_start = tryGetOldestClosedWindowStart(grid, watermark, closed_panes, min_window_start))
     {
-        const Int64 window_start = addTimeUnits(*window_end, -grid.size);
-        chassert(closed_panes.begin()->first >= window_start);
+        ClosedWindow closed_window{*window_start, mergePanesBefore(params, closed_panes, windowEnd(grid, *window_start))};
 
-        ClosedWindow closed_window{window_start, mergePanesBefore(params, closed_panes, *window_end)};
-
-        const Int64 next_window_end = addTimeUnits(*window_end, grid.slide);
-        const Int64 next_window_start = addTimeUnits(next_window_end, -grid.size);
+        const Int64 next_window_start = nextWindowStart(grid, *window_start);
         closed_panes.erase(closed_panes.begin(), closed_panes.lower_bound(next_window_start));
 
-        return {std::move(closed_window), next_window_end};
+        return {std::move(closed_window), next_window_start};
     }
 
-    return {std::nullopt, firstWindowEnd(grid, watermark)};
+    return {std::nullopt, firstWindowStart(grid, watermark)};
 }
 
 }
@@ -97,7 +88,7 @@ WindowStates::WindowStates(const StreamingAggregationParams & params_, const Pan
 
 void WindowStates::addPaneStates(Int64 pane, const Columns & columns, size_t rows)
 {
-    const bool is_late = next_window_end && pane < addTimeUnits(*next_window_end, -grid.size);
+    const bool is_late = pane < next_window_start;
     if (!is_late)
         pane_states.getOrOpenPane(pane).addStates(columns, rows);
 }
@@ -106,9 +97,9 @@ std::optional<ClosedWindow> WindowStates::tryCloseOldestWindow(Int64 watermark)
 {
     std::optional<ClosedWindow> closed_window;
     if (grid.pane == grid.size)
-        std::tie(closed_window, next_window_end) = tryCloseOldestTumbleWindow(grid, watermark, pane_states);
+        std::tie(closed_window, next_window_start) = tryCloseOldestTumbleWindow(grid, watermark, pane_states);
     else
-        std::tie(closed_window, next_window_end) = tryCloseOldestHopWindow(params, grid, watermark, pane_states, closed_panes, next_window_end);
+        std::tie(closed_window, next_window_start) = tryCloseOldestHopWindow(params, grid, watermark, pane_states, closed_panes, next_window_start);
 
     return closed_window;
 }

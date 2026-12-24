@@ -5,7 +5,7 @@ namespace DB
 
 static bool isPaneClosed(const PaneGrid & grid, Int64 pane, Int64 watermark)
 {
-    return addTimeUnits(pane, grid.pane) <= watermark;
+    return paneEnd(grid, pane) <= watermark;
 }
 
 PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_)
