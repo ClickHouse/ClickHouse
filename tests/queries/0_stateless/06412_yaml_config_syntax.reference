@@ -1,0 +1,79 @@
+plain:
+hello world$
+url:
+http://localhost:8123/path?x=1#fragment$
+single:
+it's # not a comment$
+double:
+tab\tquote" \303\251Ajoined$
+multiline_plain:
+first second$
+third$
+literal:
+line 1$
+  indented$
+line 3$
+$
+literal_strip:
+text$
+literal_keep:
+text$
+$
+$
+folded:
+folded text$
+new paragraph$
+  more indented$
+$
+explicit_indentation:
+  two spaces$
+$
+null_value:
+$
+empty_value:
+$
+tagged:
+123$
+tagged_next_line:
+null$
+flow_sequence:
+a$
+flow_sequence[1]:
+b, c$
+flow_sequence[2]:
+d$
+flow_mapping.x:
+1$
+flow_mapping.y[1]:
+3$
+value
+profiles.merged.max_threads:
+8$
+profiles.merged.max_memory_usage:
+1000$
+profiles.merged.priority:
+2$
+profiles.copy.max_threads:
+4$
+Errors
+error at line 3, column 1: more than one document is not supported. (CANNOT_PARSE_YAML)
+error at line 1, column 1: explicit mapping keys (`?`) are not supported. (CANNOT_PARSE_YAML)
+error at line 1, column 4: the alias `*unknown` refers to an unknown anchor. (CANNOT_PARSE_YAML)
+error at line 3, column 3: the alias `*a` refers to a node that contains it. (TOO_DEEP_RECURSION)
+error at line 6, column 36: the aliases expand to more than 1000000 nodes. (CANNOT_PARSE_YAML)
+error at line 1, column 501: the nesting depth is 500 or more. (TOO_DEEP_RECURSION)
+error at line 1, column 501: the nesting depth is 500 or more. (TOO_DEEP_RECURSION)
+error at line 2, column 1: tabs are not allowed in indentation. (CANNOT_PARSE_YAML)
+error at line 1, column 6: unknown escape character `q`. (CANNOT_PARSE_YAML)
+error at line 2, column 261: the aliases expand to more than 67108864 bytes of scalars. (CANNOT_PARSE_YAML)
+error at line 1, column 1: the nesting depth with the aliases expanded is 500 or more. (TOO_DEEP_RECURSION)
+c:
+accepted$
+error at line 6, column 10: the nesting depth with the aliases expanded is 500 or more. (TOO_DEEP_RECURSION)
+error at line 1, column 50598: the merge keys copy more than 1000000 pairs. (CANNOT_PARSE_YAML)
+error at line 2, column 1: the tag handle `!e!` is declared more than once. (CANNOT_PARSE_YAML)
+error at line 3, column 5: a node has more than one anchor. (CANNOT_PARSE_YAML)
+error at line 1, column 1: a `%TAG` directive must have a handle and a prefix. (CANNOT_PARSE_YAML)
+error at line 1, column 1: bad YAML version `1.99999999999`. (CANNOT_PARSE_YAML)
+the text has the byte 0x04
+the text has the byte 0x1A
