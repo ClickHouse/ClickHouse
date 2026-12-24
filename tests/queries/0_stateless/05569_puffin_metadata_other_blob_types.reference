@@ -14,9 +14,8 @@ apache-datasketches-theta-v1	4459882726943271934	3	[3]	2864	350	zstd	{'ndv':'40'
 deletion-vector-v1	-1	-1	[]	4	44		{'cardinality':'2','referenced-data-file':'/data/table/part-00000.parquet'}
 apache-datasketches-theta-v1	1	1	[1]	48	8	zstd	{'ndv':'1'}
 some-blob	2	2	[2]	56	4		{}
---- Puffin rejects the same file
-Puffin blob 1: unsupported blob type 'apache-datasketches-theta-v1'
-Puffin blob 1: unsupported blob type 'apache-datasketches-theta-v1'
+--- Puffin reads only the deletion vector of the same file
+/data/table/part-00000.parquet	[2,5]
 --- the generic blob metadata rules still apply
 Puffin blob 0: field 'compression-codec' must be a string
 Puffin blob 0: field 'properties' must be an object
