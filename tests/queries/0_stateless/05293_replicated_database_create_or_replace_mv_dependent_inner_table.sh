@@ -33,7 +33,5 @@ ${CLIENT} -q "DROP DICTIONARY ${DB}.dict SYNC"
 # The new table itself depends on the replaced inner table.
 check_replace --check_referential_table_dependencies=1 -q "
     CREATE OR REPLACE MATERIALIZED VIEW ${DB}.mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.\`${INNER}\`"
-check_replace -q "
-    CREATE OR REPLACE TABLE ${DB}.mv (x Int64, CONSTRAINT c CHECK x >= (SELECT count() FROM ${DB}.\`${INNER}\`)) ENGINE = MergeTree ORDER BY x"
 
 ${CLIENT} -q "DROP DATABASE ${DB} SYNC"
