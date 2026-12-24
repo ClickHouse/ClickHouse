@@ -469,6 +469,13 @@ static void writeDataFiles(
             if (schema_object->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
             {
                 column_mapper = createColumnMapper(schema_object);
+                /// A literal `s.v` can hide the struct `s.v` even when `s.v.x` still maps to the right ID.
+                /// Compaction would persist the defaults the reader supplies for the missing struct.
+                if (auto field_id = IcebergSchemaProcessor::findUnmappedFieldId(initial_plan.current_schema_fields, *column_mapper))
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "Cannot compact Iceberg table because field ID {} shares its path with another field",
+                        *field_id);
                 column_mapper->setIcebergNameMapping(Iceberg::getNameMapping(initial_plan.initial_metadata_object));
                 break;
             }

@@ -2,15 +2,12 @@
 
 #if USE_AVRO
 
-#include <Core/Block.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/Exception.h>
 
 #include <Poco/JSON/Array.h>
-#include <Poco/String.h>
 
 namespace DB::ErrorCodes
 {
@@ -71,60 +68,42 @@ const PartitionSpecResolver::ResolvedPartitionSpec & PartitionSpecResolver::reso
     for (UInt32 i = 0; i < schemas->size(); ++i)
         schema_processor->addIcebergTableSchema(schemas->getObject(i));
 
-    auto build_sample_block = [&](Int32 schema_id) -> std::optional<Block>
-    {
-        auto fields_characteristics = schema_processor->tryGetFieldsCharacteristics(schema_id, source_ids);
-        /// A short result means this schema does not define every partition source column.
-        if (fields_characteristics.size() != source_ids.size())
-            return std::nullopt;
-        Block block;
-        for (const auto & name_and_type : fields_characteristics)
-            block.insert(ColumnWithTypeAndName(name_and_type.type, name_and_type.name));
-        return block;
-    };
-
-    Int32 schema_id_for_spec = files_schema_id;
-    std::optional<Block> spec_sample_block = build_sample_block(schema_id_for_spec);
-    if (!spec_sample_block && files_schema_id != current_schema_id)
-    {
-        schema_id_for_spec = current_schema_id;
-        spec_sample_block = build_sample_block(schema_id_for_spec);
-    }
-    if (!spec_sample_block)
+    auto sources = schema_processor->tryGetPartitionSources(files_schema_id, source_ids);
+    if (!sources && files_schema_id != current_schema_id)
+        sources = schema_processor->tryGetPartitionSources(current_schema_id, source_ids);
+    if (!sources)
     {
         for (UInt32 i = 0; i < schemas->size(); ++i)
         {
-            Int32 candidate_id = schemas->getObject(i)->getValue<Int32>(f_schema_id);
+            const Int32 candidate_id = schemas->getObject(i)->getValue<Int32>(f_schema_id);
             if (candidate_id == files_schema_id || candidate_id == current_schema_id)
                 continue;
-            spec_sample_block = build_sample_block(candidate_id);
-            if (spec_sample_block)
-            {
-                schema_id_for_spec = candidate_id;
+            sources = schema_processor->tryGetPartitionSources(candidate_id, source_ids);
+            if (sources)
                 break;
-            }
         }
     }
-    if (!spec_sample_block)
+    if (!sources)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "No Iceberg schema defines all source columns referenced by partition spec {}",
             spec_id);
 
-    auto schema_for_spec = schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
-    auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-    ChunkPartitioner partitioner(spec_fields, schema_for_spec->getArray(f_fields), context, shared_sample_block);
-    resolved.partition_types = partitioner.getResultTypes();
-
-    /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema.
-    /// Its keys recorded by older ClickHouse versions may not fit an `int`.
     for (UInt32 i = 0; i < spec_fields->size(); ++i)
     {
-        const auto transform = parseTransformAndArgument(Poco::toLower(spec_fields->getObject(i)->getValue<String>(f_partition_transform)));
-        const auto current_source = schema_processor->tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
-        if (transform && transform->transform_name == "icebergTruncate" && current_source
-            && WhichDataType(removeNullable(current_source->type)).isInt64())
-            resolved.partition_types[i] = partitioner.getTransformResultTypes()[i];
+        const auto & source = (*sources)[i];
+        const PartitionTransform transform(spec_fields->getObject(i)->getValue<String>(f_transform), source, context);
+
+        /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema.
+        /// Its keys recorded by older ClickHouse versions may not fit an `int`.
+        bool source_is_int = WhichDataType(removeNullable(source.type)).isInt32();
+        if (transform.is_truncate && source_is_int)
+        {
+            const auto current_source = schema_processor->tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
+            if (current_source && WhichDataType(removeNullable(current_source->type)).isInt64())
+                source_is_int = false;
+        }
+        resolved.partition_types.push_back(transform.getPartitionType(source_is_int));
     }
 
     return resolved_specs.emplace(std::make_pair(spec_id, files_schema_id), std::move(resolved)).first->second;

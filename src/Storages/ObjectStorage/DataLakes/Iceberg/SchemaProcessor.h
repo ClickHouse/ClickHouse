@@ -7,6 +7,7 @@
 #include <mutex>
 
 
+#include <Core/Block_fwd.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
 #include <Formats/FormatFilterInfo.h>
@@ -146,7 +147,20 @@ public:
     std::shared_ptr<const ActionsDAG> getSchemaTransformationDagByIds(Int32 old_id, Int32 new_id);
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     std::optional<NameAndTypePair> tryGetFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
-    NamesAndTypesList tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const;
+
+    /// Source fields in partition spec order, or `nullopt` if any field ID is missing from this schema.
+    std::optional<NamesAndTypes> tryGetPartitionSources(Int32 schema_id, const std::vector<Int32> & source_ids) const;
+
+    struct PartitionSource
+    {
+        NameAndTypePair column;
+        String iceberg_type;
+    };
+
+    /// Check that a nested source still denotes the same field in the physical header used for writes.
+    static VectorWithMemoryTracking<PartitionSource> resolvePartitionSources(
+        const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block & physical_header);
+
     std::optional<Int32> tryGetColumnIDByName(Int32 schema_id, const std::string & name) const;
     Poco::JSON::Object::Ptr getIcebergTableSchemaById(Int32 id) const;
     bool hasClickHouseTableSchemaById(Int32 id) const;
@@ -165,6 +179,9 @@ public:
 
     /// With `struct_paths`, also the paths of `ColumnMapper::getIcebergStructPath`.
     static ColumnNameToFieldId traverseSchema(Poco::JSON::Array::Ptr schema, ColumnMapper::StructPaths * struct_paths = nullptr);
+
+    /// The first field ID lost when distinct fields flatten to the same path, including intermediate structs.
+    static std::optional<Int64> findUnmappedFieldId(const Poco::JSON::Array::Ptr & schema, const ColumnMapper & mapper);
 
     /// The largest field id in `schema`, nested ids included.
     static Int64 getMaxFieldId(Poco::JSON::Array::Ptr schema);
@@ -263,7 +280,8 @@ private:
     std::unordered_map<Int32, std::shared_ptr<NamesAndTypesList>> clickhouse_table_schemas_by_ids TSA_GUARDED_BY(mutex);
     std::map<std::pair<Int32, Int32>, std::shared_ptr<ActionsDAG>> transform_dags_by_ids TSA_GUARDED_BY(mutex);
     mutable std::map<std::pair<Int32, Int32>, NameAndTypePair> clickhouse_types_by_source_ids TSA_GUARDED_BY(mutex);
-    mutable std::map<std::pair<Int32, std::string>, Int32> clickhouse_ids_by_source_names TSA_GUARDED_BY(mutex);
+    /// Only top-level names are unambiguous. Resolve subcolumns through their tuple elements.
+    std::map<std::pair<Int32, std::string>, Int32> clickhouse_ids_by_source_names TSA_GUARDED_BY(mutex);
     std::optional<Int32> current_schema_id TSA_GUARDED_BY(mutex) = 0;
     std::unordered_map<Int64, Int32> schema_id_by_snapshot TSA_GUARDED_BY(mutex);
     LegacySchemaScopePtr legacy_schema_scope TSA_GUARDED_BY(mutex);
