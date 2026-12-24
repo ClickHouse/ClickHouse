@@ -912,7 +912,10 @@ def check_filter_pushdown(
         ids = [int(line) for line in result.splitlines()]
         assert ids == expected_ids, f"{condition}, elasticsearch_filter_pushdown = {pushdown}"
 
-    plan = node.query(f"EXPLAIN actions = 1 {query} FORMAT TSVRaw", settings=settings)
+    plan = node.query(
+        f"EXPLAIN actions = 1 {query} FORMAT TSVRaw",
+        settings={**settings, "elasticsearch_filter_pushdown": 1},
+    )
     prefix = "Pushed filter: "
     pushed_filters = [
         json.loads(line.split(prefix, 1)[1]) for line in plan.splitlines() if prefix in line

@@ -532,7 +532,7 @@ SETTINGS page_size = 5000;
 
 SELECT _index, _id, document.message
 FROM logs
-WHERE document.level = 'error'
+WHERE document.level.:String = 'error'
 LIMIT 10;
 ```
 

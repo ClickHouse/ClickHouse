@@ -277,10 +277,10 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 ## Limitations {#limitations}
 
 - The function is read-only; `INSERT` is not supported.
-- Only the `query` argument is sent to Elasticsearch. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
+- Only the `query` argument and, with `elasticsearch_filter_pushdown = 1`, the `WHERE` conditions that ClickHouse can translate are sent to Elasticsearch. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
 - Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
 - The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
-- `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, and for full-text search, use `query`.
+- `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, use `query` or [filter pushdown](/reference/engines/table-engines/integrations/elasticsearch#filter-pushdown). For full-text search, use `query`.
 - `count()` reads every document; `count(_id)` reads only the document ids.
 - `LIMIT 10` still downloads a whole page of `page_size` documents.
 - A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.

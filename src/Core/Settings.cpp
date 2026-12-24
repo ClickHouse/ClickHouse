@@ -10741,7 +10741,7 @@ Default partition strategy for file like engines. Applied only to `CREATE` queri
 )", 0, \
         {"26.6", "wildcard", "hive", "Change the default partition strategy for file-like table engines (S3, AzureBlobStorage, etc.) from `wildcard` to `hive` when no `partition_strategy` is provided."}) \
     DECLARE(Bool, elasticsearch_filter_pushdown, false, R"(
-Translate the `WHERE` filter into an Elasticsearch query for the `Elasticsearch` table engine, so that Elasticsearch returns fewer documents. ClickHouse still applies the full filter to the result.
+Translate the `WHERE` filter into an Elasticsearch query for the `Elasticsearch` table engine and the `elasticsearch` table function, so that Elasticsearch returns fewer documents. ClickHouse still applies the full filter to the result.
 )", 0, \
         {"27.1", false, false, "New setting to translate the `WHERE` filter into an Elasticsearch query."}) \
     DECLARE(UInt64, elasticsearch_pushdown_max_terms, 1024, R"(

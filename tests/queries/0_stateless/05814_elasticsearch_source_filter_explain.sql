@@ -1,6 +1,7 @@
--- The read step opens no connection at planning time, so every check below runs without an Elasticsearch server.
+-- Without filter pushdown, the read step opens no connection at planning time, so every check below runs without an Elasticsearch server.
 
 SET enable_elasticsearch = 1;
+SET elasticsearch_filter_pushdown = 0;
 
 DROP TABLE IF EXISTS es;
 DROP TABLE IF EXISTS es_typed;
