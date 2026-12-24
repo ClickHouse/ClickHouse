@@ -34,9 +34,8 @@ SELECT 'ipv4_min_on', min((number + 1) * toIPv4('0.0.0.2')) FROM numbers(3) SETT
 SELECT 'ipv4_min_off', min((number + 1) * toIPv4('0.0.0.2')) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
 -- { echoOn }
--- EXPLAIN AST optimize = 1 applies the same rewrite to the query it prints, and must not fail either:
--- neither NULL is moved out of its aggregate function, while the numeric constant still is. The query
--- is not wrapped in FROM (EXPLAIN ...): there each NULL would reach the rewrite as a _CAST call instead.
+-- EXPLAIN AST optimize = 1 prints the query after the query tree passes, and must not fail either:
+-- neither NULL is moved out of its aggregate function, while the numeric constant still is.
 EXPLAIN AST optimize = 1 SELECT min(NULL * number), max(number * NULL), min(-2 * number) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 -- { echoOff }
 
