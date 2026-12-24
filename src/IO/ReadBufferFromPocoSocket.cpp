@@ -9,7 +9,8 @@
 #include <Common/Stopwatch.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/AsyncTaskExecutor.h>
+#include <Common/AsyncCallback.h>
+#include <Common/Socket.h>
 #include <Common/checkSSLReturnCode.h>
 
 #include <algorithm>
@@ -18,6 +19,13 @@ namespace
 {
     /// How much the last read of a handshake deadline may overdraw it, to catch late bytes.
     constexpr size_t MIN_HANDSHAKE_READ_WINDOW_MILLISECONDS = 100;
+
+    Poco::Timespan getSocketTimeoutFromKernel(const Poco::Net::Socket & socket, int option)
+    {
+        Poco::Timespan timeout;
+        socket.getOption(SOL_SOCKET, option, timeout);
+        return timeout;
+    }
 }
 
 namespace ProfileEvents
@@ -70,14 +78,14 @@ ssize_t ReadBufferFromPocoSocketBase::socketReceiveBytesImpl(char * ptr, size_t 
             bool secure = socket.secure();
             bytes_read = socket.impl()->receiveBytes(ptr, static_cast<int>(size));
 
-            /// Check EAGAIN and ERR_SSL_WANT_READ/ERR_SSL_WANT_WRITE for secure socket (reading from secure socket can write too).
-            while (bytes_read < 0 && (errno == EAGAIN || (secure && (checkSSLWantRead(bytes_read) || checkSSLWantWrite(bytes_read)))))
+            /// Check would-block (`EAGAIN` on POSIX, `WSAEWOULDBLOCK` on Windows) and ERR_SSL_WANT_READ/ERR_SSL_WANT_WRITE for secure socket (reading from secure socket can write too).
+            while (bytes_read < 0 && (Socket::isWouldBlock(Socket::lastError()) || (secure && (checkSSLWantRead(bytes_read) || checkSSLWantWrite(bytes_read)))))
             {
                 /// In case of ERR_SSL_WANT_WRITE we should wait for socket to be ready for writing, otherwise - for reading.
                 if (secure && checkSSLWantWrite(bytes_read))
-                    async_callback(socket.impl()->sockfd(), socket.getSendTimeout(), AsyncEventTimeoutType::SEND, socket_description, AsyncTaskExecutor::Event::WRITE | AsyncTaskExecutor::Event::ERROR);
+                    async_callback(Socket(socket.impl()->sockfd()).toDescriptor(), socket.getSendTimeout(), AsyncEventTimeoutType::SEND, socket_description, AsyncEvent::WRITE | AsyncEvent::ERROR);
                 else
-                    async_callback(socket.impl()->sockfd(), socket.getReceiveTimeout(), AsyncEventTimeoutType::RECEIVE, socket_description, AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
+                    async_callback(Socket(socket.impl()->sockfd()).toDescriptor(), socket.getReceiveTimeout(), AsyncEventTimeoutType::RECEIVE, socket_description, AsyncEvent::READ | AsyncEvent::ERROR);
 
                 /// Try to read again.
                 bytes_read = socket.impl()->receiveBytes(ptr, static_cast<int>(size));
@@ -181,9 +189,9 @@ void ReadBufferFromPocoSocketBase::setHandshakeTimeout(size_t timeout_millisecon
     handshake_stopwatch.restart();
 
     if (!receive_timeout_before_handshake)
-        receive_timeout_before_handshake = socket.getReceiveTimeout();
+        receive_timeout_before_handshake = getSocketTimeoutFromKernel(socket, SO_RCVTIMEO);
     if (!send_timeout_before_handshake)
-        send_timeout_before_handshake = socket.getSendTimeout();
+        send_timeout_before_handshake = getSocketTimeoutFromKernel(socket, SO_SNDTIMEO);
 
     /// Now as well as per read, for the handshake reads that never reach nextImpl.
     clampReceiveTimeoutToHandshakeDeadline(handshake_timeout_milliseconds);

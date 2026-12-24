@@ -31,6 +31,9 @@ struct PrometheusQueryParsingUtil
                                       String * error_message = nullptr,
                                       size_t * error_pos = nullptr);
 
+    /// Quotes and escapes a string as a PromQL string literal.
+    static String quoteStringLiteral(std::string_view input);
+
     /// Parses a scalar which can be either an integer number or a floating-point number (e.g. 237e6), or Inf, or Nan,
     /// or a hexadecimal number (e.g. 0xA7CD), or a duration with time units, for example 1m30s.
     /// Also underscores (_) can be used in between decimal or hexadecimal digits and they don't mean anything.
@@ -53,9 +56,17 @@ struct PrometheusQueryParsingUtil
                                   size_t * error_pos = nullptr,
                                   bool allow_octal_literals = false);
 
-    /// Parses a timestamp which can be either an integer or floating-point number of seconds,
-    /// or a hexadecimal number of seconds, or a duration with time units.
+    /// Parses an offset which can be either an integer or floating-point number of seconds,
+    /// or a hexadecimal number of seconds, or a duration with time units. It can be negative or zero.
     /// Also underscores (_) can be used in between decimal or hexadecimal digits and they don't mean anything.
+    static bool tryParseOffset(std::string_view input,
+                               UInt32 duration_scale,
+                               DurationType & res_duration,
+                               String * error_message = nullptr,
+                               size_t * error_pos = nullptr,
+                               bool allow_octal_literals = false);
+
+    /// Parses a duration in the format of `tryParseOffset`, which must be greater than 0.
     static bool tryParseDuration(std::string_view input,
                                  UInt32 duration_scale,
                                  DurationType & res_duration,

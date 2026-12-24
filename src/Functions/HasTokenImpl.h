@@ -25,13 +25,14 @@ struct HasTokenImpl
 
     static constexpr bool use_default_implementation_for_constants = true;
     static constexpr bool supports_start_pos = false;
+    static constexpr bool is_boolean_valued = true;
     static constexpr auto name = Name::name;
 
     static ColumnNumbers getArgumentsThatAreAlwaysConstant() { return {1, 2}; }
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const std::string & pattern,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt8> & res,
@@ -40,13 +41,6 @@ struct HasTokenImpl
     {
         if (start_pos != nullptr)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function '{}' does not support start_pos argument", name);
-
-        if (input_rows_count == 0)
-            return;
-
-        const UInt8 * const begin = haystack_data.data();
-        const UInt8 * const end = haystack_data.data() + haystack_data.size();
-        const UInt8 * pos = begin;
 
         /// Empty pattern is intended to match nothing without exceptions
         if (pattern.empty())
@@ -67,6 +61,14 @@ struct HasTokenImpl
             }
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Needle must not contain whitespace or separator characters");
         }
+
+        /// The needle is checked before this return: headers, and so the check of a mutation, are computed on an empty block.
+        if (input_rows_count == 0)
+            return;
+
+        const UInt8 * const begin = haystack_data.data();
+        const UInt8 * const end = haystack_data.data() + haystack_data.size();
+        const UInt8 * pos = begin;
 
         size_t pattern_size = pattern.size();
         Searcher searcher(pattern.data(), pattern_size, end - pos);
@@ -89,7 +91,7 @@ struct HasTokenImpl
             if (pos + pattern_size <= begin + haystack_offsets[i])
             {
                 /// Now check that this is a token
-                if ((pos == begin + haystack_offsets[i - 1] || isTokenSeparator(pos[-1]))
+                if ((pos == begin + haystack_offsets[static_cast<ssize_t>(i) - 1] || isTokenSeparator(pos[-1]))
                     && (pos + pattern_size == begin + haystack_offsets[i] || isTokenSeparator(pos[pattern_size])))
                 {
                     res[i] = !negate;

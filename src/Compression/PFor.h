@@ -4,6 +4,7 @@
 
 #include <Compression/PFor/bulk.h>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 #include <vector>
@@ -27,12 +28,93 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
     return detail::bulkEncode<T>(in.data(), in.size(), mode, out);
 }
 
-/// Inverse of encodeBlocks; returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
+/// Inverse of encodeBlocks for a stream written in a `Delta` mode that `mode` reads (see `decodeModeOf`); returns bytes consumed.
+/// Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
+/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it.
+/// The values must keep the order of `mode` from `prev` (see `DecodeMode`), or the decode returns 0, with or without `end`.
 template <typename T>
-inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr) noexcept
+inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, DecodeMode mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
 {
-    return detail::bulkDecode<T>(in, count, mode, out, end);
+    switch (mode)
+    {
+        case DecodeMode::none:
+            return detail::bulkDecode<T, DecodeMode::none>(in, count, out, end, prev);
+        case DecodeMode::d0:
+            return detail::bulkDecode<T, DecodeMode::d0>(in, count, out, end, prev);
+        case DecodeMode::d1:
+            return detail::bulkDecode<T, DecodeMode::d1>(in, count, out, end, prev);
+        case DecodeMode::d0_strict:
+            return detail::bulkDecode<T, DecodeMode::d0_strict>(in, count, out, end, prev);
+    }
+    return 0;
 }
+
+/// Skips without decoding bytes `decodeBlocks` would consume for `count` values. Has the same `end` contract.
+template <typename T>
+inline size_t skipBlocks(const uint8_t * in, size_t count, const uint8_t * end = nullptr) noexcept
+{
+    return detail::bulkSkip<T>(in, count, end);
+}
+
+/// Header of a block of zeros.
+inline constexpr uint8_t ZERO_BLOCK = 0x80;
+
+/// The output of `encodeBlocks` for `count` zeros; returns bytes written.
+inline size_t encodeZeros(size_t count, uint8_t * out) noexcept
+{
+    const size_t num_blocks = (count + BLOCK - 1) / BLOCK;
+    std::fill_n(out, num_blocks, ZERO_BLOCK);
+    return num_blocks;
+}
+
+/// Size of the `encodeZeros` output at `in`, or 0 if [in, end) does not start with it.
+inline size_t matchZeros(const uint8_t * in, size_t count, const uint8_t * end) noexcept
+{
+    const size_t num_blocks = (count + BLOCK - 1) / BLOCK;
+    if (static_cast<size_t>(end - in) < num_blocks || !std::all_of(in, in + num_blocks, [](uint8_t b) { return b == ZERO_BLOCK; }))
+        return 0;
+    return num_blocks;
+}
+
+/// Computes an upper bound on the bytes that `encodeBlocks` writes for a stream of values in `mode`, while
+/// the stream grows one value at a time. A caller uses it to fill a buffer of a given size without encoding
+/// the values. The bound holds because the encoder writes each block in its cheapest layout, and no layout
+/// takes more than a header of two bytes plus the values, after the delta transform, packed at the width of
+/// the widest one. The mode is a template parameter, as in `deltaApply`, because a caller checks the bound
+/// for every value that it considers.
+template <typename T, Delta mode>
+class EncodedBytesBound
+{
+public:
+    /// Appends `value` unless that makes the bound exceed `max_bytes`, and returns whether it did.
+    bool tryAddValue(T value, size_t max_bytes) noexcept
+    {
+        const unsigned width = std::max(block_width, detail::bitWidth(detail::deltaResidual<mode>(value, prev)));
+        if (full_blocks_bytes + 2 + detail::packedBytes(block_values + 1, width) > max_bytes)
+            return false;
+
+        prev = value;
+        block_width = width;
+        if (++block_values == BLOCK)
+        {
+            full_blocks_bytes += 2 + detail::packedBytes(BLOCK, block_width);
+            block_values = 0;
+            block_width = 0;
+        }
+        return true;
+    }
+
+private:
+    /// The delta transform of the next value needs the last value of the stream.
+    T prev = 0;
+
+    /// The full blocks take at most this many bytes.
+    size_t full_blocks_bytes = 0;
+
+    /// The block being filled holds `block_values` values, and the widest of them takes `block_width` bits.
+    unsigned block_values = 0;
+    unsigned block_width = 0;
+};
 
 /// Self-describing compress into a caller buffer (>= maxCompressedBytes<T>): [varint count][u8 flags][block stream].
 template <typename T>
@@ -92,7 +174,7 @@ inline size_t decompressInto(std::span<const uint8_t> in, T * out) noexcept
     const std::optional<Header> h = parseHeader<T>(in);
     if (!h || h->count == 0)
         return 0;
-    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out, h->end) == 0)
+    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out, h->end) == 0)
         return 0;
     return static_cast<size_t>(h->count);
 }
@@ -121,7 +203,7 @@ inline std::vector<T> decompress(std::span<const uint8_t> in) // STYLE_CHECK_ALL
     if (!h)
         return {};
     std::vector<T> out(static_cast<size_t>(h->count)); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out.data(), h->end) == 0)
+    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out.data(), h->end) == 0)
         return {};
     return out;
 }
