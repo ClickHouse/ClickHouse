@@ -1,6 +1,6 @@
 # Foreign writer fuzzing for data lake tables
 
-A seeded, reproducible differential fuzzer for data lake tables written by other tools and read by ClickHouse, and for tables written by ClickHouse and read by other tools. It is a standalone tool, not part of the integration test suite: `test_fuzz.py` and `conftest.py` in this directory drive it with pytest on top of the integration test harness (`tests/integration/helpers`), and `foreign_writer_fuzz/` is the library. It runs nightly in the `NightlySQLancer` workflow, next to SQLancer, as the `Data lake fuzzer` jobs (`ci/jobs/datalake_fuzzer_job.py`) on a release and an ASan/UBSan build, with fresh random seeds and about 20 minutes per writer.
+A seeded, reproducible differential fuzzer for data lake tables written by other tools and read by ClickHouse, and for tables written by ClickHouse and read by other tools. It is a standalone tool, not part of the integration test suite: `test_fuzz.py` and `conftest.py` in this directory drive it with pytest on top of the integration test harness (`tests/integration/helpers`), and `foreign_writer_fuzz/` is the library. It runs nightly in the `NightlyFuzzers` workflow, next to SQLancer, as the `Data lake fuzzer` jobs (`ci/jobs/datalake_fuzzer_job.py`) on a release and an ASan/UBSan build, with fresh random seeds and about 20 minutes per writer.
 
 It targets the class of bugs where ClickHouse silently returns different data than the tool that wrote the table, or crashes on a table shape that tool produces: delete files and deletion vectors, schema and partition evolution, merge-on-read, statistics-based pruning, trivial `count()` from metadata, time travel, and metadata that ClickHouse writes in a form other readers reject.
 
@@ -42,23 +42,23 @@ The job script starts docker-in-docker and the cluster in the integration test r
 
 ```bash
 # The nightly budget (random seeds, 20 minutes per writer, about 3 hours):
-python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQLancer
+python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlyFuzzers
 
 # A short run for two writers with fresh random seeds:
-python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQLancer \
+python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlyFuzzers \
     --param FOREIGN_WRITER_FUZZ_WRITERS=spark_iceberg,spark_delta,FOREIGN_WRITER_FUZZ_TIME_BUDGET=300
 
 # The smoke budget of the defaults in `budget.py` (seed 0, 6 operations, 30 seconds per writer):
-python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQLancer \
+python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlyFuzzers \
     --param FOREIGN_WRITER_FUZZ_BASE_SEED=0,FOREIGN_WRITER_FUZZ_SEEDS=1,FOREIGN_WRITER_FUZZ_OPS=6,FOREIGN_WRITER_FUZZ_TIME_BUDGET=30
 
 # Replay a failure from its saved history (it is in `datalake_fuzzer_logs.tar.zst` of the job;
 # put it under the repository, e.g. `ci/tmp/`, the job runs in a container):
-python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQLancer \
+python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlyFuzzers \
     --test test_fuzz.py::test_replay --param FOREIGN_WRITER_FUZZ_REPLAY=ci/tmp/<history>.json
 
 # Regenerate it from the seed instead:
-python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQLancer \
+python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlyFuzzers \
     --param FOREIGN_WRITER_FUZZ_WRITERS=<writer>,FOREIGN_WRITER_FUZZ_SEED_LIST=<seed>
 ```
 
@@ -66,7 +66,7 @@ python -m ci.praktika run "Data lake fuzzer (arm_release)" --workflow NightlySQL
 
 ## Bugs found by the fuzzer
 
-These were found by this fuzzer and filed afterwards; their gates in `known_issues.py` link the issues. Each was found on master (26.11.1.1329) with the seed shown and shrunk to the history below.
+These were found by this fuzzer and filed afterwards; the gates in `known_issues.py` link the issues that are still open, and the gates of the fixed ones (https://github.com/ClickHouse/ClickHouse/issues/128308, https://github.com/ClickHouse/ClickHouse/issues/128301, https://github.com/ClickHouse/ClickHouse/issues/128303) were removed, so the fuzzer now guards the fixes. The fix of https://github.com/ClickHouse/ClickHouse/issues/127545 refuses such reads with `NOT_IMPLEMENTED`, so its gate now links https://github.com/ClickHouse/ClickHouse/issues/128541. Each was found on master (26.11.1.1329) with the seed shown and shrunk to the history below.
 
 - https://github.com/ClickHouse/ClickHouse/issues/128306 `paimon_date_before_epoch` (`spark_paimon`, seed 0): a Paimon `DATE` column is read as `Date`, so `1969-12-31` fails with `Input value -1 is out of allowed Date range` (`VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE`). Iceberg and Delta map `date` to `Date32`. Repro: Spark `CREATE TABLE paimon.default.t (id BIGINT, d DATE)`, `INSERT INTO paimon.default.t VALUES (1, DATE'1969-12-31')`, then `SELECT * FROM paimonS3(...)`.
 - https://github.com/ClickHouse/ClickHouse/issues/128308 `paimon_schema_change_without_snapshot` (`spark_paimon`, seed 0, 8 operations): `ALTER TABLE ... ADD COLUMNS` writes `schema-1` but no snapshot; ClickHouse keeps using the schema of the latest snapshot, so `SELECT <new column>` fails with `UNKNOWN_IDENTIFIER` until the next commit, while Spark returns the column with NULLs.
@@ -75,7 +75,7 @@ These were found by this fuzzer and filed afterwards; their gates in `known_issu
 - https://github.com/ClickHouse/ClickHouse/issues/128301 `clickhouse_iceberg_v1_metadata` (`clickhouse_iceberg`, seed 1): after an `INSERT` into an `IcebergS3` table created with `iceberg_format_version = 1`, the new metadata file lacks the `schema` field that format version 1 requires; PyIceberg fails with `TableMetadataWrapper ... schema Field required`.
 - https://github.com/ClickHouse/ClickHouse/issues/128303 `clickhouse_iceberg_bool` (`clickhouse_iceberg`, seed 1): `CREATE TABLE ... (c Nullable(Bool)) ENGINE = IcebergS3(...)` fails with `Unsupported type for iceberg Bool` (`getIcebergType` has no case for `Bool`), although Iceberg has `boolean` and ClickHouse reads it.
 
-Rediscovered: https://github.com/ClickHouse/ClickHouse/issues/123954 (Hudi rows replaced by `insert_overwrite_table` are still read) and https://github.com/ClickHouse/ClickHouse/issues/127547 (a blank string Paimon partition value is looked up under `c=` and fails with `S3_ERROR` 404, `spark_paimon` seed 1). The gates for https://github.com/ClickHouse/ClickHouse/issues/114933, https://github.com/ClickHouse/ClickHouse/issues/114994 and https://github.com/ClickHouse/ClickHouse/issues/114854 were added up front because those issues are still open.
+Rediscovered: https://github.com/ClickHouse/ClickHouse/issues/123954 (Hudi rows replaced by `insert_overwrite_table` are still read) and https://github.com/ClickHouse/ClickHouse/issues/127547 (a blank string Paimon partition value is looked up under `c=` and fails with `S3_ERROR` 404, `spark_paimon` seed 1). The gates for https://github.com/ClickHouse/ClickHouse/issues/114933, https://github.com/ClickHouse/ClickHouse/issues/114994 and https://github.com/ClickHouse/ClickHouse/issues/114854 were added up front because those issues were open; https://github.com/ClickHouse/ClickHouse/issues/114933 and https://github.com/ClickHouse/ClickHouse/issues/123954 are fixed and their gates removed.
 
 ## Extending
 
