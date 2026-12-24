@@ -1123,8 +1123,8 @@ StorageID resolveTimeSeriesTableArgument(StorageID table_id, const ContextPtr & 
     }
     else
     {
-        /// `resolveStorageID` gets the UUID of the table by waiting for its startup, so a definition naming itself would wait
-        /// for itself. Temporary tables are not looked for: a stored definition outlives the session that created it.
+        /// Not `resolveStorageID`: it waits for the table's startup, which a definition naming itself would wait for forever.
+        /// No temporary tables: a stored definition outlives the session that created it.
         if (!table_id)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Both table name and UUID are empty");
         table_id.database_name = context->resolveDatabase(table_id.database_name);

@@ -194,8 +194,7 @@ private:
 std::shared_ptr<StorageTimeSeries> storagePtrToTimeSeries(StoragePtr storage);
 std::shared_ptr<const StorageTimeSeries> storagePtrToTimeSeries(ConstStoragePtr storage);
 
-/// Resolves the name of the TimeSeries table a table function reads and checks SHOW COLUMNS on it. For a table definition
-/// the server stored itself (`stored_definition`), the catalog is not read: such a definition is replayed while metadata loads.
+/// Resolves the TimeSeries table argument of a table function and checks SHOW COLUMNS on it; `stored_definition` reads no catalog.
 StorageID resolveTimeSeriesTableArgument(StorageID table_id, const ContextPtr & context, bool stored_definition);
 
 }

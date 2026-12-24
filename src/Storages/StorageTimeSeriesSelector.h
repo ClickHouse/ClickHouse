@@ -70,8 +70,7 @@ public:
         bool store_tags_in_context = false;
     };
 
-    /// What the arguments of timeSeriesSelector() determine without looking the TimeSeries table up. The selector and the time
-    /// bounds stay unparsed: the table is checked first, and the bounds need the scale of its timestamps.
+    /// The arguments, read without looking the TimeSeries table up: the selector and the bounds are parsed once the table is checked.
     struct Arguments
     {
         StorageID time_series_storage_id = StorageID::createEmpty();
@@ -82,8 +81,6 @@ public:
         bool store_tags_in_context = false;
     };
 
-    /// With `stored_definition` (see `ITableFunction::setReplayedDefinition`) the catalog is not read: a stored
-    /// `AS timeSeriesSelector(...)` definition has to load even when the objects it names are gone.
     static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context, bool stored_definition);
     static Configuration resolveConfiguration(const Arguments & parsed_args, const ContextPtr & context);
 
