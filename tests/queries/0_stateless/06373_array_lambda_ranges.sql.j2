@@ -1,0 +1,88 @@
+-- A lambda that copies wide captured columns for every array element is evaluated in ranges of rows: at most 1 MiB or 16384 elements in a
+-- range, if the copies take at least 16 MiB in the block. Every query is compared with itself over small blocks, which are never split.
+-- `w` has 1000 bytes and the arrays have about 23000 elements in total, so a range has about 1000 elements. There are empty arrays at the
+-- start and at the end, and the array of the row 1000 is above the limit.
+-- The number of executed functions tells whether the lambda was evaluated in ranges: a query that evaluates it at once runs a few of
+-- them, and otherwise there are about 20 ranges or more.
+
+SET max_threads = 1, max_block_size = 65536, allow_suspicious_low_cardinality_types = 1, allow_suspicious_variant_types = 1,
+    allow_deprecated_error_prone_window_functions = 1;
+
+CREATE VIEW data AS
+SELECT
+    number AS k,
+    repeat(leftPad(toString(number), 4, '0'), 250) AS w,
+    multiIf(number < 10 OR number >= 1990, [], number = 1000, range(1500), range(number % 23)) AS n,
+    [toString(k), toString(k + 1), toString(k + 2)] AS s
+FROM numbers(2000);
+
+-- 8000 rows, an array of about 650 constant bytes in the inner lambda, only constants are captured by the outer one.
+CREATE VIEW many_rows AS SELECT number AS k, [toString(k), toString(k + 1), toString(k + 2), toString(k + 3)] AS s FROM numbers(8000);
+
+-- 4 arrays `fit` have exactly 16384 elements, which is the limit for a range with narrow captured data, and 4 arrays `above` have more.
+CREATE VIEW long_arrays AS
+SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(4096) AS fit, range(4097) AS above FROM numbers(100);
+
+{% set position = "position(w, toString(x))" -%}
+{% set cases = [
+    ("arrayMap", "data", "arrayMap(x -> " ~ position ~ ", n)"),
+    ("arrayFilter", "data", "arrayFilter(x -> " ~ position ~ " > 0, n)"),
+    ("arrayExists", "data", "arrayExists(x -> " ~ position ~ " > 2, n)"),
+    ("arraySort", "data", "arraySort(x -> " ~ position ~ ", n)"),
+    ("fixed parameter", "data", "arraySlice(arrayPartialSort(x -> (" ~ position ~ ", x), 2, n), 1, 2)"),
+    ("several arrays", "data", "arrayMap((x, y) -> " ~ position ~ " + y, n, arrayReverse(n))"),
+    ("array of tuples", "data", "arrayMap((x, y) -> " ~ position ~ " + y, arrayZip(n, arrayReverse(n)))"),
+    ("mapFilter", "data", "mapFilter((x, y) -> " ~ position ~ " > y, mapFromArrays(n, n))"),
+    ("Nullable", "data", "arrayMap(x -> if(x = 1, NULL, " ~ position ~ "), n)"),
+    ("Nullable condition", "data", "arrayFilter(x -> if(x = 1, NULL, " ~ position ~ " > 0), n)"),
+    ("NULL", "data", "arrayMap(x -> " ~ position ~ " + NULL, n)"),
+    ("NULL condition", "data", "arrayFilter(x -> " ~ position ~ " + NULL, n)"),
+    ("the same value in some ranges", "data", "arrayMap(x -> k >= 1000 AND " ~ position ~ " > 0, n)"),
+    ("LowCardinality", "data", "arrayMap(x -> toLowCardinality(" ~ position ~ "), n)"),
+    ("LowCardinality in a tuple", "data", "arrayMap(x -> (toLowCardinality(" ~ position ~ "), x), n)"),
+    ("Variant", "data", "arrayMap(x -> if(" ~ position ~ " > 0, toUInt64(x)::Variant(UInt64, Date), toDate(x)::Variant(UInt64, Date)), n)"),
+    ("lazily executed arguments", "data", "arrayMap(x -> x > 0 AND intDiv(k, x) > 2 AND " ~ position ~ " > 0, n)"),
+    ("lazily executed function", "data", "if(k % 10, arrayMap(x -> " ~ position ~ ", n), [])"),
+    ("captured by two functions", "data", "arrayMap(x -> " ~ position ~ " + startsWith(w, toString(x)), n)"),
+    ("captured by a nested lambda", "data", "arrayMap(x -> arrayCount(y -> position(y, toString(x)) > 0, [w, toString(k)]), n)"),
+    ("captured by two nested lambdas", "data",
+        "arrayMap(x -> arrayCount(y -> arrayExists(z -> position(z, toString(x + y)) > 0, [w]), [1, 2]), n)"),
+    ("replicated by ARRAY JOIN", "data ARRAY JOIN [1, 2] AS j", "arrayMap(x -> " ~ position ~ " * j, n)"),
+    ("constant array in a nested lambda", "many_rows",
+        "arrayFilter(x -> arrayExists(y -> position(x, y) > 0, arrayMap(i -> toString(i + 27), range(64))), s)"),
+    ("arrays that fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, fit)"),
+    ("arrays that do not fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, above)"),
+    ("LowCardinality capture", "data", "arrayMap(x -> position(toLowCardinality(w), toString(x)), n)"),
+    ("LowCardinality in a captured array", "data", "arrayMap(x -> has([toLowCardinality(w)], toString(x)), n)"),
+    ("LowCardinality elements", "data", "arrayMap(x -> position(w, x), n::Array(LowCardinality(String)))"),
+    ("String result", "data", "arrayMap(x -> substring(w, x + 1, 1), n)"),
+    ("stateful function", "data", "arrayMap(x -> " ~ position ~ " + 0 * runningDifference(x), n)"),
+    ("only empty arrays", "data", "arrayMap(x -> " ~ position ~ ", arrayFilter(i -> i > 5000, n))"),
+] -%}
+
+{% for lazy in [0, 1] -%}
+SET enable_lazy_columns_replication = {{ lazy }};
+{% for name, source, expression in cases -%}
+
+SELECT '{{ name }}', toString({{ expression }}) FROM {{ source }} WHERE k = 27;
+SELECT 'different', * FROM
+(
+    SELECT k, toString({{ expression }}) FROM {{ source }}
+    EXCEPT ALL
+    -- In a subquery, because the settings of the last part of `EXCEPT` apply to all its parts.
+    SELECT * FROM (SELECT k, toString({{ expression }}) FROM {{ source }} SETTINGS max_block_size = 50)
+)
+ORDER BY ALL LIMIT 3;
+SELECT {{ expression }} FROM {{ source }} FORMAT Null
+SETTINGS log_comment = '{{ '%02d' % loop.index }} {{ name }}, lazy replication {{ lazy }}';
+{% endfor -%}
+
+SELECT arrayExists(x -> throwIf({{ position }} = 1 AND k = 1111), n) FROM data
+FORMAT Null; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, if(ProfileEvents['FunctionExecute'] > 40, 'in ranges', 'at once')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish' AND log_comment LIKE '%, lazy replication _'
+ORDER BY log_comment;

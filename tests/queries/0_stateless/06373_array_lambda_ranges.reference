@@ -1,0 +1,126 @@
+arrayMap	[1,0,3,0]
+arrayFilter	[0,2]
+arrayExists	1
+arraySort	[1,3,0,2]
+fixed parameter	[1,3]
+several arrays	[4,2,4,0]
+array of tuples	[4,2,4,0]
+mapFilter	{0:0,2:2}
+Nullable	[1,NULL,3,0]
+Nullable condition	[0,2]
+NULL	[NULL,NULL,NULL,NULL]
+NULL condition	[]
+the same value in some ranges	[0,0,0,0]
+LowCardinality	[1,0,3,0]
+LowCardinality in a tuple	[(1,0),(0,1),(3,2),(0,3)]
+Variant	[0,\'1970-01-02\',2,\'1970-01-04\']
+lazily executed arguments	[0,0,1,0]
+lazily executed function	[1,0,3,0]
+captured by two functions	[2,0,3,0]
+captured by a nested lambda	[1,0,2,0]
+captured by two nested lambdas	[1,1,0,0]
+replicated by ARRAY JOIN	[1,0,3,0]
+replicated by ARRAY JOIN	[2,0,6,0]
+constant array in a nested lambda	[\'27\',\'28\',\'29\',\'30\']
+arrays that fit	8
+arrays that do not fit	8
+LowCardinality capture	[1,0,3,0]
+LowCardinality in a captured array	[0,0,0,0]
+LowCardinality elements	[1,0,3,0]
+String result	[\'0\',\'0\',\'2\',\'7\']
+stateful function	[1,0,3,0]
+only empty arrays	[]
+arrayMap	[1,0,3,0]
+arrayFilter	[0,2]
+arrayExists	1
+arraySort	[1,3,0,2]
+fixed parameter	[1,3]
+several arrays	[4,2,4,0]
+array of tuples	[4,2,4,0]
+mapFilter	{0:0,2:2}
+Nullable	[1,NULL,3,0]
+Nullable condition	[0,2]
+NULL	[NULL,NULL,NULL,NULL]
+NULL condition	[]
+the same value in some ranges	[0,0,0,0]
+LowCardinality	[1,0,3,0]
+LowCardinality in a tuple	[(1,0),(0,1),(3,2),(0,3)]
+Variant	[0,\'1970-01-02\',2,\'1970-01-04\']
+lazily executed arguments	[0,0,1,0]
+lazily executed function	[1,0,3,0]
+captured by two functions	[2,0,3,0]
+captured by a nested lambda	[1,0,2,0]
+captured by two nested lambdas	[1,1,0,0]
+replicated by ARRAY JOIN	[1,0,3,0]
+replicated by ARRAY JOIN	[2,0,6,0]
+constant array in a nested lambda	[\'27\',\'28\',\'29\',\'30\']
+arrays that fit	8
+arrays that do not fit	8
+LowCardinality capture	[1,0,3,0]
+LowCardinality in a captured array	[0,0,0,0]
+LowCardinality elements	[1,0,3,0]
+String result	[\'0\',\'0\',\'2\',\'7\']
+stateful function	[1,0,3,0]
+only empty arrays	[]
+01 arrayMap, lazy replication 0	in ranges
+01 arrayMap, lazy replication 1	in ranges
+02 arrayFilter, lazy replication 0	in ranges
+02 arrayFilter, lazy replication 1	in ranges
+03 arrayExists, lazy replication 0	in ranges
+03 arrayExists, lazy replication 1	in ranges
+04 arraySort, lazy replication 0	in ranges
+04 arraySort, lazy replication 1	in ranges
+05 fixed parameter, lazy replication 0	in ranges
+05 fixed parameter, lazy replication 1	in ranges
+06 several arrays, lazy replication 0	in ranges
+06 several arrays, lazy replication 1	in ranges
+07 array of tuples, lazy replication 0	in ranges
+07 array of tuples, lazy replication 1	in ranges
+08 mapFilter, lazy replication 0	in ranges
+08 mapFilter, lazy replication 1	in ranges
+09 Nullable, lazy replication 0	in ranges
+09 Nullable, lazy replication 1	in ranges
+10 Nullable condition, lazy replication 0	in ranges
+10 Nullable condition, lazy replication 1	in ranges
+11 NULL, lazy replication 0	in ranges
+11 NULL, lazy replication 1	in ranges
+12 NULL condition, lazy replication 0	in ranges
+12 NULL condition, lazy replication 1	in ranges
+13 the same value in some ranges, lazy replication 0	in ranges
+13 the same value in some ranges, lazy replication 1	in ranges
+14 LowCardinality, lazy replication 0	in ranges
+14 LowCardinality, lazy replication 1	in ranges
+15 LowCardinality in a tuple, lazy replication 0	in ranges
+15 LowCardinality in a tuple, lazy replication 1	in ranges
+16 Variant, lazy replication 0	in ranges
+16 Variant, lazy replication 1	in ranges
+17 lazily executed arguments, lazy replication 0	in ranges
+17 lazily executed arguments, lazy replication 1	in ranges
+18 lazily executed function, lazy replication 0	in ranges
+18 lazily executed function, lazy replication 1	in ranges
+19 captured by two functions, lazy replication 0	in ranges
+19 captured by two functions, lazy replication 1	in ranges
+20 captured by a nested lambda, lazy replication 0	in ranges
+20 captured by a nested lambda, lazy replication 1	in ranges
+21 captured by two nested lambdas, lazy replication 0	in ranges
+21 captured by two nested lambdas, lazy replication 1	in ranges
+22 replicated by ARRAY JOIN, lazy replication 0	in ranges
+22 replicated by ARRAY JOIN, lazy replication 1	in ranges
+23 constant array in a nested lambda, lazy replication 0	in ranges
+23 constant array in a nested lambda, lazy replication 1	in ranges
+24 arrays that fit, lazy replication 0	in ranges
+24 arrays that fit, lazy replication 1	in ranges
+25 arrays that do not fit, lazy replication 0	in ranges
+25 arrays that do not fit, lazy replication 1	in ranges
+26 LowCardinality capture, lazy replication 0	at once
+26 LowCardinality capture, lazy replication 1	at once
+27 LowCardinality in a captured array, lazy replication 0	at once
+27 LowCardinality in a captured array, lazy replication 1	at once
+28 LowCardinality elements, lazy replication 0	in ranges
+28 LowCardinality elements, lazy replication 1	in ranges
+29 String result, lazy replication 0	at once
+29 String result, lazy replication 1	at once
+30 stateful function, lazy replication 0	at once
+30 stateful function, lazy replication 1	at once
+31 only empty arrays, lazy replication 0	at once
+31 only empty arrays, lazy replication 1	at once
