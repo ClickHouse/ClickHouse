@@ -887,6 +887,8 @@ static String createShapeTable(RandomGenerator & rg, const uint32_t i)
         rg.nextBool() ? "0" : "1000000000");
 }
 
+/// Every write to the shape tables runs without the server-side AST fuzzer, whose fuzzed copies of it would write too,
+/// e.g. a `DELETE` turned into an `ALTER TABLE ... DELETE` that `lightweight_deletes_sync` does not wait for
 static String fillShapeTable(RandomGenerator & rg, const uint32_t i, const bool insert_only)
 {
     static const std::vector<uint32_t> rows = {1, 100, 1000, 10000, 100000};
@@ -894,12 +896,12 @@ static String fillShapeTable(RandomGenerator & rg, const uint32_t i, const bool 
     switch (insert_only ? 9 : rg.randomInt<uint32_t>(0, 9))
     {
         case 0:
-            return fmt::format("OPTIMIZE TABLE `default`.`shape{}`{};", i, rg.nextBool() ? " FINAL" : "");
+            return fmt::format("OPTIMIZE TABLE `default`.`shape{}`{} SETTINGS ast_fuzzer_runs = 0;", i, rg.nextBool() ? " FINAL" : "");
         case 1:
             /// Masked rows, which every replica has to skip in the parts it reads
             /// Synchronous: the two runs of a compared query must read the same rows
             return fmt::format(
-                "DELETE FROM `default`.`shape{}` WHERE cityHash64(`k`) % 10 = {} SETTINGS lightweight_deletes_sync = 2;",
+                "DELETE FROM `default`.`shape{}` WHERE cityHash64(`k`) % 10 = {} SETTINGS lightweight_deletes_sync = 2, ast_fuzzer_runs = 0;",
                 i,
                 rg.randomInt<uint32_t>(0, 9));
         default:
@@ -907,7 +909,7 @@ static String fillShapeTable(RandomGenerator & rg, const uint32_t i, const bool 
                 "INSERT INTO `default`.`shape{}` SELECT number, number % 7, toString(number % 100), if(number % 5 = 0, NULL, number), "
                 "range(number % 4), toDateTime('2026-01-01 00:00:00') + number * 600 FROM numbers({}, {}) "
                 /// Session settings the fuzzer sets that fail the insert, or let it return before its rows are visible
-                "SETTINGS async_insert = 0, make_distributed_plan = 0, function_range_max_elements_in_block = DEFAULT, max_rows_to_read = DEFAULT, "
+                "SETTINGS async_insert = 0, ast_fuzzer_runs = 0, make_distributed_plan = 0, function_range_max_elements_in_block = DEFAULT, max_rows_to_read = DEFAULT, "
                 "max_bytes_to_read = DEFAULT, max_execution_time = DEFAULT, max_partitions_per_insert_block = DEFAULT;",
                 i,
                 rg.randomInt<uint32_t>(0, 1000000),
