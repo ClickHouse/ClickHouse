@@ -80,6 +80,13 @@ SELECT formatQuerySingleLine('ALTER TABLE t FETCH PARTITION 202612 FROM remote(\
 SELECT formatQuerySingleLine('alter table t fetch partition id \'202612\' from remoteSecure(\'host\', db, t)');
 SELECT formatQuerySingleLine('ALTER TABLE t FETCH PARTITION 202612 FROM \'/clickhouse/tables/t\'');
 
+SELECT 'the query as JSON';
+SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t FETCH PARTITION 202612 FROM remote(\'host:9000\', db.t, \'user\', \'password\')'));
+SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t FETCH PART \'all_1_1_0\' FROM \'/clickhouse/tables/t\''));
+SELECT formatQueryFromJSON(replaceOne(parseQueryToJSON('ALTER TABLE t FETCH PARTITION 1 FROM remote(\'h\', db.t)'), '"name":"remote"', '"name":"mysql"')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replaceOne(parseQueryToJSON('ALTER TABLE t FETCH PARTITION 1 FROM remote(\'h\', db.t)'), '"from_remote"', '"from":"/zk","from_remote"')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replaceOne(parseQueryToJSON('ALTER TABLE t FETCH PARTITION 1 FROM remote(\'h\', db.t)'), '"part":false', '"part":true')); -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE fetch_src;
 DROP TABLE fetch_dst;
 DROP TABLE fetch_other_columns;

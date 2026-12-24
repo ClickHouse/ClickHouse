@@ -24,3 +24,6 @@ formatting
 ALTER TABLE t (FETCH PARTITION 202612 FROM remote(\'host:9000\', db.t, \'user\', \'password\'))
 ALTER TABLE t (FETCH PARTITION ID \'202612\' FROM remoteSecure(\'host\', db, t))
 ALTER TABLE t (FETCH PARTITION 202612 FROM \'/clickhouse/tables/t\')
+the query as JSON
+ALTER TABLE t (FETCH PARTITION 202612 FROM remote(\'host:9000\', db.t, \'user\', \'password\'))
+ALTER TABLE t (FETCH PART \'all_1_1_0\' FROM \'/clickhouse/tables/t\')

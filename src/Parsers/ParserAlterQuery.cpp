@@ -2272,6 +2272,7 @@ Note that:
   all rows of every data part have to belong to one partition of the destination table.
   For example, the partitions of a table partitioned by day can be fetched into a table partitioned by month,
   or into a table without a partition key. The rules are the same as for [ATTACH PARTITION FROM](#attach-partition-from).
+- The data parts are transferred as the source table has them at the moment: the mutations and the lightweight updates that it has not finished are not applied to them.
 - The query isn't replicated, but the data it adds to a replicated table is: the other replicas download it from the replica that ran the query.
 - The data of one partition is transferred through one connection. To transfer faster, run the queries for several partitions at once:
   the server settings `backups.allow_concurrent_backups` and `backups.allow_concurrent_restores` do not limit them.

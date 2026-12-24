@@ -12689,6 +12689,12 @@ std::optional<String> MergeTreeData::adoptPartRestoredFromBackup(
     const String src_part_name = part_info.getPartNameAndCheckFormat(format_version);
     const auto read_settings = getReadSettings();
 
+    /// The partition of a patch part is derived from the partition of the parts that it updates.
+    if (part_info.isPatch())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Patch part {} of another table cannot get a partition of table {}, which has a different partition key",
+            src_part_name, getStorageID().getNameForLogs());
+
     /// The files of the part are read and replaced through its storage: a small part can be packed into one file.
     VolumePtr single_disk_volume;
     {

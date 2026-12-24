@@ -274,7 +274,7 @@ private:
             if (process_list_element)
                 process_list_element->checkTimeLimit();
 
-            if (watch.elapsedMicroseconds() > receive_timeout_microseconds)
+            if (receive_timeout_microseconds && watch.elapsedMicroseconds() > receive_timeout_microseconds)
                 throw NetException(
                     ErrorCodes::SOCKET_TIMEOUT,
                     "Timeout exceeded while receiving data from {}: nothing came in {} seconds",
