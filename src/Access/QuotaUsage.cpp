@@ -1,5 +1,5 @@
 #include <Access/QuotaUsage.h>
-#include <boost/range/algorithm/fill.hpp>
+#include <algorithm>
 
 
 namespace DB
@@ -11,6 +11,6 @@ QuotaUsage::QuotaUsage() : quota_id(UUID(UInt128(0)))
 
 QuotaUsage::Interval::Interval()
 {
-    boost::range::fill(used, 0);
+    std::ranges::fill(used, 0);
 }
 }

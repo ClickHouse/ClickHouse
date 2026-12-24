@@ -248,7 +248,7 @@ export const kbIndex = {
       "title": "استعلامات RBAC الشائعة",
       "description": "استعلامات للمساعدة في منح أذونات محددة للمستخدمين.",
       "href": "/ar/resources/support-center/knowledge-base/security/common-rbac-queries",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud"
@@ -269,7 +269,7 @@ export const kbIndex = {
       "title": "تهيئة قدرات CAP_IPC_LOCK وCAP_SYS_NICE في Docker",
       "description": "تعرّف على كيفية حل تحذيرات قدرات Docker لـ `CAP_IPC_LOCK` و`CAP_SYS_NICE` عند تشغيل ClickHouse في حاوية.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -301,7 +301,7 @@ export const kbIndex = {
       "title": "DB::Exception: Part XXXXX intersects previous part YYYYY. It is a bug or a result of manual intervention in the ZooKeeper data.",
       "description": "تشرح هذه المقالة كيفية حل خطأ DB::Exception المتعلق بالأجزاء المتقاطعة في ClickHouse، والذي غالبًا ما يكون ناتجًا عن حالة تسابق أو تدخل يدوي في بيانات ZooKeeper.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "System Tables"
@@ -312,7 +312,7 @@ export const kbIndex = {
       "title": "المسارات والملفات الافتراضية لخادم ClickHouse بعد التثبيت",
       "description": "أماكن حفظ الإعدادات والسجلات والبيانات والملفات التنفيذية وملفات الخدمة في خادم ClickHouse المثبّت من حزم deb أو rpm، وكيفية التحقق من المسارات على خادمك.",
       "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Server Admin",
         "Settings",
@@ -324,7 +324,7 @@ export const kbIndex = {
       "title": "الفروق بين إصدارات ClickHouse الرسمية وإصدارات الجهات الخارجية",
       "description": "افهم الفروق الرئيسية بين إصدارات ClickHouse الرسمية وإصدارات الجهات الخارجية، بما في ذلك التحديثات والتوافق واعتبارات الأمان.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Concepts"
       ]
@@ -402,7 +402,7 @@ export const kbIndex = {
       "title": "هل يدعم ClickHouse الأمان على مستوى الصف والعمود؟",
       "description": "تعرّف على قيود الوصول على مستوى الصف والعمود في ClickHouse وClickHouse Cloud، وكيفية تطبيق التحكم في الوصول القائم على الأدوار (RBAC) باستخدام السياسات.",
       "href": "/ar/resources/support-center/knowledge-base/security/row-column-policy",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication"
       ]
@@ -424,7 +424,7 @@ export const kbIndex = {
       "title": "error 341 UNFINISHED: لم يكتمل التعديل لأن بعض النسخ المتماثلة غير نشطة",
       "description": "لماذا تنتهي عملية ALTER TABLE ... UPDATE أو DELETE المتزامنة بحالة error 341 UNFINISHED عندما تكون إحدى النسخ المتماثلة متوقفة، وكيفية انتظار النسخ المتماثلة النشطة فقط باستخدام mutations_sync = 3.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Settings",
@@ -446,7 +446,7 @@ export const kbIndex = {
       "title": "البحث عن أعداد وأحجام الأجزاء الواسعة أو المضغوطة",
       "description": "توضح هذه المقالة في قاعدة المعرفة كيفية البحث عن أعداد الأجزاء حسب نوع الجزء - واسع أو مضغوط.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/count-parts-by-type",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
       ]
@@ -456,7 +456,7 @@ export const kbIndex = {
       "title": "إصلاح خطأ التحقق من المطور في macOS",
       "description": "تعرّف على كيفية حل خطأ التحقق من المطوّر في macOS عند تشغيل أوامر ClickHouse، باستخدام إعدادات النظام أو الطرفية.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -531,7 +531,7 @@ export const kbIndex = {
       "title": "كيف أنشئ مستخدمًا أو دورًا للقراءة فقط؟",
       "description": "أنشئ دورًا لا يملك سوى امتيازات SELECT وامنحه لمستخدم. يمكنك أيضًا إضافة الإعداد readonly لضمان رفض عمليات الكتابة مهما كانت الامتيازات الممنوحة لاحقًا.",
       "href": "/resources/support-center/knowledge-base/security/create-read-only-user",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Settings"
@@ -564,7 +564,7 @@ export const kbIndex = {
       "title": "كيف أثبّت ClickHouse على Windows 10؟",
       "description": "Learn how to install and test ClickHouse on Windows 10 using WSL 2. Includes setup, troubleshooting, and running a test environment.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Tools and Utilities"
       ]
@@ -574,7 +574,7 @@ export const kbIndex = {
       "title": "How do I remove the default user?",
       "description": "Learn how to remove the default user when running ClickHouse Server.",
       "href": "/ar/resources/support-center/knowledge-base/security/remove-default-user",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Server Admin"
       ]
@@ -605,7 +605,7 @@ export const kbIndex = {
       "title": "كيف أوقف عملية OPTIMIZE FINAL قيد التشغيل؟",
       "description": "كيفية إيقاف عملية الدمج التي بدأها الأمر OPTIMIZE TABLE ... FINAL باستخدام SYSTEM STOP MERGES، ولماذا لا يؤدي إلغاء الاستعلام إلى إيقافها، وما الذي يختلف في حالة الجداول المنسوخة نسخًا متماثلًا.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Managing Data",
@@ -682,7 +682,7 @@ export const kbIndex = {
       "title": "كيفية إنشاء سياسة صفوف ديناميكية باستخدام إعداد مخصص",
       "description": "صفِّ بيانات جدول حسب المستأجر باستخدام سياسة صفوف واحدة: تقرأ السياسة إعدادًا مخصصًا بالبادئة SQL_ باستخدام getSetting، وتُحدَّد قيمته لكل استعلام أو جلسة أو مستخدم.",
       "href": "/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Settings",
@@ -694,7 +694,7 @@ export const kbIndex = {
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Community",
         "Tools and Utilities"
@@ -727,7 +727,7 @@ export const kbIndex = {
       "title": "How to Check Users Assigned to Roles and Vice Versa",
       "description": "Learn how to query ClickHouse's `system.role_grants` to find users assigned to roles and roles assigned to specific users.",
       "href": "/ar/resources/support-center/knowledge-base/security/check-users-roles",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Server Admin",
         "System Tables",
@@ -867,7 +867,7 @@ export const kbIndex = {
       "title": "كيفية إنشاء مستخدم ودور بصلاحيات وصول كاملة إلى قاعدة بيانات واحدة في ClickHouse Cloud",
       "description": "أنشئ دورًا يضم جميع الأذونات التي يمكنك منحها على قاعدة بيانات واحدة باستخدام GRANT CURRENT GRANTS، وأسنده إلى مستخدم، وتحقق مما يمكن للمستخدم فعله وما لا يمكنه فعله.",
       "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud"
@@ -901,7 +901,7 @@ export const kbIndex = {
       "title": "كيفية تفعيل SSL مع Let's Encrypt على خادم ClickHouse واحد",
       "description": "تعرّف على كيفية إعداد SSL لخادم ClickHouse واحد باستخدام Let's Encrypt، بما في ذلك إصدار الشهادات والتكوين والتحقق.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Security and Authentication"
       ]
@@ -932,7 +932,7 @@ export const kbIndex = {
       "title": "كيفية العثور على عمليات الدمج والتعديل التي فشلت",
       "description": "لا تظهر عمليات الدمج والتعديل في الخلفية في system.query_log. ابحث عن حالات فشلها في system.part_log وsystem.text_log وsystem.mutations وsystem.replication_queue.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -1062,7 +1062,7 @@ export const kbIndex = {
       "title": "كيفية زيادة عدد الخيوط في ClickHouse",
       "description": "تعرّف على كيفية تكوين مجموعة الخيوط العامة في ClickHouse عن طريق ضبط إعدادات مثل `max_thread_pool_size` و`thread_pool_queue_size` و`max_thread_pool_free_size`.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Performance and Optimizations"
       ]
@@ -1209,7 +1209,7 @@ export const kbIndex = {
       "title": "كيفية الاسترداد من لقطة Keeper تالفة",
       "description": "مقال يصف كيفية الاسترداد من لقطة Keeper تالفة: كيف تظهر المشكلة، وما هي اللقطة وأين تجدها، والاستراتيجيات الممكنة للاسترداد.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
       ]
@@ -1231,7 +1231,7 @@ export const kbIndex = {
       "title": "كيفية تقليل استهلاك الذاكرة عند تنفيذ INSERT INTO ... SELECT ‏(MEMORY_LIMIT_EXCEEDED)",
       "description": "لماذا قد يفشل تنفيذ INSERT INTO ... SELECT مع ظهور MEMORY_LIMIT_EXCEEDED، وكيف توازن إعدادات max_insert_threads وmax_threads وmin_insert_block_size_rows بين استهلاك الذاكرة والسرعة وعدد الأجزاء.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Settings",
@@ -1243,7 +1243,7 @@ export const kbIndex = {
       "title": "كيفية إزالة المستخدم default من عنقود واستخدام secret الخاص بالـ cluster للمصادقة بين العقد",
       "description": "في عنقود مُدار ذاتيًا، تتصل استعلامات Distributed بالخوادم الأخرى باستخدام المستخدم default. قبل إزالته، استخدم بدلًا منه حساب مسؤول مع secret الخاص بالـ cluster.",
       "href": "/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Server Admin",
@@ -1279,7 +1279,7 @@ export const kbIndex = {
       "title": "كيفية معالجة error TOO_MANY_MUTATIONS",
       "description": "يرفض الجدول عمليات التعديل الجديدة ويُرجع TOO_MANY_MUTATIONS عندما تمتلئ قائمة انتظار عمليات تعديل البيانات غير المكتملة. حدد عملية التعديل التي تعطل قائمة الانتظار، وأنهِها، وتراجع عن تغيير المخطط الذي أحدثته.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1291,7 +1291,7 @@ export const kbIndex = {
       "title": "كيفية استعادة نسخة متماثلة بعد فشل التخزين",
       "description": "تشرح هذه المقالة كيفية استعادة البيانات عند استخدام جداول منسوخة نسخًا متماثلًا في قواعد بيانات atomic في ClickHouse، في حال فقدان الأقراص أو وحدات التخزين في إحدى النسخ المتماثلة أو تلفها.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Deployments and Scaling"
       ]
@@ -1369,7 +1369,7 @@ export const kbIndex = {
       "title": "كيفية تقييد معدل استرداد نسخة متماثلة",
       "description": "تنزّل النسخة المتماثلة قيد الاسترداد جميع أجزاء البيانات من النسخ المتماثلة الأخرى دون حد لعرض النطاق الترددي. تعرّف على الإعدادات التي تحدّ من سرعة الشبكة وعدد عمليات الجلب المتوازية.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Deployments and Scaling",
         "Server Admin",
@@ -1381,7 +1381,7 @@ export const kbIndex = {
       "title": "كيفية استكشاف مشكلات عمليات الإدراج غير المتزامنة الفاشلة وإصلاحها",
       "description": "استخدم system.asynchronous_insert_log لتحديد عمليات الإدراج غير المتزامنة التي تعذّر تحليلها أو تفريغها إلى التخزين، والاطلاع على الاستثناء، ومعرفة عمليات الإدراج الأخرى التي فُقدت من الدفعة نفسها.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Data Ingestion",
@@ -1465,7 +1465,7 @@ export const kbIndex = {
       "title": "كيفية تجاوز مشكلة «CREATE AS SELECT غير مدعوم مع قواعد بيانات Replicated»",
       "description": "يُرفض تنفيذ CREATE TABLE ... AS SELECT باستخدام محرك جداول متماثل في قاعدة بيانات Replicated. أنشئ الجدول باستخدام EMPTY AS SELECT ثم املأه باستخدام INSERT ... SELECT بدلاً من ذلك.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting"
@@ -1476,7 +1476,7 @@ export const kbIndex = {
       "title": "HTTP 400 «عنوان URI لطلب HTTP غير صالح أو طويل جداً»: سبب عدم ظهور الاستعلام في system.query_log وكيفية حل المشكلة",
       "description": "ترفض واجهة HTTP أي طلب يتجاوز طول عنوان URL فيه الحد http_max_uri_size ‏(1 ميبيبايت) قبل إنشاء الاستعلام، لذلك لا يُسجَّل في system.query_log. انقل القيم الكبيرة من عنوان URL إلى متن الطلب.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1596,7 +1596,7 @@ export const kbIndex = {
       "title": "Mapping Windows Active Directory security groups to ClickHouse roles",
       "description": "Example of mapping Windows Active Directory security groups to ClickHouse roles",
       "href": "/ar/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Tools and Utilities"
       ]
@@ -1627,7 +1627,7 @@ export const kbIndex = {
       "title": "فشل استعلامات ON CLUSTER بعد استبدال نسخة متماثلة معطّلة",
       "description": "بعد فقدان نسخة متماثلة واستبدالها، تنتهي مهلة استعلامات ON CLUSTER أو تفشل على المضيف الجديد. حدّث تعريف العنقود، وأعد إنشاء الجداول على المضيف الجديد، واحذف النسخة المتماثلة المفقودة.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Deployments and Scaling",
@@ -1682,7 +1682,7 @@ export const kbIndex = {
       "title": "حل مشكلة «تعذّر تحليل تسلسل الإفلات: الجزء الثاني من الزوج البديل مفقود» عند إدراج JSON",
       "description": "لماذا يفشل إدراج JSON مع ظهور CANNOT_PARSE_ESCAPE_SEQUENCE (الرمز 25) عند وجود محرف بديل غير مقترن أو تسلسل إفلات Unicode غير سليم، وكيفية تخطي هذه الصفوف أو تخزينها كما هي.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Data Formats",
@@ -1694,7 +1694,7 @@ export const kbIndex = {
       "title": "معالجة «تجاوز عدد أجزاء البيانات 10000 أثناء الكتابة إلى S3» أثناء عمليات الدمج أو OPTIMIZE FINAL",
       "description": "لماذا تفشل عملية دمج أو OPTIMIZE FINAL على قرص S3 وتُرجع INVALID_CONFIG_PARAMETER «تجاوز عدد أجزاء البيانات»، وما الحد الأقصى لحجم الملف الواحد، وكيفية خفض الحجم إلى ما دون هذا الحد.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1706,7 +1706,7 @@ export const kbIndex = {
       "title": "حل مشكلة «لم تنتهِ استعلامات تعديل البيانات السابقة بعد» عند تنفيذ ALTER",
       "description": "يُرفض أمر ALTER أو يفشل لأن عمليات التعديل السابقة على الجدول لم تكتمل بعد. حدّد عملية التعديل العالقة في system.mutations وأزلها باستخدام KILL MUTATION.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Managing Data",
@@ -1718,7 +1718,7 @@ export const kbIndex = {
       "title": "معالجة «لم يُحذف الجدول أو التقسيم: الحجم أكبر من max_[table/partition]_size_to_drop»",
       "description": "لماذا يرفض ClickHouse حذف جدول MergeTree كبير أو تقسيم كبير أو اقتطاعه، ويُرجع error 359، وكيفية رفع الحد لاستعلام واحد أو على مستوى الخادم أو باستخدام ملف علامة.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1730,7 +1730,7 @@ export const kbIndex = {
       "title": "حل خطأ تعذّر التحقق من شهادة SSL في ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/certificate-verify-failed-error",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Security and Authentication",
         "Errors and Exceptions"
@@ -1741,7 +1741,7 @@ export const kbIndex = {
       "title": "حلّ الاستثناء \"Too many parts\" في ClickHouse",
       "description": "تعرّف على كيفية تشخيص الاستثناء \"Too many parts\" وحلّه من خلال تجميع عمليات الإدراج، واستخدام عمليات الإدراج غير المتزامنة، واختيار مفتاح تقسيم مناسب.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -1751,7 +1751,7 @@ export const kbIndex = {
       "title": "Resolving Timeout Errors with `remote` and `remoteSecure` Table Functions",
       "description": "Learn how to fix timeout errors when using `remote` or `remoteSecure` table functions in ClickHouse by adjusting the connection timeout settings.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/connection-timeout-remote-remoteSecure",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -1761,7 +1761,7 @@ export const kbIndex = {
       "title": "معالجة TOO_MANY_PARTS ‏(error 252) الناتج عن كثرة التقسيمات",
       "description": "ميّز بين رسائل error 252 TOO_MANY_PARTS، وحدد الرسالتين الناتجتين عن مفتاح التقسيم لا عن بطء عمليات الدمج، وصحّح مفتاح التقسيم.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1773,7 +1773,7 @@ export const kbIndex = {
       "title": "حل أخطاء UNKNOWN_DATABASE أو UNKNOWN_TABLE في الاستعلامات الفرعية وعمليات الربط باستخدام remote وremoteSecure",
       "description": "يُنفَّذ الاستعلام الفرعي أو عملية JOIN ضمن استعلام يقرأ من remote أو remoteSecure على الخادم البعيد، حيث لا يوجد جدولك المحلي. تُرسل GLOBAL IN وGLOBAL JOIN البيانات المحلية مع الاستعلام.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting"
@@ -1795,7 +1795,7 @@ export const kbIndex = {
       "title": "فشل S3Queue مع ظهور الرسالة «لا توجد تهيئة Zookeeper في إعداد الخادم» على خادم ذي عقدة واحدة",
       "description": "يتطلب جدول S3Queue وجود ClickHouse Keeper حتى على خادم واحد تديره بنفسك. عالج error ‏NO_ELEMENTS_IN_CONFIG بتمكين ClickHouse Keeper المضمّن في clickhouse-server.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1827,7 +1827,7 @@ export const kbIndex = {
       "title": "إعداد خادم MCP لوثائق ClickHouse",
       "description": "اربط أدوات الذكاء الاصطناعي بوثائق ClickHouse عبر Model Context Protocol.",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": [
         "Tools and Utilities"
       ]
@@ -1913,7 +1913,7 @@ export const kbIndex = {
       "title": "استكشاف خطأ «فُقد الاتصال بخادم MySQL» وإصلاحه عند استخدام واجهة MySQL في ClickHouse Cloud",
       "description": "أربعة أمور يجب التحقق منها عند فشل عميل MySQL في الاتصال بـ ClickHouse Cloud وظهور الخطأ ERROR 2013 «فُقد الاتصال بخادم MySQL»: مفتاح تفعيل الواجهة، واسم المستخدم، وقائمة الوصول لعناوين IP، ونوع كلمة المرور.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Native Clients and Interfaces",
@@ -1925,7 +1925,7 @@ export const kbIndex = {
       "title": "استكشاف مشكلة ارتفاع استخدام الذاكرة وإصلاحها: هل السبب نمو مجموعة العمل أم تجزؤ الذاكرة لدى المُخصِّص؟",
       "description": "كيفية تحديد ما إذا كان ارتفاع استخدام الذاكرة ناتجًا عن بيانات قيد الاستخدام أم عن تجزؤ الذاكرة لدى المُخصِّص بالاستعانة بالقيم jemalloc.allocated وjemalloc.active وjemalloc.resident، ومقدار الذاكرة الذي يمكن لعملية التطهير تحريره.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -1947,7 +1947,7 @@ export const kbIndex = {
       "title": "قيمة غير متوقعة في enum ‏(UNKNOWN_ELEMENT_OF_ENUM) بعد تغيير قيم Enum باستخدام ALTER",
       "description": "لماذا تفشل قراءة column من نوع Enum ويظهر error 691 بعد تغيير رقم قيمة موجودة باستخدام ALTER، وكيفية استعادة إمكانية قراءة البيانات وإعادة الترقيم بأمان.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1959,7 +1959,7 @@ export const kbIndex = {
       "title": "تحتفظ الجداول غير المستخدمة بمفتاحها الأساسي في الذاكرة: كيفية العثور عليها وإلغاء تحميل مفتاحها الأساسي",
       "description": "اعثر على الجداول التي لا تُجرى عليها أي استعلامات لكنها لا تزال تحتفظ بفهرسها الأساسي في الذاكرة، وحرّر الذاكرة باستخدام SYSTEM UNLOAD PRIMARY KEY، وامنع إعادة شغلها.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Performance and Optimizations",
@@ -2134,7 +2134,7 @@ export const kbIndex = {
       "title": "Which ClickHouse version to use in production?",
       "description": "This page provides guidance on which ClickHouse version to use in production",
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/production",
-      "category": "الإعداد والتثبيت",
+      "category": "Setup & installation",
       "tags": []
     },
     {
@@ -2153,7 +2153,7 @@ export const kbIndex = {
       "title": "ما الأذونات التي يحتاج إليها مستخدم Grafana لتشغيل لوحات المعلومات التي تقرأ جداول النظام في ClickHouse؟",
       "description": "أنشئ دورًا للوحات معلومات المراقبة في Grafana: امنحه امتياز SELECT على جداول النظام التي تقرؤها اللوحات، بالإضافة إلى امتيازات SHOW حتى لا تُرجع تلك الجداول نتائج فارغة.",
       "href": "/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2165,7 +2165,7 @@ export const kbIndex = {
       "title": "ما الأذونات التي يحتاج إليها المستخدم لاستخدام لوحة المعلومات المتقدمة المدمجة؟",
       "description": "تُنفِّذ صفحة /dashboard المدمجة استعلاماتها باستخدام حساب مستخدم قاعدة البيانات الذي تدخله. أنشئ دورًا يملك امتياز SELECT على system.dashboards وجداول سجلات المقاييس بدلًا من مشاركة حساب المستخدم default.",
       "href": "/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2185,7 +2185,7 @@ export const kbIndex = {
       "title": "لماذا لا يستمر تطبيق `SET ROLE` في SQL Console لـ ClickHouse Cloud",
       "description": "تعرّف على سبب عدم استمرار تطبيق `SET ROLE` في SQL Console لـ ClickHouse Cloud وكيفية تعيين أذونات دائمة لكل مستخدم.",
       "href": "/ar/resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud",
@@ -2208,7 +2208,7 @@ export const kbIndex = {
       "title": "لماذا تختفي الصفوف بعد حذفها وإدراجها مجددًا؟",
       "description": "تتجاهل آلية إزالة التكرار عند الإدراج أي عملية INSERT تكرر كتلة سابقة، حتى لو حُذفت الصفوف بين العمليتين. تعرّف على كيفية التحقق من ذلك وإدراج البيانات مجددًا.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Data Ingestion",
@@ -2231,7 +2231,7 @@ export const kbIndex = {
       "title": "لماذا تنتهي مهلة عملية INSERT ... SELECT طويلة التنفيذ عبر HTTP دون استجابة؟",
       "description": "لا ترسل عملية INSERT ... SELECT طويلة التنفيذ عبر واجهة HTTP أي شيء حتى تكتمل، لذا تقطع برامج العميل وموازنات الأحمال الاتصال الخامل. شغّلها في الخلفية أو أرسل ترويسات التقدم.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
@@ -2254,7 +2254,7 @@ export const kbIndex = {
       "title": "لماذا تستهلك عملية INSERT صغيرة في جدول يحتوي على عدد كبير من column كل هذه الذاكرة؟",
       "description": "تحجز عملية INSERT التي تكتب الأجزاء ذات التنسيق العريض نحو 2 ميبيبايت من مخازن الكتابة المؤقتة لكل تدفق column في كل جزء مفتوح، بغض النظر عن عدد الصفوف. تعرّف على كيفية العثور على عمليات الإدراج هذه وتقليل استهلاكها للذاكرة.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Performance and Optimizations",
@@ -2289,7 +2289,7 @@ export const kbIndex = {
       "title": "لماذا يُرجع استعلامي صفر صفوف دون حدوث error عند ضبط max_execution_time؟",
       "description": "ينتهي الاستعلام الذي يوقفه max_execution_time عند ضبط timeout_overflow_mode = break دون حدوث error، وقد يُرجع نتيجة فارغة. تعرّف على كيفية التحقق من ذلك في system.query_log ومعالجة المشكلة.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Settings",
@@ -2325,7 +2325,7 @@ export const kbIndex = {
       "title": "لماذا يظهر `system.parts` فارغًا لمستخدم لديه امتياز `SELECT` عليه؟",
       "description": "تُصفّى صفوف system.parts وsystem.tables وجداول النظام الأخرى بحسب امتيازات SHOW، لذا فإن منح أذونات SELECT على جدول النظام وحده يؤدي إلى إرجاع نتيجة فارغة.",
       "href": "/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-      "category": "الأمان والتحكم في الوصول",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2337,7 +2337,7 @@ export const kbIndex = {
       "title": "لماذا لا يظهر جدول من جداول سجلات النظام مثل system.s3queue_log بعد تفعيله؟",
       "description": "تُنشأ جداول سجلات النظام مثل system.s3queue_log عند أول عملية تفريغ، وليس عند بدء تشغيل الخادم. أنشئها باستخدام SYSTEM FLUSH LOGS أو prepare_system_log_tables_on_startup.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -2387,7 +2387,7 @@ export const kbIndex = {
       "title": "لماذا تبقى أجزاء التصحيح الخاصة بالتحديثات الخفيفة لأيام رغم استمرار عمليات الدمج",
       "description": "لا يُزال جزء التصحيح الخاص بعملية UPDATE خفيفة الوزن إلا بعد إعادة كتابة جميع أجزاء البيانات في التقسيم الذي ينتمي إليه. تعرّف على كيفية العثور على أجزاء البيانات التي تحتوي على تصحيحات وكيفية تطبيق هذه التصحيحات.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
-      "category": "استكشاف الأخطاء وإصلاحها",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Managing Data",

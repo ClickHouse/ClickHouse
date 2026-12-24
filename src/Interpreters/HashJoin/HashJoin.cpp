@@ -28,6 +28,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -45,10 +46,12 @@
 #include <Common/assert_cast.h>
 #include <Common/formatReadable.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
@@ -224,8 +227,8 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
     {
         /// We have to replace values masked by NULLs with defaults.
         if (column.column)
-            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column))
-                column.column = JoinCommon::filterWithBlanks(column.column, nullable_column->getNullMapColumn().getData(), true);
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column); nullable_column && nullable_column->hasNullMap())
+                column.column = JoinCommon::filterWithBlanks(column.column, *nullable_column->tryGetNullMapData(), true);
 
         JoinCommon::removeColumnNullability(column);
     }
@@ -286,6 +289,41 @@ static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join,
     return columns_to_add;
 }
 
+/// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
+/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
+static void moveKeysThatCannotBeRestoredFromLeft(
+    const TableJoin & table_join,
+    const Block & right_table_keys,
+    Block & required_right_keys,
+    std::vector<String> & required_right_keys_sources,
+    Block & columns_to_add)
+{
+    const auto & key_names_right = table_join.getOnlyClause().key_names_right;
+    const bool is_asof = table_join.strictness() == JoinStrictness::Asof;
+    const auto is_asof_key = [&](const String & name) { return is_asof && name == key_names_right.back(); };
+
+    if (!std::ranges::any_of(
+            required_right_keys, [&](const auto & key) { return !is_asof_key(key.name) && hasTypeThatCanContainFloat(key.type); }))
+        return;
+
+    Block restorable_keys;
+    std::vector<String> restorable_keys_sources;
+    for (size_t i = 0; i < required_right_keys.columns(); ++i)
+    {
+        const auto & key = required_right_keys.getByPosition(i);
+        if (is_asof_key(key.name))
+        {
+            restorable_keys.insert(key);
+            restorable_keys_sources.push_back(required_right_keys_sources[i]);
+        }
+        else if (!columns_to_add.has(key.name))
+            columns_to_add.insert(right_table_keys.getByName(key.name));
+    }
+
+    required_right_keys = std::move(restorable_keys);
+    required_right_keys_sources = std::move(restorable_keys_sources);
+}
+
 HashJoin::HashJoin(
     std::shared_ptr<TableJoin> table_join_,
     SharedHeader right_sample_block_,
@@ -322,8 +360,8 @@ HashJoin::HashJoin(
     if (joined_block_split_single_row && max_joined_block_rows == 0)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Setting `joined_block_split_single_row` is set to true, but `max_joined_block_rows` is 0 (no limit). "
-            "Set max_joined_block_rows > 0 or use `max_joined_block_bytes` with default `max_joined_block_rows` (by default equals to block size).");
+            "Setting `joined_block_split_single_row` is set to true, but `max_joined_block_size_rows` is 0 (no limit). "
+            "Set max_joined_block_size_rows > 0 or use `max_joined_block_size_bytes` with default `max_joined_block_size_rows` (by default equals to block size).");
     }
 
     for (auto & column : right_sample_block)
@@ -348,6 +386,10 @@ HashJoin::HashJoin(
         const auto & key_names_right = table_join->getOnlyClause().key_names_right;
         JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
         required_right_keys = table_join->getRequiredRightKeys(right_table_keys, required_right_keys_sources);
+        /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
+        if (!table_join->getStorageJoin())
+            moveKeysThatCannotBeRestoredFromLeft(
+                *table_join, right_table_keys, required_right_keys, required_right_keys_sources, sample_block_with_columns_to_add);
     }
     else
     {
@@ -1067,9 +1109,10 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 if (asof_const_column->isNullAt(0))
                     return false;
             }
-            else
+            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).tryGetNullMapData())
             {
-                const auto & asof_column_nullable = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).getNullMapData();
+                /// A column without a null map has no NULLs.
+                const auto & asof_column_nullable = *asof_null_map;
 
                 auto new_selector = ScatteredBlock::Indexes::create();
                 auto & new_selector_data = new_selector->getData();
@@ -1154,7 +1197,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 key_columns.push_back(all_key_columns[name].get());
 
             /// We will insert to the map only keys, where all components are not NULL.
-            ConstNullMapPtr null_map{};
+            std::optional<NullMapView> null_map;
             ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 
             /// If RIGHT or FULL save blocks with nulls for NotJoinedBlocks
@@ -1295,7 +1338,6 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
     const Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     const Int64 memory_usage_before = memory_usage_before_adding_blocks.load(std::memory_order_relaxed);
     const Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before;
-    const Int64 max_total_bytes_for_query = memory_usage_before ? table_join->getMaxMemoryUsage() : 0;
 
     if (!force_optimize)
     {
@@ -1307,13 +1349,7 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
             return;
         }
 
-        /** If accounted data size is more than half of `max_bytes_in_join`
-        * or query memory consumption growth from the beginning of adding blocks (estimation of memory consumed by join using memory tracker)
-        * is bigger than half of all memory available for query,
-        * then shrink stored blocks to fit.
-        */
-        const bool should_shrink = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-            || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+        const bool should_shrink = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
         if (!should_shrink)
             return;
 
@@ -1330,11 +1366,10 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     /// The other build streams catch up on their next call.
     shrinkBuildStreamBlocks(data->build_streams[stream]);
@@ -1537,6 +1572,9 @@ public:
 private:
     JoinResultPtr probe(ScatteredBlock block)
     {
+        auto * filter = join.join_bloom_filter.get();
+        left_block_state.probe_hit_rate_sink = filter && filter->isDeciding() ? filter : nullptr;
+
         JoinResultPtr res;
         const bool joined = dispatchJoinShape(
             join.kind,
@@ -1551,6 +1589,8 @@ private:
         if (!joined)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", join.strictness, join.kind);
 
+        if (filter)
+            filter->onProbedBlock();
         return res;
     }
 
@@ -1565,6 +1605,8 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
 
+    countProbeBlock(block.rows());
+
     for (const auto & onexpr : table_join->getClauses())
     {
         auto cond_column_name = onexpr.condColumnNames();
@@ -1575,6 +1617,35 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     materializeColumnsFromLeftBlock(block);
 
     return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+}
+
+void HashJoin::countProbeBlock(size_t rows)
+{
+    if (stats_collecting_params.match.isCollectionAndUseEnabled() && rows != 0)
+    {
+        probe_rows.fetch_add(rows, std::memory_order_relaxed);
+        probe_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
+{
+    if (!stats_collecting_params.match.isCollectionAndUseEnabled())
+        return;
+
+    /// A hint for the next run must not fail this one.
+    try
+    {
+        getHashTablesStatistics<HashJoinMatchEntry>().update(
+            {.matches = matched_right_rows,
+             .probe_rows = probe_rows.load(std::memory_order_relaxed),
+             .probe_blocks = probe_blocks.load(std::memory_order_relaxed)},
+            stats_collecting_params.match);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
 }
 
 HashJoin::~HashJoin()
@@ -1597,9 +1668,6 @@ HashJoin::~HashJoin()
                     getHashTablesStatistics<HashJoinEntry>().update(
                         {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
             }
-
-            if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())
-                getHashTablesStatistics<HashJoinMatchEntry>().update({.matches = *hash_table_matches}, stats_collecting_params.match);
         }
     }
     catch (...)
@@ -1767,7 +1835,7 @@ public:
             type_name.emplace_back(column.name, column.type);
 
         std::vector<size_t> positions(saved_block_sample.columns());
-        std::iota(positions.begin(), positions.end(), 0);
+        iota(positions.data(), positions.size(), size_t{0});
         EmitPlan plan = planJoinEmit(*parent.data, positions, type_name, /*with_gather=*/true);
         emit_gather = std::move(plan.gather);
         emit_row_store_row_length = plan.row_store_row_length;
@@ -1894,9 +1962,9 @@ private:
         {
             const auto & holder = nullmaps[i];
             const auto * columns = holder.columns;
-            ConstNullMapPtr nullmap = nullptr;
+            std::optional<NullMapView> nullmap;
             if (holder.column)
-                nullmap = &assert_cast<const ColumnUInt8 &>(*holder.column).getData();
+                nullmap = assert_cast<const ColumnUInt8 &>(*holder.column).getData();
 
             /// Iterate only the selector's rows to avoid emitting rows outside this partition.
             for (size_t row : columns->selector)
@@ -2106,7 +2174,7 @@ void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additiona
     }
 
     auto type = removeNullable(expression_sample_block.getByPosition(0).type);
-    if (!type->equals(*std::make_shared<DataTypeUInt8>()))
+    if (!type->equals(*make_intrusive<DataTypeUInt8>()))
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -2345,14 +2413,7 @@ void HashJoin::publishSharedRuntimeFilters()
     if (!table_join->oneDisjunct())
         return;
 
-    const Type key_type = keyType();
-    const bool is_fixed_hash_table =
-        key_type == Type::key8 || key_type == Type::key16 ||
-        key_type == Type::range8_key32 || key_type == Type::range16_key32 ||
-        key_type == Type::range17_key32 || key_type == Type::range18_key32 ||
-        key_type == Type::range8_key64 || key_type == Type::range16_key64 ||
-        key_type == Type::range17_key64 || key_type == Type::range18_key64;
-    if (!is_fixed_hash_table)
+    if (!HashJoinTable::isDirectAddressed(keyType()))
         return;
 
     /// For a single distinct build key, the existing `== const` runtime filter specialization
@@ -2499,7 +2560,9 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish;
+    const bool needs_join_bloom_filter = data && data->rows_to_join && !join_bloom_filter_candidates.empty();
+
+    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_join_bloom_filter;
 }
 
 void HashJoin::runPostBuildPhase()
@@ -2507,5 +2570,38 @@ void HashJoin::runPostBuildPhase()
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
+    if (!join_bloom_filter_candidates.empty() && data && data->rows_to_join)
+        join_bloom_filter = HashJoinBloomFilter::create(*data->tables.front(), takeJoinBloomFilterCandidates());
+}
+
+void HashJoin::takeOverJoinBloomFilters()
+{
+    /// For a table that the Bloom filter build cannot read, the build streams keep their filters. A `key32` or `key64` table that
+    /// `tryConvertToFixedHashMap` makes direct-addressed after the build is declined in `HashJoinBloomFilter::create`.
+    const Type key_type = keyType();
+    if (!HashJoinTable::canWriteRuntimeBloomFilterHashes(key_type))
+    {
+        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+            LOG_TRACE(
+                log,
+                "{}The join does not take over runtime filters: its hash table {}",
+                instance_log_id,
+                HashJoinTable::isDirectAddressed(key_type) ? "is direct-addressed" : "keeps only key hashes");
+        return;
+    }
+    join_bloom_filter_candidates = leaveBloomFiltersToJoin(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
+}
+
+VectorWithMemoryTracking<JoinBloomFilterCandidate> HashJoin::takeJoinBloomFilterCandidates()
+{
+    return std::exchange(join_bloom_filter_candidates, {});
+}
+
+namespace JoinProbe
+{
+void reportProbeHits(HashJoinBloomFilter & sink, size_t rows, size_t found_keys)
+{
+    sink.onProbedRows(rows, found_keys);
+}
 }
 }

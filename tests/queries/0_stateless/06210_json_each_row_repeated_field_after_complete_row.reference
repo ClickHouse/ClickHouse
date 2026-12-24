@@ -1,0 +1,4 @@
+Duplicate field found while parsing JSONEachRow format: url
+Duplicate field found while parsing JSONEachRow format: n.a
+Unknown field found while parsing JSONEachRow format: other
+1	2
