@@ -1,10 +1,10 @@
 -- The conditions that every disjunct starts with keep their place in front of the rest of the OR.
 
--- Compact parts have no per-column sizes and the table has no statistics, so PREWHERE keeps the written order.
+-- Compact parts whose columns share compressed blocks have no per-column sizes and the table has no statistics, so PREWHERE keeps the written order.
 DROP TABLE IF EXISTS t_extract_common_leading;
 CREATE TABLE t_extract_common_leading (k LowCardinality(String), s String, m Map(LowCardinality(String), String))
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, auto_statistics_types = '';
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0, auto_statistics_types = '';
 INSERT INTO t_extract_common_leading SELECT 'a', toString(number), map('k1', if(number % 2 = 0, 'true', 'false')) FROM numbers(100);
 SELECT position(explain, 'positionCaseInsensitiveUTF8') < position(explain, 'k1')
 FROM
