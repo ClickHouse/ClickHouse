@@ -16,19 +16,19 @@ namespace ErrorCodes
 class ReplaceColumnsVisitor : public InDepthQueryTreeVisitor<ReplaceColumnsVisitor>
 {
 public:
-    explicit ReplaceColumnsVisitor(const QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> & replacement_map_, const ContextPtr & context_)
+    explicit ReplaceColumnsVisitor(const QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> & replacement_map_, const ContextPtr & context_)
         : replacement_map(replacement_map_)
         , context(context_)
     {}
 
     /// Apply replacement transitively, because column may change it's type twice, one to have a supertype and then because of `joun_use_nulls`
-    static QueryTreeNodePtr findTransitiveReplacement(QueryTreeNodePtr node, const QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> & replacement_map_)
+    static QueryTreeNodePtr findTransitiveReplacement(QueryTreeNodePtr node, const QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> & replacement_map_)
     {
         auto it = replacement_map_.find(node);
         QueryTreeNodePtr result_node = nullptr;
         for (; it != replacement_map_.end(); it = replacement_map_.find(result_node))
         {
-            if (result_node && result_node->isEqual(*it->second))
+            if (result_node && result_node->isEqualLocal(*it->second))
             {
                 Strings map_dump;
                 for (const auto & [k, v]: replacement_map_)
@@ -43,21 +43,14 @@ public:
         return result_node;
     }
 
-    void visitImpl(QueryTreeNodePtr & node)
-    {
-        if (auto replacement_node = findTransitiveReplacement(node, replacement_map))
-            node = replacement_node;
-
-        if (auto * function_node = node->as<FunctionNode>(); function_node && function_node->isResolved())
-            rerunFunctionResolve(function_node, context);
-    }
+    void visitImpl(QueryTreeNodePtr & node);
 
     /// We want to re-run resolve for function _after_ its arguments are replaced
     [[nodiscard]] bool shouldTraverseTopToBottom() const { return false; }
 
     bool needChildVisit(QueryTreeNodePtr & /* parent */, QueryTreeNodePtr & child)
     {
-        /// Visit only expressions, but not subqueries
+        /// Visit only expressions, but not subqueries. A lambda is visited by its function.
         return child->getNodeType() == QueryTreeNodeType::IDENTIFIER
             || child->getNodeType() == QueryTreeNodeType::LIST
             || child->getNodeType() == QueryTreeNodeType::FUNCTION
@@ -65,7 +58,11 @@ public:
     }
 
 private:
-    const QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> & replacement_map;
+    /// A higher-order function derives the parameter types of its lambdas from its other arguments,
+    /// so the lambdas are bound again before their bodies are visited.
+    void visitLambdaArguments(FunctionNode & function_node);
+
+    const QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> & replacement_map;
     const ContextPtr & context;
 };
 

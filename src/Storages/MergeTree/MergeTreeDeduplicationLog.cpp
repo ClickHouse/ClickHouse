@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
@@ -14,7 +15,7 @@
 
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -79,13 +80,13 @@ std::string getLogPath(const std::string & prefix, size_t number)
 {
     std::filesystem::path path(prefix);
     path /= std::filesystem::path(std::string{"deduplication_log_"} + std::to_string(number) + ".txt");
-    return path;
+    return pathToGenericString(path);
 }
 
 size_t getLogNumber(const std::string & path_str)
 {
     std::filesystem::path path(path_str);
-    std::string filename = path.stem();
+    std::string filename = pathToGenericString(path.stem());
     Strings filename_parts;
     boost::split(filename_parts, filename, boost::is_any_of("_"));
 
@@ -112,7 +113,7 @@ void MergeTreeDeduplicationLog::load()
 {
     /// Table state: not charged to the query that happens to touch it, and kept in the arena for state
     /// that outlives queries rather than fragmenting the ones serving them.
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     if (!disk->existsDirectory(logs_dir))
     {
@@ -328,7 +329,7 @@ bool MergeTreeDeduplicationLog::containsAny(const std::vector<std::string> & blo
 
 std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog::addPart(const std::vector<std::string> & block_ids, const MergeTreePartInfo & part_info)
 {
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
@@ -381,9 +382,9 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     return {};
 }
 
-void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk)
+void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk, bool include_covered_parts)
 {
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
@@ -415,7 +416,7 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
         const auto & part_info = itr->value;
         /// Part is covered by dropped part, let's remove it from
         /// deduplication history
-        if (drop_part_info.contains(part_info))
+        if (include_covered_parts ? drop_part_info.contains(part_info) : drop_part_info == part_info)
         {
             prepareToWrite();
 
@@ -471,12 +472,68 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
 
 void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_window_)
 {
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
 
     if (stopped)
         return;
+
+    /// `load` replays the logs with the new window, which can bring back block ids that are no longer in memory,
+    /// so the block ids that stay in the window are written to a new log, and all the older logs are dropped.
+    if (deduplication_window != 0 && deduplication_window != deduplication_window_)
+    {
+        size_t evicted = deduplication_map.size() > deduplication_window_ ? deduplication_map.size() - deduplication_window_ : 0;
+        size_t snapshot_log_number = current_log_number + 1;
+        MergeTreeDeduplicationLogNameDescription snapshot_log_description{getLogPath(logs_dir, snapshot_log_number), 0};
+        auto snapshot_writer = disk->writeFile(snapshot_log_description.path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite);
+
+        /// The new log is added to `existing_logs` only when it is complete, so if anything fails, the old logs stay as they were.
+        try
+        {
+            for (const auto & [block_id, part_info] : deduplication_map)
+            {
+                if (evicted > 0)
+                {
+                    --evicted;
+                    continue;
+                }
+
+                MergeTreeDeduplicationLogRecord record;
+                record.operation = MergeTreeDeduplicationOp::ADD;
+                record.part_name = part_info.getPartNameAndCheckFormat(format_version);
+                record.block_id = block_id;
+                writeRecord(record, *snapshot_writer);
+                snapshot_log_description.entries_count++;
+            }
+
+            snapshot_writer->finalize();
+            snapshot_writer->sync();
+        }
+        catch (...)
+        {
+            snapshot_writer->cancel();
+            disk->removeFileIfExists(snapshot_log_description.path);
+            throw;
+        }
+
+        /// The current log is dropped below with the other old logs, so its writer is not needed anymore.
+        if (current_writer)
+            current_writer->cancel();
+        current_writer.reset();
+
+        existing_logs.emplace(snapshot_log_number, snapshot_log_description);
+        current_log_number = snapshot_log_number;
+
+        for (auto itr = existing_logs.begin(); itr != existing_logs.end() && itr->first < snapshot_log_number;)
+        {
+            LOG_DEBUG(getLogger("MergeTreeDeduplicationLog"), "Dropping outdated deduplication log {}", itr->second.path);
+            /// A writer that was canceled instead of finalized never published its path on an
+            /// object-storage disk, so the log this entry names may not exist.
+            disk->removeFileIfExists(itr->second.path);
+            itr = existing_logs.erase(itr);
+        }
+    }
 
     deduplication_window = deduplication_window_;
     rotate_interval = deduplication_window * 2;
@@ -495,7 +552,7 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
 
 void MergeTreeDeduplicationLog::shutdown()
 {
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     std::lock_guard lock(state_mutex);
     if (stopped)
@@ -530,7 +587,7 @@ MergeTreeDeduplicationLog::~MergeTreeDeduplicationLog()
 {
     shutdown();
 
-    MemoryTrackerBlockerInThread table_state_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     deduplication_map.clear();
     existing_logs.clear();
 }

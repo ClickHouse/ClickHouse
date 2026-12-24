@@ -108,7 +108,7 @@ static InConversion buildInConversion(
     ColumnConst::Ptr set_col = ColumnConst::create(ColumnSet::create(1, future_set), 0);
     /// The set is filled from the right side at execution time, so it is not a constant across queries.
     const ActionsDAG::Node * in_rhs_arg = &lhs_dag.addColumn(
-        std::move(set_col), std::make_shared<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
+        std::move(set_col), make_intrusive<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
 
     /// IN function
     auto func_in = FunctionFactory::instance().get("in", nullptr);
@@ -319,13 +319,6 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (right_ctes.unsatisfiable)
         return 0;
 
-    // {
-    //     WriteBufferFromOwnString buf;
-    //     IQueryPlanStep::FormatSettings s{.out=buf, .write_header=true};
-    //     join->describeActions(s);
-    //     std::cerr << buf.stringView() << std::endl;
-    // }
-
     if (build_set_from_left_part)
     {
         for (auto & p : key_pairs)
@@ -386,7 +379,10 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     set_settings.transform_null_in = false;
     set_settings.size_limits = settings.network_transfer_limits;
 
-    auto in_source = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(rhs_in_node, nodes, *settings.source_plan));
+    /// The set plan is put back into the source plan by `addPlansForSets`, so it must not copy its resources.
+    auto in_source = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(rhs_in_node, nodes));
+    in_source->setMaxThreads(settings.source_plan->getMaxThreads());
+    in_source->setConcurrencyControl(settings.source_plan->getConcurrencyControl());
     /// An in-place build of the set materializes these CTEs first; a deferred build strips the steps and uses the outer gate.
     for (auto it = right_ctes.ctes.rbegin(); it != right_ctes.ctes.rend(); ++it)
         in_source->addStep(std::make_unique<DelayedMaterializingCTEsStep>(

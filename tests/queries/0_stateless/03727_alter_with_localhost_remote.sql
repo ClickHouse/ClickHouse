@@ -21,7 +21,8 @@ ORDER BY s;
 INSERT INTO normal VALUES (1, '');
 INSERT INTO secret VALUES ('secret');
 
-GRANT ALTER UPDATE ON normal TO test_03727;
+-- The predicate reads `n`.
+GRANT SELECT(n), ALTER UPDATE ON normal TO test_03727;
 GRANT READ ON REMOTE to test_03727;
 GRANT CREATE TEMPORARY TABLE ON *.* TO test_03727;
 
