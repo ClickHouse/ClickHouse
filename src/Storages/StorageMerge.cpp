@@ -3336,9 +3336,10 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
     /// A child read above `FetchColumns` is planned as a query of its own, which numbers its table qualifiers from 1,
     /// while the header is named with this query's alias of the `Merge` table. A child header of the same width is
-    /// paired by position below, so its names stay as they are.
+    /// paired by position below, so it is renamed only when it returns a read column that the header does not have:
+    /// the parent of a subcolumn, which the extraction below looks up by the header's name.
     if (processed_stage != QueryProcessingStage::FetchColumns && outer_query_info.table_expression
-        && !outer_query_info.table_expression->getAlias().empty() && child.plan.getCurrentHeader()->columns() != header.columns())
+        && !outer_query_info.table_expression->getAlias().empty())
     {
         const auto & qualifier = outer_query_info.table_expression->getAlias();
         auto child_header = child.plan.getCurrentHeader();
@@ -3347,14 +3348,19 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
         /// `__tableN.` is the child's qualifier only when its tail is a column the child reads, else user text (a lambda argument).
         std::unordered_set<String> genuine_tails;
+        NameSet read_columns_with_qualifier;
         for (const auto & column_name : column_names_read)
+        {
             genuine_tails.insert(backQuoteIfNeed(column_name));
+            read_columns_with_qualifier.insert(backQuoteIfNeed(qualifier) + "." + backQuoteIfNeed(column_name));
+        }
 
         std::unordered_set<String> header_qualifiers;
         for (const auto & column : header)
             collectGeneratedTableQualifiers(column.name, genuine_tails, header_qualifiers);
 
         bool requalified = false;
+        bool needs_header_names = child_header->columns() != header.columns();
         for (auto & output : requalify_dag.getOutputs())
         {
             if (header.has(output->result_name))
@@ -3364,11 +3370,12 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (!names.insert(requalified_name).second)
                 continue;
 
+            needs_header_names |= read_columns_with_qualifier.contains(requalified_name) && !header.has(requalified_name);
             output = &requalify_dag.addAlias(*output, std::move(requalified_name));
             requalified = true;
         }
 
-        if (requalified)
+        if (requalified && needs_header_names)
         {
             auto requalify_step = std::make_unique<ExpressionStep>(child_header, std::move(requalify_dag));
             requalify_step->setStepDescription("Name the columns with the qualifier of the Merge table");

@@ -42,6 +42,8 @@ SELECT * FROM (SELECT id, b, count() OVER () AS c FROM merge(currentDatabase(), 
 SELECT * FROM (SELECT (SELECT max(k) FROM t_x) AS mk, id, b, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id AS `__table1.x`, b, count() OVER () AS c FROM t_m) ORDER BY 1;
 SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT id, n.null AS x, count() OVER () AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT n.null AS x, id, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
 
 -- Already right before the fix.

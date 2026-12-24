@@ -71,6 +71,14 @@ SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER B
 1	1	\N	3
 10	0	1	3
 11	0	2	3
+SELECT * FROM (SELECT id, n.null AS x, count() OVER () AS c FROM t_m) ORDER BY id;
+1	1	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT n.null AS x, id, count() OVER () AS c FROM t_m) ORDER BY id;
+1	1	3
+0	10	3
+0	11	3
 SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
 1	7	3
 10	0	3
