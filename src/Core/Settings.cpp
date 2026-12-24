@@ -1336,9 +1336,17 @@ You should not rely on automatic batch splitting, since this may hurt performanc
 </Note>
 )", 0, distributed_directory_monitor_split_batch_on_failure) \
     DECLARE(UInt64, distributed_background_insert_max_retries, 0, R"(
-Controls how many times the [Distributed](/reference/engines/table-engines/special/distributed) table engine retries to send files. `0` means no retries.
+The maximum number of failed attempts to send a file of a background (asynchronous) `INSERT` into a [Distributed](/reference/engines/table-engines/special/distributed) table.
+After this many failed attempts (each failed attempt to send a batch containing the file counts), the file is marked as broken: it is moved to the `broken` subdirectory of the table data directory and is not sent anymore. Its data does not reach the remote shard unless it is recovered manually.
+
+Possible values:
+
+- 0 — Unlimited: the file is retried until it is sent (unless the error is one that marks the file as broken immediately, such as a corrupted file).
+- Positive integer — The maximum number of failed attempts.
+
+The number of attempts is kept in memory, so it starts from zero again after a server restart or reattaching the table.
 )", 0, \
-        {"26.11", 0, 0, "New setting."}) \
+        {"27.1", 0, 0, "New setting to limit the number of failed attempts to send a file of a background `INSERT` into a `Distributed` table."}) \
     \
     DECLARE(Bool, optimize_trivial_view_pushdown_to_distributed, true, R"(
 When enabled, for views over [Distributed](/reference/engines/table-engines/special/distributed) tables whose `SELECT` list contains only column references, `*`,

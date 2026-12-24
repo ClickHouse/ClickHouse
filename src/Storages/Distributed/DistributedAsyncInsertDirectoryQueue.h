@@ -102,13 +102,15 @@ private:
     bool hasPendingFiles() const;
 
     void initializeFilesFromDisk();
-    void incrementFilesRetryNum(const std::string & file_path);
+    /// Counts a failed attempt to send `file_path` (alone or as a part of a batch).
+    /// Returns true if the file has reached `background_insert_max_retries` and must be marked as broken.
+    bool registerFailedAttempt(const std::string & file_path);
+    static std::string getFailedAttemptsKey(const std::string & file_path);
     /// Set `force = true` if processing of files must be finished fully despite cancellation flag being set
     void processFiles(bool force, const SettingsChanges & settings_changes = {});
     void processFile(std::string & file_path, const SettingsChanges & settings_changes);
     void processFilesWithBatching(bool force, const SettingsChanges & settings_changes);
 
-    void markAsRemove(const std::string & file_path);
     void markAsBroken(const std::string & file_path);
     void markAsSend(const std::string & file_path);
 
@@ -153,13 +155,17 @@ private:
 
     InternalStatus status;
 
+    /// The number of failed attempts to send each pending file (by its name), protected by `status_mutex`.
+    /// It is kept only in memory: it starts from zero again after server restart or reattaching the table.
+    std::unordered_map<std::string, size_t> failed_attempts_per_file;
+
     ConcurrentBoundedQueue<std::string> pending_files;
 
     const std::chrono::milliseconds default_sleep_time;
     std::chrono::milliseconds sleep_time;
     const std::chrono::milliseconds max_sleep_time;
+    /// 0 - unlimited.
     const size_t max_retries = 0;
-    std::map<std::string, size_t> files_retry;
     std::chrono::time_point<std::chrono::system_clock> last_decrease_time {std::chrono::system_clock::now()};
     std::mutex mutex;
     LoggerPtr log;
@@ -171,9 +177,6 @@ private:
     CurrentMetrics::Increment metric_pending_files;
     CurrentMetrics::Increment metric_broken_bytes;
     CurrentMetrics::Increment metric_broken_files;
-    CurrentMetrics::Increment metric_remove_bytes;
-    CurrentMetrics::Increment metric_remove_files;
-
 };
 
 }

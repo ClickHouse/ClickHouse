@@ -39,10 +39,8 @@ namespace CurrentMetrics
     extern const Metric DistributedSend;
     extern const Metric DistributedFilesToInsert;
     extern const Metric BrokenDistributedFilesToInsert;
-    extern const Metric RemoveDistributedFilesToInsert;
     extern const Metric DistributedBytesToInsert;
     extern const Metric BrokenDistributedBytesToInsert;
-    extern const Metric RemoveDistributedBytesToInsert;
 }
 
 namespace ProfileEvents
@@ -153,8 +151,6 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     , metric_pending_files(CurrentMetrics::DistributedFilesToInsert, 0)
     , metric_broken_bytes(CurrentMetrics::BrokenDistributedBytesToInsert, 0)
     , metric_broken_files(CurrentMetrics::BrokenDistributedFilesToInsert, 0)
-    , metric_remove_bytes(CurrentMetrics::RemoveDistributedBytesToInsert, 0)
-    , metric_remove_files(CurrentMetrics::RemoveDistributedFilesToInsert, 0)
 {
     fs::create_directory(pathFromString(broken_path));
 
@@ -421,18 +417,32 @@ void DistributedAsyncInsertDirectoryQueue::initializeFilesFromDisk()
     }
 }
 
-void DistributedAsyncInsertDirectoryQueue::incrementFilesRetryNum(const std::string & file_path)
+std::string DistributedAsyncInsertDirectoryQueue::getFailedAttemptsKey(const std::string & file_path)
 {
-    if (max_retries != 0)
-    {
-        auto it = files_retry.find(file_path);
-        if (it != files_retry.end())
-            it->second++;
-        else
-            files_retry.insert(std::make_pair(file_path, 1));
+    /// The same file may be referenced by different paths (e.g. the paths restored from `current_batch.txt`
+    /// contain a double slash), but its name is unique within the directory of the queue.
+    return pathToGenericString(pathFromString(file_path).filename());
+}
 
-        LOG_INFO(log, "distributed file {} send failed, may be broken, retry {}, max_retries {},", file_path, files_retry[file_path], max_retries);
+bool DistributedAsyncInsertDirectoryQueue::registerFailedAttempt(const std::string & file_path)
+{
+    if (max_retries == 0)
+        return false;
+
+    size_t failed_attempts = 0;
+    {
+        std::lock_guard status_lock(status_mutex);
+        failed_attempts = ++failed_attempts_per_file[getFailedAttemptsKey(file_path)];
     }
+
+    if (failed_attempts < max_retries)
+    {
+        LOG_INFO(log, "Failed to send `{}` (attempt {} of {})", file_path, failed_attempts, max_retries);
+        return false;
+    }
+
+    LOG_ERROR(log, "Failed to send `{}` {} times, reaching `background_insert_max_retries`, it will be marked as broken", file_path, failed_attempts);
+    return true;
 }
 
 void DistributedAsyncInsertDirectoryQueue::processFiles(bool force, const SettingsChanges & settings_changes)
@@ -510,21 +520,10 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         if (thread_trace_context)
             thread_trace_context->root_span.addAttribute(std::current_exception());
 
-        incrementFilesRetryNum(file_path);
-
         e.addMessage(fmt::format("While sending {}", file_path));
-        if (isDistributedSendBroken(e.code(), e.isRemoteException()) || (max_retries != 0 && files_retry[file_path] == max_retries))
+        if (isDistributedSendBroken(e.code(), e.isRemoteException()) || registerFailedAttempt(file_path))
         {
-            if (const auto it = files_retry.find(file_path); it != files_retry.end())
-            {
-                files_retry.erase(file_path);
-                /// file might grow without a limit, need delete.
-                markAsRemove(file_path);
-                LOG_TRACE(log, "Finished retry {}, success delete {}", max_retries, file_path);
-            } else
-            {
-                markAsBroken(file_path);
-            }
+            markAsBroken(file_path);
             file_path.clear();
         }
         throw;
@@ -694,20 +693,9 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
             }
             catch (const Exception & e)
             {
-                incrementFilesRetryNum(file_path);
-
-                if (isDistributedSendBroken(e.code(), e.isRemoteException()) || (max_retries != 0 && files_retry[file_path] == max_retries))
+                if (isDistributedSendBroken(e.code(), e.isRemoteException()))
                 {
-                    if (const auto it = files_retry.find(file_path); it != files_retry.end())
-                    {
-                        files_retry.erase(file_path);
-                        /// file might grow without a limit, need delete.
-                        markAsRemove(file_path);
-                        LOG_TRACE(log, "Finished retry {}, success delete {}", max_retries, file_path);
-                    } else
-                    {
-                        markAsBroken(file_path);
-                    }
+                    markAsBroken(file_path);
                     tryLogCurrentException(log, "File is marked broken due to");
                     continue;
                 }
@@ -761,21 +749,6 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
     }
 }
 
-void DistributedAsyncInsertDirectoryQueue::markAsRemove(const std::string & file_path)
-{
-    size_t file_size = fs::file_size(file_path);
-
-    {
-        std::lock_guard status_lock(status_mutex);
-        metric_remove_files.sub();
-        metric_remove_bytes.sub(file_size);
-        --status.files_count;
-        status.bytes_count -= file_size;
-    }
-
-    fs::remove(file_path);
-}
-
 void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file_path)
 {
     const String & broken_file_path = pathToGenericString(pathFromString(broken_path) / pathFromString(file_path).filename());
@@ -790,6 +763,9 @@ void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file
 
         --status.files_count;
         status.bytes_count -= file_size;
+        metric_pending_files.sub();
+        metric_pending_bytes.sub(file_size);
+        failed_attempts_per_file.erase(getFailedAttemptsKey(file_path));
 
         ++status.broken_files_count;
         status.broken_bytes_count += file_size;
@@ -812,6 +788,7 @@ void DistributedAsyncInsertDirectoryQueue::markAsSend(const std::string & file_p
         metric_pending_bytes.sub(file_size);
         --status.files_count;
         status.bytes_count -= file_size;
+        failed_attempts_per_file.erase(getFailedAttemptsKey(file_path));
     }
 
     fs::remove(pathFromString(file_path));

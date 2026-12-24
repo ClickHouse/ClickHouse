@@ -1,5 +1,11 @@
-0
-0
+without batching
+1	0
+0	1
+with batching
+2	0
+0	2
+unlimited
+1	0
+retry succeeds
 3
-3
-3
+0	0
