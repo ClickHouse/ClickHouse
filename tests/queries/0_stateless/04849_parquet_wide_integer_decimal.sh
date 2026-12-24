@@ -730,13 +730,19 @@ expect_rejected()
     fi
 }
 
-expect_rejected "precision 78 inference requires an explicit structure" "
-    SELECT u256 FROM file('${DECIMAL_FILE}', Parquet) FORMAT Null
-" "precision 78 exceeds"
+echo "precision 78 is inferred as a decimal of 512 bits"
+${CLICKHOUSE_LOCAL} --query="
+    SELECT DISTINCT toTypeName(u256), max(u256) = toDecimal512('115792089237316195423570985008687907853269984665640564039457584007913129639935', 0)
+    FROM file('${DECIMAL_FILE}', Parquet)
+    SETTINGS schema_inference_make_columns_nullable = 0
+"
 
-expect_rejected "precision 77 inference requires an explicit structure" "
-    SELECT overflow FROM file('${INT256_OVERFLOW_FILE}', Parquet) FORMAT Null
-" "precision 77 exceeds"
+echo "precision 77 is inferred as a decimal of 512 bits"
+${CLICKHOUSE_LOCAL} --query="
+    SELECT DISTINCT toTypeName(overflow)
+    FROM file('${INT256_OVERFLOW_FILE}', Parquet)
+    SETTINGS schema_inference_make_columns_nullable = 0
+"
 
 expect_rejected "negative decimal to UInt128" "
     SELECT i128 FROM file('${DECIMAL_FILE}', Parquet, 'i128 UInt128') FORMAT Null
