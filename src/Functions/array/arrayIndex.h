@@ -1573,22 +1573,17 @@ private:
 
         auto & data = col_res->getData();
 
-        [[maybe_unused]] const bool array_is_nullable =
-            isColumnNullableOrLowCardinalityNullable(
-                assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData());
-
-        /// The binary search compares `Field`s with `accurateLessOrEqual`, which is the sort order of the array only
-        /// when both sides have the same type or both are integers. For example, a numeric needle against an
-        /// `Array(String)` makes the strings compare as numbers, while the array is sorted lexicographically.
-        /// Floating-point types are excluded because of the order of NaN.
-        [[maybe_unused]] bool field_order_matches_array_order = false;
+        /// Equal types alone do not guarantee that `Field` comparisons follow the array's sort order
+        /// (for example, tuples with nested `NULL`s and `Variant` values).
+        [[maybe_unused]] bool use_binary_search = false;
         if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
         {
             const auto array_nested_type = removeLowCardinalityAndNullable(
                 assert_cast<const DataTypeArray &>(*removeLowCardinalityAndNullable(arguments[0].type)).getNestedType());
             const auto needle_type = removeLowCardinalityAndNullable(arguments[1].type);
-            field_order_matches_array_order = (isInteger(array_nested_type) && isInteger(needle_type))
-                || (array_nested_type->equals(*needle_type) && !isFloat(array_nested_type));
+            const auto & elements = assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData();
+            use_binary_search = !enum_type && !isColumnNullableOrLowCardinalityNullable(elements)
+                && isInteger(array_nested_type) && isInteger(needle_type);
         }
 
         for (size_t row = 0; row < size; ++row)
@@ -1599,7 +1594,7 @@ private:
 
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
-                if (!enum_type && !array_is_nullable && field_order_matches_array_order && (!null_map || !(*null_map)[row]))
+                if (use_binary_search && (!null_map || !(*null_map)[row]))
                 {
                     data[row] = Impl::Main<ConcreteAction, false>::lowerBound(arr, value, arr.size(), 0);
                     continue;

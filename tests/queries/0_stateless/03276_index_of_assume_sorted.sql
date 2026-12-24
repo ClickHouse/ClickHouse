@@ -46,4 +46,15 @@ FROM numbers(2);
 -- Same-type String needles keep the lexicographic order.
 SELECT indexOfAssumeSorted(CAST(['10', '2'] AS Array(String)), if(number = 0, '2', '10')) FROM numbers(2);
 
+-- Nested NULLs sort last, even when the outer element is not Nullable.
+WITH CAST([tuple(1), tuple(NULL)], 'Array(Tuple(Nullable(UInt8)))') AS a
+SELECT indexOfAssumeSorted(a, tuple(toNullable(toUInt8(number + 1)))) FROM numbers(2);
+
+WITH CAST([[1], [NULL]], 'Array(Array(Nullable(UInt8)))') AS a
+SELECT indexOfAssumeSorted(a, [toNullable(toUInt8(number + 1))]) FROM numbers(2);
+
+-- Variant values sort by type before value.
+WITH arraySort([CAST(10.0 AS Variant(Float64, Int64)), CAST(toInt64(1) AS Variant(Float64, Int64))]) AS a
+SELECT indexOfAssumeSorted(a, CAST(toFloat64(number + 10) AS Variant(Float64, Int64))) FROM numbers(2);
+
 DROP TABLE IF EXISTS test;
