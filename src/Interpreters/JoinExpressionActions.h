@@ -192,6 +192,9 @@ public:
     JoinExpressionActions();
     JoinExpressionActions(const Block & left_header, const Block & right_header);
     JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
+    /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`.
+    JoinExpressionActions(
+        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, const VectorWithMemoryTracking<JoinTableSide> & input_sides);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
@@ -212,7 +215,7 @@ public:
         return ActionsDAG::cloneSubDAG(nodes, /* remove_aliases= */ false);
     }
 
-    static ActionsDAG getSubDAG(JoinActionRef action);
+    static ActionsDAG getSubDAG(const JoinActionRef & action);
 
     JoinExpressionActions(const JoinExpressionActions &) = delete;
     JoinExpressionActions & operator=(const JoinExpressionActions &) = delete;

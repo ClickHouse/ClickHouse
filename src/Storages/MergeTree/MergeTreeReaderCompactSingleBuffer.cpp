@@ -5,10 +5,10 @@
 #include <DataTypes/NestedUtils.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 
 namespace ProfileEvents
 {
@@ -52,14 +52,12 @@ catch (...)
 
 void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
 {
-    if (!read_ranges_registry || ranges_read.empty())
+    if (!read_ranges_registry || ranges_read.ranges.empty())
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!read_ranges)
-        read_ranges = &read_ranges_registry->getReadRanges(
-            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
-    read_ranges_registry->registerRanges(*read_ranges, ranges_read);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
 }
 
 void MergeTreeReaderCompactSingleBuffer::readGranule(
@@ -130,7 +128,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
 void MergeTreeReaderCompactSingleBuffer::fillReadOrder()
 {
     read_order.resize(columns_to_read.size());
-    std::iota(read_order.begin(), read_order.end(), 0);
+    iota(read_order.data(), read_order.size(), size_t{0});
 
     /// Stable, since the columns with the same position share the caches of a granule.
     std::ranges::stable_sort(read_order, {}, [&](size_t pos)
@@ -153,7 +151,11 @@ try
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
     if (read_ranges_registry)
-        stream->setRangesReadSink(&ranges_read);
+    {
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+        stream->setRangesReadSink(&ranges_read.ranges);
+    }
 
     initialized = true;
 }
