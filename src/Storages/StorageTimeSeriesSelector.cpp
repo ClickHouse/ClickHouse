@@ -938,12 +938,16 @@ namespace
             flattenAndConditions(flat_conditions, std::move(condition));
         conditions = std::move(flat_conditions);
 
+        /// A table before MIN_WITH_BUCKETED_SAMPLES stores one sample per row in `timestamp`/`value` and has no `samples`
+        /// column in the samples table, so a filter over it decides by the id alone (see `makeInSourceTableCondition`).
+        const bool has_bucketed_samples = source_storage.getStorageSettings()->hasBucketedSamples();
+
         ASTs tags_only, samples_only, other;
         for (auto & condition : conditions)
         {
             if (usesOnlyTagsTableColumns(*condition))
                 tags_only.push_back(std::move(condition));
-            else if (usesOnlySamplesTableColumns(*condition))
+            else if (has_bucketed_samples && usesOnlySamplesTableColumns(*condition))
                 samples_only.push_back(std::move(condition));
             else
                 other.push_back(std::move(condition));

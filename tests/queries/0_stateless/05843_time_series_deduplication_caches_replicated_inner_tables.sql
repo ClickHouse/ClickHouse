@@ -36,7 +36,7 @@ INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.ts_r2 (metric_family, type, unit,
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE_1:Identifier}.ts_r2);
 SELECT count() FROM timeSeriesMetricFamilies({CLICKHOUSE_DATABASE_1:Identifier}.ts_r2);
 -- The inner samples table of `ts_r2` is not replicated, so both samples are there and found through the tags written again.
-SELECT sum(length(samples)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE_1:Identifier}.ts_r2, 'http_requests', toDateTime64('2026-01-01 00:00:00', 3), toDateTime64('2026-01-01 00:01:00', 3), 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE_1:Identifier}.ts_r2, 'http_requests', min_time = toDateTime64('2026-01-01 00:00:00', 3), max_time = toDateTime64('2026-01-01 00:01:00', 3), return_columns = 'samples');
 
 SELECT '--- in a Replicated database TRUNCATE is executed on every replica, so the caches are used with replicated inner tables ---';
 CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Replicated('/clickhouse/databases/{database}/05843', 's1', 'r1');

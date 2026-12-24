@@ -89,7 +89,7 @@ try_read "external target with SELECT, DESCRIBE" "DESCRIBE timeSeriesTags(${db}.
 
 # The selector and the PromQL table functions need SHOW COLUMNS on the TimeSeries table to be described, as `DESCRIBE TABLE`
 # of that table does, and SELECT on it to be read, even with SELECT on its targets.
-select_args="${db}.ts, 'm', 0, 1, 'samples'"
+select_args="${db}.ts, 'm', min_time = 0, max_time = 1, return_columns = 'samples'"
 ${CLICKHOUSE_CLIENT} -q "
     REVOKE ALL ON ${db}.* FROM ${user};
     GRANT SELECT ON ${db}.ts_ext TO ${user};
@@ -134,14 +134,14 @@ function read_count()
     echo "${1}: $(${CLICKHOUSE_CLIENT} --user "${user}" -q "${2}" 2>&1 | head -1)"
 }
 read_count "plain SELECT" "SELECT count() FROM ${db}.ts_policy"
-read_count "timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
+read_count "timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', min_time = 0, max_time = 200, return_columns = 'samples')"
 read_count "prometheusQuery" "SELECT count() FROM prometheusQuery(${db}.ts_policy, '${policy_selector}', 200) SETTINGS enable_time_series_aggregate_functions = 1"
 
 # A policy over `tags`, which includes the metric name, and over `samples`, which the tags table doesn't have.
 function read_counts()
 {
     read_count "${1}, plain SELECT" "SELECT count() FROM ${db}.ts_policy"
-    read_count "${1}, timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
+    read_count "${1}, timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', min_time = 0, max_time = 200, return_columns = 'samples')"
 }
 ${CLICKHOUSE_CLIENT} -q "ALTER ROW POLICY hide_policy ON ${db}.ts_policy USING tags['job'] = 'pol' AND tags['__name__'] != 'hidden_policy'"
 read_counts "policy on tags"
@@ -151,6 +151,26 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP ROW POLICY hide_policy ON ${db}.ts_policy;
     DROP ROW POLICY admin_policy ON ${db}.ts_policy;
     DROP TABLE ${db}.ts_policy;
+"
+
+# A policy over `samples` of a table storing one sample per row (before version 11): its samples table has no `samples`
+# column, so the policy decides by the id alone instead of failing the read with an unknown column.
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.ts_legacy ENGINE = TimeSeries SETTINGS version = 9, recent_samples_ttl_seconds = 0;
+    INSERT INTO ${db}.ts_legacy (metric_name, tags, samples) VALUES
+        ('legacy', {'job': 'pol'}, [(toDateTime64(100, 3), 1)]),
+        ('legacy_hidden', {'job': 'pol'}, [(toDateTime64(100, 3), 2)]);
+    CREATE ROW POLICY hide_legacy ON ${db}.ts_legacy USING arrayExists(s -> s.2 = 1, samples) TO ${user};
+    GRANT SELECT ON ${db}.ts_legacy TO ${user};
+"
+for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
+done
+read_count "policy on samples, one sample per row, plain SELECT" "SELECT count() FROM ${db}.ts_legacy"
+read_count "policy on samples, one sample per row, timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_legacy, '${policy_selector}', min_time = 0, max_time = 200, return_columns = 'samples')"
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY hide_legacy ON ${db}.ts_legacy;
+    DROP TABLE ${db}.ts_legacy;
 "
 
 # A policy over `samples` decides per bucket: the selector and the PromQL reads hide the buckets that don't satisfy it,
@@ -170,8 +190,8 @@ for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE da
 done
 read_count "plain SELECT, satisfying buckets" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM ${db}.ts_buckets"
 read_count "plain SELECT, hidden buckets" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM ${db}.ts_buckets"
-read_count "timeSeriesSelector, satisfying buckets" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', 0, 300, 'samples')"
-read_count "timeSeriesSelector, hidden buckets" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', 0, 300, 'samples')"
+read_count "timeSeriesSelector, satisfying buckets" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', min_time = 0, max_time = 300, return_columns = 'samples')"
+read_count "timeSeriesSelector, hidden buckets" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', min_time = 0, max_time = 300, return_columns = 'samples')"
 read_count "prometheusQuery, hidden values" "SELECT countIf(value = 2) FROM prometheusQuery(${db}.ts_buckets, '${policy_buckets}', 300) SETTINGS enable_time_series_aggregate_functions = 1"
 read_count "prometheusQuery, visible values" "SELECT countIf(value = 1) FROM prometheusQuery(${db}.ts_buckets, '${policy_buckets}', 300) SETTINGS enable_time_series_aggregate_functions = 1"
 ${CLICKHOUSE_CLIENT} -q "

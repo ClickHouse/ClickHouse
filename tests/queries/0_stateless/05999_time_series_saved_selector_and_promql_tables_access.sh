@@ -26,7 +26,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
 "
 
 ${CLICKHOUSE_CLIENT} --user "${user}" -m -q "
-    CREATE TABLE ${db}.saved AS timeSeriesSelector(${db}.ts, 'm', 0, 200, 'samples');
+    CREATE TABLE ${db}.saved AS timeSeriesSelector(${db}.ts, 'm', min_time = 0, max_time = 200, return_columns = 'samples');
     CREATE TABLE ${db}.saved_q AS prometheusQuery(${db}.ts, 'm', 200);
     CREATE TABLE ${db}.saved_r AS prometheusQueryRange(${db}.ts, 'm', 100, 200, 10);
 "

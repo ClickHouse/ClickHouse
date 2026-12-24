@@ -52,6 +52,8 @@ policy on tags, plain SELECT: 1
 policy on tags, timeSeriesSelector: 1
 policy on samples, plain SELECT: 1
 policy on samples, timeSeriesSelector: 1
+policy on samples, one sample per row, plain SELECT: 1
+policy on samples, one sample per row, timeSeriesSelector: 1
 plain SELECT, satisfying buckets: 2
 plain SELECT, hidden buckets: 0
 timeSeriesSelector, satisfying buckets: 2
