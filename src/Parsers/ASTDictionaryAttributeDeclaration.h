@@ -3,6 +3,8 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTExpressionList.h>
 
+namespace Poco::JSON { class Object; }
+
 namespace DB
 {
 
@@ -30,6 +32,15 @@ public:
     String getID(char delim) const override { return "DictionaryAttributeDeclaration" + (delim + name); }
 
     ASTPtr clone() const override;
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &type);
+        f(nullptr, &default_value);
+        f(nullptr, &expression);
+    }
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;

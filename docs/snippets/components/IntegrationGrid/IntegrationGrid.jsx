@@ -245,8 +245,8 @@ export const IntegrationGrid = () => {
     return {
       slug: item.slug.startsWith('/') ? item.slug : `/${item.slug}`,
       docsLink: item.docsLink,
-      integration_logo: item.logo?.url ? `https://staging-cms.clickhouse.com${item.logo.url}` : '',
-      integration_logo_dark: item.logo_dark?.url ? `https://staging-cms.clickhouse.com${item.logo_dark.url}` : undefined,
+      integration_logo: item.logo?.url ? `https://clickhouse.com${item.logo.url}` : '',
+      integration_logo_dark: item.logo_dark?.url ? `https://clickhouse.com${item.logo_dark.url}` : undefined,
       integration_type: integrationTypes,
       integration_title: item.name,
       integration_tier: integrationTier
@@ -269,27 +269,6 @@ function useCMSIntegrations() {
     };
     const fetchIntegrations = async () => {
       try {
-        const base = (typeof window !== 'undefined' && window.location.pathname.startsWith('/docs')) ? '/docs' : '';
-        const fallbackResponse = await fetch(base + 'https://clickhouse-docs-assets.s3.us-east-1.amazonaws.com/integrations-fallback.json', {
-          cache: 'force-cache'
-        });
-
-        if (fallbackResponse.ok) {
-          const fallbackData = await fallbackResponse.json();
-          const transformedData = transformCMSData(fallbackData.data || []);
-          setIntegrations(transformedData);
-          cacheIntegrations(transformedData);
-          setError(null);
-          setLoading(false);
-          console.log('Loaded fallback integrations data');
-        } else {
-          console.warn('Fallback file not available, will try CMS only');
-        }
-      } catch (fallbackErr) {
-        console.error('Failed to load fallback integrations data:', fallbackErr);
-      }
-
-      try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => {
           controller.abort();
@@ -297,7 +276,7 @@ function useCMSIntegrations() {
         }, 8000);
 
         const response = await fetch(
-          'https://staging-cms.clickhouse.com/api/integrations?fields[0]=name&fields[1]=slug&fields[2]=category&fields[3]=supportLevel&fields[4]=docsLink&populate[logo][fields][0]=url&populate[logo_dark][fields][0]=url&pagination[pageSize]=500',
+          'https://cms-new.clickhouse.com/api/integrations?fields[0]=name&fields[1]=slug&fields[2]=category&fields[3]=supportLevel&fields[4]=docsLink&populate[logo][fields][0]=url&populate[logo_dark][fields][0]=url&pagination[pageSize]=500',
           {
             signal: controller.signal,
             headers: {
@@ -322,7 +301,7 @@ function useCMSIntegrations() {
       } catch (cmsErr) {
         if (cmsErr instanceof Error) {
           if (cmsErr.name === 'AbortError') {
-            console.log('CMS request was aborted due to timeout, using fallback data');
+            console.log('CMS request was aborted due to timeout');
           } else {
             console.error('Error loading integrations from CMS:', cmsErr.message);
           }
@@ -587,7 +566,6 @@ function useCMSIntegrations() {
           -webkit-backdrop-filter: blur(4px);
           border-radius: 0.75rem;
           opacity: 0;
-          transition: opacity 0.2s ease;
           pointer-events: none;
           z-index: 1;
         }
@@ -600,7 +578,7 @@ function useCMSIntegrations() {
           color: #fff;
         }
         .dark .integration-external-overlay svg {
-          color: #1f1f1f;
+          color: #fff;
         }
         .integration-card:hover .integration-external-overlay {
           opacity: 1;

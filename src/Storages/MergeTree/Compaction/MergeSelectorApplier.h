@@ -18,9 +18,7 @@ struct MergeSelectorChoice
     PartsRange range;
     PartsRange range_patches;
     MergeType merge_type{};
-
-    /// If this merges down to a single part in a partition
-    bool final = false;
+    MergeCoverage merge_coverage = MergeCoverage::PartitionSegment;
 };
 using MergeSelectorChoices = std::vector<MergeSelectorChoice>;
 
@@ -32,18 +30,13 @@ public:
     const bool aggressive = false;
     const IMergeSelector::RangeFilter range_filter = nullptr;
     const StorageID storage_id;
-    /// If true, the table is read-only (the `table_readonly` MergeTree setting): no merges of any kind run —
-    /// neither regular merges, nor recompression, nor TTL drop/delete merges. (Tables with a TTL are never
-    /// marked read-only, so no TTL work is stranded; see `SystemLog::prepareTable`.)
-    const bool readonly = false;
 
     MergeSelectorApplier(
         std::vector<MergeConstraint> && merge_constraints_,
         bool merge_with_ttl_allowed_,
         bool aggressive_,
         IMergeSelector::RangeFilter range_filter_,
-        StorageID storage_id_,
-        bool readonly_ = false);
+        StorageID storage_id_);
 
     MergeSelectorChoices chooseMergesFrom(
         const PartsRanges & ranges,
@@ -51,8 +44,6 @@ public:
         const IMergePredicate & predicate,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeSettingsPtr & merge_tree_settings,
-        const PartitionIdToTTLs & next_delete_times,
-        const PartitionIdToTTLs & next_recompress_times,
         bool can_use_ttl_merges,
         time_t current_time) const;
 };

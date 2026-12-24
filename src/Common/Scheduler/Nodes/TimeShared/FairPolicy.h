@@ -47,11 +47,7 @@ class FairPolicy final : public ITimeSharedNode
     };
 
 public:
-    explicit FairPolicy(EventQueue & event_queue_, const Poco::Util::AbstractConfiguration & config = emptyConfig(), const String & config_prefix = {})
-        : ITimeSharedNode(event_queue_, config, config_prefix)
-    {}
-
-    FairPolicy(EventQueue & event_queue_, const SchedulerNodeInfo & info_)
+    explicit FairPolicy(EventQueue & event_queue_, const SchedulerNodeInfo & info_ = {})
         : ITimeSharedNode(event_queue_, info_)
     {}
 
@@ -63,15 +59,6 @@ public:
     }
 
     std::string_view getTypeName() const override { return "fair"; }
-
-    bool equals(ISchedulerNode * other) override
-    {
-        if (!ISchedulerNode::equals(other))
-            return false;
-        if (auto * _ = dynamic_cast<FairPolicy *>(other))
-            return true;
-        return false;
-    }
 
     void attachChild(const SchedulerNodePtr & child_base) override
     {
@@ -124,6 +111,9 @@ public:
                 // Element was removed from inside of heap -- heap must be rebuilt
                 std::make_heap(items.begin(), items.begin() + heap_size);
                 child_idx = heap_size;
+                // Keep `active`: the parent drops this node on its next `dequeueRequest`
+                if (heap_size == 0)
+                    flushThroughputOnDeactivation();
             }
 
             // Now detach inactive child
@@ -155,7 +145,11 @@ public:
         while (true)
         {
             if (heap_size == 0)
+            {
+                active = false;
+                flushThroughputOnDeactivation();
                 return {nullptr, false};
+            }
 
             // Recursively pull request from child
             auto [request, child_active] = items.front().child->dequeueRequest();
@@ -200,22 +194,23 @@ public:
                     max_vruntime = 0;
                 }
                 system_vruntime = max_vruntime;
-                busy_periods++;
+                incrementCounter(busy_periods);
             }
 
             if (request)
             {
-                incrementDequeued(request->cost);
+                active = heap_size > 0;
+                incrementDequeued(request->cost, active);
                 SCHED_DBG("{} -- dequeue(child={}, cost={}, vruntime={:.2f}, sys_vruntime={:.2f})",
                     getPath(), current.child->basename, request->cost, current.vruntime, system_vruntime);
-                return {request, heap_size > 0};
+                return {request, active};
             }
         }
     }
 
     bool isActive() override
     {
-        return heap_size > 0;
+        return active;
     }
 
     size_t activeChildren() override
@@ -248,7 +243,7 @@ public:
 private:
     void activateChildImpl(size_t inactive_idx)
     {
-        bool activate_parent = heap_size == 0;
+        bool activate_parent = !std::exchange(active, true);
 
         if (heap_size != inactive_idx)
         {
@@ -271,6 +266,10 @@ private:
     /// NOTE: we have to track vruntime of inactive children for max-min fairness.
     std::vector<Item> items;
     size_t heap_size = 0;
+
+    /// The parent counts this node as active. Unlike `heap_size > 0`, it is kept by `removeChild`
+    /// and reset only when `dequeueRequest` reports this node as inactive, which makes the parent drop it.
+    bool active = false;
 
     /// Last request vruntime
     double system_vruntime = 0;

@@ -9,6 +9,10 @@ using namespace DB;
 namespace
 {
 constexpr auto FORMAT_VERSION = MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING;
+
+/// Tables created with the deprecated positional `MergeTree(date, key, granularity)` syntax use
+/// date-based part names, for which a name cannot be derived from a `MergeTreePartInfo`.
+constexpr auto FORMAT_VERSION_V0 = MergeTreeDataFormatVersion(0);
 }
 
 /// Two parts can both be marked "uncovered" (no other part contains either of them) and
@@ -67,6 +71,48 @@ TEST(ActiveDataPartSet, DisjointPartsBothAdd)
     EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("all_0_5_2"));
     EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("all_6_11_3"));
     EXPECT_EQ(2u, set.size());
+}
+
+/// A part rejected as intersecting leaves the set unchanged, including the parts it contains.
+TEST(ActiveDataPartSet, RejectedIntersectingPartKeepsContainedParts)
+{
+    ActiveDataPartSet set(FORMAT_VERSION);
+
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("202601_1_2_1"));
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("202601_3_5_1"));
+
+    /// Contains `202601_1_2_1`, intersects `202601_3_5_1`.
+    String reason;
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::HasIntersectingPart, set.tryAdd("202601_1_4_2", &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_EQ((Strings{"202601_1_2_1", "202601_3_5_1"}), set.getParts());
+}
+
+/// Same, with the contained part on the right of the insertion point.
+TEST(ActiveDataPartSet, RejectedIntersectingPartKeepsContainedPartsOnTheRight)
+{
+    ActiveDataPartSet set(FORMAT_VERSION);
+
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("all_2_3_1"));
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::Added, set.tryAdd("all_4_6_1"));
+
+    /// Contains `all_2_3_1`, intersects `all_4_6_1`.
+    EXPECT_EQ(ActiveDataPartSet::AddPartOutcome::HasIntersectingPart, set.tryAdd("all_1_5_2"));
+    EXPECT_EQ((Strings{"all_2_3_1", "all_4_6_1"}), set.getParts());
+}
+
+TEST(ActiveDataPartSet, AddReplacesContainedPartsInOrder)
+{
+    ActiveDataPartSet set(FORMAT_VERSION);
+    EXPECT_TRUE(set.add("all_1_1_0"));
+    EXPECT_TRUE(set.add("all_2_2_0"));
+    EXPECT_TRUE(set.add("all_3_3_0"));
+    EXPECT_TRUE(set.add("all_5_5_0"));
+
+    Strings replaced;
+    EXPECT_TRUE(set.add("all_1_3_1", &replaced));
+    EXPECT_EQ((Strings{"all_1_1_0", "all_2_2_0", "all_3_3_0"}), replaced);
+    EXPECT_EQ((Strings{"all_1_3_1", "all_5_5_0"}), set.getParts());
 }
 
 
@@ -210,4 +256,57 @@ TEST(OverlappingPartCovering, EmptySet)
     EXPECT_TRUE(markers.empty());
     EXPECT_EQ(0u, markers.size());
     EXPECT_TRUE(markers.getContainingPart("all_0_5_1").empty());
+}
+
+/// V0 format version ------------------------------------------------------------------------------
+///
+/// `StorageReplicatedMergeTree::checkPartsImpl` builds this index from the empty unexpected parts on
+/// disk and passes both the info and the name of every part. Deriving the name from the info instead
+/// throws `BAD_DATA_PART_NAME` for a V0 table and leaves it readonly.
+
+TEST(OverlappingPartCovering, V0DisjointMarkers)
+{
+    OverlappingPartCovering markers(FORMAT_VERSION_V0);
+    const String first = "20150101_20150101_0_5_2";
+    const String second = "20150101_20150101_6_11_3";
+
+    markers.add(MergeTreePartInfo::fromPartName(first, FORMAT_VERSION_V0), first);
+    markers.add(MergeTreePartInfo::fromPartName(second, FORMAT_VERSION_V0), second);
+
+    EXPECT_EQ(2u, markers.size());
+    EXPECT_TRUE(markers.getOverlappingParts().empty());
+    EXPECT_EQ(first, markers.getContainingPart(MergeTreePartInfo::fromPartName("20150101_20150101_0_3_1", FORMAT_VERSION_V0)));
+    EXPECT_EQ(second, markers.getContainingPart(MergeTreePartInfo::fromPartName("20150101_20150101_8_10_1", FORMAT_VERSION_V0)));
+}
+
+TEST(OverlappingPartCovering, V0IntersectingMarkersStillCoverDownstreamParts)
+{
+    OverlappingPartCovering markers(FORMAT_VERSION_V0);
+    const String first = "20150101_20150101_0_5_2";
+    const String second = "20150101_20150101_2_11_3";
+
+    markers.add(MergeTreePartInfo::fromPartName(first, FORMAT_VERSION_V0), first);
+
+    String reason;
+    markers.add(MergeTreePartInfo::fromPartName(second, FORMAT_VERSION_V0), second, &reason);
+    EXPECT_FALSE(reason.empty());
+
+    EXPECT_EQ(2u, markers.size());
+    EXPECT_EQ(1u, markers.getOverlappingParts().size());
+    EXPECT_EQ(second, markers.getContainingPart(MergeTreePartInfo::fromPartName("20150101_20150101_9_10_1", FORMAT_VERSION_V0)));
+    EXPECT_EQ(first, markers.getContainingPart(MergeTreePartInfo::fromPartName("20150101_20150101_0_5_1", FORMAT_VERSION_V0)));
+}
+
+TEST(OverlappingPartCovering, V0ContainedPartIsNotStored)
+{
+    OverlappingPartCovering markers(FORMAT_VERSION_V0);
+    const String outer = "20150101_20150101_0_11_3";
+    const String inner = "20150101_20150101_2_5_1";
+
+    markers.add(MergeTreePartInfo::fromPartName(outer, FORMAT_VERSION_V0), outer);
+    markers.add(MergeTreePartInfo::fromPartName(inner, FORMAT_VERSION_V0), inner);
+
+    EXPECT_EQ(1u, markers.size());
+    EXPECT_TRUE(markers.getOverlappingParts().empty());
+    EXPECT_EQ(outer, markers.getContainingPart(MergeTreePartInfo::fromPartName(inner, FORMAT_VERSION_V0)));
 }
