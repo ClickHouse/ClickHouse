@@ -45,14 +45,13 @@ cat > "$work/conf/config.xml" <<EOF
 </clickhouse>
 EOF
 
+# The daemon is reparented, so after it exits it stays a zombie until its new parent reaps it, and then
+# `/proc/<pid>` disappears. A process whose state cannot be read is gone, not running.
 is_running()
 {
-    local pid="$1"
-    kill -0 "$pid" 2>/dev/null || return 1
-    if [ -r "/proc/$pid/status" ] && grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
-        return 1
-    fi
-    return 0
+    local state
+    state=$(awk '/^State:/ { print $2 }' "/proc/$1/status" 2>/dev/null)
+    [ -n "$state" ] && [ "$state" != "Z" ] && [ "$state" != "X" ]
 }
 
 run_daemon_case()
@@ -101,12 +100,16 @@ run_daemon_case()
     fi
 
     kill -TERM "$server_pid"
+    local stopped=0
     for _ in {1..600}; do
-        is_running "$server_pid" || break
+        if ! is_running "$server_pid"; then
+            stopped=1
+            break
+        fi
         sleep 0.1
     done
 
-    if is_running "$server_pid"; then
+    if [ "$stopped" = 0 ]; then
         echo "$label: server did not stop"
         exit 1
     fi
