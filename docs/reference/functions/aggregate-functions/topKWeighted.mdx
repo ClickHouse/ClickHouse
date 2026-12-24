@@ -34,7 +34,7 @@ topKWeighted(N, load_factor, 'counts')(column, weight)
 
 **Parameters**
 
-- `N` — The number of elements to return. Default value: 10. [`UInt64`](/reference/data-types/int-uint)
+- `N` — The number of elements to return. Default value: 10. Maximum value: 16777215. `N * load_factor` must not be greater than 16777215 either, so with the default `load_factor` the maximum `N` is 5592405. [`UInt64`](/reference/data-types/int-uint)
 - `load_factor` — Optional. Defines, how many cells reserved for values. If `uniq(column) > N * load_factor`, result of topK function will be approximate. Default value: 3. [`UInt64`](/reference/data-types/int-uint)
 - `counts` — Optional. Defines whether the result should contain an approximate count and error value. [`Bool`](/reference/data-types/boolean)
 
