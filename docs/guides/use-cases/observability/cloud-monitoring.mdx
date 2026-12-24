@@ -1,5 +1,4 @@
 ---
-slug: /use-cases/observability/cloud-monitoring
 title: 'ClickHouse Cloud monitoring'
 sidebarTitle: 'ClickHouse Cloud monitoring'
 description: 'ClickHouse Cloud Monitoring Guide'
@@ -68,6 +67,8 @@ ClickHouse Cloud provides a Prometheus endpoint. This allows you to maintain cur
 The organization-level endpoint federates metrics from all services, while per-service endpoints provide granular monitoring. Key features include:
 - Filtered metrics option: The optional filtered_metrics=true parameter reduces payload from 1000+ available metrics to 125 'mission critical' metrics for cost optimization and easier monitoring focus
 - Cached metric delivery: Uses materialized views refreshed every minute to minimize query load on production systems
+
+The organization-level endpoint is deprecated in favor of [automatic service discovery](/products/cloud/features/monitoring/prometheus#automatic-service-discovery). It is already disabled for new organizations and is disabled on 2027-01-01 for existing ones. See the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus) for the migration details.
 
 <Note>
 This approach respects service idling behavior, allowing for cost optimization when services aren't actively processing queries. This API endpoint relies on ClickHouse Cloud API credentials. For complete endpoint configuration details, see the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus).

@@ -3,7 +3,7 @@ title: 'output_format_* 포맷 설정'
 sidebarTitle: 'output_format_*'
 toc_max_heading_level: 2
 description: 'output_format_*로 생성된 그룹의 ClickHouse 포맷 설정입니다.'
-doc_type: '참고'
+doc_type: 'reference'
 ---
 
 {/*자동 생성 시작*/}
@@ -52,6 +52,18 @@ FixedString 컬럼에는 Binary 대신 Arrow FIXED&#95;SIZE&#95;BINARY 타입을
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 LowCardinality 유형을 딕셔너리 Arrow 유형으로 출력할 수 있게 합니다
+
+## output_format_arrow_max_record_batch_size_bytes {#output_format_arrow_max_record_batch_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="2147483646" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2147483646"},{"label": "`Arrow` 및 `ArrowStream` 출력에서 레코드 배치 하나의 크기를 제한하는 새로운 설정입니다. 기본값은 Arrow 자체의 주소 지정 한도이므로 기존 동작은 변경되지 않습니다."}]}]} />
+
+`Arrow` 및 `ArrowStream` 출력 형식, 그리고 `Vortex` 출력 형식을 기록할 때 기반이 되는 Arrow 레코드 배치(Arrow record batches)에서 단일 레코드 배치의 `Utf8`, `Binary`, `List` 버퍼 크기 상한입니다. 문자열(strings), 바이너리 값 또는 리스트 원소가 이 값을 초과하는 블록은 여러 개의 레코드 배치로 나뉘어 기록됩니다.
+
+작은 블록을 합치기 위한 목표값인 [output&#95;format&#95;arrow&#95;record&#95;batch&#95;size&#95;bytes](/ko/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes)와 달리, 이 설정은 큰 블록을 분할하기 위한 제한값입니다. Arrow는 해당 버퍼의 오프셋을 32비트 정수(integer)로 표현하므로, 기본값은 Arrow가 주소를 지정할 수 있는 최대값이며 이보다 큰 값을 지정해도 효과가 없습니다.
+
+제한은 위에 명시된 버퍼에만 적용됩니다. 고정 폭 유형의 컬럼은 오버플로우가 발생할 오프셋이 없으므로 하나의 배치에 그대로 유지됩니다. 또한 단일 행은 분할되지 않으므로, 제한을 초과하는 행이 있으면 해당 배치는 제한을 초과하게 됩니다.
 
 ## output_format_arrow_record_batch_size {#output_format_arrow_record_batch_size}
 
@@ -141,9 +153,28 @@ Arrow 형식의 딕셔너리 인덱스에는 항상 64비트 정수를 사용합
 
 Arrow 형식에서 딕셔너리 인덱스에 부호 있는 정수를 사용합니다
 
+## output_format_arrow_uuid_as_fixed_byte_array {#output_format_arrow_uuid_as_fixed_byte_array}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "UUID를 `arrow.uuid` 확장 유형 없이 일반 FixedSizeBinary(16)로 기록하는 새로운 설정입니다."}]}]} />
+
+`UUID` 값을 필드 메타데이터에 `arrow.uuid` 확장 유형을 포함하지 않고 일반 Arrow `FixedSizeBinary(16)`로 기록합니다.
+`arrow.uuid` 확장 유형을 지원하지 않는 Arrow 리더를 사용할 때 이 설정을 활성화하십시오.
+
+## output_format_arrow_variant_as_json_string {#output_format_arrow_variant_as_json_string}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Variant를 Arrow 밀집 유니온(union) 대신 Utf8 컬럼에 JSON 표현 문자열로 기록하는 새로운 설정입니다."}]}]} />
+
+`Variant` 값을 Arrow 밀집 유니온(union) 대신, 각 값의 JSON 표현(`JSONEachRow`
+포맷과 동일하며, 예를 들어 `String` 값은 인용 부호로 감싸짐)을 담은 NULL 허용 Arrow `Utf8` 컬럼으로 기록합니다. 유니온을 지원하지 않는 Arrow 판독기를 사용할 때 이 설정을 활용하십시오.
+`NULL` 값은 Arrow null로 기록됩니다. 단, Arrow에서는 `Map` 키에 null을 허용하지 않으므로 이 경우에는 JSON `null`로 기록됩니다.
+
 ## output_format_avro_codec {#output_format_avro_codec}
 
-출력에 사용하는 압축 코덱입니다. 가능한 값은 &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;입니다.
+출력에 사용하는 압축 코덱입니다. 가능한 값은 &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;, &#39;bzip2&#39;, &#39;xz&#39;입니다.
 
 ## output_format_avro_confluent_subject {#output_format_avro_confluent_subject}
 
@@ -195,7 +226,9 @@ String 컬럼에는 Binary 대신 BSON String 유형을 사용합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "쿼리 출력의 압축 수준을 변경할 수 있도록 허용"}]}]} />
 
-쿼리 출력이 압축될 때 사용되는 기본 압축 수준입니다. 이 설정은 `SELECT` 쿼리에 `INTO OUTFILE`이 있거나 테이블 함수 `file`, `url`, `hdfs`, `s3`, `azureBlobStorage`에 쓸 때 적용됩니다. 또한 HTTP 요청에 대한 응답을 `gzip`, `deflate` 이외의 방식으로 압축할 때도 적용됩니다. `gzip`과 `deflate`에는 [http&#95;zlib&#95;compression&#95;level](/ko/reference/settings/session-settings/http#http_zlib_compression_level)이 사용됩니다.
+쿼리 출력이 압축될 때 사용되는 기본 압축 수준입니다. 이 설정은 `SELECT` 쿼리에 `INTO OUTFILE`이 있거나 테이블 함수 `file`, `url`, `hdfs`, `s3`, `azureBlobStorage`에 쓸 때 적용됩니다. HTTP 인터페이스에서는 [compression](/ko/reference/settings/session-settings/other#compression) 설정이나 URL 경로의 파일 확장자에 따라 응답 본문이 압축될 때 적용됩니다.
+
+이 설정은 응답의 HTTP 압축(`Accept-Encoding` 요청 헤더에 따라 선택되는 `Content-Encoding`, [enable&#95;http&#95;compression](/ko/reference/settings/session-settings/enable#enable_http_compression) 참고)에는 적용되지 않습니다. `gzip`과 `deflate`의 압축 수준은 [http&#95;zlib&#95;compression&#95;level](/ko/reference/settings/session-settings/http#http_zlib_compression_level)로 설정합니다.
 
 가능한 값: `1`부터 `22`까지
 
@@ -742,6 +775,14 @@ Parquet 파일에서 블룸 필터를 배치할 위치를 지정합니다. 블�
 
 Parquet 출력 형식의 압축 방식입니다. 지원되는 코덱: snappy, lz4, brotli, zstd, gzip, none (비압축)
 
+## output_format_parquet_data_page_row_limit {#output_format_parquet_data_page_row_limit}
+
+<SettingsInfoBlock type="UInt64" default_value="20000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "20000"},{"label": "새로운 설정: parquet-mr 및 Arrow와 마찬가지로 Parquet 데이터 페이지를 20000개 행마다 종료하여, 압축이 잘 되는 컬럼의 일부를 페이지 인덱스로 건너뛸 수 있도록 합니다."}]}]} />
+
+데이터 페이지에 포함되는 최대 행 수입니다. 이 값은 [output&#95;format&#95;parquet&#95;batch&#95;size](/ko/reference/settings/formats/output-format#output_format_parquet_batch_size)개의 값마다 검사되며, 페이지는 [output&#95;format&#95;parquet&#95;data&#95;page&#95;size](/ko/reference/settings/formats/output-format#output_format_parquet_data_page_size)에 도달할 때에도 종료됩니다. 이 설정이 없으면 정렬된 컬럼처럼 압축이 잘 되는 컬럼은 row group 전체가 하나의 페이지에 들어가므로, 페이지 인덱스로 해당 컬럼의 어떤 부분도 건너뛸 수 없습니다. 0은 제한이 없음을 의미합니다.
+
 ## output_format_parquet_data_page_size {#output_format_parquet_data_page_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -837,6 +878,14 @@ String 컬럼에는 Binary 대신 Parquet String 타입을 사용합니다.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
 
 `Float32` 및 `Float64` 컬럼(Parquet `FLOAT` 및 `DOUBLE`)을 `ALP`(Adaptive Lossless floating-Point) 인코딩으로 인코딩합니다. `ALP`는 무손실 인코딩이며, 십진수에 가까운 floating-point 데이터(가격, 측정값, 좌표 등)를 `PLAIN`보다 훨씬 효율적으로 압축합니다. 이러한 컬럼은 딕셔너리(dictionary) 없이 기록되며, `ALP`를 적용하면 `PLAIN`보다 크기가 커지는 페이지는 `PLAIN`으로 기록됩니다. 이 인코딩은 Parquet 포맷에 최근 추가되어 아직 모든 Parquet 리더가 지원하지는 않습니다. 따라서 파일을 읽는 리더가 이 인코딩을 지원하는 경우에만 활성화하십시오.
+
+## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
+
+Parquet 데이터 페이지를 `DataPage`(V1) 대신 `DataPageV2` 형식으로 기록합니다. `DataPageV2`는 반복 수준(repetition level)과 정의 수준(definition level)을 비압축 상태로 저장하므로, 판독기는 값을 압축 해제하지 않고도 널 값(nulls)과 배열 크기를 확인할 수 있습니다. 또한 페이지 헤더에 행(rows) 수와 널 값 수를 기록하고, 각 페이지가 행 경계에서 시작되도록 합니다. 일부 Parquet 판독기는 `DataPageV2`를 지원하지 않습니다.
 
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
@@ -1139,6 +1188,39 @@ Pretty 출력 형식에서 각 행 앞에 행 번호를 표시합니다
 
 Google wrappers를 사용해 널 허용 컬럼을 직렬화할 때, 기본값을 빈 wrapper로 직렬화합니다. 이 설정을 끄면 기본값과 NULL 값은 직렬화되지 않습니다.
 
+## output_format_puffin_blob_type {#output_format_puffin_blob_type}
+
+<SettingsInfoBlock type="String" default_value="deletion-vector-v1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "deletion-vector-v1"},{"label": "`Puffin` 출력 형식에 대한 새로운 설정: 기록되는 블롭의 유형입니다."}]}]} />
+
+`Puffin` 출력 형식으로 기록되는 블롭의 유형입니다. 가능한 값:
+
+* `deletion-vector-v1` - 입력은 참조 대상 데이터 파일과 삭제된 행의 위치, 이렇게 2개의 컬럼으로 구성됩니다. 참조되는 데이터 파일마다 삭제 벡터 블롭이 하나씩 기록됩니다.
+* `apache-datasketches-theta-v1` - Iceberg가 컬럼 통계(Column Statistics)를 기록하는 방식과 마찬가지로, 각 입력 컬럼은 NULL이 아닌 값을 기반으로 하는 Apache DataSketches Theta 스케치 블롭 하나로 기록되며, `ndv` 속성에는 고유 값(distinct values)의 추정 개수가 설정됩니다.
+
+## output_format_puffin_field_ids {#output_format_puffin_field_ids}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "`Puffin` 출력 형식용 새로운 설정: Theta sketch 블롭에 사용할 컬럼의 Iceberg 필드 ID입니다."}]}]} />
+
+입력 컬럼의 Iceberg 필드 ID를 쉼표로 구분하여 지정합니다. `Puffin` 출력 형식은 이 값을 `apache-datasketches-theta-v1` 블롭의 `fields`에 기록합니다. Theta sketch를 쓰려면 이 설정을 반드시 지정해야 합니다.
+
+## output_format_puffin_sequence_number {#output_format_puffin_sequence_number}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "`Puffin` 출력 형식에 대한 새로운 설정: Theta sketch 블롭의 시퀀스 번호입니다."}]}]} />
+
+`Puffin` 출력 형식이 `apache-datasketches-theta-v1` 블롭에 기록하는 Iceberg 시퀀스 번호로, 통계를 계산하는 데 사용된 스냅샷의 시퀀스 번호입니다. Theta sketch를 기록하려면 반드시 지정해야 합니다.
+
+## output_format_puffin_snapshot_id {#output_format_puffin_snapshot_id}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "`Puffin` 출력 형식에 대한 새로운 설정: Theta sketch 블롭의 스냅샷 ID입니다."}]}]} />
+
+`Puffin` 출력 형식이 `apache-datasketches-theta-v1` 블롭에 기록하는 Iceberg 스냅샷 ID로, 통계를 계산하는 데 사용된 스냅샷을 나타냅니다. Theta sketch를 기록하려면 반드시 지정해야 합니다.
+
 ## output_format_schema {#output_format_schema}
 
 자동으로 생성된 스키마를 [Cap&#39;n Proto](/ko/reference/formats/CapnProto) 또는 [Protobuf](/ko/reference/formats/Protobuf/Protobuf) 포맷으로 저장할 파일의 경로입니다.
@@ -1201,7 +1283,34 @@ true로 설정하면 TSV 포맷에서 줄 끝이 \n 대신 \r\n이 됩니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.2"},{"label": "0"},{"label": "값이 true이면 '를 ''로 이스케이프하고, 그렇지 않으면 \\'로 인용합니다"}]}]} />
 
-값이 true이면 &#39;를 &#39;&#39;로 이스케이프하고, 그렇지 않으면 \&#39;로 인용합니다
+값이 true이면 &#39;를 &#39;&#39;로 이스케이프하고, 그렇지 않으면 &#39;로 인용합니다
+
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "압축기의 compact 사전 설정으로 `Vortex` 파일을 쓰기 위한 새로운 설정입니다. 이 사전 설정은 문자열에는 Zstd를, 숫자에는 Pco를 추가로 사용합니다."}]}]} />
+
+`Vortex` 파일을 쓸 때 사용하는 압축기의 사전 설정입니다. 가능한 값:
+
+* `default` — Vortex의 기본 사전 설정입니다. 경량 인코딩만 사용하므로 쓰기와 디코딩이 빠릅니다.
+* `compact` — 문자열(strings)과 바이너리 데이터에는 Zstd를, 정수(integer)와 부동소수점 수에는 Pco를 추가로 시도합니다. 파일 크기는 더 작아지지만 쓰기와 디코딩 속도는 느려집니다. 이렇게 인코딩된 컬럼에 필터(filter)를 적용하거나 포인트 읽기를 수행하면 먼저 블록을 압축 해제해야 하므로, 이 사전 설정은 장기간 보관하거나 네트워크를 통해 읽는 파일에 적합합니다.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "개별 컬럼에 사용할 `Vortex` 압축기의 사전 설정을 선택하는 새로운 설정입니다."}]}]} />
+
+개별 최상위 출력 열(output columns)에 대해 `Vortex` 압축 사전 설정을 재정의합니다. 키는 별칭을 포함한 출력 컬럼의 정확한 이름이며, 값은 `default` 또는 `compact`입니다. 맵에 없는 컬럼에는 [output&#95;format&#95;vortex&#95;compression](/ko/reference/settings/formats/output-format#output_format_vortex_compression)이 적용됩니다.
+
+## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "`Vortex` 포맷의 `String` 컬럼을 `Utf8`로 기록하는 새로운 설정입니다. Vortex는 `Binary`보다 `Utf8`을 더 효율적으로 압축합니다."}]}]} />
+
+`Vortex` 포맷의 `String` 컬럼을 `Binary` 대신 `Utf8`로 기록합니다. Vortex는 `Utf8`을 더 효율적으로 압축합니다. `Utf8` 값은 유효한 UTF-8이어야 하지만 Vortex writer는 이를 검사하지 않습니다. 따라서 ClickHouse가 모든 값을 검사하며, 유효한 UTF-8이 아닌 값이 있으면 예외를 발생시킵니다. 이러한 데이터를 `Binary`로 기록하려면 이 설정을 비활성화하십시오. `FixedString` 컬럼은 항상 `Binary`로 기록됩니다. 두 타입 모두 읽을 때는 `String`으로 반환됩니다.
 
 ## output_format_write_statistics {#output_format_write_statistics}
 
@@ -1210,5 +1319,21 @@ true로 설정하면 TSV 포맷에서 줄 끝이 \n 대신 \r\n이 됩니다.
 해당되는 출력 형식에 읽은 행 수, 바이트 수, 경과 시간에 대한 통계를 포함합니다.
 
 기본적으로 활성화되어 있습니다.
+
+## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
+
+<SettingsInfoBlock type="String" default_value="Sheet1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "`XLSX` 출력 형식에 대한 새로운 설정: 시트 이름입니다."}]}]} />
+
+`XLSX` 출력의 시트 이름입니다. 출력 행 수가 한 시트에 담을 수 있는 행 수를 초과하면, 이후 시트의 이름에는 ` (2)`와 같은 접미사가 붙습니다.
+
+## output_format_xlsx_write_header {#output_format_xlsx_write_header}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`XLSX` 출력 형식에 대한 새로운 설정: 컬럼 이름(Column Names)을 기록합니다."}]}]} />
+
+`XLSX` 출력에서 각 시트의 첫 번째 행에 컬럼 이름을 기록합니다.
 
 {/*AUTOGENERATED_END*/}

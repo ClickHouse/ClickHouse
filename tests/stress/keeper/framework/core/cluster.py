@@ -238,6 +238,7 @@ def _coord_settings_xml(lsmt_backend, overrides_xml=None):
 
     settings = (
         "<async_replication>1</async_replication>"
+        "<changelog_prefill_next_file>1</changelog_prefill_next_file>"
         "<compress_logs>false</compress_logs>"
         "<max_log_file_size>209715200</max_log_file_size>"
         "<max_requests_append_size>300</max_requests_append_size>"
