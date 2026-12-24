@@ -19,6 +19,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -158,7 +160,7 @@ std::optional<String> tryGetExactDecimalText(const String & text)
     return sign + result;
 }
 
-const std::vector<std::string_view> field_name_stop_tokens = {":"};
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::string_view> field_name_stop_tokens = {":"};
 
 }
 
@@ -546,7 +548,7 @@ ASTPtr LogsQLParser::parseFilterGeneric(const String & field_name)
 ASTPtr LogsQLParser::parseFilterPhrase(const String & field_name)
 {
     bool was_quoted = lex.isQuoted();
-    String phrase = lex.nextCompoundToken(field_name.empty() ? field_name_stop_tokens : std::vector<std::string_view>{});
+    String phrase = lex.nextCompoundToken(field_name.empty() ? field_name_stop_tokens : VectorWithMemoryTracking<std::string_view>{});
 
     if (!lex.skippedSpace() && lex.isKeyword("*"))
     {
@@ -767,13 +769,13 @@ ASTPtr LogsQLParser::parseFilterRange(const String & field_name)
     return makeAnd(std::move(conditions));
 }
 
-std::vector<String> LogsQLParser::parseArgsInParens(bool * wildcard)
+VectorWithMemoryTracking<String> LogsQLParser::parseArgsInParens(bool * wildcard)
 {
     if (!lex.isKeyword("("))
         throwSyntaxError(fmt::format("missing '('; got {}", lex.getToken()));
     lex.nextToken();
 
-    std::vector<String> args;
+    VectorWithMemoryTracking<String> args;
     while (true)
     {
         if (lex.isKeyword(")"))
@@ -813,7 +815,7 @@ ASTPtr LogsQLParser::parseFilterIn(const String & field_name, bool string_values
 
     /// Try in(value1, ..., valueN) first.
     bool wildcard = false;
-    std::vector<std::pair<String, bool>> values;
+    VectorWithMemoryTracking<std::pair<String, bool>> values;
     bool simple_values = true;
     {
         auto args_state = lex.backupState();
@@ -902,7 +904,7 @@ ASTPtr LogsQLParser::parseFilterContains(const String & field_name, bool need_al
         throwSyntaxError(fmt::format("missing '(' after '{}'; put it into quotes if you are searching for this word", func_name));
 
     bool wildcard = false;
-    std::vector<String> args;
+    VectorWithMemoryTracking<String> args;
     try
     {
         args = parseArgsInParens(&wildcard);
@@ -1006,7 +1008,7 @@ ASTPtr LogsQLParser::parseFilterSequence(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
 
     /// seq(p1, ..., pN) requires the phrases to be present in the given order.
     /// This is translated into a chain of position() calls, each starting the search
@@ -1081,7 +1083,7 @@ ASTPtr LogsQLParser::parseFilterRegexpFunc(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 1)
         throwSyntaxError(fmt::format("unexpected number of args for re(); got {}; want 1", args.size()));
 
@@ -1139,7 +1141,7 @@ ASTPtr LogsQLParser::parseFilterStringRange(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 2)
         throwSyntaxError(fmt::format("unexpected number of args for string_range(); got {}; want 2", args.size()));
 
@@ -1160,7 +1162,7 @@ ASTPtr LogsQLParser::parseFilterLenRange(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 2)
         throwSyntaxError(fmt::format("unexpected number of args for len_range(); got {}; want 2", args.size()));
 
@@ -1222,7 +1224,7 @@ ASTPtr LogsQLParser::parseFilterIPv4Range(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
 
     UInt32 range_start = 0;
     UInt32 range_end = 0;
@@ -1287,7 +1289,7 @@ ASTPtr LogsQLParser::parseFilterIPv6Range(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
 
     ASTPtr parsed = makeASTFunction("toIPv6OrNull", columnExpr(field_name));
     if (args.size() == 1)
@@ -1345,14 +1347,14 @@ ASTPtr LogsQLParser::parseFilterCommonCase(const String & field_name, bool equal
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
 
     /// The "common case" variants of a phrase: the phrase itself, its all-uppercase form,
     /// and every variant where each originally-uppercase ASCII letter is independently lowercased.
-    std::set<String> variants;
+    SetWithMemoryTracking<String> variants;
     for (const auto & phrase : args)
     {
-        std::vector<size_t> upper_positions;
+        VectorWithMemoryTracking<size_t> upper_positions;
         for (size_t i = 0; i < phrase.size(); ++i)
             if (phrase[i] >= 'A' && phrase[i] <= 'Z')
                 upper_positions.push_back(i);
@@ -1402,7 +1404,7 @@ ASTPtr LogsQLParser::parseFilterJSONArrayContainsAny(const String & field_name)
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
 
     /// The field holds a JSON array; the filter matches if any of the listed values is its element.
     /// String elements are compared decoded, other scalar elements by their JSON text.
@@ -1435,7 +1437,7 @@ ASTPtr LogsQLParser::parseFilterFieldComparison(const String & field_name, const
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 1)
         throwSyntaxError(fmt::format("unexpected number of args; got {}; want 1", args.size()));
 
@@ -1496,8 +1498,8 @@ ASTPtr LogsQLParser::parseFilterStream()
             if (!checked_regexp.ok())
                 throwSyntaxError(fmt::format("invalid regexp {} for the stream label {}: {}", value, label, checked_regexp.error()));
 
-            /// Stream label regexps are anchored, like in PromQL.
-            condition = makeASTFunction("match", columnExpr(label), make_intrusive<ASTLiteral>(Field("^(?:" + value + ")$")));
+            /// Stream label regexps are anchored, like in PromQL, which is what `fullMatch` does.
+            condition = makeASTFunction("fullMatch", columnExpr(label), make_intrusive<ASTLiteral>(Field(value)));
             if (negative)
                 condition = makeNot(condition);
         }
@@ -1506,7 +1508,7 @@ ASTPtr LogsQLParser::parseFilterStream()
             bool negative = lex.isKeyword("not_in");
             lex.nextToken();
             bool wildcard = false;
-            std::vector<String> values = parseArgsInParens(&wildcard);
+            VectorWithMemoryTracking<String> values = parseArgsInParens(&wildcard);
             if (wildcard)
             {
                 condition = negative ? make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))) : nullptr;
@@ -1759,11 +1761,11 @@ ASTPtr LogsQLParser::makeValueLiteral(const String & text, bool quoted)
 ASTPtr LogsQLParser::makeIntervalAST(Int64 ns)
 {
     if (ns % 1'000'000'000 == 0)
-        return makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(Field(static_cast<Int64>(ns / 1'000'000'000))));
+        return makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(Field(ns / 1'000'000'000)));
     if (ns % 1'000'000 == 0)
-        return makeASTFunction("toIntervalMillisecond", make_intrusive<ASTLiteral>(Field(static_cast<Int64>(ns / 1'000'000))));
+        return makeASTFunction("toIntervalMillisecond", make_intrusive<ASTLiteral>(Field(ns / 1'000'000)));
     if (ns % 1'000 == 0)
-        return makeASTFunction("toIntervalMicrosecond", make_intrusive<ASTLiteral>(Field(static_cast<Int64>(ns / 1'000))));
+        return makeASTFunction("toIntervalMicrosecond", make_intrusive<ASTLiteral>(Field(ns / 1'000)));
     return makeASTFunction("toIntervalNanosecond", make_intrusive<ASTLiteral>(Field(ns)));
 }
 

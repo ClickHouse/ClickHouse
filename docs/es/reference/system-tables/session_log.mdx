@@ -76,6 +76,8 @@ Es seguro truncar o eliminar esta tabla en cualquier momento.
 * `certificate_issuer` ([LowCardinality(String)](/es/reference/data-types/lowcardinality)) — Emisor del certificado TLS del cliente. Vacío si no se presentó ningún certificado.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/es/reference/data-types/nullable)) — Hora a partir de la cual el certificado TLS del cliente es válido. NULL si no se presentó ningún certificado.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/es/reference/data-types/nullable)) — Hora a partir de la cual el certificado TLS del cliente caduca. NULL si no se presentó ningún certificado.
+* `tls_sni` ([LowCardinality(String)](/es/reference/data-types/lowcardinality)) — Nombre de servidor que el cliente solicitó en la extensión Server Name Indication (SNI) del handshake TLS. Indica qué nombre de host utilizó el cliente para dirigirse al servidor. Vacío si la conexión no era segura o si el cliente no envió SNI.
+* `http_host` ([LowCardinality(String)](/es/reference/data-types/lowcardinality)) — Cabecera HTTP `Host` de la solicitud HTTP con la que se inició sesión. Indica qué nombre de host (y, posiblemente, qué puerto) utilizó el cliente para dirigirse al servidor. Vacío si el inicio de sesión no se realizó a través de HTTP.
 
 ## Ejemplo {#example}
 
