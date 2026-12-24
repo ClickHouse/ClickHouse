@@ -105,8 +105,9 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto col : columns) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            ttl_info.min = col["min"].getUInt();
-            ttl_info.max = col["max"].getUInt();
+            /// A TTL before 1970 is negative.
+            ttl_info.min = col["min"].getInt();
+            ttl_info.max = col["max"].getInt();
 
             if (col.has("finished"))
                 ttl_info.ttl_finished = col["finished"].getUInt();
@@ -120,8 +121,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     if (json.has("table"))
     {
         const JSON & table = json["table"];
-        table_ttl.min = table["min"].getUInt();
-        table_ttl.max = table["max"].getUInt();
+        table_ttl.min = table["min"].getInt();
+        table_ttl.max = table["max"].getInt();
 
         if (table.has("finished"))
             table_ttl.ttl_finished = table["finished"].getUInt();
@@ -134,8 +135,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto elem : json_part) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            ttl_info.min = elem["min"].getUInt();
-            ttl_info.max = elem["max"].getUInt();
+            ttl_info.min = elem["min"].getInt();
+            ttl_info.max = elem["max"].getInt();
 
             if (elem.has("finished"))
                 ttl_info.ttl_finished = elem["finished"].getUInt();

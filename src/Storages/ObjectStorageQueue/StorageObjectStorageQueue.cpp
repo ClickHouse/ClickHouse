@@ -14,6 +14,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -24,6 +25,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Sources/NullSource.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -67,6 +69,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueSuccessfulCommits;
     extern const Event ObjectStorageQueueUnsuccessfulCommits;
     extern const Event ObjectStorageQueueInsertIterations;
+    extern const Event ObjectStorageQueueIteratorInvalidations;
     extern const Event ObjectStorageQueueProcessedRows;
     extern const Event ObjectStorageQueueRemoveObjectFailures;
     extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
@@ -116,6 +119,8 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_max_ms;
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_min_ms;
     extern const ObjectStorageQueueSettingsUInt32 enable_logging_to_queue_log;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_memory_high_watermark;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_prefer_block_bytes;
     extern const ObjectStorageQueueSettingsString keeper_path;
     extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsObjectStorageQueueBucketingMode bucketing_mode;
@@ -323,11 +328,17 @@ namespace
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected object storage type: {}", storage->getType());
         }
     }
+
+    /// All files share one processed position, so they must be committed by one INSERT at a time.
+    bool isOrderedWithoutBuckets(const ObjectStorageQueueMetadata & metadata)
+    {
+        return metadata.getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED && !metadata.useBucketsForProcessing();
+    }
 }
 
 StorageObjectStorageQueue::StorageObjectStorageQueue(
     std::unique_ptr<ObjectStorageQueueSettings> queue_settings_,
-    const StorageObjectStorageConfigurationPtr configuration_,
+    const StorageObjectStorageConfigurationPtr & configuration_,
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
@@ -375,7 +386,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_rows_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_rows_for_materialized_views])
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , format_settings_changes(std::move(format_settings_changes_))
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
@@ -529,6 +540,9 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         getContext()->getServerSettings()[ServerSetting::keeper_multiread_batch_size],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
+
+    if (task_count > 1 && isOrderedWithoutBuckets(*temp_metadata))
+        LOG_WARNING(log, "Setting `parallel_inserts` has no effect in ordered mode without buckets: files are inserted by one INSERT");
 
     setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
@@ -1047,6 +1061,12 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = disabled_streaming_reschedule_period;
     }
+    else if (streaming_tasks_index > 0 && isOrderedWithoutBuckets(*metadata))
+    {
+        /// Not rescheduled: tasks are scheduled again when buckets are added (ALTER) or on startup.
+        LOG_TEST(log, "Streaming task {} is idle: ordered mode without buckets", streaming_tasks_index);
+        return;
+    }
     else
     {
         try
@@ -1175,7 +1195,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool use_parallel_inserts = parallel_inserts;
+    const bool use_parallel_inserts = parallel_inserts && !isOrderedWithoutBuckets(*metadata);
     const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
@@ -1191,10 +1211,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         const auto batch_size_override = max_files_override.get();
         const size_t effective_max_files = batch_size_override.max_files;
 
-        /// FIXME:
-        /// it is possible that MV is dropped just before we start the insert,
-        /// but in this case we would not throw any exception, so
-        /// data will not be inserted anywhere.
         InterpreterInsertQuery interpreter(
             insert,
             queue_context,
@@ -1203,6 +1219,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+
+        /// A chain without views discards the rows, while the batch still commits its files as processed.
+        const auto & insert_dependencies = block_io.pipeline.getResources().insert_dependencies_holders;
+        if (std::ranges::none_of(insert_dependencies, [](const auto & dependencies) { return dependencies && dependencies->isViewsInvolved(); }))
+        {
+            LOG_DEBUG(log, "The dependent views of {} were dropped or detached during the consumption cycle, stopping it", table_id.getNameForLogs());
+            break;
+        }
 
         /// Parse the files with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `queue_context`.
         /// After the insert, which sets the insertion table that the input formats report errors for.
@@ -1259,6 +1283,19 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         }
         auto pipe = Pipe::unitePipes(std::move(pipes));
 
+        /// The source returns the Hive partition columns after the columns read from the file, the insert expects table order.
+        const auto & insert_header = block_io.pipeline.getHeader();
+        if (!blocksHaveEqualStructure(pipe.getHeader(), insert_header))
+        {
+            auto converting_actions = std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
+                pipe.getHeader().getColumnsWithTypeAndName(),
+                insert_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                queue_context));
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+                { return std::make_shared<ExpressionTransform>(header, converting_actions); });
+        }
+
         block_io.pipeline.complete(std::move(pipe));
         block_io.pipeline.setNumThreads(threads);
         block_io.pipeline.setConcurrencyControl(queue_context->getSettingsRef()[Setting::use_concurrency_control]);
@@ -1269,6 +1306,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         ProfileEvents::increment(ProfileEvents::ObjectStorageQueueInsertIterations);
 
         const auto transaction_start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+
+        /// In ordered mode a file which was not committed as processed must be retried before
+        /// any newer file is committed, so do not continue with the files listed after it.
+        const bool is_ordered = metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED;
+        bool has_files_for_retry = is_ordered;
+        SCOPE_EXIT({
+            if (has_files_for_retry)
+            {
+                file_iterator->invalidate();
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
+            }
+        });
 
         try
         {
@@ -1309,6 +1358,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
+                has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1344,6 +1394,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
@@ -2249,6 +2300,12 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     ObjectStorageQueueSettings settings;
     /// Format settings cannot be altered.
     settings.applyChanges(format_settings_changes);
+    /// `getFormatSettings` caps these by the server memory limit.
+    if (format_settings)
+    {
+        settings[ObjectStorageQueueSetting::input_format_parquet_memory_high_watermark] = format_settings->parquet.memory_high_watermark;
+        settings[ObjectStorageQueueSetting::input_format_parquet_prefer_block_bytes] = format_settings->parquet.prefer_block_bytes;
+    }
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
     if (!startup_finished && !table_metadata_)

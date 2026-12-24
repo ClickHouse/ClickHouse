@@ -41,6 +41,7 @@
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/config_version.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -825,6 +826,8 @@ Similar to GraphiteMergeTree, the Kafka engine supports extended configuration u
 </kafka>
 ```
 
+Since version 27.1, the SASL username and password and the `OAUTHBEARER` credentials of the `<kafka>` section are used only when the section also sets the brokers (`<bootstrap_servers>`). These brokers then replace `kafka_broker_list` of every table without a named collection. Brokers in the `<consumer>` or `<producer>` subsection count only for that client. Brokers in a `<kafka_topic>` section count only for the tables of that topic. To connect a table to other brokers, use a named collection. When no section sets the brokers of a client, a table that authenticates with `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` must set `kafka_sasl_username` and `kafka_sasl_password` itself, and a table that authenticates with `OAUTHBEARER` must use a named collection. Otherwise, creating that client fails with an error. The TLS client certificate and the Kerberos properties of the section apply to all tables.
+
 ClickHouse uses its own implementation of the Kafka client. Its configuration options have the names and the meaning of the [configuration properties of librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md), the library that ClickHouse used before, so that the existing configurations keep working. Use the underscore (`_`) instead of a dot in the ClickHouse configuration. For example, `check.crcs=true` will be `<check_crcs>true</check_crcs>`.
 
 Every property is one of:
@@ -1121,6 +1124,8 @@ Names parseTopics(String topic_list)
     boost::split(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
         boost::trim(topic);
+    UnorderedSetWithMemoryTracking<String> seen;
+    std::erase_if(result, [&](const String & topic) { return !seen.insert(topic).second; });
     return result;
 }
 

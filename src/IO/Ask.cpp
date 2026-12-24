@@ -7,7 +7,7 @@
 namespace DB
 {
 
-bool ask(std::string question, ReadBuffer & in, WriteBuffer & out, bool default_yes)
+bool ask(const std::string & question, ReadBuffer & in, WriteBuffer & out, bool default_yes)
 {
     /// A failed read cancels `in`, and nothing can be read from it after that: assume the default answer.
     if (in.isCanceled())
@@ -39,7 +39,7 @@ bool ask(std::string question, ReadBuffer & in, WriteBuffer & out, bool default_
     }
 }
 
-bool ask(std::string question, bool default_yes)
+bool ask(const std::string & question, bool default_yes)
 {
     while (true)
     {

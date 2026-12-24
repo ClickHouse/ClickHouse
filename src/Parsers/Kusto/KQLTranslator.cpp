@@ -82,6 +82,10 @@ String defaultAggregateName(const ASTPtr & expression)
     if (!function)
         return {};
 
+    /// KQL aggregate aliases must survive scalar user-defined function expansion.
+    if (const String alias = expression->tryGetAlias(); !alias.empty())
+        return alias;
+
     String base = function->name;
     /// The AST already carries ClickHouse names, so recover Kusto's spelling for the common ones.
     static const MapWithMemoryTracking<String, String> kusto_names{
