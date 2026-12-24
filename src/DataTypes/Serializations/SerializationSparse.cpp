@@ -311,7 +311,7 @@ void SerializationSparse::enumerateStreams(
         if (offsets_data.column)
         {
             auto null_map_creator = std::make_shared<NullMapSubcolumnCreator>(offsets_data.column, column_size);
-            null_map_data.withLazyColumnCreator([null_map_creator] { return null_map_creator->create(ColumnPtr{}); });
+            null_map_data.withLazyColumnCreator([null_map_creator] { return null_map_creator->create(ColumnPtr{}, DataTypePtr{}); });
         }
 
         settings.path.back().data = std::move(null_map_data);
