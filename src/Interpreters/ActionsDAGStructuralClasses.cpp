@@ -282,6 +282,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
                 function_name = to;
     }
 
+    /// A substitute function can have another result type: for an `Int64`, `moduloLegacy` gives `Int8` and `modulo` gives `Int16`.
+    const bool ignore_result_type
+        = std::ranges::any_of(options.function_substitutions, [&](const auto & substitution) { return substitution.second == function_name; });
+
     const bool with_names = readsArgumentNames(*node.function_base);
 
     FunctionCall call{
@@ -311,10 +315,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     auto matches = [&](const FunctionCall & other)
     {
         if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size()
-            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type)))
+            || (!ignore_result_type && !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type))))
             return false;
 
-        bool same_types = isSameType(*other.result_type, *call.result_type);
+        bool same_types = ignore_result_type || isSameType(*other.result_type, *call.result_type);
         for (size_t i = 0; i < call.arguments.size(); ++i)
         {
             const bool is_constant = call.arguments[i].column != nullptr;
@@ -348,7 +352,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     SipHash call_hash;
     call_hash.update(function_name);
     call_hash.update(call.state_hash);
-    call_hash.update(remove_wrappers(call.result_type)->getName());
+    if (!ignore_result_type)
+        call_hash.update(remove_wrappers(call.result_type)->getName());
     call_hash.update(call.arguments.size());
     for (size_t i = 0; i < call.arguments.size(); ++i)
     {
