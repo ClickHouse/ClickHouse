@@ -47,6 +47,10 @@ from ci.praktika.utils import Shell, Utils
 REPO_DIR = Path(Utils.cwd())
 TEMP_DIR = REPO_DIR / "ci/tmp"
 EPHYRA_DIR = REPO_DIR / "tests/ephyra"
+# The harnesses of ClickHouse Cloud code (SharedMergeTree, the shared catalog) live in a cargo
+# workspace of their own in the private repository, with the same registry and known failures
+# files, so that their crates never touch the public `Cargo.lock`.
+EPHYRA_DIRS = [d for d in (EPHYRA_DIR, REPO_DIR / "tests/ephyra_cloud") if (d / "harnesses.json").is_file()]
 SRV_SH = EPHYRA_DIR / "srv.sh"
 WORK_DIR = TEMP_DIR / "ephyra"
 OUTPUT_DIR = WORK_DIR / "out"
@@ -92,13 +96,20 @@ def mode_from_job_name(job_name: str) -> str:
 
 
 def load_registry():
-    return json.loads((EPHYRA_DIR / "harnesses.json").read_text())["harnesses"]
+    registry = []
+    for d in EPHYRA_DIRS:
+        for h in json.loads((d / "harnesses.json").read_text())["harnesses"]:
+            registry.append({**h, "workspace": d})
+    return registry
 
 
 def load_known_failures():
     known = []
-    path = EPHYRA_DIR / "known_failures.tsv"
-    for line in path.read_text().splitlines():
+    lines = []
+    for d in EPHYRA_DIRS:
+        if (d / "known_failures.tsv").is_file():
+            lines += (d / "known_failures.tsv").read_text().splitlines()
+    for line in lines:
         if not line.strip() or line.startswith("#"):
             continue
         pattern, link, *description = line.split("\t")
@@ -159,7 +170,7 @@ def previous_release_binary(binary: Path) -> str:
     return ""
 
 
-def build_harnesses(package=""):
+def build_harnesses(package="", workspaces=None):
     """Builds the harnesses (or one `package`) into `TARGET_DIR/release`.
 
     The `clickhouse/ephyra-test` image has the toolchain; other images (La Casa Del Dolor runs in
@@ -178,11 +189,16 @@ def build_harnesses(package=""):
         ):
             return False, log
     select = f"-p {package}" if package else ""
-    ok = Shell.check(
-        f"cd {EPHYRA_DIR} && {env}CARGO_TARGET_DIR={TARGET_DIR} cargo build --release --locked {select}",
-        log_file=str(log),
-        verbose=True,
-    )
+    if workspaces is None:
+        # The workspace of `package`, or all of them.
+        workspaces = sorted({h["workspace"] for h in load_registry() if not package or h["name"] == package})
+    ok = True
+    for workspace in workspaces:
+        ok = ok and Shell.check(
+            f"cd {workspace} && {env}CARGO_TARGET_DIR={TARGET_DIR} cargo build --release --locked {select}",
+            log_file=str(log),
+            verbose=True,
+        )
     return ok, log
 
 
@@ -269,9 +285,10 @@ def run_harness(h, mode, budget, seed, base_env, binaries):
         record["server_fatal"] = fatal
     record["server_dir"] = WORK_DIR / "srv" / str(server)
     # The server writes the last coverage dump at exit. N+50 is the previous release server of the
-    # cross-version properties, which the harness starts itself.
-    srv("stop", server, env)
-    srv("stop", server + 50, env)
+    # cross-version properties, which the harness starts itself, as it does
+    # `extra_servers` in the registry: the replicas a multi-server harness starts itself.
+    for n in [server, server + 50, *h.get("extra_servers", [])]:
+        srv("stop", n, env)
     if mode == "coverage":
         record["coverage_files"] = collect_coverage_files(record["server_dir"], name)
         if not record["coverage_files"]:
@@ -317,7 +334,8 @@ def select_for_pr(info: Info, registry):
     changed = info.get_changed_files() or []
     reasons = {}
     for h in registry:
-        if any(f.startswith(f"tests/ephyra/{h['name']}/") for f in changed):
+        prefix = f"{h['workspace'].relative_to(REPO_DIR)}/{h['name']}/"
+        if any(f.startswith(prefix) for f in changed):
             reasons.setdefault(h["name"], "harness changed")
     if any(f.startswith("tests/ephyra/chdriver/") or f == "tests/ephyra/srv.sh" for f in changed):
         for h in registry:
@@ -429,7 +447,7 @@ def main():
             ).complete_job()
             return
 
-    ok, build_log = build_harnesses()
+    ok, build_log = build_harnesses(workspaces=sorted({h["workspace"] for h in registry}))
     if not ok:
         Result.create_from(
             status=Result.Status.ERROR,
