@@ -1465,13 +1465,17 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::COLUMN:
         {
             String name;
-            if (node.column && node.column->getDataType() != TypeIndex::Function)
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            if (node.column && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set)
             {
                 /// Re-generate column name for constant.
                 /// DAG from the query (with enabled analyzer) uses suffixes for constants, like 1_UInt8.
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
-                name = ASTLiteral(node.column->getField()).getColumnName();
+                /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
+                /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
+                /// The types of `Nullable` and `LowCardinality` constants are removed later where it is correct, see `RPNBuilderTreeNode::getColumnName`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
             }
             else
                 name = node.result_name;
@@ -1921,10 +1925,18 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    /// The same name of such a key expression does not give the same value, so no condition can use it.
+    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
+    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
+    {
+        key_columns.erase(name);
+        key_subexpr_names.erase(name);
+    }
+
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
+        .key_subexpr_names = std::move(key_subexpr_names),
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
@@ -9069,6 +9081,44 @@ bool KeyCondition::mayReadNullKeyValue(
     return false;
 }
 
+/// Whether a set can contain an element equal to NaN, for a column whose bounds hide one.
+/// `ordered_set` is sorted, NaN sorts after every finite value and NULL sorts after NaN,
+/// so for a single-column set this is the last non-NULL element.
+static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan)
+{
+    const auto & mapping = set_index.getIndexesMapping();
+    const auto & columns = set_index.getOrderedSet();
+    for (size_t i = 0; i < mapping.size(); ++i)
+    {
+        const size_t key_column = mapping[i].key_index;
+        if (key_column >= bounds_may_hide_nan.size() || !bounds_may_hide_nan[key_column])
+            continue;
+
+        /// The last-element test below is valid only for a lone column storing the set's own values:
+        /// lexicographic tuple order can place a NaN anywhere, and a chain can map any element to NaN.
+        if (mapping.size() != 1 || !mapping[i].functions.empty())
+            return true;
+
+        const IColumn & column = *columns[i];
+        size_t size = column.size();
+        while (size > 0 && column.isNullAt(size - 1))
+            --size;
+        if (size > 0 && column[size - 1].isNaN())
+            return true;
+    }
+    return false;
+}
+
+static bool anyBoundsMayHideNaN(const std::vector<size_t> & key_columns, const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan)
+{
+    if (!bounds_may_hide_nan)
+        return false;
+    return std::any_of(
+        key_columns.begin(),
+        key_columns.end(),
+        [&](size_t c) { return c < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[c]; });
+}
+
 bool KeyCondition::fieldHasNullInside(const Field & field)
 {
     switch (field.getType())
@@ -9105,7 +9155,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const Hyperrectangle & hyperrectangle,
     const DataTypes & data_types,
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
-    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
+    const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
     absl::InlinedVector<BoolMask, 16> rpn_stack;
 
@@ -9200,6 +9251,9 @@ BoolMask KeyCondition::checkInHyperrectangle(
             ///   invisible to `Field::isNaN` and `Field::isNull`, and key order does not reproduce the
             ///   row-level comparison for it either, so the containment claim is dropped.
             ///   `intersects` is left alone: keeping the granule is the safe direction.
+            /// - If the bounds were computed from non-NaN values only, a NaN row may sit outside them,
+            ///   so containing them is not containing every row, and a monotonic chain can map that
+            ///   row to a value outside the image of the bounds, so the atom can also be true.
             if (unlikely(key_range.left.isNaN()))
             {
                 intersects = false;
@@ -9212,6 +9266,13 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else if (unlikely(hasNullOrNaNInside(key_range.left) || hasNullOrNaNInside(key_range.right)))
             {
                 contains = false;
+            }
+
+            if (bounds_may_hide_nan && key_column < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[key_column])
+            {
+                contains = false;
+                if (!element.monotonic_functions_chain.empty())
+                    intersects = true;
             }
 
             rpn_stack.emplace_back(intersects, !contains);
@@ -9524,6 +9585,16 @@ BoolMask KeyCondition::checkInHyperrectangle(
             /// Therefore, we must set `can_be_false = true` to be safe.
             if (element.relaxed)
                 rpn_stack.back().can_be_false = true;
+
+            /// A row outside bounds computed from non-NaN values only is not covered by the lookup above:
+            /// it does not have to satisfy the set, and set membership treats NaN as equal to NaN, so it
+            /// may also match a set holding a NaN.
+            if (anyBoundsMayHideNaN(element.key_columns, bounds_may_hide_nan))
+            {
+                rpn_stack.back().can_be_false = true;
+                if (setMayMatchHiddenNaN(*element.set_index, *bounds_may_hide_nan))
+                    rpn_stack.back().can_be_true = true;
+            }
 
             if (element.function == RPNElement::FUNCTION_NOT_IN_SET)
                 rpn_stack.back() = !rpn_stack.back();

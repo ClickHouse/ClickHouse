@@ -52,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -1231,6 +1232,27 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+void IMergeTreeDataPart::registerMarkCacheKey(UInt128 key) const
+{
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        registered_mark_cache_keys = makeServerOwned<MarkCacheKeys>();
+    registered_mark_cache_keys->insert(key);
+}
+
+void IMergeTreeDataPart::removeRegisteredMarksFromCache(MarkCache * mark_cache) const
+{
+    if (!mark_cache)
+        return;
+
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        return;
+    for (const auto & key : *registered_mark_cache_keys)
+        mark_cache->remove(key);
+    registered_mark_cache_keys->clear();
+}
+
 #if USE_ROCKSDB
 namespace
 {
@@ -1561,6 +1583,19 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
         storage.getContext()->getReadSettings());
 
     return statistics_reader.get();
+}
+
+const PackedFilesReader * IMergeTreeDataPart::getDeleteBitmapsPackReader() const
+{
+    std::lock_guard lock(delete_bitmaps_pack_mutex);
+    if (!delete_bitmaps_pack_reader && checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        /// Part-lifetime metadata: not charged to the query that reads it first, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        delete_bitmaps_pack_reader = std::make_unique<PackedFilesReader>(PackedFilesReader::readIndex(*getDataPartStorage().readFile(
+            DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}.adjustBufferSize(4096), /*read_hint=*/{})));
+    }
+    return delete_bitmaps_pack_reader.get();
 }
 
 static const ColumnDescription * getColumnForStatisticsFile(const String & filename, const ColumnsDescription & all_columns)
@@ -2172,6 +2207,8 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
+
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
@@ -4200,23 +4237,40 @@ IMergeTreeDataPart::ColumnSizeByNameConstPtr IMergeTreeDataPart::getColumnSizes(
 
 ColumnSize IMergeTreeDataPart::getSubcolumnSize(const String & subcolumn_name) const
 {
-    /// First, check if we already calculated the size of this subcolumn and have it in cache.
-    if (auto size = subcolumns_sizes_cache.get(subcolumn_name))
-        return *size;
+    /// First, check if we already listed the streams of this subcolumn and have them in cache.
+    if (auto streams = tryGetCachedSubcolumnStreams(subcolumn_name))
+        return streams->size;
 
-    /// If not, calculate the size of the subcolumn on disk and put it to cache.
-    auto size = calculateSubcolumnSizes(NamesAndTypesList{getColumn(subcolumn_name)}).front();
-    subcolumns_sizes_cache.set(subcolumn_name, std::make_shared<ColumnSize>(size));
-    return size;
+    /// If not, list the streams of the subcolumn on disk and put them to cache.
+    auto streams = calculateSubcolumnStreams(NamesAndTypesList{getColumn(subcolumn_name)}).front();
+    subcolumns_streams_cache.set(subcolumn_name, std::make_shared<SubcolumnStreamsPtr>(streams));
+    return streams->size;
 }
 
 std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndTypesList & subcolumns) const
 {
-    auto sizes = calculateSubcolumnSizes(subcolumns);
+    auto streams = calculateSubcolumnStreams(subcolumns);
+    std::vector<ColumnSize> sizes;
+    sizes.reserve(streams.size());
     size_t i = 0;
     for (const auto & subcolumn : subcolumns)
-        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    {
+        sizes.push_back(streams[i]->size);
+        subcolumns_streams_cache.set(subcolumn.name, std::make_shared<SubcolumnStreamsPtr>(streams[i++]));
+    }
     return sizes;
+}
+
+SubcolumnStreamsPtr IMergeTreeDataPart::tryGetCachedSubcolumnStreams(const String & subcolumn_name) const
+{
+    if (auto streams = subcolumns_streams_cache.get(subcolumn_name))
+        return *streams;
+    return nullptr;
+}
+
+std::vector<SubcolumnStreamsPtr> IMergeTreeDataPart::calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const
+{
+    return std::vector<SubcolumnStreamsPtr>(subcolumns.size(), std::make_shared<SubcolumnStreams>());
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
@@ -4245,9 +4299,9 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
             continue;
         }
 
-        if (auto size = subcolumns_sizes_cache.get(column_name))
+        if (auto streams = tryGetCachedSubcolumnStreams(column_name))
         {
-            sizes.emplace_back(column_name, *size);
+            sizes.emplace_back(column_name, streams->size);
             continue;
         }
 

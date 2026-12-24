@@ -280,6 +280,21 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     return result;
 }
 
+/// An unknown engine and arguments of an engine that takes none are reported by `DatabaseFactory`.
+void checkDatabaseEngineArgumentsAreDeterministic(const ASTFunction & engine, const ContextPtr & context)
+{
+    const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine.name);
+    if (features && features->supports_arguments)
+        checkEngineArgumentsAreDeterministic(engine, "database engine", "database", /* is_expression_argument = */ nullptr, context);
+}
+
+/// An unknown table function is reported when the function is parsed.
+void checkTableFunctionArgumentsAreDeterministic(const ASTFunction & function, const ContextPtr & context)
+{
+    if (const auto properties = TableFunctionFactory::instance().tryGetProperties(function.name))
+        checkEngineArgumentsAreDeterministic(function, "table function", "table", properties->is_expression_argument_fn, context);
+}
+
 /// Whether `path` is a directory without data: it holds only directories and a top-level `format_version.txt`,
 /// which is all a MergeTree, Log, Set or Join table writes on `CREATE` before its first insert.
 bool holdsNoTableData(const fs::path & path)
@@ -438,6 +453,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     /// `loadMetadata` replays a stored full definition.
     const bool full_definition = create.attach && !create.attach_short_syntax && !is_metadata_replay;
     auto mode = getLoadingStrictnessLevel(create.attach, force_attach, has_force_restore_data_flag, /*secondary*/ false, full_definition, is_restore_from_backup);
+
+    if (isFreshDefinition(mode))
+        checkDatabaseEngineArgumentsAreDeterministic(*create.storage->engine, getContext());
 
     if (create.storage->engine->name == "MaterializedPostgreSQL"
         && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode))
@@ -1506,6 +1524,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 getAttachContext(create, getContext()),
                 isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
+
+    /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
+    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))
@@ -3192,6 +3214,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
+    /// Before `checkDictionaryEngineAccess`, which replaces the argument of `Dictionary` with its value.
+    if (!isReplayedTableDefinition(mode, create, getContext()))
+        StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
     if (isFreshDefinition(mode))
     {
         checkEngineSettingsAccess(create);
@@ -5003,6 +5028,9 @@ BlockIO InterpreterCreateQuery::execute()
             if (create.storage && create.storage->engine
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
                 DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
+
+            if (create.storage && create.storage->engine)
+                checkDatabaseEngineArgumentsAreDeterministic(*create.storage->engine, getContext());
 
             return executeQueryOnCluster(create);
         }
