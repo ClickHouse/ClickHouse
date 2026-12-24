@@ -253,63 +253,19 @@ const NamesAndTypesList & TableJoin::getOutputColumns(JoinTableSide side) const
     return columns_added_by_join;
 }
 
-NameSet TableJoin::requiredRightKeys(const JoinRightColumnLabels & right_column_labels) const
+NameSet TableJoin::requiredRightKeys() const
 {
     NameSet required;
     for (const auto & clause : clauses)
     {
         for (const auto & name : clause.key_names_right)
         {
-            auto rename = right_column_labels.get(name);
             for (const auto & column : columns_added_by_join)
-                if (rename == column.name)
+                if (name == column.name)
                     required.insert(name);
         }
     }
     return required;
-}
-
-Block TableJoin::getRequiredRightKeys(
-    const Block & right_table_keys, const JoinRightColumnLabels & right_column_labels, std::vector<String> & keys_sources) const
-{
-    NameSet required_keys = requiredRightKeys(right_column_labels);
-    Block required_right_keys;
-    if (required_keys.empty())
-        return required_right_keys;
-
-    for (const auto & clause : clauses)
-    {
-        chassert(clause.key_names_left.size() == clause.key_names_right.size());
-        for (size_t i = 0; i < clause.key_names_right.size(); ++i)
-        {
-            const auto & left_key_name = clause.key_names_left[i];
-            const auto & right_key_name = clause.key_names_right[i];
-            if (!required_keys.contains(right_key_name) || required_right_keys.has(right_key_name))
-                continue;
-
-            auto right_key = right_table_keys.getByName(right_key_name);
-
-            /// A promoted key must be Nullable so an unmatched-left row fills NULL rather than the
-            /// storage default, which `firstNonDefault` would then prefer over the left NULL.
-            /// A matched row cannot have a NULL left key here, so matched values are unchanged.
-            if ((using_promoted_right_keys.contains(right_key_name)
-                 || using_promoted_right_keys.contains(right_column_labels.get(right_key_name)))
-                && isLeftOrFull(kind())
-                && !isNullableOrLowCardinalityNullable(right_key.type) && JoinCommon::canBecomeNullable(right_key.type))
-            {
-                auto left_key = columns_from_left_table.tryGetByName(left_key_name);
-                if (left_key && isNullableOrLowCardinalityNullable(left_key->type))
-                {
-                    right_key.type = JoinCommon::convertTypeToNullable(right_key.type);
-                    right_key.column = nullptr;
-                }
-            }
-
-            required_right_keys.insert(right_key);
-            keys_sources.push_back(left_key_name);
-        }
-    }
-    return required_right_keys;
 }
 
 void TableJoin::setUsedColumns(const Names & column_names)
@@ -333,7 +289,7 @@ void TableJoin::setUsedColumns(const Names & column_names)
     /// `column_names` may contain duplicates (e.g., from `ActionsDAG::getRequiredColumnsNames`
     /// when the DAG has multiple input nodes with the same name). We must not add more entries
     /// to `result_columns_from_left_table` / `columns_added_by_join` than actually exist
-    /// in the input columns, otherwise `HashJoin::getNonJoinedBlocks` will see a count mismatch.
+    /// in the input columns, otherwise `HashJoin::getNonJoinedChunks` will see a count mismatch.
     std::unordered_map<std::string_view, size_t> left_seen_count;
     std::unordered_map<std::string_view, size_t> right_seen_count;
 
@@ -386,14 +342,6 @@ void TableJoin::setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage)
 void TableJoin::setStorageJoin(std::shared_ptr<StorageJoin> storage)
 {
     right_storage_join = storage;
-}
-
-Names TableJoin::getAllRightKeyNames() const
-{
-    Names res;
-    for (const auto & clause : clauses)
-        res.insert(res.end(), clause.key_names_right.begin(), clause.key_names_right.end());
-    return res;
 }
 
 void TableJoin::assertHasOneOnExpr() const

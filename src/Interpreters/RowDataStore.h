@@ -4,6 +4,7 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <optional>
@@ -111,8 +112,8 @@ private:
     void gatherRows(const Columns & columns, size_t start, size_t length);
 };
 
-/// Right-side columns that qualify for the row store.
-NameSet computeRowStoreCandidateColumns(
+/// The positions in `right_sample_block` of the columns that qualify for the row store, in ascending order.
+VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
     const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes);
 
 /// Derives optimal batch size for reading and writing into the row store based on L2 cache size.

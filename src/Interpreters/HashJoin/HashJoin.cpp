@@ -34,6 +34,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <DataTypes/NullableUtils.h>
 #include <Interpreters/RowDataStore.h>
@@ -50,6 +51,7 @@
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
+#include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
@@ -141,12 +143,12 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
     return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
 }
 
-Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
+Block selectColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
-    Block filtered_block;
-    for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
-        filtered_block.insert(block.getByName(sample_column.name));
-    return filtered_block;
+    Block selected_block;
+    for (size_t position : positions)
+        selected_block.insert(block.getByPosition(position));
+    return selected_block;
 }
 
 std::pair<Columns, Columns> extractRowStoreColumns(const Block & block, const ColumnAccessIndexes & access_indexes)
@@ -270,58 +272,59 @@ static HashJoin::Type mergeJoinMethods(HashJoin::Type lhs, HashJoin::Type rhs)
 }
 
 /// The right columns a join with several disjuncts adds to the result. Every right key is read to build
-/// the maps, but only the keys the query asks for belong in the result; `requiredRightKeys` says which
-/// those are - the planner fills it in `setUsedColumns`.
-static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join, const Block & right_columns)
+/// the maps, but only the keys the query asks for belong in the result.
+static Block rightColumnsToAddWithSeveralDisjuncts(
+    const HashJoinClauses & clauses, const Block & right_columns, const VectorWithMemoryTracking<bool> & is_result_column,
+    VectorWithMemoryTracking<size_t> & columns_to_add_positions)
 {
-    NameSet key_names;
-    for (const auto & clause : table_join.getClauses())
-        key_names.insert(clause.key_names_right.begin(), clause.key_names_right.end());
-
-    const NameSet required_keys = table_join.requiredRightKeys();
+    VectorWithMemoryTracking<bool> is_key(right_columns.columns(), false);
+    for (const auto & clause : clauses)
+        for (size_t position : clause.right_keys)
+            is_key[position] = true;
 
     Block columns_to_add;
-    for (const auto & column : right_columns)
+    for (size_t position = 0; position < right_columns.columns(); ++position)
     {
-        if (!key_names.contains(column.name) || required_keys.contains(column.name))
-            columns_to_add.insert(column);
+        if (!is_key[position] || is_result_column[position])
+        {
+            columns_to_add.insert(right_columns.getByPosition(position));
+            columns_to_add_positions.push_back(position);
+        }
     }
     return columns_to_add;
 }
 
-/// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
-/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
-static void moveKeysThatCannotBeRestoredFromLeft(
-    const TableJoin & table_join,
-    const Block & right_table_keys,
-    Block & required_right_keys,
-    std::vector<String> & required_right_keys_sources,
-    Block & columns_to_add)
+/// The columns of an input that the result of the join has. The build of a table of the `Join` engine has no result.
+static VectorWithMemoryTracking<bool> getColumnsOfResult(const TableJoin & table_join, JoinTableSide side, size_t columns)
 {
-    const auto & key_names_right = table_join.getOnlyClause().key_names_right;
-    const bool is_asof = table_join.strictness() == JoinStrictness::Asof;
-    const auto is_asof_key = [&](const String & name) { return is_asof && name == key_names_right.back(); };
+    VectorWithMemoryTracking<bool> is_result_column(columns, false);
+    if (const auto & spec = table_join.getJoinSpec())
+        for (const auto & output : spec->outputs)
+            if (output.side == side)
+                is_result_column[output.position] = true;
+    return is_result_column;
+}
 
-    if (!std::ranges::any_of(
-            required_right_keys, [&](const auto & key) { return !is_asof_key(key.name) && hasTypeThatCanContainFloat(key.type); }))
-        return;
+static HashJoinClauses getClausesOfSpecification(const TableJoin & table_join)
+{
+    const auto & spec = table_join.getJoinSpec();
+    if (!spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin has no join specification");
 
-    Block restorable_keys;
-    std::vector<String> restorable_keys_sources;
-    for (size_t i = 0; i < required_right_keys.columns(); ++i)
+    HashJoinClauses clauses;
+    clauses.reserve(spec->clauses.size());
+    for (const auto & clause_spec : spec->clauses)
     {
-        const auto & key = required_right_keys.getByPosition(i);
-        if (is_asof_key(key.name))
+        auto & clause = clauses.emplace_back();
+        for (const auto & key : clause_spec.keys)
         {
-            restorable_keys.insert(key);
-            restorable_keys_sources.push_back(required_right_keys_sources[i]);
+            clause.left_keys.push_back(key.left);
+            clause.right_keys.push_back(key.right);
         }
-        else if (!columns_to_add.has(key.name))
-            columns_to_add.insert(right_table_keys.getByName(key.name));
+        clause.left_condition = clause_spec.left_condition;
+        clause.right_condition = clause_spec.right_condition;
     }
-
-    required_right_keys = std::move(restorable_keys);
-    required_right_keys_sources = std::move(restorable_keys_sources);
+    return clauses;
 }
 
 HashJoin::HashJoin(
@@ -332,11 +335,11 @@ HashJoin::HashJoin(
     const String & instance_id_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    JoinRightColumnLabels right_column_labels_)
+    HashJoinClauses storage_clauses_)
     : table_join(table_join_)
     , kind(table_join->kind())
     , strictness(table_join->strictness())
-    , right_column_labels(std::move(right_column_labels_))
+    , clauses(storage_clauses_.empty() ? getClausesOfSpecification(*table_join) : std::move(storage_clauses_))
     , any_take_last_row(any_take_last_row_)
     , reserve_num(reserve_num_)
     , instance_id(instance_id_)
@@ -383,15 +386,26 @@ HashJoin::HashJoin(
     if (table_join->getClauses().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute JOIN without keys");
 
-    if (table_join->oneDisjunct())
+    const auto & join_spec = table_join->getJoinSpec();
+    if (join_spec && join_spec->right_header->columns() != right_sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The right header [{}] of a hash join does not have the columns of its specification [{}]",
+            right_sample_block.dumpNames(), join_spec->right_header->dumpNames());
+
+    is_left_column_of_result
+        = getColumnsOfResult(*table_join, JoinTableSide::Left, join_spec ? join_spec->left_header->columns() : 0);
+    const auto is_right_column_of_result = getColumnsOfResult(*table_join, JoinTableSide::Right, right_sample_block.columns());
+
+    if (clauses.size() == 1)
     {
-        const auto & key_names_right = table_join->getOnlyClause().key_names_right;
-        JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
-        required_right_keys = table_join->getRequiredRightKeys(right_table_keys, right_column_labels, required_right_keys_sources);
+        JoinCommon::splitAdditionalColumns(
+            clauses.front().right_keys, right_sample_block,
+            right_table_keys, right_table_keys_positions,
+            sample_block_with_columns_to_add, columns_to_add_positions);
+        initRequiredRightKeys(is_right_column_of_result);
         /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
         if (!table_join->getStorageJoin())
-            moveKeysThatCannotBeRestoredFromLeft(
-                *table_join, right_table_keys, required_right_keys, required_right_keys_sources, sample_block_with_columns_to_add);
+            moveKeysThatCannotBeRestoredFromLeft();
     }
     else
     {
@@ -400,22 +414,44 @@ HashJoin::HashJoin(
         /// `required_right_keys` does it, and a key the query asks for stays a column the join adds.
         /// The keys nobody asks for are needed to build the maps and for nothing else.
         right_table_keys = materializeBlock(right_sample_block);
-        sample_block_with_columns_to_add = rightColumnsToAddWithSeveralDisjuncts(*table_join, right_table_keys);
+        for (size_t position = 0; position < right_table_keys.columns(); ++position)
+            right_table_keys_positions.push_back(position);
+        sample_block_with_columns_to_add = rightColumnsToAddWithSeveralDisjuncts(
+            clauses, right_table_keys, is_right_column_of_result, columns_to_add_positions);
+    }
+
+    /// For each clause, the positions of its keys in `right_table_keys`.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> keys_in_right_table_keys;
+    for (const auto & clause : clauses)
+    {
+        auto & positions = keys_in_right_table_keys.emplace_back();
+        for (size_t right_key : clause.right_keys)
+            positions.push_back(std::ranges::find(right_table_keys_positions, right_key) - right_table_keys_positions.begin());
     }
 
     /// Detect a single non-nullable LowCardinality key before the keys are materialized below, so it
     /// can use a dictionary-aware map. Restricted to a single disjunct and non-two-level maps for now.
     std::optional<Type> low_cardinality_method;
-    if (table_join->oneDisjunct() && !build_layout.two_level && strictness != JoinStrictness::Asof)
+    if (clauses.size() == 1 && !build_layout.two_level && strictness != JoinStrictness::Asof)
     {
-        const auto & only_clause_key_names = table_join->getOnlyClause().key_names_right;
-        if (only_clause_key_names.size() == 1)
-            low_cardinality_method = tryGetLowCardinalityMethod(right_table_keys.getByName(only_clause_key_names[0]).column);
+        const auto & only_clause_keys = keys_in_right_table_keys.front();
+        if (only_clause_keys.size() == 1)
+            low_cardinality_method = tryGetLowCardinalityMethod(right_table_keys.getByPosition(only_clause_keys[0]).column);
     }
 
     materializeBlockInplace(right_table_keys);
-    initRightBlockStructure(data->sample_block);
-    data->sample_block = prepareRightBlock(data->sample_block);
+    initRightBlockStructure(data->sample_block, data->saved_columns_positions);
+    {
+        /// The sample of the saved columns has their layout already; it gets their representation.
+        VectorWithMemoryTracking<size_t> identity(data->sample_block.columns());
+        iota(identity.data(), identity.size(), size_t(0));
+        data->sample_block = prepareRightBlock(data->sample_block, data->sample_block, identity);
+    }
+    {
+        VectorWithMemoryTracking<size_t> own_positions(right_sample_block.columns());
+        iota(own_positions.data(), own_positions.size(), size_t(0));
+        bindSavedColumns(own_positions);
+    }
 
     if (!table_join->isRowStoreEnabled() || data->sample_block.columns() == 0)
         data->row_store_state = RowStoreState::Disabled;
@@ -437,10 +473,9 @@ HashJoin::HashJoin(
             selected_join_method = mergeJoinMethods(*selected_join_method, current_join_method);
     };
 
-    for (const auto & clause : table_join->getClauses())
+    for (const auto & clause_keys : keys_in_right_table_keys)
     {
-        const auto & key_names_right = clause.key_names_right;
-        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_table_keys, key_names_right);
+        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_table_keys, clause_keys);
 
         if (strictness == JoinStrictness::Asof)
         {
@@ -544,35 +579,48 @@ HashJoin::HashJoin(
     /// `bucket_bytes` only accumulates insert deltas, so seed it with what `create` allocated.
     recomputeBucketBytes();
 
-    if (table_join->getMixedJoinExpression())
+    if (join_spec && join_spec->mixed)
     {
-        const auto & required_cols = table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes();
-        size_t pos = 0;
-        for (const auto & input : required_cols)
+        const auto & predicate = *join_spec->mixed;
+        auto & condition = mixed_condition.emplace();
+        condition.actions = predicate.actions;
+
+        ActionsDAG::InputPositions identity_positions;
+        auto predicate_input = predicate.inputs.begin();
+        for (const auto & required_column : predicate.actions->getRequiredColumnsWithTypes())
         {
-            if (data->sample_block.has(input.name))
+            JoinColumnSource source = *predicate_input;
+            ++predicate_input;
+
+            if (source.side == JoinTableSide::Right)
             {
-                /// `buildAdditionalFilter` creates the column for this input from `input.type` and fills
-                /// it from the stored right blocks, so resolving the input by name alone is not enough:
-                /// a same-named column of a different type would be read through a mismatched
-                /// `IColumn` interface. Fail here instead, where both types are still known.
-                const auto & stored = data->sample_block.getByName(input.name);
-                if (!stored.type->equals(*input.type))
+                source.position = getSavedPosition(source.position);
+                /// `buildAdditionalFilter` copies the stored column into a column of the required type,
+                /// so a stored column of another type would be read through a mismatched `IColumn` interface.
+                const auto & stored = data->sample_block.getByPosition(source.position);
+                if (!stored.type->equals(*required_column.type))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
                         "Column {} required by the mixed JOIN ON condition has type {}, "
-                        "but the stored right column of that name has type {}",
-                        input.name,
-                        input.type->getName(),
+                        "but the stored right column {} has type {}",
+                        required_column.name,
+                        required_column.type->getName(),
+                        stored.name,
                         stored.type->getName());
-
-                additional_filter_required_rhs_pos.emplace_back(
-                    pos,
-                    data->sample_block.getPositionByName(input.name));
             }
-            ++pos;
+
+            condition.sources.push_back(source);
+            identity_positions.emplace_back(condition.input_header.columns());
+            condition.input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
         }
+        condition.input_positions = predicate.actions->getInputPositions(condition.input_header, identity_positions);
     }
+
+    if (mixed_condition.has_value() != (table_join->getMixedJoinExpression() != nullptr))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The mixed condition of a hash join is not bound in its join specification");
+
+    if (join_spec)
+        checkTypesOfClauseColumns(*join_spec->left_header, /*check_conditions=*/ false);
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
     /// tables may not be charged yet. Flush them so the query's limit applies now.
@@ -862,15 +910,12 @@ size_t HashJoin::getTotalByteCount() const
     return data->total_bytes.load(std::memory_order_relaxed);
 }
 
-void HashJoin::setTotals(const Block & block)
+void HashJoin::setTotals(Chunk chunk)
 {
-    if (block.empty())
-        return;
-
     /// The `FillingRightJoinSideTransform`s of a parallel build have no totals port, and each calls this concurrently
-    /// with a zero-row block.
+    /// with a zero-row chunk.
     std::lock_guard lock(totals_mutex);
-    IJoin::setTotals(block);
+    IJoin::setTotals(std::move(chunk));
 }
 
 StepAnalysisReport HashJoin::getAnalysisReport() const
@@ -927,7 +972,31 @@ bool HashJoin::canRemoveColumnsFromLeftBlock() const
     return canRemoveColumnsFromLeftBlock(*table_join);
 }
 
-void HashJoin::initRightBlockStructure(Block & saved_block_sample)
+/// The left columns, the added columns, the right key of an `ASOF` join, and the other required right keys.
+VectorWithMemoryTracking<JoinColumnSource> HashJoin::getResultSources() const
+{
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+
+    const bool removes_left_columns = canRemoveColumnsFromLeftBlock();
+    for (size_t position = 0; position < is_left_column_of_result.size(); ++position)
+        if (!removes_left_columns || is_left_column_of_result[position])
+            sources.push_back({JoinTableSide::Left, position});
+
+    for (size_t position : columns_to_add_positions)
+        sources.push_back({JoinTableSide::Right, position});
+
+    const auto asof_key = rightAsofKey();
+    if (asof_key)
+        sources.push_back({JoinTableSide::Right, *asof_key});
+
+    for (size_t position : required_right_keys_positions)
+        if (position != asof_key)
+            sources.push_back({JoinTableSide::Right, position});
+
+    return sources;
+}
+
+void HashJoin::initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
     bool multiple_disjuncts = !table_join->oneDisjunct();
     /// We could remove key columns for LEFT | INNER HashJoin but we should keep them for JoinSwitcher (if any).
@@ -939,21 +1008,135 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample)
     if (save_key_columns)
     {
         saved_block_sample = right_table_keys.cloneEmpty();
+        saved_columns_positions = right_table_keys_positions;
     }
-    else if (strictness == JoinStrictness::Asof)
+    else if (const auto asof_key = rightAsofKey())
     {
-        /// Save ASOF key
-        saved_block_sample.insert(right_table_keys.safeGetByPosition(right_table_keys.columns() - 1));
+        /// Save the ASOF key. It is not the last column of `right_table_keys` when an equality reads it too.
+        const size_t key = std::ranges::find(right_table_keys_positions, *asof_key) - right_table_keys_positions.begin();
+        saved_block_sample.insert(right_table_keys.safeGetByPosition(key));
+        saved_columns_positions.push_back(*asof_key);
     }
 
     /// Save non key columns
-    for (auto & column : sample_block_with_columns_to_add)
+    for (size_t i = 0; i < sample_block_with_columns_to_add.columns(); ++i)
     {
-        if (auto * col = saved_block_sample.findByName(column.name))
-            *col = column;
+        const auto & column = sample_block_with_columns_to_add.getByPosition(i);
+        const auto saved = std::ranges::find(saved_columns_positions, columns_to_add_positions[i]);
+        if (saved != saved_columns_positions.end())
+        {
+            saved_block_sample.getByPosition(saved - saved_columns_positions.begin()) = column;
+        }
         else
+        {
             saved_block_sample.insert(column);
+            saved_columns_positions.push_back(columns_to_add_positions[i]);
+        }
     }
+}
+
+void HashJoin::initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result)
+{
+    const auto & join_spec = table_join->getJoinSpec();
+    const auto & clause = clauses.front();
+    for (size_t i = 0; i < clause.right_keys.size(); ++i)
+    {
+        const size_t right_key = clause.right_keys[i];
+        if (!is_right_column_of_result[right_key] || std::ranges::contains(required_right_keys_positions, right_key))
+            continue;
+
+        auto key = right_sample_block.getByPosition(right_key);
+        /// A key of a table of the `Join` engine that `USING` promotes is `Nullable` in the result.
+        const auto & result_type = join_spec->right_header->getByPosition(right_key).type;
+        if (!key.type->equals(*result_type))
+        {
+            key.type = result_type;
+            key.column = nullptr;
+        }
+
+        required_right_keys.insert(std::move(key));
+        required_right_keys_positions.push_back(right_key);
+        required_right_keys_sources.push_back(clause.left_keys[i]);
+    }
+}
+
+/// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
+/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
+void HashJoin::moveKeysThatCannotBeRestoredFromLeft()
+{
+    const auto is_asof_key = [&](size_t i) { return required_right_keys_positions[i] == rightAsofKey(); };
+
+    bool has_float_key = false;
+    for (size_t i = 0; i < required_right_keys.columns(); ++i)
+        has_float_key |= !is_asof_key(i) && hasTypeThatCanContainFloat(required_right_keys.getByPosition(i).type);
+    if (!has_float_key)
+        return;
+
+    Block restorable_keys;
+    VectorWithMemoryTracking<size_t> restorable_keys_positions;
+    VectorWithMemoryTracking<size_t> restorable_keys_sources;
+    for (size_t i = 0; i < required_right_keys.columns(); ++i)
+    {
+        const size_t right_key = required_right_keys_positions[i];
+        if (is_asof_key(i))
+        {
+            restorable_keys.insert(required_right_keys.getByPosition(i));
+            restorable_keys_positions.push_back(right_key);
+            restorable_keys_sources.push_back(required_right_keys_sources[i]);
+        }
+        else if (!std::ranges::contains(columns_to_add_positions, right_key))
+        {
+            sample_block_with_columns_to_add.insert(right_sample_block.getByPosition(right_key));
+            columns_to_add_positions.push_back(right_key);
+        }
+    }
+
+    required_right_keys = std::move(restorable_keys);
+    required_right_keys_positions = std::move(restorable_keys_positions);
+    required_right_keys_sources = std::move(restorable_keys_sources);
+}
+
+std::optional<size_t> HashJoin::rightAsofKey() const
+{
+    if (strictness != JoinStrictness::Asof)
+        return {};
+    return clauses.front().right_keys.back();
+}
+
+std::optional<size_t> HashJoin::requiredAsofKey() const
+{
+    const auto asof_key = rightAsofKey();
+    if (!asof_key)
+        return {};
+    const auto required = std::ranges::find(required_right_keys_positions, *asof_key);
+    if (required == required_right_keys_positions.end())
+        return {};
+    return required - required_right_keys_positions.begin();
+}
+
+void HashJoin::bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions)
+{
+    const auto & positions = data->saved_columns_positions;
+    saved_positions.assign(right_sample_block.columns(), std::nullopt);
+    for (size_t right_position = 0; right_position < right_sample_block.columns(); ++right_position)
+    {
+        const auto saved = std::ranges::find(positions, build_positions[right_position]);
+        if (saved != positions.end())
+            saved_positions[right_position] = saved - positions.begin();
+    }
+
+    columns_to_add_saved_positions.clear();
+    for (size_t right_position : columns_to_add_positions)
+        columns_to_add_saved_positions.push_back(getSavedPosition(right_position));
+}
+
+size_t HashJoin::getSavedPosition(size_t right_position) const
+{
+    const auto & saved = saved_positions[right_position];
+    if (!saved)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The join does not save column {} of the right header [{}]", right_position, right_sample_block.dumpNames());
+    return *saved;
 }
 
 void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
@@ -966,11 +1149,6 @@ void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
     {
         materializeBlockInplace(block);
     }
-}
-
-Block HashJoin::materializeColumnsFromRightBlock(Block block) const
-{
-    return JoinCommon::materializeColumnsFromRightBlock(std::move(block), savedBlockSample());
 }
 
 /// A row store is worth building when reading one output row's payload from it takes at least this
@@ -993,10 +1171,11 @@ void HashJoin::initRowStore(const Block & block)
     }
 
     /// Extract columns suitable for row store.
-    Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+    const Block & block_to_save = block;
     const auto & columns = block_to_save.getColumns();
     const auto types = block_to_save.getDataTypes();
-    const String asof_key_name = strictness == JoinStrictness::Asof ? rightAsofKeyColumn().name : String{};
+    const auto & saved_columns_positions = data->saved_columns_positions;
+    const std::optional<size_t> asof_key = rightAsofKey();
     ColumnAccessIndexes access_indexes;
     access_indexes.reserve(columns.size());
     Columns row_store_columns;
@@ -1015,15 +1194,17 @@ void HashJoin::initRowStore(const Block & block)
         });
         return has_wrapped_subcolumn || typeid_cast<const ColumnReplicated *>(&column) || column.isSparse();
     };
-    auto can_be_in_row_store = [&](const String & name, const ColumnPtr & column)
+    auto can_be_in_row_store = [&](size_t saved_position)
     {
-        return table_join->getRowStoreCandidateColumns().contains(name) && !is_wrapped(*column)
-            && (sample_block_with_columns_to_add.has(name) || name == asof_key_name);
+        const size_t right_position = saved_columns_positions[saved_position];
+        return std::ranges::binary_search(table_join->getRowStoreCandidateColumns(), right_position)
+            && !is_wrapped(*columns[saved_position])
+            && (std::ranges::contains(columns_to_add_positions, right_position) || right_position == asof_key);
     };
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
-        if (can_be_in_row_store(block_to_save.getByPosition(i).name, columns[i]))
+        if (can_be_in_row_store(i))
         {
             access_indexes.push_back({ColumnAccessIndex::Type::RowStore, row_store_columns.size()});
             row_store_columns.push_back(columns[i]);
@@ -1048,23 +1229,52 @@ void HashJoin::initRowStore(const Block & block)
     LOG_DEBUG(log, "{}Initialized Row store with {} columns", instance_log_id, row_store_columns.size());
 }
 
-Block HashJoin::prepareRightBlock(const Block & block, const Block & saved_block_sample_)
+Block HashJoin::prepareRightBlock(
+    const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
-    Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_);
-    return filterColumnsPresentInSampleBlock(prepared_block, saved_block_sample_);
+    Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_, saved_columns_positions);
+    return selectColumns(prepared_block, saved_columns_positions);
 }
 
-Block HashJoin::prepareRightBlock(const Block & block) const
+bool HashJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
-    return prepareRightBlock(block, savedBlockSample());
+    return addBlockToJoin(makeRightBlock(std::move(chunk)), context);
 }
 
-bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
+bool HashJoin::addBlockToJoin(const Block & source_block, JoinBuildContext context)
+{
+    return addBlockToJoinImpl(source_block, context, /*is_saved_block=*/ false);
+}
+
+bool HashJoin::addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context)
+{
+    return addBlockToJoinImpl(saved_block, context, /*is_saved_block=*/ true);
+}
+
+bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block)
 {
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
 
-    const Block block = materializeColumnsFromRightBlock(source_block);
+    const auto & saved_columns_positions = data->saved_columns_positions;
+    const size_t expected_columns = is_saved_block ? saved_columns_positions.size() : right_sample_block.columns();
+    if (source_block.columns() != expected_columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A right block of a hash join has columns [{}], expected {} columns of [{}]",
+            source_block.dumpNames(), expected_columns, (is_saved_block ? data->sample_block : right_sample_block).dumpNames());
+
+    /// The position in `source_block` of a column of the right header.
+    const auto source_position = [&](size_t right_position)
+    {
+        return is_saved_block ? getSavedPosition(right_position) : right_position;
+    };
+
+    VectorWithMemoryTracking<size_t> saved_columns_in_source;
+    saved_columns_in_source.reserve(saved_columns_positions.size());
+    for (size_t saved_position = 0; saved_position < saved_columns_positions.size(); ++saved_position)
+        saved_columns_in_source.push_back(is_saved_block ? saved_position : saved_columns_positions[saved_position]);
+
+    const Block block = JoinCommon::materializeColumnsFromRightBlock(source_block, data->sample_block, saved_columns_in_source);
     ScatteredBlock::Selector selector(block.rows());
 
     /// RowRef::row_no is UInt32 (not size_t) for hash table Cell memory efficiency.
@@ -1080,17 +1290,23 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
     if (Int64 unset = 0; !memory_usage_before_adding_blocks.load(std::memory_order_relaxed))
         memory_usage_before_adding_blocks.compare_exchange_strong(unset, JoinCommon::getCurrentQueryMemoryUsage(), std::memory_order_relaxed);
 
-    const auto right_key_names = table_join->getAllRightKeyNames();
-    ColumnPtrMap all_key_columns(right_key_names.size());
-    for (const auto & column_name : right_key_names)
+    /// The prepared key columns by their positions in the right header. A key of several clauses is prepared once.
+    Columns all_key_columns(right_sample_block.columns());
+    for (const auto & clause : clauses)
     {
-        const auto & column = block.getByName(column_name).column;
-        auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-        /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
-        if (!isLowCardinalityType(keyType()))
-            prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-        /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-        all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
+        for (size_t right_key : clause.right_keys)
+        {
+            if (all_key_columns[right_key])
+                continue;
+
+            const auto & column = block.getByPosition(source_position(right_key)).column;
+            auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+            /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
+            if (!isLowCardinalityType(keyType()))
+                prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
+            /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+            all_key_columns[right_key] = replaceNegativeZeros(prepared_key_column);
+        }
     }
 
     if (strictness == JoinStrictness::Asof)
@@ -1100,8 +1316,8 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         /// Filter out rows with NULLs in ASOF key, nulls are not joined with anything since they are not comparable
         /// We support only INNER/LEFT ASOF join, so rows with NULLs never return from the right joined table.
         /// So filter them out here not to handle in implementation.
-        const auto & asof_key_name = table_join->getOnlyClause().key_names_right.back();
-        const auto & asof_column = block.getByName(asof_key_name);
+        const size_t asof_key = clauses.front().right_keys.back();
+        const auto & asof_column = block.getByPosition(source_position(asof_key));
 
         if (asof_column.type->isNullable())
         {
@@ -1111,7 +1327,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 if (asof_const_column->isNullAt(0))
                     return false;
             }
-            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).tryGetNullMapData())
+            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns[asof_key]).tryGetNullMapData())
             {
                 /// A column without a null map has no NULLs.
                 const auto & asof_column_nullable = *asof_null_map;
@@ -1132,7 +1348,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
 
     const size_t rows = selector.size();
 
-    Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+    Block block_to_save = selectColumns(block, saved_columns_in_source);
     /// A parallel build stores copies of narrow rows, made here on a build stream (`shrinkToFit` copies every column).
     /// The producer then reuses its memory instead of faulting in fresh memory for every block.
     if ((build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed))
@@ -1182,7 +1398,6 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         doDebugAsserts();
 
         bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-        const auto & onexprs = table_join->getClauses();
 
         /// NullMapHolder stores a raw pointer to stored_columns. If any clause stores a nullmap
         /// referencing this block we must not pop the block later
@@ -1192,11 +1407,12 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         /// their content does not depend on the inserts, and JoinUsedFlags expects one entry per block.
         bool per_row_flags_initialized = false;
 
-        for (size_t onexpr_idx = 0; onexpr_idx < onexprs.size(); ++onexpr_idx)
+        for (size_t onexpr_idx = 0; onexpr_idx < clauses.size(); ++onexpr_idx)
         {
+            const auto & clause = clauses[onexpr_idx];
             ColumnRawPtrs key_columns;
-            for (const auto & name : onexprs[onexpr_idx].key_names_right)
-                key_columns.push_back(all_key_columns[name].get());
+            for (size_t right_key : clause.right_keys)
+                key_columns.push_back(all_key_columns[right_key].get());
 
             /// We will insert to the map only keys, where all components are not NULL.
             std::optional<NullMapView> null_map;
@@ -1217,7 +1433,8 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 }
             }
 
-            auto join_mask_col = JoinCommon::getColumnAsMask(block, onexprs[onexpr_idx].condColumnNames().second);
+            auto join_mask_col = JoinCommon::getColumnAsMask(
+                block, clause.right_condition ? std::optional(source_position(*clause.right_condition)) : std::nullopt);
             /// Save blocks that do not hold conditions in ON section
             ColumnUInt8::MutablePtr not_joined_map = nullptr;
             bool has_right_not_joined = false;
@@ -1295,7 +1512,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 = is_inserted || nullmap_stored_for_block || (flag_per_row && maps_kind != JoinMapsKind::Set);
             /// Every clause reads its keys out of the block before it goes. Only a set map gets here with
             /// more than one clause: several clauses always mean `flag_per_row`.
-            const bool last_clause = onexpr_idx + 1 == onexprs.size();
+            const bool last_clause = onexpr_idx + 1 == clauses.size();
 
             if (!block_is_referenced && last_clause)
             {
@@ -1507,14 +1724,16 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
     bool is_valid = (strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny) && kind == JoinKind::Left;
     if (!is_valid)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "joinGet only supports StorageJoin of type Left Any");
-    const auto & key_names_right = table_join->getOnlyClause().key_names_right;
+    if (block.columns() != right_table_keys.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "joinGet got {} key arguments for {} keys of the table", block.columns(), right_table_keys.columns());
 
-    /// Assemble the key block with correct names.
+    /// Two arguments can have one name and two types, so the keys get the names of the table.
     Block keys;
     for (size_t i = 0; i < block.columns(); ++i)
     {
         auto key = block.getByPosition(i);
-        key.name = key_names_right[i];
+        key.name = right_table_keys.getByPosition(i).name;
         keys.insert(std::move(key));
     }
 
@@ -1522,18 +1741,50 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
         !MapGetter<JoinKind::Left, JoinStrictness::Any, JoinMapsKind::Default>::flagged,
         "joinGet are not protected from hash table changes between block processing");
 
+    const size_t attribute = sample_block_with_columns_to_add.getPositionByName(block_with_columns_to_add.getByPosition(0).name);
+    const VectorWithMemoryTracking<size_t> attribute_saved_position{columns_to_add_saved_positions[attribute]};
+
     JoinProbe::LeftBlockState left_block_state;
     auto res = HashJoinMethods<JoinKind::Left, JoinStrictness::Any, MapsOne>::joinBlockImpl(
-        *this, ScatteredBlock{std::move(keys)}, block_with_columns_to_add, left_block_state, /* is_join_get = */ true)->next();
+        *this, ScatteredBlock{std::move(keys)}, block_with_columns_to_add, attribute_saved_position, left_block_state,
+        /* is_join_get = */ true)->next();
     chassert(res.is_last);
     return res.block.getByPosition(res.block.columns() - 1);
 }
 
-void HashJoin::checkTypesOfKeys(const Block & block) const
+void HashJoin::checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const
 {
-    for (const auto & onexpr : table_join->getClauses())
+    const auto check_condition = [](const Block & block, std::optional<size_t> position)
     {
-        JoinCommon::checkTypesOfKeys(block, onexpr.key_names_left, right_table_keys, onexpr.key_names_right);
+        if (!position)
+            return;
+
+        const auto & condition = block.safeGetByPosition(*position);
+        if (!condition.type->canBeUsedInBooleanContext())
+            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "Expected logical expression in JOIN ON section, got unexpected column '{}' of type '{}'",
+                condition.name, condition.type->getName());
+    };
+
+    for (const auto & clause : clauses)
+    {
+        for (size_t i = 0; i < clause.left_keys.size(); ++i)
+        {
+            const auto & left = left_block.safeGetByPosition(clause.left_keys[i]);
+            const auto & right = right_sample_block.safeGetByPosition(clause.right_keys[i]);
+            const auto left_type = JoinCommon::getComparisonTypeOfKey(left.type);
+            const auto right_type = JoinCommon::getComparisonTypeOfKey(right.type);
+            if (!left_type->equals(*right_type))
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
+                    left.name, left_type->getName(), right.name, right_type->getName());
+        }
+
+        if (check_conditions)
+        {
+            check_condition(left_block, clause.left_condition);
+            check_condition(right_sample_block, clause.right_condition);
+        }
     }
 }
 
@@ -1549,8 +1800,11 @@ public:
         current_result = probe(std::move(block));
     }
 
-    JoinResultBlock next() override
+    std::optional<Chunk> next() override
     {
+        if (!current_result)
+            return {};
+
         auto result = current_result->next();
 
         if (result.is_last)
@@ -1563,7 +1817,7 @@ public:
                 current_result.reset();
         }
 
-        return {std::move(result.block), nullptr, !current_result};
+        return Chunk(result.block.getColumns(), result.block.rows());
     }
 
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override
@@ -1572,12 +1826,12 @@ public:
     }
 
 private:
-    JoinResultPtr probe(ScatteredBlock block)
+    std::unique_ptr<HashJoinResult> probe(ScatteredBlock block)
     {
         auto * filter = join.join_bloom_filter.get();
         left_block_state.probe_hit_rate_sink = filter && filter->isDeciding() ? filter : nullptr;
 
-        JoinResultPtr res;
+        std::unique_ptr<HashJoinResult> res;
         const bool joined = dispatchJoinShape(
             join.kind,
             join.strictness,
@@ -1585,7 +1839,8 @@ private:
             [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
             {
                 res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(
-                    join, std::move(block), join.sample_block_with_columns_to_add, left_block_state);
+                    join, std::move(block), join.sample_block_with_columns_to_add, join.columns_to_add_saved_positions,
+                    left_block_state);
             });
 
         if (!joined)
@@ -1598,9 +1853,14 @@ private:
 
     HashJoin & join;
     JoinProbe::LeftBlockState left_block_state;
-    JoinResultPtr current_result;
+    std::unique_ptr<HashJoinResult> current_result;
     std::optional<size_t> matched_right_rows = 0;
 };
+
+JoinResultPtr HashJoin::joinChunk(Chunk chunk)
+{
+    return joinBlock(makeLeftBlock(std::move(chunk)));
+}
 
 JoinResultPtr HashJoin::joinBlock(Block block)
 {
@@ -1609,12 +1869,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 
     countProbeBlock(block.rows());
 
-    for (const auto & onexpr : table_join->getClauses())
-    {
-        auto cond_column_name = onexpr.condColumnNames();
-        JoinCommon::checkTypesOfKeys(
-            block, onexpr.key_names_left, cond_column_name.first, right_sample_block, onexpr.key_names_right, cond_column_name.second);
-    }
+    checkTypesOfClauseColumns(block, /*check_conditions=*/ true);
 
     materializeColumnsFromLeftBlock(block);
 
@@ -1868,7 +2123,7 @@ public:
         if (auto * stats = parent.matched_rows_stats.get())
         {
             stats->collectNonJoined(rows_added);
-            /// `IBlocksStream::next` never fills again after an empty fill, so each stream reports its end once
+            /// `IChunksStream::next` never fills again after an empty fill, so each stream reports its end once
             if (rows_added == 0)
                 stats->finishNonJoinedStream(num_buckets);
         }
@@ -1984,10 +2239,9 @@ private:
     }
 };
 
-IBlocksStreamPtr
-HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
-    return getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size, 0, 1);
+    return getNonJoinedChunks(max_block_size, 0, 1);
 }
 
 bool HashJoin::supportParallelNonJoinedBlocksProcessing() const
@@ -1997,47 +2251,40 @@ bool HashJoin::supportParallelNonJoinedBlocksProcessing() const
         && std::ranges::any_of(table_join->getClauses(), [](const auto & clause) { return !clause.key_names_right.empty(); });
 }
 
-IBlocksStreamPtr
-HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
-                             size_t bucket_idx, size_t num_buckets) const
+ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size, size_t bucket_idx, size_t num_buckets) const
 {
     if (!JoinCommon::hasNonJoinedBlocks(*table_join) || !isRightOrFull(kind) || !data || data->rows_to_join == 0)
         return {};
 
-    size_t left_columns_count = left_sample_block.columns();
+    const Block result_sample_block = getResultHeader();
+
+    size_t left_columns_count = is_left_column_of_result.size();
     if (canRemoveColumnsFromLeftBlock())
-        left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
+        left_columns_count = std::ranges::count(is_left_column_of_result, true);
+
+    size_t expected_columns_count = left_columns_count + required_right_keys.columns() + sample_block_with_columns_to_add.columns();
+    if (expected_columns_count != result_sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Unexpected number of columns in result sample block: {} expected {} ([{}] = {} left columns + [{}] + [{}])",
+                        result_sample_block.columns(), expected_columns_count,
+                        result_sample_block.dumpNames(), left_columns_count,
+                        sample_block_with_columns_to_add.dumpNames(), required_right_keys.dumpNames());
 
     bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-    if (!flag_per_row)
-    {
-        /// With multiple disjuncts, all keys are in sample_block_with_columns_to_add, so invariant is not held
-        size_t expected_columns_count = left_columns_count + required_right_keys.columns() + sample_block_with_columns_to_add.columns();
-        if (expected_columns_count != result_sample_block.columns())
-        {
-            Names left_block_names;
-            if (canRemoveColumnsFromLeftBlock())
-                std::ranges::copy(
-                    table_join->getOutputColumns(JoinTableSide::Left) | std::views::transform([](const auto & column) { return column.name; }),
-                    std::back_inserter(left_block_names));
-            else
-                left_block_names = left_sample_block.getNames();
 
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Unexpected number of columns in result sample block: {} expected {} ([{}] = [{}] + [{}] + [{}])",
-                            result_sample_block.columns(), expected_columns_count,
-                            result_sample_block.dumpNames(), fmt::join(left_block_names, ", "),
-                            required_right_keys.dumpNames(), sample_block_with_columns_to_add.dumpNames());
-        }
-    }
+    /// The right columns of the result: the columns to add, then the required keys.
+    VectorWithMemoryTracking<size_t> right_positions = columns_to_add_saved_positions;
+    for (size_t right_key : required_right_keys_positions)
+        right_positions.push_back(getSavedPosition(right_key));
 
     auto non_joined = std::make_unique<NotJoinedHash>(*this, max_block_size, flag_per_row, bucket_idx, num_buckets);
-    return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_column_labels);
+    return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_positions);
 }
 
-void HashJoin::reuseJoinedData(const HashJoin & join)
+void HashJoin::reuseJoinedData(const HashJoin & join, const VectorWithMemoryTracking<size_t> & build_positions)
 {
     data = join.data;
+    bindSavedColumns(build_positions);
     peak_build_bytes.store(join.peak_build_bytes.load(std::memory_order_relaxed), std::memory_order_relaxed);
     from_storage_join = true;
 
@@ -2084,18 +2331,9 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
 
     data->spliceBuildStreamLists();
 
-    /// names to positions optimization
-    std::vector<size_t> positions;
-    std::vector<bool> is_nullable;
+    VectorWithMemoryTracking<size_t> positions;
     if (restructure && !data->build_streams.front().columns.empty())
-    {
-        positions.reserve(right_sample_block.columns());
-        for (const auto & sample_column : right_sample_block)
-        {
-            positions.emplace_back(data->sample_block.getPositionByName(sample_column.name));
-            is_nullable.emplace_back(isNullableOrLowCardinalityNullable(sample_column.type));
-        }
-    }
+        positions = getSavedPositionsOfRightHeader();
 
     StoredBlocksList right_columns = std::move(data->build_streams.front().columns);
     auto sample_block = std::move(data->sample_block);
@@ -2111,19 +2349,32 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
 
     BlocksList restored_blocks;
     for (auto & saved_columns : right_columns)
-    {
-        Columns all_columns = materializeStoredBlock(saved_columns, column_access_indexes);
-        Block restored_block;
-        for (size_t i = 0; i < positions.size(); ++i)
-        {
-            auto column = sample_block.getByPosition(positions[i]);
-            column.column = all_columns[positions[i]];
-            correctNullabilityInplace(column, is_nullable[i]);
-            restored_block.insert(column);
-        }
-        restored_blocks.emplace_back(std::move(restored_block));
-    }
+        restored_blocks.emplace_back(
+            restoreRightBlock(sample_block, materializeStoredBlock(saved_columns, column_access_indexes), positions));
     return restored_blocks;
+}
+
+VectorWithMemoryTracking<size_t> HashJoin::getSavedPositionsOfRightHeader() const
+{
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(right_sample_block.columns());
+    for (size_t right_position = 0; right_position < right_sample_block.columns(); ++right_position)
+        positions.push_back(getSavedPosition(right_position));
+    return positions;
+}
+
+Block HashJoin::restoreRightBlock(
+    const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & positions) const
+{
+    Block restored_block;
+    for (size_t right_position = 0; right_position < positions.size(); ++right_position)
+    {
+        auto column = saved_sample.getByPosition(positions[right_position]);
+        column.column = saved_columns[positions[right_position]];
+        correctNullabilityInplace(column, isNullableOrLowCardinalityNullable(right_sample_block.getByPosition(right_position).type));
+        restored_block.insert(column);
+    }
+    return restored_block;
 }
 
 BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
@@ -2138,9 +2389,12 @@ BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
         data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
     build_stream.nullmaps.clear();
 
+    /// The external algorithm gets these blocks and the later blocks of the right input, so they get the same layout.
+    const auto positions = getSavedPositionsOfRightHeader();
     BlocksList result;
     for (auto & columns : right_columns)
-        result.emplace_back(data->sample_block.cloneWithColumns(materializeStoredBlock(columns, data->column_access_indexes)));
+        result.emplace_back(
+            restoreRightBlock(data->sample_block, materializeStoredBlock(columns, data->column_access_indexes), positions));
     return result;
 }
 
@@ -2157,7 +2411,7 @@ void HashJoin::releaseJoinMaps()
 const ColumnWithTypeAndName & HashJoin::rightAsofKeyColumn() const
 {
     /// It should be nullable when right side is nullable
-    return savedBlockSample().getByName(table_join->getOnlyClause().key_names_right.back());
+    return savedBlockSample().getByPosition(rightAsofKeySavedPosition());
 }
 
 void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additional_filter_expression)

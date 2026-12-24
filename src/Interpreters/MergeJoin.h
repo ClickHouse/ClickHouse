@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <optional>
+#include <set>
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
@@ -107,12 +108,10 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
     const TableJoin & getTableJoin() const override { return *table_join; }
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    void checkTypesOfKeys(const Block & block) const override;
-    JoinResultPtr joinBlock(Block block) override;
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
     void joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> & not_processed);
-
-    void setTotals(const Block &) override;
 
     bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
@@ -122,7 +121,7 @@ public:
     /// Has to be called only after `runPostBuildPhase`
     bool alwaysReturnsEmptySet() const override;
 
-    IBlocksStreamPtr getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
     StepAnalysisReport getAnalysisReport() const override;
 
@@ -243,6 +242,8 @@ private:
     LoggerPtr log;
 
     void changeLeftColumns(Block & block, MutableColumns && columns) const;
+    void checkTypesOfKeys(const Block & block) const;
+    std::set<size_t> getNonOutputLeftPositions(const Block & block) const;
     void removeNonOutputLeftColumns(Block & block) const;
     void addRightColumns(Block & block, MutableColumns && columns);
 

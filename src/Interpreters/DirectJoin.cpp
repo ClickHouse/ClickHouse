@@ -1,4 +1,6 @@
 #include <Interpreters/DirectJoin.h>
+#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
@@ -13,6 +15,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int UNSUPPORTED_JOIN_KEYS;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
+    extern const int TYPE_MISMATCH;
 }
 
 /// Converts `columns` from `source_sample_block` structure to `result_sample_block`.
@@ -20,6 +23,10 @@ namespace ErrorCodes
 static MutableColumns convertBlockStructure(
     const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, PaddedSpan<const UInt8> null_map)
 {
+    if (columns.size() != source_sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The storage of a direct join returned {} columns for the header [{}]", columns.size(), source_sample_block.dumpNames());
+
     MutableColumns result_columns;
     for (const auto & out_sample_col : result_sample_block)
     {
@@ -65,12 +72,23 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
     , log(getLogger("DirectKeyValueJoin"))
 {
-    if (!table_join->oneDisjunct() ||
-        table_join->getOnlyClause().key_names_left.size() != 1 ||
-        table_join->getOnlyClause().key_names_right.size() != 1)
-    {
+    const auto & join_spec = table_join->getJoinSpec();
+    if (!join_spec)
+        throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "DirectKeyValueJoin has no join specification");
+
+    if (join_spec->clauses.size() != 1 || join_spec->clauses.front().keys.size() != 1)
         throw DB::Exception(ErrorCodes::UNSUPPORTED_JOIN_KEYS, "Not supported by direct JOIN");
-    }
+
+    left_key_position = join_spec->clauses.front().keys.front().left;
+
+    const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
+    const auto & right_key = right_sample_block.safeGetByPosition(join_spec->clauses.front().keys.front().right);
+    const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
+    const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
+    if (!left_type->equals(*right_type))
+        throw Exception(ErrorCodes::TYPE_MISMATCH,
+            "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
+            left_key.name, left_type->getName(), right_key.name, right_type->getName());
 
     bool allowed_inner = isInner(table_join->kind()) && (table_join->strictness() == JoinStrictness::All ||
                                                          table_join->strictness() == JoinStrictness::Any ||
@@ -91,20 +109,13 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     if (table_join->getMixedJoinExpression())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
 
+    /// The storage can reject the type of the key. A lookup of no keys finds this before the query has rows.
+    NullMap null_map;
+    IColumn::Offsets offsets;
+    storage->getByKeys(
+        {left_key.cloneEmpty()}, right_sample_block_with_storage_column_names.getNames(), null_map, offsets);
+
     LOG_TRACE(log, "Using direct join");
-}
-
-bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
-{
-    throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Unreachable code reached");
-}
-
-void DirectKeyValueJoin::checkTypesOfKeys(const Block & block) const
-{
-    for (const auto & onexpr : table_join->getClauses())
-    {
-        JoinCommon::checkTypesOfKeys(block, onexpr.key_names_left, right_sample_block, onexpr.key_names_right);
-    }
 }
 
 static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)
@@ -129,12 +140,10 @@ static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColu
     null_map = std::move(filtered_null_map);
 }
 
-JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
+JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 {
-    const String & key_name = table_join->getOnlyClause().key_names_left[0];
-    const ColumnWithTypeAndName & key_col = block.getByName(key_name);
-    if (!key_col.column)
-        return {};
+    Block block = makeLeftBlock(std::move(chunk));
+    const ColumnWithTypeAndName & key_col = block.getByPosition(left_key_position);
 
     const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
@@ -207,7 +216,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
         block.setColumns(std::move(dst_columns));
     }
 
-    return IJoinResult::createFromBlock(std::move(block));
+    return IJoinResult::createFromChunk(Chunk(block.getColumns(), block.rows()));
 }
 
 StepAnalysisReport DirectKeyValueJoin::getAnalysisReport() const

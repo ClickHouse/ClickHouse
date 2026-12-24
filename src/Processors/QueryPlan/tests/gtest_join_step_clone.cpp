@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ConstantJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -44,6 +45,23 @@ SharedHeader keyHeader(const String & name)
 const SharedHeader left_header = keyHeader("lk");
 const SharedHeader right_header = keyHeader("rk");
 
+/// The join returns `lk` and then `rk`. `with_key` adds the key pair `lk = rk`.
+JoinSpecPtr makeJoinSpec(JoinKind kind, bool with_key)
+{
+    auto spec = std::make_shared<JoinSpec>();
+    spec->left_header = left_header;
+    spec->right_header = right_header;
+    spec->result_header = std::make_shared<const Block>(Block{left_header->getByPosition(0), right_header->getByPosition(0)});
+    spec->kind = kind;
+    spec->strictness = JoinStrictness::All;
+    if (with_key)
+        spec->clauses.emplace_back().keys.push_back({.left = 0, .right = 0, .null_safe = false});
+    spec->outputs = {{JoinTableSide::Left, 0}, {JoinTableSide::Right, 0}};
+    spec->validate();
+    return spec;
+}
+
+/// `INNER ALL JOIN ON lk = rk`, the shape `convertLogicalJoinToPhysical` produces.
 std::shared_ptr<TableJoin> makeTableJoin()
 {
     Settings settings;
@@ -52,11 +70,14 @@ std::shared_ptr<TableJoin> makeTableJoin()
     table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
     table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
     table_join->setUsedColumns({"lk", "rk"});
+    table_join->setJoinSpec(makeJoinSpec(JoinKind::Inner, /*with_key=*/ true));
     return table_join;
 }
 
+/// The step and the algorithm share the specification.
 std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
 {
+    auto join_spec = join->getTableJoin().getJoinSpec();
     return std::make_unique<JoinStep>(
         left_header,
         right_header,
@@ -65,10 +86,9 @@ std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
         /*min_block_size_rows_=*/0,
         /*min_block_size_bytes_=*/0,
         /*max_streams_=*/1,
-        NameSet{"lk", "rk"});
+        std::move(join_spec));
 }
 
-/// `INNER ALL JOIN ON lk = rk` with a `HashJoin`, the shape `convertLogicalJoinToPhysical` produces.
 std::unique_ptr<JoinStep> makeJoinStep()
 {
     return makeJoinStep(HashJoin::create(makeTableJoin(), right_header, HashJoinBuildLayout::oneBucket(1)));
@@ -160,6 +180,7 @@ TEST(JoinStepClone, ClonedConstantJoinKeepsPredicateValue)
         table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
         table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
         table_join->setUsedColumns({"lk", "rk"});
+        table_join->setJoinSpec(makeJoinSpec(JoinKind::Full, /*with_key=*/ false));
 
         auto step = makeJoinStep(
             std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false));

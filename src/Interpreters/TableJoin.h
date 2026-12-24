@@ -34,6 +34,9 @@ struct ExplainFormatSettings;
 class IVolume;
 using VolumePtr = std::shared_ptr<IVolume>;
 
+struct JoinSpec;
+using JoinSpecPtr = std::shared_ptr<const JoinSpec>;
+
 class TableJoin
 {
 public:
@@ -138,8 +141,8 @@ private:
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
 
-    /// Decision by the planner whether to enable row store tranformation or not.
-    NameSet row_store_candidate_columns;
+    /// Decision by the planner whether to enable row store tranformation or not. Positions in the right header.
+    VectorWithMemoryTracking<size_t> row_store_candidate_columns;
     std::unordered_map<String, Float64> right_columns_avg_bytes;
     /// Right columns that an expression computes, whose average size can differ from the one in `right_columns_avg_bytes`.
     NameSet right_columns_computed;
@@ -164,10 +167,6 @@ private:
     /// It's a subset of columns_from_joined_table
     NamesAndTypesList columns_added_by_join;
 
-    /// Special-storage right keys whose type is corrected after the join by a USING promotion.
-    /// Filled by JoinStepLogical; empty means no key is promoted.
-    NameSet using_promoted_right_keys;
-
     VolumePtr tmp_volume;
 
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -175,6 +174,8 @@ private:
     std::shared_ptr<StorageJoin> right_storage_join;
 
     std::shared_ptr<const IKeyValueEntity> right_kv_storage;
+
+    JoinSpecPtr join_spec;
 
 
     /// Which statistics EXPLAIN ANALYZ` needs from this join
@@ -262,8 +263,8 @@ public:
     [[nodiscard]] bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
     [[nodiscard]] bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
-    void setRowStoreCandidateColumns(NameSet columns) { row_store_candidate_columns = std::move(columns); }
-    [[nodiscard]] const NameSet & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
+    void setRowStoreCandidateColumns(VectorWithMemoryTracking<size_t> columns) { row_store_candidate_columns = std::move(columns); }
+    [[nodiscard]] const VectorWithMemoryTracking<size_t> & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
     [[nodiscard]] bool isRowStoreEnabled() const { return !row_store_candidate_columns.empty(); }
     void setRightColumnAvgBytes(const String & name, Float64 avg_bytes) { right_columns_avg_bytes[name] = avg_bytes; }
     void setRightColumnComputed(const String & name) { right_columns_computed.insert(name); }
@@ -300,11 +301,12 @@ public:
     [[nodiscard]] const std::shared_ptr<ExpressionActions> & getMixedJoinExpression() const { return mixed_join_expression; }
     std::shared_ptr<ExpressionActions> & getMixedJoinExpression() { return mixed_join_expression; }
 
-    /// The right keys of all clauses, in order.
-    [[nodiscard]] Names getAllRightKeyNames() const;
+    /// The right keys that the join returns.
+    [[nodiscard]] NameSet requiredRightKeys() const;
 
-    /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
-    [[nodiscard]] NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
+    /// `StorageJoin` sets the keys to the names and the order of its key columns. Only the description of the plan reads them.
+    void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
+    void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     [[nodiscard]] ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
@@ -315,19 +317,15 @@ public:
     void setUsedColumns(const Names & column_names);
     [[nodiscard]] const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
 
-    /// `StorageJoin` sets the right keys to the names of its key columns, and the left keys to the order of its keys.
-    void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
-    void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
-
-    Block getRequiredRightKeys(
-        const Block & right_table_keys, const JoinRightColumnLabels & right_column_labels, std::vector<String> & keys_sources) const;
-
-    void setUsingPromotedRightKeys(NameSet keys) { using_promoted_right_keys = std::move(keys); }
 
     void setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage);
     void setStorageJoin(std::shared_ptr<StorageJoin> storage);
 
     [[nodiscard]] std::shared_ptr<StorageJoin> getStorageJoin() const { return right_storage_join; }
+
+    /// The positions of the columns that the join reads and returns. Empty for the build of a table of the `Join` engine.
+    void setJoinSpec(JoinSpecPtr join_spec_) { join_spec = std::move(join_spec_); }
+    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
 
     [[nodiscard]] bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
 

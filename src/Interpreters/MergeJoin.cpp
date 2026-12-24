@@ -12,6 +12,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -737,11 +738,29 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
         UNUSED(left_blocks_buffer);
     }
+
+    if (const auto & join_spec = table_join->getJoinSpec())
+        checkTypesOfKeys(*join_spec->left_header);
 }
 
-void MergeJoin::setTotals(const Block & totals_block)
+/// The left columns that stay, and then `right_columns_to_add`, see `addRightColumns`. This join finds its columns
+/// by name: the names of the two headers of the join specification are unique together.
+VectorWithMemoryTracking<JoinColumnSource> MergeJoin::getResultSources() const
 {
-    IJoin::setTotals(totals_block);
+    const auto & join_spec = table_join->getJoinSpec();
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin has no join specification");
+
+    const auto & left_header = *join_spec->left_header;
+    const auto removed = prune_left_columns ? getNonOutputLeftPositions(left_header) : std::set<size_t>{};
+
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    for (size_t position = 0; position < left_header.columns(); ++position)
+        if (!removed.contains(position))
+            sources.push_back({JoinTableSide::Left, position});
+    for (const auto & column : right_columns_to_add)
+        sources.push_back({JoinTableSide::Right, join_spec->right_header->getPositionByName(column.name)});
+    return sources;
 }
 
 /// Finalizes the right side. Unlike `setTotals`, the post build phase is always reached, and it
@@ -895,9 +914,9 @@ Block MergeJoin::modifyRightBlock(const Block & src_block) const
     return materializeBlock(src_block);
 }
 
-bool MergeJoin::addBlockToJoin(const Block & src_block, size_t /* num_rows */, JoinBuildContext /* context */)
+bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
 {
-    Block block = modifyRightBlock(src_block);
+    Block block = modifyRightBlock(makeRightBlock(std::move(chunk)));
 
     addConditionJoinColumn(block, JoinTableSide::Right);
 
@@ -921,28 +940,32 @@ class MergeJoinResult : public IJoinResult
     Block block;
     std::optional<MergeJoin::NotProcessed> not_processed;
     MergeJoin & merge_join;
+    bool finished = false;
 
 public:
     MergeJoinResult(Block block_, MergeJoin & merge_join_)
         : block(std::move(block_)), merge_join(merge_join_) {}
 
-    JoinResultBlock next() override
+    std::optional<Chunk> next() override
     {
-        if (!not_processed)
-        {
-            merge_join.joinBlock(block, not_processed);
-            return {std::move(block), nullptr, !not_processed.has_value()};
-        }
+        if (finished)
+            return {};
 
-        block = not_processed->block;
+        if (not_processed)
+            block = not_processed->block;
+
         merge_join.joinBlock(block, not_processed);
-        return {std::move(block), nullptr, !not_processed.has_value()};
+        finished = !not_processed.has_value();
+
+        /// The result keeps no reference to the columns that it returns.
+        const Block part = std::move(block);
+        return Chunk(part.getColumns(), part.rows());
     }
 };
 
-JoinResultPtr MergeJoin::joinBlock(Block block)
+JoinResultPtr MergeJoin::joinChunk(Chunk chunk)
 {
-    return std::make_unique<MergeJoinResult>(std::move(block), *this);
+    return std::make_unique<MergeJoinResult>(makeLeftBlock(std::move(chunk)), *this);
 }
 
 bool MergeJoin::alwaysReturnsEmptySet() const
@@ -1737,14 +1760,14 @@ void MergeJoin::changeLeftColumns(Block & block, MutableColumns && columns) cons
     block.setColumns(std::move(columns));
 }
 
-/// Erase the left columns the join does not output. `HashJoin` prunes them since the plan
-/// computes one join output header for a spill-capable hash join and its MergeJoin fallback
-/// (`JoiningTransform::transformHeader` consults the hash join), so this join must emit exactly
+/// The left columns the join does not output. `HashJoin` prunes them since the plan
+/// has one join output header for a spill-capable hash join and its MergeJoin fallback
+/// (the header of the hash join), so this join must emit exactly
 /// the same set - and the standalone `partial_merge` then also stops materializing columns a
-/// `ColumnPermuteTransform` would drop right after. Mirrors `HashJoinResult`: keep the output
-/// left columns by name AND multiplicity; the auxiliary condition column survives too, its
-/// dedicated `erase` in the probe tails runs after this.
-void MergeJoin::removeNonOutputLeftColumns(Block & block) const
+/// `ColumnPermuteTransform` would drop right after. It keeps the output left columns by name
+/// and multiplicity; the auxiliary condition column survives too, its dedicated `erase` in the
+/// probe tails runs after this.
+std::set<size_t> MergeJoin::getNonOutputLeftPositions(const Block & block) const
 {
     std::unordered_map<std::string_view, size_t> left_output_remaining;
     for (const auto & out_column : table_join->getOutputColumns(JoinTableSide::Left))
@@ -1766,7 +1789,12 @@ void MergeJoin::removeNonOutputLeftColumns(Block & block) const
         else
             positions_to_erase.insert(i);
     }
-    block.erase(positions_to_erase);
+    return positions_to_erase;
+}
+
+void MergeJoin::removeNonOutputLeftColumns(Block & block) const
+{
+    block.erase(getNonOutputLeftPositions(block));
 }
 
 void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)
@@ -1918,19 +1946,21 @@ private:
 };
 
 
-IBlocksStreamPtr MergeJoin::getNonJoinedBlocks(
-    const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr MergeJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
     if (table_join->strictness() == JoinStrictness::All && (is_right || is_full))
     {
-        size_t left_columns_count = left_sample_block.columns();
-        /// The probe emits only the output left columns (see `removeNonOutputLeftColumns`), and
-        /// the non-joined rows must have the same layout.
-        if (prune_left_columns)
-            left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
-        chassert(left_columns_count == result_sample_block.columns() - right_columns_to_add.columns());
+        const Block result_sample_block = getResultHeader();
+        /// The result has the left columns that the probe emits (see `removeNonOutputLeftColumns`), and then
+        /// `right_columns_to_add`.
+        const size_t left_columns_count = result_sample_block.columns() - right_columns_to_add.columns();
+        const Block right_block = modifyRightBlock(right_sample_block);
+        VectorWithMemoryTracking<size_t> right_positions;
+        for (size_t position = left_columns_count; position < result_sample_block.columns(); ++position)
+            right_positions.push_back(right_block.getPositionByName(result_sample_block.getByPosition(position).name));
+
         auto non_joined = std::make_unique<NotJoinedMerge>(*this, max_block_size);
-        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count);
+        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_positions);
     }
     return nullptr;
 }

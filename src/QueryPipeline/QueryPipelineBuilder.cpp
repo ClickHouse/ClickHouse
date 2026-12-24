@@ -796,8 +796,8 @@ static bool addJoiningTransforms(
             // The JoiningTransform forwards the delayed joined blocks of its worker after its own rows.
             auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
                 output_header,
-                [left_header, output_header, max_block_size, join]()
-                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); },
+                [max_block_size, join]()
+                { return join->getNonJoinedChunks(max_block_size); },
                 i);
             if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
@@ -812,7 +812,7 @@ static bool addJoiningTransforms(
         {
             /// Parallel non-joined source, activated by DelayedPortsProcessor after all probing finishes
             auto non_joined = std::make_shared<NonJoinedBlocksTransform>(
-                output_header, join, *left_header, max_block_size, i, num_streams);
+                output_header, join, max_block_size, i, num_streams);
 
             joined_output_ports.push_back(&joining->getOutputs().front());
             joined_output_ports.push_back(&non_joined->getPort());

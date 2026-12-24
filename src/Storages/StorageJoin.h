@@ -113,6 +113,9 @@ public:
 
     bool useNulls() const { return build_spec.use_nulls; }
 
+    /// The columns of the table with the types that a join with the table returns.
+    const Block & getStorageHeader() const { return *build_spec.storage_header; }
+
     Names getKeyNames() const;
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }

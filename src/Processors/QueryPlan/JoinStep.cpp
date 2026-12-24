@@ -22,7 +22,6 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
-#include <Core/BlockNameMap.h>
 #include <Processors/Transforms/ColumnPermuteTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
@@ -100,32 +99,35 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
     return description;
 }
 
-VectorWithMemoryTracking<size_t> getPermutationForBlock(
-    const Block & block,
-    const Block & lhs_block,
-    const Block & rhs_block,
-    const NameSet & name_filter)
+/// The position of each column that the join returns in the result of the algorithm, whose columns are `sources`.
+VectorWithMemoryTracking<size_t> getPermutationForOutputs(const VectorWithMemoryTracking<JoinColumnSource> & sources, const JoinSpec & spec)
 {
-    VectorWithMemoryTracking<size_t> permutation;
-    permutation.reserve(block.columns());
-    BlockNameMap name_map = getNamesToIndexesMap(block);
-
-    bool is_trivial = true;
-    for (const auto & other_block : {lhs_block, rhs_block})
+    std::array<VectorWithMemoryTracking<std::optional<size_t>>, 2> result_positions;
+    result_positions[0].resize(spec.left_header->columns());
+    result_positions[1].resize(spec.right_header->columns());
+    for (size_t i = 0; i < sources.size(); ++i)
     {
-        for (const auto & col : other_block)
-        {
-            if (!name_filter.contains(col.name))
-                continue;
-            if (auto it = name_map.find(col.name); it != name_map.end())
-            {
-                is_trivial = is_trivial && it->second == permutation.size();
-                permutation.push_back(it->second);
-            }
-        }
+        auto & result_position = result_positions[sources[i].inputIndex()].at(sources[i].position);
+        if (!result_position)
+            result_position = i;
     }
 
-    if (is_trivial && permutation.size() == block.columns())
+    VectorWithMemoryTracking<size_t> permutation;
+    permutation.reserve(spec.outputs.size());
+    for (const auto & output : spec.outputs)
+    {
+        const auto result_position = result_positions[output.inputIndex()][output.position];
+        if (!result_position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The join algorithm does not return column {} of the {} input, which the join returns",
+                output.position, output.side == JoinTableSide::Left ? "left" : "right");
+        permutation.push_back(*result_position);
+    }
+
+    bool is_trivial = permutation.size() == sources.size();
+    for (size_t position = 0; is_trivial && position < permutation.size(); ++position)
+        is_trivial = permutation[position] == position;
+    if (is_trivial)
         return {};
 
     return permutation;
@@ -141,16 +143,14 @@ JoinStep::JoinStep(
     size_t min_block_size_rows_,
     size_t min_block_size_bytes_,
     size_t max_streams_,
-    NameSet required_output_,
-    bool use_join_disjunctions_push_down_,
-    JoinSpecPtr join_spec_)
+    JoinSpecPtr join_spec_,
+    bool use_join_disjunctions_push_down_)
     : join(std::move(join_))
     , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
     , min_block_size_rows(min_block_size_rows_)
     , min_block_size_bytes(min_block_size_bytes_)
     , max_streams(max_streams_)
-    , required_output(std::move(required_output_))
     , use_join_disjunctions_push_down(use_join_disjunctions_push_down_)
     , disjunctions_optimization_applied(false)
 {
@@ -161,9 +161,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 {
     if (pipelines.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStep expect two input steps");
-
-    Block lhs_header = pipelines[0]->getHeader();
-    Block rhs_header = pipelines[1]->getHeader();
 
     std::unique_ptr<QueryPipelineBuilder> joined_pipeline;
     /// Sharding requires both pipelines to have the same number of streams, because the shards of the two
@@ -243,7 +240,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         return processor;
     };
 
-    auto column_permutation = getPermutationForBlock(joined_pipeline->getHeader(), lhs_header, rhs_header, required_output);
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
     {
         joined_pipeline->addSimpleTransform([&](const SharedHeader & header)
@@ -666,23 +663,32 @@ void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
 
 void JoinStep::updateOutputHeader()
 {
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStep has no join specification");
+
     /// The positions of the specification are positions in the input headers of the step.
-    if (join_spec)
-    {
-        checkHeaderLayout(*input_headers[0], *join_spec->left_header, "the left input of JoinStep");
-        checkHeaderLayout(*input_headers[1], *join_spec->right_header, "the right input of JoinStep");
-    }
+    checkHeaderLayout(*input_headers[0], *join_spec->left_header, "the left input of JoinStep");
+    checkHeaderLayout(*input_headers[1], *join_spec->right_header, "the right input of JoinStep");
 
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 
-    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers[0], join));
+    join_algorithm_header = std::make_shared<const Block>(join->getResultHeader());
 
-    auto column_permutation = getPermutationForBlock(*join_algorithm_header, *input_headers[0], *input_headers[1], required_output);
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
         output_header = std::make_shared<const Block>(ColumnPermuteTransform::permute(*join_algorithm_header, column_permutation));
     else
         output_header = join_algorithm_header;
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    checkHeaderLayout(*output_header, *join_spec->result_header, "JoinStep");
+#endif
+}
+
+VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation() const
+{
+    return getPermutationForOutputs(join->getResultSources(), *join_spec);
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()
@@ -700,16 +706,47 @@ static ITransformingStep::Traits getStorageJoinTraits()
     };
 }
 
-FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_)
+FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, join_)),
+        std::make_shared<const Block>(join_->getResultHeader()),
         getStorageJoinTraits())
     , join(std::move(join_))
+    , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
 {
     if (!join->isFilled())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep expects Join to be filled");
+    checkOutputHeader();
+}
+
+void FilledJoinStep::checkOutputHeader() const
+{
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep has no join specification");
+
+    checkHeaderLayout(*input_headers.front(), *join_spec->left_header, "the input of FilledJoinStep");
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// Each column of `outputs` is in the result once, with the type of the specification.
+    for (const auto & expected : *join_spec->result_header)
+    {
+        const ColumnWithTypeAndName * found = nullptr;
+        for (const auto & column : *output_header)
+        {
+            if (column.name != expected.name)
+                continue;
+            if (found)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The result [{}] of a filled join has several columns {}", output_header->dumpNames(), expected.name);
+            found = &column;
+        }
+        if (!found || !found->type->equals(*expected.type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The result [{}] of a filled join does not have column {} of type {}",
+                output_header->dumpStructure(), expected.name, expected.type->getName());
+    }
+#endif
 }
 
 void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
@@ -717,7 +754,7 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     QueryExecutionCounters::addExecutedJoin(*join);
 
     bool default_totals = false;
-    if (!pipeline.hasTotals() && !join->getTotals().empty())
+    if (!pipeline.hasTotals() && join->getTotals())
     {
         pipeline.addDefaultTotals();
         default_totals = true;
@@ -736,7 +773,8 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 
 void FilledJoinStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
+    output_header = std::make_shared<const Block>(join->getResultHeader());
+    checkOutputHeader();
 }
 
 StepAnalyzer FilledJoinStep::makeAnalyzer() const
