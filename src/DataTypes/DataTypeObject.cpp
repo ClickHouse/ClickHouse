@@ -823,8 +823,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
                     auto & result_paths_column = assert_cast<ColumnString &>(result_array_column.getData());
                     for (const auto & typed_path : typed_path_names)
                         result_paths_column.insertData(typed_path.data(), typed_path.size());
-                    for (const auto & [dynamic_path, _] : object_column.getDynamicPaths())
-                        result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    for (const auto & [dynamic_path, dynamic_column] : object_column.getDynamicPaths())
+                    {
+                        /// A dynamic path stays in the structure when all its values are NULL.
+                        if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
+                            result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    }
                     const auto [shared_data_paths, _] = object_column.getSharedDataPathsAndValues();
                     result_paths_column.insertRangeFrom(*shared_data_paths, 0, shared_data_paths->size());
                     result_array_column.getOffsets().push_back(result_paths_column.size());
@@ -1813,7 +1817,9 @@ Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path fo
 
 If you want to keep keys with dots and avoid formatting them as nested objects, you can enable
 setting [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) (available starting from version `25.8`). In this case during parsing all dots in JSON keys will be
-escaped into `%2E` and unescaped back during formatting.
+escaped into `%2E` and unescaped back during formatting. Since version 27.1, a `%` followed by `2E` or `25` is also escaped, as `%25`
+(the key `a%2Eb` is stored as the path `a%252Eb`). Other keys with `%` keep their paths (the key `a%b` is stored as `a%b`).
+Earlier versions keep `%` as is, so a key that contains `%2E` is read back with a dot.
 
 ```sql title="Query"
 SET json_type_escape_dots_in_keys=1;
