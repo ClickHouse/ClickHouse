@@ -4340,6 +4340,11 @@ namespace
                         /// going to be transformed and then written to the outer message,
                         /// see next calls to add_field_serializer() further below.
 
+                        /// Unmatched nested columns can revisit a field already registered by a previous group.
+                        /// Only create a presence-only wrapper if the field has no serializer yet.
+                        if (!message_serializer && field_descriptors_in_use.contains(field_descriptor))
+                            return message_serializer;
+
                         bool wrapped = maybe_add_oneof_wrapper(
                             message_serializer,
                             field_descriptor->containing_oneof(),
