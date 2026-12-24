@@ -52,7 +52,7 @@ public:
         if (!params.empty())
         {
             need_confidence_interval = true;
-            confidence_level = params.at(0).safeGet<Float64>();
+            confidence_level = getStatisticalTestParameter(params, 0, Data::name, "confidence_level");
 
             if (!std::isfinite(confidence_level))
             {
@@ -77,10 +77,10 @@ public:
         {
             DataTypes types
             {
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
             };
 
             Strings names
@@ -91,15 +91,15 @@ public:
                 "confidence_interval_high",
             };
 
-            return std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             );
         }
 
         DataTypes types{
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names{
@@ -107,7 +107,7 @@ public:
             "p_value",
         };
 
-        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

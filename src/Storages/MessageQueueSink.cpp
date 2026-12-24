@@ -1,11 +1,18 @@
 #include <Storages/MessageQueueSink.h>
+#include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/Context.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 output_format_avro_rows_in_file;
+}
 
 namespace ErrorCodes
 {
@@ -48,7 +55,7 @@ MessageQueueSink::MessageQueueSink(
     std::unique_ptr<IMessageProducer> producer_,
     const String & storage_name_,
     const ContextPtr & context_)
-    : SinkToStorage(header)
+    : SinkToStorage(std::move(header))
     , format_name(format_name_)
     , max_rows_per_message(max_rows_per_message_)
     , format_header(std::move(format_header_))
@@ -57,6 +64,11 @@ MessageQueueSink::MessageQueueSink(
     , storage_name(storage_name_)
     , context(context_)
 {
+    /// For backward compatibility, `output_format_avro_rows_in_file` overrides the limit for `Avro`.
+    /// `context` has the format settings of the table applied, so it is taken from the table or from the query.
+    const auto & settings = context->getSettingsRef();
+    if (format_name == "Avro" && settings[Setting::output_format_avro_rows_in_file].changed)
+        max_rows_per_message = settings[Setting::output_format_avro_rows_in_file].value;
 }
 
 MessageQueueSink::~MessageQueueSink()
@@ -71,7 +83,6 @@ void MessageQueueSink::onStart()
         getLogger("MessageQueueSink"),
         "Executing startup for MessageQueueSink");
 
-    initialize();
     producer->start(context);
 
     buffer = std::make_unique<WriteBufferFromOwnString>();
@@ -99,6 +110,14 @@ void MessageQueueSink::onFinish()
         buffer->finalize();
     if (producer)
         producer->finish();
+}
+
+void MessageQueueSink::onCancel() noexcept
+{
+    /// From the thread that cancels the query. The thread of the sink can be waiting for the broker
+    /// inside the producer at this moment.
+    if (producer)
+        producer->interrupt();
 }
 
 void MessageQueueSink::onException(std::exception_ptr /* exception */)
