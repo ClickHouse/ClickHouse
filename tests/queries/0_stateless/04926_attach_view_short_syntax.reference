@@ -1,24 +1,16 @@
 1
-0
-MaterializedView
-1
-1
-ATTACH MATERIALIZED VIEW mv
-ATTACH VIEW v ON CLUSTER test_shard_localhost
-1
-MaterializedView
-1
+2
+2
 2
 1
-2
-1
-ATTACH VIEW v SETTINGS max_threads = 1
 ATTACH MATERIALIZED VIEW mv ON CLUSTER c SETTINGS distributed_ddl_task_timeout = 0
-ATTACH MATERIALIZED VIEW mv SETTINGS index_granularity = 8192 AS SELECT 1
-1
+ATTACH VIEW v ON CLUSTER c INTO OUTFILE \'f\' FORMAT `Null`
+=== access
+ACCESS_DENIED
 2
+=== ignore_empty_sql_security_in_create_view_query = 0
+false
 1
-ATTACH VIEW v ON CLUSTER c FORMAT `Null`
-ATTACH MATERIALIZED VIEW mv INTO OUTFILE \'f\'
-ATTACH VIEW v PARALLEL WITH ATTACH MATERIALIZED VIEW mv
-ATTACH MATERIALIZED VIEW mv ON CLUSTER c FORMAT `Null` SETTINGS max_threads = 1
+1
+=== view without SELECT
+SELECT query is not specified for View. (INCORRECT_QUERY)
