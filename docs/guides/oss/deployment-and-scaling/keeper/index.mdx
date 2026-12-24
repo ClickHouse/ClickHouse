@@ -73,7 +73,8 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `snapshot_distance`                | How often ClickHouse Keeper will create new snapshots (in the number of records in logs).                                                                                                                                | `100000`                                                                                                     |
 | `snapshots_to_keep`                | How many snapshots to keep.                                                                                                                                                                                              | `3`                                                                                                          |
 | `compress_snapshots_with_zstd_format` | Write snapshots in the ZSTD format instead of the custom ClickHouse LZ4 block format.                                                                                                                                    | `true`                                                                                                       |
-| `snapshot_zstd_compression_level`  | ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Negative values select ZSTD fast levels. Used only when `compress_snapshots_with_zstd_format` is enabled.                  | `3`                                                                                                          |
+| `snapshot_zstd_compression_level`  | ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Negative values select ZSTD fast levels. With `snapshot_nodes_per_chunk` = `0`, a snapshot at level `1` can be larger than at level `3`: set `3` there if the size matters. Used only when `compress_snapshots_with_zstd_format` is enabled.                  | `1`                                                                                                          |
+| `snapshot_zstd_window_log` | Base-2 logarithm of the ZSTD window of a chunked snapshot (see `snapshot_nodes_per_chunk`): how far back the compressor finds repeated data. `23` = 8 MiB. A wider window makes a snapshot smaller where equal node data is far apart, but the writer and each thread that loads the snapshot need that much memory. Values above `25` only cost memory. `0` = the window of the compression level. Must be `0` or between `10` and `27`. Does not apply when `snapshot_nodes_per_chunk` is `0`. Used only with `compress_snapshots_with_zstd_format`. Since version 27.1. | `23` |
 | `snapshot_nodes_per_chunk` | Number of nodes in each ZSTD frame of a written snapshot, so that the snapshot can be loaded on several threads. Older versions read such a snapshot as usual. `0` = one frame. Must be `0` or at least `1000`. Used only with `compress_snapshots_with_zstd_format`. | `100000` |
 | `snapshot_load_threads` | Number of threads that load a snapshot. `0` = the number of CPU cores, at most `16`. At most `256`. Not used with `use_lsmt_storage`. The load needs about 16 bytes per node more memory than in older versions, also with `1`. | `0` |
 | `snapshot_load_read_ahead_chunks` | Number of chunks that each thread loading a chunked snapshot at startup reads ahead from the snapshot file while it decompresses the current chunk. Each chunk read ahead holds its compressed bytes, a thread and an open reader of the file. `0` = automatically: `1` on a local disk, `4` on a remote disk. At most `64`. Used only when the snapshot is loaded on several threads (see `snapshot_load_threads`); not used with `use_lsmt_storage`. Since version 27.1. | `0` |
@@ -322,7 +323,8 @@ quorum_reads=false
 force_sync=false
 compress_logs=true
 compress_snapshots_with_zstd_format=true
-snapshot_zstd_compression_level=3
+snapshot_zstd_compression_level=1
+snapshot_zstd_window_log=23
 configuration_change_tries_count=20
 ```
 
@@ -624,7 +626,7 @@ After migration, consider tuning these settings for larger clusters or higher th
 | `max_requests_batch_size` | `100` | `10000` | Increase for clusters with high part counts or many shards |
 | `compress_logs` | `false` | `true` | Compresses Raft log files to reduce disk I/O |
 | `compress_snapshots_with_zstd_format` | `true` | — | Already enabled by default; compresses snapshots with zstd |
-| `snapshot_zstd_compression_level` | `3` | — | Lower values reduce snapshot compression CPU at the cost of larger snapshots |
+| `snapshot_zstd_compression_level` | `1` | — | Lower values reduce snapshot compression CPU at the cost of larger snapshots |
 
 These settings are configured under `coordination_settings` in your [Keeper configuration](#internal-coordination-settings).
 
