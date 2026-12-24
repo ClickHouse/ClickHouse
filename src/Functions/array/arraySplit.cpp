@@ -29,8 +29,8 @@ struct ArraySplitImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeArray>(array_element)
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeArray>(array_element)
         );
     }
 
@@ -38,7 +38,7 @@ struct ArraySplitImpl
     {
         const ColumnUInt8 * column_cut = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
-        const IColumn::Offsets & in_offsets = array.getOffsets();
+        IColumn::OffsetsView in_offsets = array.getOffsets();
         auto column_offsets_2 = ColumnArray::ColumnOffsets::create();
         auto column_offsets_1 = ColumnArray::ColumnOffsets::create();
         IColumn::Offsets & out_offsets_2 = column_offsets_2->getData();
@@ -46,7 +46,7 @@ struct ArraySplitImpl
 
         if (column_cut)
         {
-            const IColumn::Filter & cut = column_cut->getData();
+            IColumn::FilterView cut = column_cut->getData();
 
             size_t pos = 0;
 
