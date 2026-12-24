@@ -242,8 +242,7 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
 
     auto ranges_in_data_parts = splitRanges(std::move(lazy_materializing_rows->ranges_in_data_parts), sum_marks);
 
-    /// The readers are added at run time and get no threads of their own, so a few marks read by more readers than the
-    /// pipeline has threads are read in the IO pool. A point lookup (one reader) is not.
+    /// Processors added at run time do not increase the number of pipeline threads.
     MergeTreeReaderSettings source_reader_settings = reader_settings;
     const size_t query_threads = lazy_materializing_rows->num_threads ? lazy_materializing_rows->num_threads : max_threads;
     if (ctx_settings[Setting::lazy_materialization_async_read_of_marks] && sum_marks <= max_threads
