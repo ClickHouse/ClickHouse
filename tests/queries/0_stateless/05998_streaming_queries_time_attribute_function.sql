@@ -23,10 +23,12 @@ EXPLAIN QUERY TREE SELECT timeAttribute() FROM t_streaming_time_attribute_functi
 -- The column is named as the call is written, and * does not return the time.
 SELECT *, timeAttribute() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts ORDER BY x FORMAT TSVWithNames;
 
--- In ORDER BY, as a GROUP BY key, in HAVING, inside an aggregate function, and under an alias that WHERE reads.
+-- In ORDER BY, as a GROUP BY key (also through GROUP BY ALL), in HAVING, inside an aggregate function, and under an alias that WHERE reads.
 SELECT x FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts ORDER BY timeAttribute() DESC;
 SELECT timeAttribute(), count() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR d AS d GROUP BY timeAttribute() ORDER BY timeAttribute();
 SELECT timeAttribute(), count() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR d AS d GROUP BY timeAttribute() HAVING timeAttribute() > '2020-01-01' ORDER BY timeAttribute();
+SELECT timeAttribute(), count() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR d AS d GROUP BY ALL ORDER BY timeAttribute();
+SELECT toDate(timeAttribute()), count() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts GROUP BY ALL ORDER BY 1;
 SELECT d, max(timeAttribute()) FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts WHERE timeAttribute() > '2020-01-01 00:00:15.000' GROUP BY d ORDER BY d;
 SELECT x, timeAttribute() AS event_time FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts WHERE event_time > '2020-01-01 00:00:15.000' ORDER BY x;
 
