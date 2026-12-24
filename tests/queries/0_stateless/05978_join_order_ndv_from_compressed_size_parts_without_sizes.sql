@@ -3,6 +3,8 @@
 -- the sizes of its columns. The rows of the other parts can hold any values, so each of them counts as a distinct value.
 -- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
+SET estimate_distinct_values_from_metadata = 1;
+
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
 SET enable_parallel_replicas = 0;

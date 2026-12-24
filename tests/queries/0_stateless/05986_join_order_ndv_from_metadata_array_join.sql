@@ -3,6 +3,8 @@
 -- number, in the regular optimizer and in Cascades, where the `arrayJoin` can be inside an expression step.
 -- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
+SET estimate_distinct_values_from_metadata = 1;
+
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
 SET enable_parallel_replicas = 0;

@@ -3,6 +3,8 @@
 -- order of their inputs: the join of their result is estimated as without it, while the join of the read itself is not.
 -- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
 
+SET estimate_distinct_values_from_metadata = 1;
+
 SET use_statistics = 1;
 SET materialize_statistics_on_insert = 1;
 SET query_plan_optimize_join_order_limit = 10;

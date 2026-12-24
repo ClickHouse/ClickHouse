@@ -7,6 +7,8 @@
 -- parts, and a mutation of another column keeps the files of the column in a part with the current metadata version.
 -- So the size of a unique key stored with `Delta` never makes it look like a constant.
 
+SET estimate_distinct_values_from_metadata = 1;
+
 SET use_statistics = 1;
 SET query_plan_optimize_join_order_limit = 10;
 SET enable_parallel_replicas = 0;
