@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <memory>
 #include <ranges>
 #include <stack>
@@ -269,15 +270,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         convertToDistributed(effective_settings);
 
     /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
-    /// into the `ExpressionActions`, and the names are derived from them. Only over the child plans
-    /// the steps already hold, unlike `explainPlan`: asking a step to build one would make
-    /// capturing the plan change the work the query does.
+    /// into the `ExpressionActions`, and the names and the shape hash are derived from them. Only
+    /// over the child plans the steps already hold, unlike `explainPlan`: asking a step to build one
+    /// would make capturing the plan change the work the query does. If this throws, the plan is not
+    /// captured, and the query runs on.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
     {
         try
         {
             pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+            log_capture->captureShapeHash(*this);
         }
         catch (...)
         {
@@ -1241,6 +1244,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         auto cancellation = std::make_shared<DistributedQueryCancellation>();
 
         /// Make plan stub that reads from the executor that executes the distributed plan
+        /// Read before the plan moves into its source.
+        const DistributedExecutionFormatsVersion result_formats = getDistributedExecutionFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
             result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, context, cancellation,
             context->getProcessListElement()));
@@ -1260,6 +1265,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             exchange_descriptions,
             task_to_host_map ? ExchangeStreamSources{task_to_host_map->getExchangeStreamSourceHosts()} : ExchangeStreamSources{},
             temporary_files,
+            result_formats,
             context,
             execute_locally,
             cancellation);
