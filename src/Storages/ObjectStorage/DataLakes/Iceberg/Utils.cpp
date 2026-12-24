@@ -1586,6 +1586,8 @@ static std::pair<Poco::JSON::Object::Ptr, Int32> getPartitionSpec(
             for (const auto & child : partition_function->children)
             {
                 const auto * expression_list = child->as<ASTExpressionList>();
+                if (!expression_list)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported partitioning for Iceberg table.");
                 for (const auto & expression_list_child : expression_list->children)
                 {
                     auto partition_field = getPartitionField(expression_list_child, column_name_to_source_id, partition_iter);
