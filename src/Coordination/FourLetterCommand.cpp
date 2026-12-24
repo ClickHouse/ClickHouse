@@ -1,4 +1,5 @@
 #include <base/getOSUserName.h>
+#include <base/unaligned.h>
 #include <Coordination/FourLetterCommand.h>
 
 #include <Coordination/CoordinationSettings.h>
@@ -22,7 +23,6 @@
 #include <boost/algorithm/string.hpp>
 
 #include <unistd.h>
-#include <bit>
 
 #if USE_JEMALLOC
 #include <Common/Jemalloc.h>
@@ -77,17 +77,16 @@ String IFourLetterCommand::runWithArgument(const std::string &)
 
 String IFourLetterCommand::toName(int32_t code)
 {
-    int reverted_code = std::byteswap(code);
-    return String(reinterpret_cast<char *>(&reverted_code), 4);
+    String name(sizeof(int32_t), '\0');
+    unalignedStoreBigEndian<int32_t>(name.data(), code);
+    return name;
 }
 
 int32_t IFourLetterCommand::toCode(std::string_view name)
 {
     chassert(name.size() == sizeof(int32_t));
-    int32_t res = 0;
-    std::memcpy(&res, name.data(), sizeof(int32_t));
-    /// keep consistent with Coordination::read method by changing big endian to little endian.
-    return std::byteswap(res);
+    /// keep consistent with Coordination::read method, which reads the command as a big endian integer.
+    return unalignedLoadBigEndian<int32_t>(name.data());
 }
 
 std::optional<int32_t> IFourLetterCommand::tryToCode(std::string_view name)
