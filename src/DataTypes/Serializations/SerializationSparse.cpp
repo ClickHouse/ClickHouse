@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationNothing.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
@@ -34,10 +35,11 @@ UInt128 SerializationSparse::getHash(const SerializationPtr & nested_)
     return hash.get128();
 }
 
-UInt128 SerializationSparseNullMap::getHash()
+UInt128 SerializationSparseNullMap::getHash(bool only_null_)
 {
     SipHash hash;
     hash.update("SparseNullMap");
+    hash.update(only_null_);
     return hash.get128();
 }
 
@@ -242,8 +244,9 @@ SerializationSparse::SerializationSparse(const SerializationPtr & nested_)
 {
     if (const auto * nested_nullable = typeid_cast<const SerializationNullable *>(nested.get()))
     {
+        const bool only_null = typeid_cast<const SerializationNothing *>(nested_nullable->getNested().get()) != nullptr;
         nested = SerializationNullable::create(nested_nullable->getNested(), true /* use_default_null_map */);
-        sparse_null_map = SerializationSparseNullMap::create();
+        sparse_null_map = SerializationSparseNullMap::create(only_null);
     }
 }
 
@@ -300,7 +303,7 @@ void SerializationSparse::enumerateStreams(
         settings.path.back() = Substream::SparseNullMap;
         settings.path.back().creator = std::make_shared<NullMapSubcolumnCreator>(offsets_data.column, column_size);
         auto null_map_data = SubstreamData(sparse_null_map)
-                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
                                  .withColumn(nullptr) /// subcolumn will be created in NullMapSubcolumnCreator based on offsets
                                  .withSerializationInfo(data.serialization_info);
         settings.path.back().data = null_map_data;
@@ -577,6 +580,12 @@ void SerializationSparse::serializeTextXML(const IColumn & column, size_t row_nu
     nested->serializeTextXML(column_sparse.getValuesColumn(), column_sparse.getValueIndex(row_num), ostr, settings);
 }
 
+void SerializationSparse::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    const auto & column_sparse = assert_cast<const ColumnSparse &>(column);
+    nested->serializeTextMarkdown(column_sparse.getValuesColumn(), column_sparse.getValueIndex(row_num), ostr, settings);
+}
+
 
 void SerializationSparse::serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
@@ -675,8 +684,9 @@ void SerializationSparseNullMap::deserializeBinaryBulkWithMultipleStreams(
         /// Restore null map from offsets.
         null_map_data.resize_fill(null_map_data.size() + read_rows, static_cast<UInt8>(1));
         size_t total_offsets = offsets_data.size();
-        for (size_t i = total_offsets - num_read_offsets; i < total_offsets; ++i)
-            null_map_data[offsets_data[i]] = 0;
+        if (!only_null)
+            for (size_t i = total_offsets - num_read_offsets; i < total_offsets; ++i)
+                null_map_data[offsets_data[i]] = 0;
     }
 }
 
@@ -697,9 +707,9 @@ size_t SerializationSparseNullMap::allocatedBytes() const
     return sizeof(*this);
 }
 
-SerializationPtr SerializationSparseNullMap::create()
+SerializationPtr SerializationSparseNullMap::create(bool only_null_)
 {
-    return ISerialization::pooled(getHash(), [] { return new SerializationSparseNullMap(); });
+    return ISerialization::pooled(getHash(only_null_), [&] { return new SerializationSparseNullMap(only_null_); });
 }
 
 }

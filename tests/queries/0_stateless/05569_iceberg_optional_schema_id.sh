@@ -115,6 +115,8 @@ done
 # - `schema.name-mapping.default` names every field, including the nested ones, as the schema does: a rename adds the new name
 #   to the mapping or leaves it with the old one, so the names are the ones of the files of any snapshot.
 # Otherwise the manifest is refused instead of reading a renamed column as NULL or as another column.
+# A Parquet file without field ids is matched through the name mapping, so with a mapping that names fields differently from
+# the schema only the data files of other formats are refused.
 # The metadata cannot tell a rename that was committed together with a snapshot, so the legacy `schema` is used only for Parquet
 # and ORC files, which are matched by field ids when they have them. An Avro file is matched by names even when it has field ids.
 # The partition values and the statistics of a manifest are kept by field ids, so the data files that are read with the legacy
@@ -132,9 +134,10 @@ local_query_or_refusal()
 # The Parquet files of `iceberg_partitioned` have field ids. The snapshot that added the manifest is in the metadata without
 # `schema-id`, or is not there at all, or the first entry of the manifest is EXISTING from a snapshot that is not there.
 # The last two are read only with a name mapping, as the Impala table that has such a manifest has one.
+# `snapshot_missing_with_mapping_of_other_name` has a mapping that names `id` as `row_id`: the files are Parquet, so they are read.
 # `avro_data_files` tells in the entries of the manifest that the data files are Avro: refused with and without a mapping.
 for mode in snapshot_present snapshot_missing existing_entry snapshot_missing_with_mapping existing_entry_with_mapping \
-    avro_data_files avro_data_files_with_mapping; do
+    snapshot_missing_with_mapping_of_other_name avro_data_files avro_data_files_with_mapping; do
     echo "--- legacy, manifest without schema, $mode"
     rm -rf "$TMP_DIR/no_schema"
     cp -r "$T" "$TMP_DIR/no_schema"
@@ -196,13 +199,15 @@ if mode.startswith('snapshot_missing'):
     metadata['current-snapshot-id'] = 1
     metadata['snapshots'][0]['snapshot-id'] = 1
     metadata['snapshot-log'][0]['snapshot-id'] = 1
-if mode.endswith('with_mapping'):
-    metadata['properties']['schema.name-mapping.default'] = json.dumps(
-        [{'field-id': field['id'], 'names': [field['name']]} for field in metadata['schema']['fields']])
+if 'with_mapping' in mode:
+    mapping = [{'field-id': field['id'], 'names': [field['name']]} for field in metadata['schema']['fields']]
+    if mode.endswith('of_other_name'):
+        mapping[0]['names'] = ['row_id']
+    metadata['properties']['schema.name-mapping.default'] = json.dumps(mapping)
 json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_schema" "$mode"
     local_query_or_refusal "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
-    if [[ "$mode" == snapshot_present || "$mode" == snapshot_missing_with_mapping || "$mode" == existing_entry_with_mapping ]]; then
+    if [[ "$mode" == snapshot_present || "$mode" == snapshot_missing_with_mapping* || "$mode" == existing_entry_with_mapping ]]; then
         local_query_and_skipped_files "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
         local_query "
             CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');

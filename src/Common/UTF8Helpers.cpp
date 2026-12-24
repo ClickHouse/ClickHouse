@@ -170,22 +170,17 @@ enum ComputeWidthMode
 };
 
 /// One bit per byte of a block of `block_size` bytes that is not printable ASCII (32 to 126), lowest bit first.
-/// Turning the lanes into bits is endian dependent.
 template <size_t block_size>
 ALWAYS_INLINE UInt32 nonPrintableASCIIMask(const UInt8 * data)
 {
-    using Bytes = UInt8 __attribute__((ext_vector_type(block_size)));
-    using Mask = bool __attribute__((ext_vector_type(block_size)));
-    using Bits = std::conditional_t<block_size == 32, UInt32, UInt16>;
-    static_assert(std::endian::native == std::endian::little);
+    using Bytes = UInt8VectorType<block_size>;
 
     Bytes bytes;
-    memcpy(&bytes, data, block_size);
+    SIMD::load(bytes, data);
     /// A byte is printable iff `bytes - 32` is in [0, 94] (unsigned lanes, so the wraparound is well defined).
-    /// `x >> 7` is set for x >= 128 and `(x + 33) >> 7` for x in [95, 127], so the union is set exactly for x > 94.
-    /// A comparison is not used because its result type would depend on `-faltivec-src-compat` on PowerPC.
+    /// The high bit of `x` is set for x >= 128 and that of `x + 33` for x in [95, 127], so the union is x > 94.
     const Bytes x = bytes - static_cast<UInt8>(32);
-    return __builtin_bit_cast(Bits, __builtin_convertvector((x | (x + static_cast<UInt8>(33))) >> 7, Mask));
+    return SIMD::bitMask<block_size>(SIMD::highBit(Bytes(x | (x + static_cast<UInt8>(33)))));
 }
 
 template <ComputeWidthMode mode>
@@ -366,6 +361,78 @@ std::optional<uint32_t> convertUTF8ToCodePoint(const char * in_bytes, size_t in_
     if (res >= 0)
         return res;
     return {};
+}
+
+namespace
+{
+
+struct UTF8Character
+{
+    size_t start;
+    UInt32 code_point;
+};
+
+/// The last character of the string, if it is a valid UTF-8 sequence.
+std::optional<UTF8Character> lastUTF8Character(const std::string & s)
+{
+    const auto * begin = reinterpret_cast<const UInt8 *>(s.data());
+    const UInt8 * last = begin + s.size() - 1;
+    UTF8::syncBackward(last, begin);
+    const size_t start = last - begin;
+    const size_t length = s.size() - start;
+    if (UTF8::seqLength(*last) != length)
+        return std::nullopt;
+    /// Rejects the overlong encodings, which do not keep the order of the code points.
+    auto code_point = UTF8::convertUTF8ToCodePoint(s.data() + start, length);
+    if (!code_point)
+        return std::nullopt;
+    return UTF8Character{start, *code_point};
+}
+
+}
+
+std::string_view truncateStringLowerBound(std::string_view value, size_t max_size)
+{
+    if (value.size() <= max_size)
+        return value;
+    size_t length = max_size;
+    /// The first byte after the prefix must not continue a character, which takes at most 4 bytes.
+    for (size_t i = 0; i < 3 && length > 0 && UTF8::isContinuationOctet(static_cast<UInt8>(value[length])); ++i)
+        --length;
+    return value.substr(0, length);
+}
+
+std::optional<std::string> truncateStringUpperBound(std::string_view value, size_t max_size)
+{
+    std::string result(truncateStringLowerBound(value, max_size));
+    /// Any string greater than the prefix and not starting with it is greater than all strings that start with it.
+    while (!result.empty())
+    {
+        if (auto last = lastUTF8Character(result))
+        {
+            /// Increment the last character, which keeps valid UTF-8 valid for the readers that decode the bounds.
+            result.resize(last->start);
+            /// The largest code point cannot be incremented. U+FFFF is incremented to U+10000, which the readers
+            /// comparing UTF-16 (Java) order before it. Increment the previous character instead.
+            if (last->code_point >= 0x10FFFF || last->code_point == 0xFFFF)
+                continue;
+            UInt32 next = last->code_point + 1;
+            if (UTF8::isSurrogateCodePoint(next))
+                next = 0xE000;
+            char encoded[4];
+            const size_t encoded_size = UTF8::convertCodePointToUTF8(static_cast<int>(next), encoded, sizeof(encoded));
+            result.append(encoded, encoded_size);
+            return result;
+        }
+        /// Not valid UTF-8: increment the last byte.
+        if (static_cast<UInt8>(result.back()) != 0xFF)
+        {
+            result.back() = static_cast<char>(static_cast<UInt8>(result.back()) + 1);
+            return result;
+        }
+        result.pop_back();
+    }
+    return std::nullopt;
 }
 
 }

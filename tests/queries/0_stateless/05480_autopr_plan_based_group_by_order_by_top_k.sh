@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Random settings limits: max_bytes_before_external_group_by=(0, 0); max_bytes_ratio_before_external_group_by=(0, 0)
+# - an aggregation that spills to disk collects no statistics, so automatic parallel replicas cannot price the queries
 # A plan-based parallel replicas plan splits the aggregation into the partial one and the merge, and ships the partial
 # one to the replicas. Both the local and the shipped partial aggregation must get the `GROUP BY` top-K heap of the
 # single-node aggregation: automatic parallel replicas matches the two plans, and prices the output of each replica by

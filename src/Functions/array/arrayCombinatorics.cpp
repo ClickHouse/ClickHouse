@@ -265,7 +265,7 @@ public:
         validateFunctionArguments(*this, arguments, args);
 
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(array_type->getNestedType()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(array_type->getNestedType()));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -364,7 +364,7 @@ public:
         validateFunctionArguments(*this, arguments, args);
 
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(array_type->getNestedType()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(array_type->getNestedType()));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
