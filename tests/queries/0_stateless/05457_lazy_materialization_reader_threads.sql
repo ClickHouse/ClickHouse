@@ -63,6 +63,8 @@ SETTINGS max_threads = 8, max_threads_min_free_memory_per_thread = 0, query_plan
 SET opentelemetry_start_trace_probability = 0;
 SYSTEM FLUSH LOGS query_log, opentelemetry_span_log;
 
+-- Parallel replicas would run the `INSERT` of `CREATE TEMPORARY TABLE ... AS SELECT` on replicas without the table.
+SET parallel_distributed_insert_select = 0;
 CREATE TEMPORARY TABLE traced ENGINE = Memory AS
 SELECT DISTINCT query_id, log_comment FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
