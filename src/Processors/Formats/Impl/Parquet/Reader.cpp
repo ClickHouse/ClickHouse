@@ -5310,8 +5310,7 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
     }
 
     /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
-    /// enclosing struct is still rejected. The null map has one entry per element, so if it grew by the number of encoded
-    /// values, there is no NULL to look for.
+    /// enclosing struct is still rejected. The null map has an entry per element, `encoded_values_to_read` counts the non-NULL ones.
     if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty()
         && (!subchunk.null_map || encoded_values_to_read != subchunk.null_map->size() - prev_null_map_size))
     {
