@@ -29,3 +29,8 @@ DROP TABLE t_datetime_short_string;
 -- Also test with inline format parsing
 SELECT * FROM format(CSV, 'timestamp DateTime, name String, device_id UInt8', '2021-10-12,aaaaa,4');
 SELECT * FROM format(TSV, 'timestamp DateTime, name String, device_id UInt8', '2021-10-12\taaaaa\t4');
+
+-- A value that is not `YYYY-MM-DD` must be parsed the same way whether or not enough data follows it
+-- to take the optimistic path
+SELECT * FROM format(CSV, 'timestamp DateTime(\'UTC\'), name String', '1234,a');
+SELECT * FROM format(CSV, 'timestamp DateTime(\'UTC\'), name String', '1234,aaaaaaaaaaaaaaaaaaaa');
