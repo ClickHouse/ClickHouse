@@ -98,6 +98,7 @@ private:
       * Order of execution is not "queue" at all. Look at selectEntryToProcess.
       */
     Queue queue;
+    size_t mutations_in_queue = 0;
 
     InsertsByTime inserts_by_time;
     std::atomic<time_t> min_unprocessed_insert_time = 0;

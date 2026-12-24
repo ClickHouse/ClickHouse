@@ -95,6 +95,7 @@ void ReplicatedMergeTreeQueue::clear()
     current_parts.clear();
     virtual_parts.clear();
     queue.clear();
+    mutations_in_queue = 0;
     inserts_by_time.clear();
     mutations_by_znode.clear();
     mutations_by_partition.clear();
@@ -496,6 +497,8 @@ void ReplicatedMergeTreeQueue::insertUnlocked(
         queue.push_front(entry);
     else
         queue.push_back(entry);
+    if (entry->type == LogEntry::MUTATE_PART)
+        ++mutations_in_queue;
 
     if (entry->type == LogEntry::GET_PART || entry->type == LogEntry::ATTACH_PART)
     {
@@ -829,6 +832,7 @@ void ReplicatedMergeTreeQueue::removeProcessedEntry(zkutil::ZooKeeperPtr zookeep
                             min_unprocessed_insert_time_changed, max_processed_insert_time_changed, lock);
 
                     queue.erase(it);
+                    mutations_in_queue -= entry->type == LogEntry::MUTATE_PART;
                     queue_size = queue.size();
                     break;
                 }
@@ -1534,6 +1538,7 @@ void ReplicatedMergeTreeQueue::removePartProducingOpsInRange(
             LogEntryPtr removing_entry = std::move(*it);   /// Make it live a bit longer
             removing_entry->removed_by_other_entry = true;
             it = queue.erase(it);
+            mutations_in_queue -= removing_entry->type == LogEntry::MUTATE_PART;
             notifySubscribers(queue.size(), &znode_name);
             ++removed_entries;
         }
@@ -2260,13 +2265,13 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
 
     /// Only mutations need the committing blocks. Entries are selected one by one, so requests to Keeper for each of them
     /// would limit the rate of fetches.
-    auto has_waiting_mutation = [&]
+    auto has_mutation = [&]
     {
         std::shared_lock lock(state_mutex);
-        return std::ranges::any_of(queue, [](const auto & e) { return e->type == LogEntry::MUTATE_PART && !e->currently_executing; });
+        return mutations_in_queue > 0;
     };
 
-    if (storage.supportsPatchParts() && has_waiting_mutation())
+    if (storage.supportsPatchParts() && has_mutation())
     {
         auto zookeeper = storage.getZooKeeper();
         std::optional<PartitionIdsHint> partition_ids_hint;

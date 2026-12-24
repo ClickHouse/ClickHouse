@@ -27,14 +27,14 @@ struct MergeTreeBoundsSubscription : public IStreamSubscription
     using BlockRanges = std::map<Int64, Int64>;
 
 public:
-    MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, bool pins_schema_ = true, bool tracks_gaps_ = false);
+    MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, bool pins_schema_ = true, bool is_exact_ = false);
 
     bool pinsSchema() const override { return pins_schema; }
 
     bool update(std::map<std::string, int64_t> promoted_partitions, std::set<std::string> removed_partitions, std::map<std::string, BlockRanges> new_permanent_gaps = {});
     Snapshot snapshot() const;
 
-    /// Ranges below the safe block that were skipped, because no part can ever appear there. Only if `tracks_gaps`.
+    /// Ranges below the safe block that were skipped, because no part can ever appear there. Only if `is_exact`.
     BlockRanges permanentGaps(const std::string & partition_id) const;
     /// A part covers these blocks now, so nobody needs to know about the gaps between them.
     void forgetGaps(const std::string & partition_id, Int64 first, Int64 last);
@@ -50,7 +50,9 @@ public:
     const size_t query_subscriptions_count;
     const size_t current_subscription_index;
     const bool pins_schema;
-    const bool tracks_gaps;
+    /// For readers that remember positions: stops before parts that can still be withdrawn, and knows the gaps.
+    /// Other streaming reads return such parts at once, like every `SELECT` does.
+    const bool is_exact;
 
 private:
     mutable std::mutex mutex;

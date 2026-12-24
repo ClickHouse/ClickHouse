@@ -46,7 +46,7 @@ bool enrichSubscription(
                 continue;
 
             /// The part can still be withdrawn: its insert waits for a quorum, or its commit has an unknown status.
-            if (!promoter.isCommitted(part.min_block, part.max_block))
+            if (subscription.is_exact && !promoter.isCommitted(part.min_block, part.max_block))
                 break;
 
             /// Intersects with the cursor or is contiguous to it — we can read through the part without crossing any gap.
