@@ -20,12 +20,15 @@ struct StorageInfo
 {
     StoragePtr storage;
     PostgreSQLTableStructure::Attributes attributes;
+    /// Columns of the PostgreSQL primary key, or of the replica identity index if there is no primary key.
+    /// They identify a row when the table has `REPLICA IDENTITY FULL`, which flags every column as a key column.
+    Names identity_columns;
 
-    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_)
-        : storage(storage_), attributes(attributes_) {}
+    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_, Names identity_columns_ = {})
+        : storage(storage_), attributes(attributes_), identity_columns(std::move(identity_columns_)) {}
 
-    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_)
-        : storage(storage_), attributes(std::move(attributes_)) {}
+    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_, Names identity_columns_ = {})
+        : storage(storage_), attributes(std::move(attributes_)), identity_columns(std::move(identity_columns_)) {}
 };
 using StorageInfos = std::unordered_map<String, StorageInfo>;
 
@@ -48,6 +51,7 @@ private:
         const PostgreSQLTableStructure::Attributes columns_attributes;
         const Names column_names;
         const ArrayInfo array_info;
+        const Names identity_columns;
 
         struct Buffer : private boost::noncopyable
         {

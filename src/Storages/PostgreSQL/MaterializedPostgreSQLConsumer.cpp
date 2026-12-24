@@ -121,6 +121,7 @@ MaterializedPostgreSQLConsumer::StorageData::StorageData(const StorageInfo & sto
     , columns_attributes(storage_info.attributes)
     , column_names(metadata_snapshot->getColumns().getNamesOfPhysical())
     , array_info(createArrayInfos(metadata_snapshot->getColumns().getAllPhysical(), table_description))
+    , identity_columns(storage_info.identity_columns)
 {
     auto columns_num = table_description.sample_block.columns();
     /// +2 because of _sign and _version columns.
@@ -979,7 +980,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             /// 'f' - all columns (set replica identity full)
             /// 'i' - user defined index with indisreplident set
             /// 'd', 'i' and 'f' are supported. With 'f' every column is flagged as part of the replica identity,
-            /// so rows are identified by the sorting key of the nested table instead (see below).
+            /// so rows are identified by the PostgreSQL primary key or replica identity index instead (see below).
             /// 'n' is not supported: UPDATE and DELETE messages would carry no old row at all.
             char replica_identity = readInt8(replication_message, pos, size);
             if (replica_identity != 'd' && replica_identity != 'i' && replica_identity != 'f')
@@ -1085,14 +1086,15 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (replica_identity == 'f')
             {
                 /// With REPLICA IDENTITY FULL PostgreSQL flags every column, which does not identify a row.
-                /// Use the sorting key of the nested table: it is built from the primary key or the replica
-                /// identity index when the nested table is created, and a table without either is rejected there.
-                for (const auto & key_column : storage_data.metadata_snapshot->getSortingKeyColumns())
+                /// Use the PostgreSQL primary key, or the replica identity index if there is no primary key,
+                /// as fetched when the nested table was loaded or attached. Do not use the sorting key of the
+                /// nested table: it can be replaced by an arbitrary expression with `TABLE OVERRIDE ... ORDER BY`.
+                for (const auto & key_column : storage_data.identity_columns)
                 {
                     auto it = std::find_if(columns.begin(), columns.end(), [&](const auto & column) { return column.name == key_column; });
                     if (it == columns.end())
                     {
-                        log_table_structure_changed(fmt::format("sorting key column {} was not received", key_column));
+                        log_table_structure_changed(fmt::format("replica identity column {} was not received", key_column));
                         markTableAsSkipped(relation_id, table_name);
                         return;
                     }
@@ -1101,7 +1103,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
 
                 if (key_column_indices.empty())
                 {
-                    log_table_structure_changed("replica identity is FULL and the nested table has no sorting key");
+                    log_table_structure_changed("replica identity is FULL and the table has no primary key or replica identity index");
                     markTableAsSkipped(relation_id, table_name);
                     return;
                 }
