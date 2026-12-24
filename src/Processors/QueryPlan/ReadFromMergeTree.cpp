@@ -1312,15 +1312,16 @@ static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDat
     return index;
 }
 
-/// PK values at the first selected mark, or the end mark for a reverse read.
+/// PK values at the first mark of `ranges`, or the end mark for a reverse read.
 /// Returns `std::nullopt` if the index cannot provide them.
-static std::optional<Block> getVirtualRowBound(const RangesInDataPart & part_with_ranges, const Block & pk_header, bool read_in_reverse)
+static std::optional<Block> getVirtualRowBound(
+    const IMergeTreeDataPart & part, const MarkRanges & ranges, const Block & pk_header, bool read_in_reverse)
 {
-    const auto index = indexWithVirtualRowBound(*part_with_ranges.data_part, pk_header.columns(), read_in_reverse);
-    if (!index)
+    const auto index = indexWithVirtualRowBound(part, pk_header.columns(), read_in_reverse);
+    if (!index || ranges.empty())
         return std::nullopt;
 
-    const size_t mark_pos = read_in_reverse ? part_with_ranges.ranges.back().end : part_with_ranges.ranges.front().begin;
+    const size_t mark_pos = read_in_reverse ? ranges.back().end : ranges.front().begin;
     for (size_t j = 0; j < pk_header.columns(); ++j)
         if ((*index)[j]->size() <= mark_pos)
             return std::nullopt;
@@ -1331,6 +1332,11 @@ static std::optional<Block> getVirtualRowBound(const RangesInDataPart & part_wit
     for (size_t j = 0; j < pk_columns.size(); ++j)
         pk_columns[j]->insert((*(*index)[j])[mark_pos]);
     return pk_header.cloneWithColumns(std::move(pk_columns));
+}
+
+static std::optional<Block> getVirtualRowBound(const RangesInDataPart & part_with_ranges, const Block & pk_header, bool read_in_reverse)
+{
+    return getVirtualRowBound(*part_with_ranges.data_part, part_with_ranges.ranges, pk_header, read_in_reverse);
 }
 
 /// Whether `lhs` comes before `rhs` in the table's order, reversed for a reverse read.
@@ -1420,7 +1426,9 @@ Pipe ReadFromMergeTree::readInOrder(
     /// in response to the announcement request and followers should use that to filter out parts
     /// that don't belong to the given split. This is only relevant for InOrder reading,
     /// because the Default reading mode doesn't split the table into multiple streams.
-    std::optional<SetWithMemoryTracking<std::pair<MergeTreePartInfo, String>>> initiator_selected_parts;
+    /// With the ranges the initiator selected: a follower which skips the index analysis reads whole parts, and the
+    /// coordinator assigns it only these ranges, so they also bound the virtual rows.
+    std::optional<MapWithMemoryTracking<std::pair<MergeTreePartInfo, String>, MarkRanges>> initiator_selected_parts;
 
     if (is_parallel_reading_from_replicas)
     {
@@ -1498,7 +1506,7 @@ Pipe ReadFromMergeTree::readInOrder(
         {
             initiator_selected_parts.emplace();
             for (const auto & part : response->parts)
-                initiator_selected_parts->emplace(part.info, part.projection_name);
+                initiator_selected_parts->emplace(std::pair{part.info, part.projection_name}, part.ranges);
 
             if (wants_analyzed_ranges)
                 setAnalyzedSkipIndexReadRanges(*index_build_context, parts_with_ranges, response->parts);
@@ -1551,13 +1559,16 @@ Pipe ReadFromMergeTree::readInOrder(
         /// doesn't own. Projection parts are keyed by parent part info + projection name. If the
         /// initiator didn't send a response (older protocol), `initiator_selected_parts` is
         /// nullopt and we build sources for every part (legacy behavior).
+        const MarkRanges * selected_ranges = &part_with_ranges.ranges;
         if (initiator_selected_parts)
         {
             const bool is_projection = part_with_ranges.data_part->isProjectionPart();
             const auto & part_info_for_check = is_projection ? part_with_ranges.parent_part->info : part_with_ranges.data_part->info;
             const String & projection_name_for_check = is_projection ? part_with_ranges.data_part->name : "";
-            if (!initiator_selected_parts->contains({part_info_for_check, projection_name_for_check}))
+            const auto it = initiator_selected_parts->find({part_info_for_check, projection_name_for_check});
+            if (it == initiator_selected_parts->end())
                 continue;
+            selected_ranges = &it->second;
         }
 
         UInt64 total_rows = part_with_ranges.getRowsCount();
@@ -1622,7 +1633,7 @@ Pipe ReadFromMergeTree::readInOrder(
 
         if (use_virtual_row)
         {
-            if (auto pk_block = getVirtualRowBound(part_with_ranges, pk_header, read_type == ReadType::InReverseOrder))
+            if (auto pk_block = getVirtualRowBound(*part_with_ranges.data_part, *selected_ranges, pk_header, read_type == ReadType::InReverseOrder))
             {
                 pipe.addSimpleTransform([&](const SharedHeader & header)
                 {
