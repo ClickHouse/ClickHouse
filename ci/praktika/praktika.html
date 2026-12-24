@@ -471,7 +471,7 @@
         <div class="left"></div>
         <div class="right"></div>
         <div class="settings">
-            <span id="proxy-toggle" title="Configure downstream proxy URL">🔗</span>
+            <span id="proxy-toggle" title="Configure report proxy URL">🔗</span>
             <span id="status-filter-toggle" title="Filter by status"></span>
             <span id="sort-toggle" title="Sort by status">🔼</span>
             <span id="theme-toggle" title="Toggle day/night theme">🔆️</span>
@@ -508,6 +508,16 @@
             this.listeners = [];
         }
     };
+
+    function escapeHtml(str) {
+        // Escape HTML special chars so untrusted text (e.g. result.info, which
+        // can carry runner-written job output / heartbeat fields) can't inject
+        // markup when interpolated into innerHTML. Uses the DOM's own text-node
+        // escaping, which neutralizes & < > for an element-text context.
+        const div = document.createElement('div');
+        div.textContent = str == null ? '' : String(str);
+        return div.innerHTML;
+    }
 
     function toggleTheme() {
         document.body.classList.toggle('night-theme');
@@ -622,7 +632,7 @@
 
     function toggleProxy() {
         const current = localStorage.getItem('privateBaseUrl') || '';
-        const value = prompt('Downstream proxy base URL (leave empty to disable):', current);
+        const value = prompt('Report proxy base URL — serves private reports (leave empty to disable):', current);
         if (value === null) return; // cancelled
         if (value.trim()) {
             try {
@@ -645,8 +655,8 @@
         if (toggle) {
             toggle.style.opacity = hasProxy ? '1' : '0.4';
             toggle.title = hasProxy
-                ? 'Downstream proxy: ' + localStorage.getItem('privateBaseUrl')
-                : 'Configure downstream proxy URL';
+                ? 'Report proxy: ' + localStorage.getItem('privateBaseUrl')
+                : 'Configure report proxy URL';
         }
     }
 
@@ -1012,10 +1022,10 @@
 
         // PR on the left
         const prLabel = document.createElement("div");
-        if (PR > 0 && runtimeCache.prLink) {
+        if (PR > 0 && summaryExt().change_url) {
             const prLink = document.createElement("a");
             prLink.textContent = `PR ${PR}`;
-            prLink.href = runtimeCache.prLink;
+            prLink.href = summaryExt().change_url;
             prLink.target = "_blank";
             prLink.style.fontWeight = "bold";
             prLink.className = "external-link";
@@ -1735,8 +1745,11 @@
             return;
         }
 
-        const lineWidth = 1;
-        const padding = 1;
+        // Below 100 jobs there is plenty of vertical room, so draw each
+        // row (and the gap between rows) twice as thick for readability.
+        const rowScale = results.length < 100 ? 2 : 1;
+        const lineWidth = rowScale;
+        const padding = rowScale;
         const totalHeight = (lineWidth + padding) * results.length;
 
         const widget = document.createElement("div");
@@ -1756,10 +1769,32 @@
         // Move taskRects to outer scope so event handlers can access it
         let taskRects = [];
         let hoveredIndex = -1;
+        // Horizontal cursor position inside the canvas (device px). Drives the
+        // vertical time-cursor guide and the "+Nh Mm Ss" offset label drawn in
+        // drawTimeline. -1 means the pointer is outside the widget.
+        let hoverX = -1;
+        // Jobs the hovered row depends on (needs), and the opposite — jobs that
+        // depend on the hovered row. Highlighted in different colors in drawTimeline.
+        let hoveredRequires = new Set();
+        let hoveredRequiredBy = new Set();
+        // Members of the job chain (jobs colocated on one runner, run back-to-back)
+        // the hovered row belongs to. Empty when the hovered job isn't in a
+        // job chain. ext.job_chains is a list of ordered [head, ..., tail] chains.
+        let hoveredJobChain = new Set();
+
+        // Logical (CSS-px) canvas size. The backing store is scaled by the
+        // device pixel ratio so text and thin lines stay crisp on HiDPI
+        // screens; all drawing below works in these logical coordinates.
+        let cssW = 0, cssH = 0;
 
         function resizeCanvas() {
-            canvas.width = widget.clientWidth;
-            canvas.height = totalHeight;
+            const dpr = window.devicePixelRatio || 1;
+            cssW = widget.clientWidth;
+            cssH = totalHeight;
+            canvas.width = Math.round(cssW * dpr);
+            canvas.height = Math.round(cssH * dpr);
+            canvas.style.width = cssW + "px";
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             drawTimeline();
         }
         resizeCanvas();
@@ -1776,21 +1811,56 @@
         }
 
         function drawTimeline() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.clearRect(0, 0, cssW, cssH);
             taskRects = []; // Reset the array instead of declaring a new one
             const failedMarkers = [];
 
             const minStartTime = runtimeCache.json0.start_time;
             const currentUtcTimestamp = Date.now() / 1000;
             const maxTime = runtimeCache.json0?.duration ?? (currentUtcTimestamp - minStartTime);
-            const scaleX = canvas.width / maxTime;
+            const scaleX = cssW / maxTime;
 
             // Draw highlight background for hovered row
             if (hoveredIndex >= 0) {
                 const hy = hoveredIndex * (lineWidth + padding) - padding;
                 const isDark = document.body.classList.contains('night-theme');
                 ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.1)';
-                ctx.fillRect(0, hy, canvas.width, lineWidth + 2 * padding);
+                ctx.fillRect(0, hy, cssW, lineWidth + 2 * padding);
+            }
+
+            // The needs / required-by relations are drawn later as thin ticks
+            // flanking the vertical time-cursor (see the hoverX block below) so
+            // they read against the guide line the pointer already carries.
+
+            // Mark every member of the hovered row's job chain with a thin,
+            // high-contrast tick in the offset slot, and join the members with a
+            // connector so the chain reads as one group even when the rows
+            // aren't adjacent. Contrast (black/white) instead of a tinted bar
+            // keeps the marks legible over any task colour.
+            const jobChainX = 2;              // offset slot for the job chain tick
+            const jobChainW = 2;              // tick thickness
+            if (hoveredJobChain.size > 0) {
+                const isDark = document.body.classList.contains('night-theme');
+                const jobChainColor = isDark ? 'rgba(255, 255, 255, 0.95)'
+                                            : 'rgba(0, 0, 0, 0.9)';
+                const memberYs = [];
+                results.forEach((task, index) => {
+                    if (!hoveredJobChain.has(task.name)) return;
+                    const ry = index * (lineWidth + padding) - padding;
+                    const rh = lineWidth + 2 * padding;
+                    ctx.fillStyle = jobChainColor;
+                    ctx.fillRect(jobChainX, ry, jobChainW, rh);
+                    memberYs.push(ry + rh / 2);
+                });
+                if (memberYs.length > 1) {
+                    memberYs.sort((a, b) => a - b);
+                    ctx.strokeStyle = jobChainColor;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(jobChainX + jobChainW / 2, memberYs[0]);
+                    ctx.lineTo(jobChainX + jobChainW / 2, memberYs[memberYs.length - 1]);
+                    ctx.stroke();
+                }
             }
 
             results.forEach((task, index) => {
@@ -1800,7 +1870,7 @@
                 let x, width, color;
                 if (task.start_time === null) {
                     x = 0;
-                    width = canvas.width;
+                    width = cssW;
                     const getCss = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
                     const sl = (task.status || '').toLowerCase();
                     color = sl === "pending" ? getCss('--pending-bar-color') : getCss('--skipped-bar-color');
@@ -1837,25 +1907,161 @@
                 ctx.strokeStyle = "#ff3333";
                 ctx.stroke();
             });
+
+            // Vertical time-cursor: a guide line at the pointer's horizontal
+            // position with a floating "+Nh Mm Ss" label showing how far into
+            // the run that column is. Drawn on the canvas only, so it never
+            // reflows the page.
+            if (hoverX >= 0 && hoverX <= cssW) {
+                const isDark = document.body.classList.contains('night-theme');
+                const gx = Math.round(hoverX) + 0.5;   // snap guide to a crisp line
+                // Same thin, high-contrast stroke for the guide and its ticks.
+                const guideColor = isDark ? 'rgba(255, 255, 255, 0.55)' : 'rgba(0, 0, 0, 0.45)';
+
+                // Relation ticks on the guide: thin horizontal marks (ruler
+                // style) stepping off the cursor on each related row — the
+                // hovered row's needs reach to the left, the jobs it's
+                // required-by reach to the right. Same line as the guide.
+                if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
+                    const len = 7;    // tick length along the row
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = guideColor;
+                    results.forEach((task, index) => {
+                        // Aim at the middle of the job bar (nudged up a touch),
+                        // and start right on the guide so the tick reads as a
+                        // branch off the vertical line.
+                        const barMid = index * (lineWidth + padding) + lineWidth / 2;
+                        const cy = Math.round(barMid) - 0.5;
+                        if (hoveredRequires.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx - len, cy);
+                            ctx.stroke();
+                        } else if (hoveredRequiredBy.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx + len, cy);
+                            ctx.stroke();
+                        }
+                    });
+                }
+
+                // Guide line.
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(gx, 0);
+                ctx.lineTo(gx, cssH);
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = guideColor;
+                ctx.stroke();
+
+                // Offset label. maxTime/scaleX are in seconds from run start.
+                const offset = hoverX / scaleX;
+                const label = '+' + formatDuration(offset, true);
+                ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                ctx.textBaseline = 'top';
+                const padX = 5, padY = 3;
+                const tw = ctx.measureText(label).width;
+                const boxW = tw + padX * 2;
+                const boxH = 11 + padY * 2;
+                // Flip the label to the left of the cursor when it would overflow
+                // the right edge, so it stays fully visible. Round to whole pixels
+                // so the box and text stay sharp on HiDPI screens.
+                let boxX = Math.round(hoverX + 6);
+                if (boxX + boxW > cssW) boxX = Math.round(hoverX - 6 - boxW);
+                if (boxX < 0) boxX = 0;
+                const boxY = 2;
+                ctx.fillStyle = isDark ? 'rgba(20, 20, 20, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+                ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.25)';
+                ctx.lineWidth = 1;
+                if (ctx.roundRect) {
+                    ctx.beginPath();
+                    ctx.roundRect(boxX, boxY, boxW, boxH, 3);
+                    ctx.fill();
+                    ctx.stroke();
+                } else {
+                    ctx.fillRect(boxX, boxY, boxW, boxH);
+                    ctx.strokeRect(boxX, boxY, boxW, boxH);
+                }
+                ctx.fillStyle = isDark ? '#f0f0f0' : '#222';
+                ctx.fillText(label, boxX + padX, boxY + padY);
+                ctx.restore();
+            }
         }
 
         activeListeners.add(canvas, "mousemove", (event) => {
             const rect = canvas.getBoundingClientRect();
             const mouseY = event.clientY - rect.top;
+            // Map CSS px to the canvas's internal coordinate space so the time
+            // label lines up with the bars even if the two widths drift.
+            const prevHoverX = hoverX;
+            hoverX = (event.clientX - rect.left) * (cssW / rect.width);
 
             let hoveredTask = null;
             let newHoveredIndex = -1;
+            // Hit the whole row stride (line + gap), not just the thin line, so
+            // the row is easy to hover.
+            const stride = lineWidth + padding;
             for (let i = 0; i < taskRects.length; i++) {
-                const { y, height, task } = taskRects[i];
-                if (mouseY >= y && mouseY <= y + height) {
+                const { y, task } = taskRects[i];
+                if (mouseY >= y && mouseY < y + stride) {
                     hoveredTask = task;
                     newHoveredIndex = i;
                     break;
                 }
             }
 
+            const requiresMap = runtimeCache.json0?.ext?.job_requires || {};
+            const requires = hoveredTask ? requiresMap[hoveredTask.name] : null;
+
+            // The job chain (ordered [head, ..., tail]) the hovered job is a
+            // member of, if any — used for the highlight and the tooltip below.
+            const jobChains = runtimeCache.json0?.ext?.job_chains || [];
+            const hoveredChain = hoveredTask
+                ? (jobChains.find(c => Array.isArray(c) && c.includes(hoveredTask.name)) || null)
+                : null;
+
             if (newHoveredIndex !== hoveredIndex) {
                 hoveredIndex = newHoveredIndex;
+                // Recompute related rows: the hovered job's needs, and the jobs
+                // that list the hovered job among their needs (the opposite).
+                hoveredRequires = new Set(Array.isArray(requires) ? requires : []);
+                hoveredRequiredBy = new Set();
+                if (hoveredTask) {
+                    for (const [jobName, deps] of Object.entries(requiresMap)) {
+                        if (Array.isArray(deps) && deps.includes(hoveredTask.name)) {
+                            hoveredRequiredBy.add(jobName);
+                        }
+                    }
+                }
+                hoveredJobChain = new Set(hoveredChain || []);
+                drawTimeline();
+                // Native tooltip shown right on the hovered line: always the job
+                // name, plus the jobs it needs to finish first and the jobs that
+                // depend on it (one per line). Set only on row change so it
+                // doesn't flicker on mousemove.
+                if (hoveredTask) {
+                    let tip = hoveredTask.name;
+                    if (Array.isArray(requires) && requires.length > 0) {
+                        tip += "\nneeds:\n" + requires.map(r => "  " + r).join("\n");
+                    }
+                    if (hoveredRequiredBy.size > 0) {
+                        tip += "\nrequired by:\n" + [...hoveredRequiredBy].map(r => "  " + r).join("\n");
+                    }
+                    if (hoveredChain && hoveredChain.length > 1) {
+                        // Show the chain in execution order, marking the hovered
+                        // member so it's clear where it sits on the shared runner.
+                        tip += "\njob chain (runs on one runner):\n" + hoveredChain
+                            .map(r => (r === hoveredTask.name ? "> " : "  ") + r)
+                            .join("\n");
+                    }
+                    canvas.title = tip;
+                } else {
+                    canvas.title = "";
+                }
+            } else if (Math.round(hoverX) !== Math.round(prevHoverX)) {
+                // Row unchanged but the pointer moved horizontally — redraw so
+                // the time cursor and its "+Nh Mm Ss" label follow the pointer.
                 drawTimeline();
             }
 
@@ -1871,6 +2077,10 @@
 
         activeListeners.add(canvas, "mouseleave", () => {
             hoveredIndex = -1;
+            hoverX = -1;
+            hoveredRequires = new Set();
+            hoveredRequiredBy = new Set();
+            hoveredJobChain = new Set();
             drawTimeline();
             if (statusWidget?.update && originalTask) {
                 statusWidget.update(
@@ -2060,7 +2270,7 @@
                     const statusValue = result["status"] ? result["status"].toLowerCase() : "";
 
                     if (result._downstreamHref) {
-                        // Downstream result: link to private praktika.html via proxy
+                        // Downstream result: link to private report.html via proxy
                         const link = document.createElement('a');
                         link.href = result._downstreamHref;
                         link.textContent = '🔗 ' + value;
@@ -2113,7 +2323,22 @@
 
                 } else if (column === 'duration') {
                     td.classList.add('dur-column');
-                    td.textContent = value ? formatDuration(value, true) : '';
+                    const statusValue = result["status"] ? result["status"].toLowerCase() : "";
+                    if (value) {
+                        td.textContent = formatDuration(value, true);
+                    } else if (statusValue.includes('running') && result.start_time != null) {
+                        // Running job: no final duration yet, so tick the elapsed
+                        // time (now - start_time) once per second, like the sidebar
+                        // status widget does.
+                        let seconds = Math.floor(Date.now() / 1000 - result.start_time);
+                        td.textContent = formatDuration(seconds, true);
+                        activeTimers.addInterval(setInterval(() => {
+                            seconds++;
+                            td.textContent = formatDuration(seconds, true);
+                        }, 1000));
+                    } else {
+                        td.textContent = '';
+                    }
                 }
 
                 row.appendChild(td);
@@ -2272,19 +2497,17 @@
         commits: null,
         json0: null,
         json1: null,
-        prLink: null,
-        commitLink: null,
-        runLink: null,
         sha: null,
         downstreamResults: null,
         downstreamSha: null,
         downstreamError: null
     };
 
-    function storeLink(link) {
-        if (link.includes('/pull/')) runtimeCache.prLink = link;
-        else if (link.includes('/commit/')) runtimeCache.commitLink = link;
-        else if (link.includes('/actions/runs/')) runtimeCache.runLink = link;
+    // The workflow summary (json0) carries every external link under a fixed,
+    // unique ext key — change_url (PR), commit_url, run_url (the run's check),
+    // so the report reads them by key instead of pattern-matching URL shapes.
+    function summaryExt() {
+        return runtimeCache.json0?.ext || {};
     }
 
     function getTargetResults(nameParams) {
@@ -2376,9 +2599,17 @@
             footer.appendChild(a);
         }
         const result = getTargetResults(nameParams);
-        if (runtimeCache.prLink) createLinkElement(runtimeCache.prLink, 'PR', footerRight);
-        if (runtimeCache.commitLink) createLinkElement(runtimeCache.commitLink, 'Commit', footerRight);
-        const runLink = result?.ext?.run_url || runtimeCache.runLink;
+        const ext = summaryExt();
+        // PR / Commit come from the summary's fixed keys.
+        if (ext.pr_number && ext.change_url) createLinkElement(ext.change_url, 'PR', footerRight);
+        if (ext.commit_url) createLinkElement(ext.commit_url, 'Commit', footerRight);
+        // Run link: the top level (nameParams === [workflow]) shows the workflow
+        // check; ANY nested level shows the enclosing job's check. run_url only
+        // lives on the job-level result (index 1), not on deeper sub-results, so
+        // anchor on the job level rather than the currently-viewed depth — else a
+        // deep sub-result would fall back to the workflow check.
+        const jobResult = nameParams.length > 1 ? getTargetResults(nameParams.slice(0, 2)) : null;
+        const runLink = jobResult?.ext?.run_url || ext.run_url;
         if (runLink) createLinkElement(runLink, 'Run', footerRight);
         if (result) {
             let i = 1;
@@ -2475,7 +2706,13 @@
         if (result.info) {
             const textDiv = document.createElement('div');
             textDiv.id = 'info-content';
-            const info = (result.info || '').replace(/\n/g, '<br>');
+            // result.info is untrusted: for a timed-out job it carries runner-written
+            // heartbeat fields (instance_id/phase), and in general it echoes job
+            // output. Escape HTML FIRST, then apply the two intentional format
+            // substitutions (newline -> <br>, and the leading "ERROR: " badge), so
+            // injected markup like "<img onerror=...>" renders inert instead of
+            // executing script in the report origin.
+            const info = escapeHtml(result.info || '').replace(/\n/g, '<br>');
             textDiv.innerHTML = info.replace('ERROR: ', '<span class="status-error">ERROR:</span> ');
             resultsDiv.appendChild(textDiv);
         }
@@ -2600,11 +2837,13 @@
 
         let hasNewData = false;
 
+        // commits.json is scoped by workflow so branch-sharing workflows
+        // (push vs. cron vs. dispatch on main/master) keep separate sha
+        // selectors. Must match get_s3_path() in hook_html.py.
+        const commitsSuffix = `${suffix}/${encodeURIComponent(normalizeTaskName(nameParams[0]))}`;
+
         if (!runtimeCache.commits || sha === 'latest') {
-            const { data, updated, status } = await fetchJson(`${baseUrl}/${suffix}/commits.json`);
-            if (status === 403) {
-                return { error: 403, message: 'Report does not exist or expired' };
-            }
+            const { data, updated } = await fetchJson(`${baseUrl}/${commitsSuffix}/commits.json`);
             if (updated) {
                 runtimeCache.commits = data ? data : [];
                 hasNewData = true;
@@ -2649,10 +2888,6 @@
         if (updated) {
             runtimeCache.json0 = data;
             hasNewData = true;
-            if (data && data.ext) {
-                if (data.ext.change_url) storeLink(data.ext.change_url);
-                if (data.ext.run_url) storeLink(data.ext.run_url);
-            }
         }
 
         return hasNewData;
@@ -2661,15 +2896,28 @@
     // Fetch downstream (private sync) results via proxy.
     // Returns { data: [...results], error: null } or { data: null, error: "message" }
     async function fetchDownstreamData(sha, privateBaseUrl) {
-        // Step 1: Fetch sync metadata
+        // Proxy liveness: a no-cors ping resolves if the proxy answered at all
+        // (any status, even 403), and only rejects on a real connection failure.
+        // This is the sole source of the "proxy unreachable" banner — it is immune
+        // to CORS, so a reachable proxy is never flagged as down.
+        try {
+            await fetch(privateBaseUrl, { mode: 'no-cors', cache: 'no-cache' });
+        } catch (e) {
+            return { data: null, error: 'Downstream: proxy unreachable' };
+        }
+
+        // Step 1: Fetch sync metadata. The proxy is up (ping passed above), so a
+        // failure to READ this (CORS on a cross-origin report page, or simply no
+        // sync data) just means "no downstream here" — stay silent rather than
+        // posting a misleading "proxy unreachable" banner.
         let metaResult;
         try {
             metaResult = await fetchJson(`${privateBaseUrl}/sync_metadata/${sha}.json`);
         } catch (e) {
-            return { data: null, error: 'Downstream: proxy unreachable' };
+            return { data: null, error: null };
         }
         if (metaResult.status === 0) {
-            return { data: null, error: 'Downstream: proxy unreachable' };
+            return { data: null, error: null };
         }
         if (metaResult.status === 403 || !metaResult.data) {
             return { data: null, error: 'Downstream: no sync metadata for this commit' };
@@ -2680,17 +2928,19 @@
             return { data: null, error: 'Downstream: invalid sync metadata' };
         }
 
-        // Step 2: Fetch private PR result
+        // Step 2: Fetch private PR result. Metadata already loaded, so the proxy
+        // demonstrably answered — a failure here is "results not ready", not an
+        // unreachable proxy.
         let resultResult;
         try {
             resultResult = await fetchJson(
                 `${privateBaseUrl}/PRs/${encodeURIComponent(private_pr_number)}/${encodeURIComponent(private_sha)}/pr/result_pr.json`
             );
         } catch (e) {
-            return { data: null, error: 'Downstream: proxy unreachable' };
+            return { data: null, error: 'Downstream: sync PR results not available yet' };
         }
         if (resultResult.status === 0) {
-            return { data: null, error: 'Downstream: proxy unreachable' };
+            return { data: null, error: 'Downstream: sync PR results not available yet' };
         }
         if (resultResult.status === 403 || !resultResult.data) {
             return { data: null, error: 'Downstream: sync PR results not available yet' };
@@ -2703,7 +2953,7 @@
             const originalName = r.name;
             const copy = Object.assign({}, r);
             copy.name = originalName;
-            copy._downstreamHref = `${privateBaseUrl}/praktika.html?PR=${encodeURIComponent(private_pr_number)}&sha=${encodeURIComponent(private_sha)}&name_0=PR&name_1=${encodeURIComponent(originalName)}`;
+            copy._downstreamHref = `${privateBaseUrl}/report.html?PR=${encodeURIComponent(private_pr_number)}&sha=${encodeURIComponent(private_sha)}&name_0=PR&name_1=${encodeURIComponent(originalName)}`;
 
             // Rewrite links: replace origin+bucket prefix with proxy base URL.
             // privateBaseUrl is e.g. https://proxy/bucket-name, extract /bucket-name
@@ -2892,10 +3142,11 @@
         const base_url = urlParams.get('base_url');
 
         // Proxy URL: from URL param (persisted) or localStorage
-        const proxyParam = urlParams.get('proxy');
-        if (proxyParam) {
-            localStorage.setItem('privateBaseUrl', proxyParam.replace(/\/+$/, ''));
-        }
+        // The report proxy base URL (which serves private reports) is set ONLY via
+        // the explicit proxy-toggle prompt() — intentionally not from a URL query
+        // param. A ?proxy= link would let a crafted report URL silently repoint the
+        // stored proxy at an attacker origin, phishing private reports. See
+        // toggleProxy().
         const privateBaseUrl = localStorage.getItem('privateBaseUrl') || null;
 
         const nameParams = [];

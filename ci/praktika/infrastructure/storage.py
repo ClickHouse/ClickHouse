@@ -21,13 +21,16 @@ RETENTION_PREFIXES = [
     "external-pr-approvals/",
     "job-runner/",
     "workflow-orchestrator/",
+    "component-logs/",  # LogExport (per-minute Parquet) — expire with the bucket
 ]
 
-# Prefixes with their own (shorter) retention, independent of the bucket-wide
-# retention_days. Repo snapshots are large (a whole repo tree) and high-churn (one
-# per run / per PR iteration) but are consumed within minutes of creation, so they
-# expire fast to bound storage.
+# Shorter retention than the bucket-wide retention_days. Repo snapshots are large
+# and consumed within minutes, so they expire fast. They nest under PRs//REFs/; S3
+# applies the earliest-expiring matching rule, so these win over the tier default.
+# "repo-snapshots/" is the legacy location, kept to drain pre-migration objects.
 SHORT_RETENTION_PREFIXES = {
+    "PRs/repo-snapshot/v1/": 3,
+    "REFs/repo-snapshot/v1/": 3,
     "repo-snapshots/": 3,
 }
 

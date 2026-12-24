@@ -6,6 +6,7 @@ from typing import Dict, Iterable, List, Optional
 
 @dataclasses.dataclass
 class _Settings:
+    PROJECT_NAME: str = ""
     PROJECT_SLUG: str = ""
 
     ######################################
@@ -30,9 +31,6 @@ class _Settings:
 
     FINISH_WORKFLOW_JOB_NAME = "Finish Workflow"
     READY_FOR_MERGE_CUSTOM_STATUS_NAME = ""
-    # Base URL of the status badges (`<name>.svg` and `<name>-dark.svg`) in PR comments; empty: bold text.
-    # `{ref}` in it is the commit of a PR that changes the files under its rest, otherwise MAIN_BRANCH.
-    GH_STATUS_BADGE_URL = ""
     CI_CONFIG_RUNS_ON: Optional[List[str]] = None
     VALIDATE_FILE_PATHS: bool = True
     DISABLED_WORKFLOWS: Optional[List[str]] = None
@@ -51,6 +49,16 @@ class _Settings:
     # workflow plan build) on an infra error before giving up and finalizing
     # the check as failed. The job loop itself is never retried.
     MAX_RETRIES_ORCHESTRATOR = 3
+    # How long the orchestrator blocks between S3 sweeps in wait(). This is the
+    # DAG-handoff reactivity knob: a producer that finalizes mid-interval isn't
+    # noticed — and its dependents aren't dispatched — until the next sweep, so
+    # each non-job chain handoff costs up to one full interval (avg ~half). Lower =
+    # faster handoffs at the cost of proportionally more sweeps. Each sweep is a
+    # handful of S3 GET/HEADs plus one GET per in-flight job (completion +
+    # heartbeat), i.e. ~2 + 2*N requests; even a wide fan-out stays far under
+    # S3's per-prefix request ceiling, so this is cost, not a rate-limit, lever.
+    # (Job chain members run back-to-back on one runner and skip this entirely.)
+    WAIT_POLL_INTERVAL_S = 2
     # Runner controller heartbeat write interval, in seconds. Each runner
     # writes heartbeat.json for its current job at this cadence.
     HEARTBEAT_INTERVAL_S = 30
@@ -63,6 +71,25 @@ class _Settings:
     # the job is NOT failed. Surfaces a lost runner quickly (well before the
     # hard timeout) without turning a recoverable blip into a red check.
     HEARTBEAT_STALL_S = 300
+    # Minimum wall-clock gap, in seconds, between two PATCHes of the top-level
+    # workflow GitHub check. The orchestrator re-renders the check body every
+    # WAIT_POLL_INTERVAL_S; regardless of this interval it only PATCHes
+    # when the rendered body actually changed (the dominant saving). On a large
+    # CI — hundreds of concurrent workflows sharing one GitHub App installation's
+    # rate-limit bucket — raise this to further coalesce updates. One-shot
+    # transitions (startup phases, terminal completion) bypass it and always
+    # land promptly.
+    TOP_CHECK_MIN_PATCH_INTERVAL_S = 20
+    # Per-job GitHub check-run verbosity (Praktika native engine), project-wide.
+    #   "verbose" (default): every job gets a check-run driven through its full
+    #     lifecycle — queued -> in_progress -> success/skipped/failure.
+    #   "minimal": a per-job check-run is posted ONLY for jobs that end in
+    #     failure (dead/failed). Passing, skipped, queued and in-progress jobs
+    #     emit no per-job check-run at all. This drastically cuts GitHub
+    #     check-run API calls on very large CI; the full per-job table is still
+    #     shown in the top-level workflow check's summary.
+    #   Any value other than "minimal" is treated as "verbose".
+    JOB_CHECKS_MODE: str = "verbose"
     # Hard timeout: a RUNNING job silent this long is declared dead. Held well
     # above the runner queue's visibility timeout so a runner that dies mid-job
     # is recovered by redelivery first: the job_task reappears once the
@@ -72,6 +99,29 @@ class _Settings:
     # before this timeout. The gap above visibility_timeout budgets that
     # redelivery plus a cold ASG launch and boot.
     HEARTBEAT_TIMEOUT_S = 900
+    # Job chain (chained jobs on one runner): the maximum time, in seconds, a
+    # job chain member may stall waiting for an external dependency (a job outside
+    # its job chain) to reach a terminal state before the member — and the rest of
+    # the chain — is failed and the runner released. This is a safety net; a
+    # stall is also ended early by the dependency finishing (proceed), the
+    # dependency failing/being cancelled (fail the job chain), or the whole run
+    # being cancelled/finalized. See docs/job-chains.md.
+    JOB_CHAIN_MAX_STALL_SEC: int = 15 * 60
+
+    ######################################
+    #     CI capacity throttle (backpressure)   #
+    ######################################
+    # Before dispatching, the orchestrator holds a workflow until none of the
+    # runner pools it uses are at max capacity, instead of piling jobs onto a
+    # saturated pool's queue. Capacity is read from the pool-autoscaler's
+    # `pool_capacity.json` snapshot; if that snapshot is absent or unreadable the
+    # throttle fails open (dispatches immediately), so it is inert until the
+    # autoscaler is deployed with S3_BUCKET set.
+    #
+    # How long the throttle waits between capacity re-checks while a workflow is
+    # held. The autoscaler refreshes the snapshot once a minute, so polling
+    # faster only re-reads a stale object.
+    CI_CAPACITY_POLL_INTERVAL_S = 60
 
     ######################################
     #   S3 (artifact storage) settings   #
@@ -121,6 +171,13 @@ class _Settings:
     # short jobs on small runners are too noisy and not worth right-sizing.
     HOST_METRICS_MIN_LABEL_DURATION_SEC: int = 1800
     HOST_METRICS_MIN_LABEL_MEM_GB: int = 15
+    # A kernel OOM kill is counted machine-wide via /proc/vmstat oom_kill, but a
+    # memory-cgroup (CONSTRAINT_MEMCG) kill may hit an unrelated co-tenant that
+    # runs in its own cgroup with its own limit (e.g. a host security sensor),
+    # not the job. A kill whose victim cgroup/task matches one of these
+    # substrings is surfaced as a warning but does not fail the job. Empty by
+    # default (every OOM fails the job); set in a fork to name its host agents.
+    HOST_METRICS_OOM_IGNORE_CGROUPS: Optional[List[str]] = None
     GH_AUTH_LAMBDA_NAME: str = ""
     GH_AUTH_LAMBDA_REGION: str = ""
 
@@ -140,7 +197,7 @@ class _Settings:
     # (required for private submodules); otherwise they run anonymously.
     ENABLE_SUBMODULE_CLONE_AUTH: bool = False
     # If enabled, Config Workflow snapshots the whole repo state once and publishes
-    # it to S3 (repo-snapshots/v1/{PRs,REFs}/<sha256>.tar.zst); every downstream job
+    # it to S3 ({PRs,REFs}/repo-snapshot/v1/<sha256>.tar.zst); every downstream job
     # restores it instead of cloning from GitHub.
     ENABLE_S3_REPO_SNAPSHOT: bool = False
     # For pull_request runs (requires ENABLE_S3_REPO_SNAPSHOT), snapshot the
@@ -166,7 +223,12 @@ class _Settings:
     S3_REPORT_BUCKET: str = ""
     # Optional: upstream report bucket to merge issue catalogs from (e.g. "clickhouse-test-reports")
     S3_UPSTREAM_REPORT_BUCKET: str = ""
+    # Local source file for the report viewer page.
     HTML_PAGE_FILE: str = "./ci/praktika/praktika.html"
+    # Fixed object name the report viewer page is uploaded under (and referenced
+    # by in report URLs) across all projects. A single constant keeps cross-project
+    # (downstream) links valid without carrying a per-project name around.
+    HTML_PAGE_NAME: str = "report.html"
     S3_BUCKET_TO_HTTP_ENDPOINT: Optional[Dict[str, str]] = None
     TEXT_CONTENT_EXTENSIONS: Iterable[str] = frozenset([".txt", ".log"])
     # Compress if text file size exceeds this threshold (in MB, 0 - disable compression)
@@ -188,8 +250,17 @@ class _Settings:
     # auth header" — runners rely on the server-side <no_password/> ACL
     # gated by VPC CIDR.
     SECRET_CI_DB_CONNECTION: str = ""
+    # Optional SSM secret for an external result-export CIDB (result_export
+    # external_cidb destination). Registered as a workflow secret / runner SSM
+    # grant when set, so runners can resolve it.
+    SECRET_CI_DB_CONNECTION_EXTERNAL: str = ""
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
+
+    # Result-export destinations: a list of praktika.result_export.ResultExport
+    # configs. None => a single internal CIDB. See ResultExport / ResultExporter.
+    RESULT_EXPORT: Optional[List] = None
+
     CI_DB_INSERT_TIMEOUT_SEC = 20
     CI_DB_QUERY_TIMEOUT_SEC = 60
 
@@ -218,6 +289,7 @@ class _Settings:
 
 
 _USER_DEFINED_SETTINGS = [
+    "PROJECT_NAME",
     "PROJECT_SLUG",
     "PRAKTIKA_DEBUG",
     "ENABLE_S3_REPO_SNAPSHOT",
@@ -243,17 +315,19 @@ _USER_DEFINED_SETTINGS = [
     "DOCKER_BUILD_AMD_RUNS_ON",
     "ENABLE_MULTIPLATFORM_DOCKER_IN_ONE_JOB",
     "CI_CONFIG_JOB_NAME",
-    "GH_STATUS_BADGE_URL",
     "PYTHON_INTERPRETER",
     "PYTHON_PACKET_MANAGER",
     "MAX_RETRIES_S3",
     "MAX_RETRIES_GH",
     "MAX_RETRIES_ORCHESTRATOR",
+    "WAIT_POLL_INTERVAL_S",
     "HEARTBEAT_INTERVAL_S",
     "RUNNER_PICKUP_TIMEOUT_S",
     "HEARTBEAT_STALL_S",
     "HEARTBEAT_TIMEOUT_S",
-    "DEAD_JOB_MAX_REDISPATCH",
+    "JOB_CHAIN_MAX_STALL_SEC",
+    "TOP_CHECK_MIN_PATCH_INTERVAL_S",
+    "JOB_CHECKS_MODE",
     "VALIDATE_FILE_PATHS",
     "SECRET_DOCKER_REGISTRY",
     "DOCKERHUB_USERNAME",
@@ -262,8 +336,10 @@ _USER_DEFINED_SETTINGS = [
     "DOCKER_LAYER_COMPRESSION_LEVEL",
     "READY_FOR_MERGE_CUSTOM_STATUS_NAME",
     "SECRET_CI_DB_CONNECTION",
+    "SECRET_CI_DB_CONNECTION_EXTERNAL",
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
+    "RESULT_EXPORT",
     "CI_DB_INSERT_TIMEOUT_SEC",
     "GH_AUTH_LAMBDA_NAME",
     "GH_AUTH_LAMBDA_REGION",
@@ -286,6 +362,8 @@ _USER_DEFINED_SETTINGS = [
     "HOST_METRICS_DISK_PATH",
     "HOST_METRICS_MIN_LABEL_DURATION_SEC",
     "HOST_METRICS_MIN_LABEL_MEM_GB",
+    "HOST_METRICS_OOM_IGNORE_CGROUPS",
+    "HTML_PAGE_NAME",
 ]
 
 

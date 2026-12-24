@@ -19,7 +19,6 @@ from urllib.parse import unquote, urlparse
 
 from ._environment import _Environment
 from .artifact import Artifact
-from .cidb import CIDB
 from .digest import Digest
 from .docker import (  # noqa: F401  - re-exported: the pull policy moved to docker.py
     _IMAGE_PULL_RETRIES,
@@ -52,6 +51,17 @@ _TIMESTAMP_INDENT = len(
 def _job_python_env() -> dict:
     env = os.environ.copy()
 
+    # The native-job subprocess (``python3 -m praktika.native_jobs ...``) must
+    # import the SAME praktika that is running right now. Under the PYTHONPATH
+    # runtime model the controller runs praktika straight from the checkout with
+    # no per-task install (see venv_manager.resolve_praktika_runtime), so the base
+    # venv's site-packages can hold a STALE leftover copy. Anchor on the executing
+    # package's root (the parent of this ``praktika/`` package) and put it first,
+    # so the native job resolves to the same tree as its parent runner rather than
+    # the installed copy. When praktika itself runs from site-packages this root is
+    # already site-packages, so it is a no-op in that mode.
+    runtime_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
     # Keep the runtime environment ahead of the checkout. Jobs reference their
     # config as ``ci.*`` modules, so only the repo root ("."; the parent of the
     # ``ci`` package) belongs on PYTHONPATH — NOT "./ci". Putting "./ci" on the
@@ -64,7 +74,7 @@ def _job_python_env() -> dict:
     if hasattr(site, "getusersitepackages"):
         site_paths.append(site.getusersitepackages())
 
-    pythonpath_entries = []
+    pythonpath_entries = [runtime_root]
     for entry in site_paths:
         if entry and entry not in pythonpath_entries:
             pythonpath_entries.append(entry)
@@ -110,27 +120,7 @@ def _staged_praktika_package_dir() -> str:
 
 
 def _should_post_commit_status(workflow):
-    return workflow.engine != Workflow.Engine.PRAKTIKA
-
-
-def _fails_merge_group(workflow, job, result) -> bool:
-    """Whether the result of this job alone decides that its merge group cannot be merged.
-
-    The verdict belongs to the final job (`_finish_workflow`), and this must never be
-    stricter than it: a group reported as failed is thrown away by the merge queue, and
-    the final job cannot take that back.
-    """
-    if not workflow.enable_merge_ready_status:
-        return False
-    if not result.is_completed() or result.is_ok() or result.is_dropped():
-        return False
-    if job.allow_failure:
-        return False
-    # The final job checks the open issues once more and forgives the failures that
-    # have one by then.
-    if workflow.enable_open_issues_check:
-        return False
-    return True
+    return not Workflow.Engine.is_native(workflow.engine)
 
 
 class _TimestampedStream:
@@ -299,6 +289,13 @@ class Runner:
             JOB_CONFIG=job,
         ).dump()
 
+        # TODO: push change-filtering is not wired up. GH.get_changed_file_statuses()
+        # already supports the push range (it reads PUSH_BEFORE_SHA and walks
+        # before..head via _get_push_file_statuses), but this store step is gated to
+        # pr > 0, so native push Config jobs reach check_affected_jobs() with no
+        # changed_files in JOB_KV_DATA and fail open — every job runs instead of
+        # filtering on before..head_sha. To enable, also fetch/store statuses when
+        # info.is_push_event and PUSH_BEFORE_SHA is set.
         if pr and pr > 0:
             changed_file_statuses = GH.get_changed_file_statuses()
             if changed_file_statuses is not None:
@@ -319,7 +316,7 @@ class Runner:
         Result.create_from(name=job.name, status=Result.Status.PENDING).dump()
 
     def _setup_env(self, _workflow, job):
-        # source env file to write data into the filesystem (workflow config json, workflow status json)
+        # source env file to write data into fs (workflow config json, workflow status json)
         Shell.check(f". {Settings.ENV_SETUP_SCRIPT}", verbose=True, strict=True)
 
         # parse the same env script and apply envs from python so that this process sees them
@@ -380,12 +377,36 @@ class Runner:
     def _pre_run(self, workflow, job, local_job_run=False):
         if job.name == Settings.CI_CONFIG_JOB_NAME:
             GH.print_actions_debug_info()
-        dirty = Shell.get_output("git status --short --ignore-submodules=dirty", verbose=False) or ""
+        # --ignore-submodules=dirty: skip the nested per-submodule work-tree scan
+        # (159 submodules / ~700k files in this repo), which added 40-75s to each
+        # build job's state note. Still reports every superproject change and any
+        # submodule whose checked-out commit moved; nothing parses these notes.
+        dirty = (
+            Shell.get_output(
+                "git status --short --ignore-submodules=dirty", verbose=False
+            )
+            or ""
+        )
         if dirty:
             print(f"NOTE: Dirty repo state before job start:\n{dirty}")
         else:
             print("NOTE: Repo state is clean before job start")
         env = _Environment.get()
+
+        # Job chain: announce that this job runs as part of a chain pinned to one
+        # runner with a shared, un-cleaned ci/tmp. Logged once per member at its
+        # start (each member runs as its own `praktika orchestrate job`).
+        # See docs/job-chains.md.
+        job_chain = workflow.get_job_chain(
+            workflow.job_chain_head_name(job.name)
+        )
+        if len(job_chain) > 1:
+            role = "head" if workflow.is_job_chain_head(job.name) else "member"
+            print(
+                f"NOTE: job [{job.name}] is a job chain {role} "
+                f"(chain: {' -> '.join(job_chain)}); runs on the head's "
+                f"runner with a shared ci/tmp and no cleanup between members"
+            )
 
         result = Result(
             name=job.name,
@@ -393,9 +414,7 @@ class Runner:
             start_time=Utils.timestamp(),
         )
         if env.WORKFLOW_JOB_DATA:
-            result.add_ext_key_value(
-                "run_url", f"{env.RUN_URL}/job/{env.WORKFLOW_JOB_DATA['check_run_id']}"
-            )
+            result.add_ext_key_value("run_url", Info().get_job_url())
         result.dump()
 
         if not local_job_run:
@@ -439,17 +458,57 @@ class Runner:
             else:
                 prefixes = [env.get_s3_prefix()] * len(required_artifacts)
             missing_artifacts = []
+            # Job chain: an artifact produced by an EARLIER member of this job's
+            # job chain that ACTUALLY RAN on this runner was generated in the shared,
+            # un-cleaned ci/tmp (same runner, no clean between members), so it is
+            # already on local disk at the path the producing job wrote it. Skip the
+            # download entirely — there is NO S3 fallback for such artifacts: it is
+            # the consuming job script's responsibility to read it from its known
+            # workspace location rather than from INPUT_DIR.
+            #
+            # A predecessor that did NOT run here — cache/filter-skipped, or ran on a
+            # different runner before an infra-resume on a fresh ci/tmp — has its
+            # output only in S3 and must still download. The chain driver records the
+            # members it ran in `job_chain_ran.json`. See docs/job-chains.md.
+            idx = job_chain.index(job.name) if job.name in job_chain else 0
+            job_chain_predecessors = set(job_chain[:idx])
+            job_chain_ran = set()
+            if job_chain_predecessors:
+                ran_path = Path(Settings.TEMP_DIR) / "job_chain_ran.json"
+                if ran_path.is_file():
+                    try:
+                        with open(ran_path, "r", encoding="utf-8") as f:
+                            job_chain_ran = set(json.load(f) or [])
+                    except Exception:
+                        job_chain_ran = set()
             for artifact, prefix in zip(required_artifacts, prefixes):
+                if (
+                    artifact._provided_by in job_chain_predecessors
+                    and artifact._provided_by in job_chain_ran
+                ):
+                    print(
+                        f"NOTE: artifact [{artifact.name}] is provided by job chain "
+                        f"member [{artifact._provided_by}] which ran on this runner — "
+                        f"already materialized in the workspace; skipping download "
+                        f"(the job script reads it from its workspace location)"
+                    )
+                    continue
                 if artifact.compress_zst:
                     assert not isinstance(
                         artifact.path, (tuple, list)
                     ), "Not yes supported for compressed artifacts"
-                    artifact.path = f"{Path(artifact.path).name}.zst"
-
-                if isinstance(artifact.path, (tuple, list)):
-                    artifact_paths = artifact.path
+                    # Do not mutate the shared Artifact.Config.path: multiple chain
+                    # members/jobs can consume the same artifact object, and mutating
+                    # it again would append ".zst" a second time (double suffix,
+                    # wrong S3 key).
+                    download_path = f"{Path(artifact.path).name}.zst"
                 else:
-                    artifact_paths = [artifact.path]
+                    download_path = artifact.path
+
+                if isinstance(download_path, (tuple, list)):
+                    artifact_paths = download_path
+                else:
+                    artifact_paths = [download_path]
 
                 for artifact_path in artifact_paths:
                     if "*" in artifact_path:
@@ -604,6 +663,24 @@ class Runner:
             if not result.is_skipped():
                 for label, hint in HostMetricsCollector.classify(host_metrics):
                     result.set_label(label, hint=hint)
+            if host_metrics.get("oom_kill"):
+                job_relevant = cls._attach_oom_evidence(
+                    result, int(host_metrics["oom_kill"])
+                )
+                # A job-relevant OOM kill fails the job, regardless of exit code:
+                # "exit 0 despite an OOM" is exactly the silent failure we're
+                # surfacing (an OK Result may have been persisted before a
+                # teardown OOM, or a wrapper may swallow an OOM-killed worker).
+                # The exit-code block below is a no-op once a Result
+                # is_completed(), so force it here. Preserve an already-failed
+                # status; promote OK / still-running to ERROR. (oom_kill is the
+                # machine-wide /proc/vmstat counter, so a memory-cgroup kill of
+                # an unrelated co-tenant - e.g. a host security sensor hitting
+                # its own cgroup limit - still bumps it; _attach_oom_evidence
+                # reads the kernel log and returns False for such kills so they
+                # are surfaced as a warning without failing the job.)
+                if job_relevant and (not result.is_completed() or result.is_ok()):
+                    result.set_status(Result.Status.ERROR)
         if exit_code != 0:
             if not result.is_completed():
                 # Read the tail up front so a docker daemon death (exit 125 +
@@ -648,6 +725,124 @@ class Runner:
         result.dump()
         return result
 
+    @staticmethod
+    def _oom_kill_is_job_relevant(kernel_log):
+        """Decide whether an OOM kill seen in the kernel log should fail the job.
+
+        ``/proc/vmstat`` ``oom_kill`` is a machine-wide counter: it is bumped by
+        an OOM kill in *any* memory cgroup, including a co-tenant host agent that
+        hit its own cgroup limit and has nothing to do with the job. A memory
+        cgroup (``constraint=CONSTRAINT_MEMCG``) kill whose victim cgroup/task
+        matches ``Settings.HOST_METRICS_OOM_IGNORE_CGROUPS`` is treated as such a
+        co-tenant and does not fail the job. Any kill that is not clearly a
+        co-tenant - a global OOM (``CONSTRAINT_NONE``), a job-cgroup kill, or an
+        unparseable line - is job-relevant, keeping the fail-closed default.
+        """
+        ignore = [c for c in (Settings.HOST_METRICS_OOM_IGNORE_CGROUPS or []) if c]
+        if not ignore:
+            return True
+        oom_lines = [ln for ln in kernel_log.splitlines() if "oom-kill:constraint=" in ln]
+        if not oom_lines:
+            # Counter fired but the kernel log is missing/unparseable (e.g. no
+            # journalctl access): fail closed, we cannot prove it was a co-tenant.
+            return True
+        for line in oom_lines:
+            if "constraint=CONSTRAINT_MEMCG" not in line:
+                return True  # a global/host OOM affects the job too
+            if not any(token in line for token in ignore):
+                return True  # a memcg kill we do not recognize as a co-tenant
+        return False  # every OOM kill was an ignored co-tenant cgroup
+
+    @classmethod
+    def _attach_oom_evidence(cls, result, oom_kill_count):
+        """Surface a kernel OOM kill that fired during the job.
+
+        The host-metrics collector saw ``/proc/vmstat`` ``oom_kill`` increase
+        during the run, i.e. the kernel OOM killer took a process (commonly why
+        a job is killed or the box goes dark). Add a warning naming it — with
+        the peak RAM from the metrics summary and the kernel's "Killed process"
+        line — and attach the recent kernel log so the report explains the
+        death without a separate journal/CloudWatch query. All best-effort:
+        ``journalctl -k`` needs root (the controller runs the job-runner as
+        root) and a journald backend; a miss just omits the attachment.
+
+        Returns ``True`` if the kill should fail the job, ``False`` if it was an
+        unrelated co-tenant (see ``_oom_kill_is_job_relevant``).
+        """
+        try:
+            metrics = (result.ext or {}).get("metrics") or {}
+        except Exception:
+            metrics = {}
+        peak = ""
+        try:
+            peaks = metrics.get("peaks") or {}
+            if peaks.get("mem_gb") and metrics.get("mem_total_gb"):
+                peak = f" Peak RAM {peaks['mem_gb']}/{metrics['mem_total_gb']} GB."
+        except Exception:
+            peak = ""
+        # Scope the kernel-log scan to THIS job's run. journalctl -k returns the
+        # recent kernel ring, which on a quiet runner can span hours and still hold
+        # a PRIOR job's OOM; _oom_kill_is_job_relevant treats any non-ignored line
+        # it sees as current, so without a lower bound an earlier job's real OOM
+        # could fail a job whose only new kill was an ignored co-tenant. The metrics
+        # collector stamps the counter-baseline time (oom_kill_since_ts) at job
+        # start; bound --since to it (realtime epoch, same clock as journald).
+        since_ts = metrics.get("oom_kill_since_ts")
+        since = f"--since @{int(since_ts)} " if since_ts else ""
+        kernel_log = ""
+        try:
+            kernel_log = (
+                Shell.get_output(f"journalctl -k --no-pager {since}-n 2000 2>/dev/null")
+                or ""
+            )
+        except Exception:
+            kernel_log = ""
+        killed = ""
+        for line in kernel_log.splitlines():
+            if "Killed process" in line:
+                killed = line.split("Killed process", 1)[1].strip()
+        job_relevant = cls._oom_kill_is_job_relevant(kernel_log)
+        if job_relevant:
+            msg = (
+                f"Runner OOM: the kernel OOM killer fired {oom_kill_count}x during "
+                f"this job — likely why it was killed or went unresponsive."
+                f"{peak}" + (f" Killed process {killed}." if killed else "")
+            )
+        else:
+            msg = (
+                f"Kernel OOM killer fired {oom_kill_count}x during this job in an "
+                f"unrelated co-tenant cgroup — not counted as a job failure."
+                f"{peak}" + (f" Killed process {killed}." if killed else "")
+            )
+        result.add_warning(msg)
+        print(f"WARNING: {msg}")
+        if kernel_log:
+            try:
+                oom_file = f"{Settings.TEMP_DIR}/oom_kernel.log"
+                # TEMP_DIR (./ci/tmp) sits inside the checkout that is mounted
+                # writable into the job container, so job code can pre-plant a
+                # symlink at this predictable path. This write runs host-side as
+                # root AFTER the job has exited, so there is no live process to
+                # race: unlink whatever is there (removes a symlink without
+                # following it) and create exclusively with O_NOFOLLOW, so a
+                # re-appearing symlink aborts the write instead of being chased
+                # into an arbitrary host file.
+                try:
+                    os.unlink(oom_file)
+                except FileNotFoundError:
+                    pass
+                fd = os.open(
+                    oom_file,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o644,
+                )
+                with os.fdopen(fd, "w", encoding="utf8") as f:
+                    f.write(kernel_log + "\n")
+                result.set_files([oom_file], strict=False)
+            except OSError as e:
+                print(f"WARNING: could not write OOM kernel log: {e}")
+        return job_relevant
+
     def _run(
         self,
         workflow,
@@ -671,7 +866,7 @@ class Runner:
         if preserve_stdio:
             print("WARNING: Preserving stdio")
 
-        # workaround for old clickhouse jobs
+        # work around for old clickhouse jobs
         os.environ["PRAKTIKA"] = "1"
         if env.WORKFLOW_CONFIG:
             try:
@@ -838,6 +1033,8 @@ class Runner:
         if job.run_in_docker and not no_docker:
             # Retry the pull `docker run` would otherwise do implicitly and only once.
             # Bounded per attempt: job.timeout only starts with TeePopen below.
+            # Normally the pre-run already kicked this off in the background; start
+            # one here only if it is missing or was for a different image.
             if not image_pull or image_pull.image != docker:
                 image_pull = _BackgroundImagePull(docker)
             for matched, attempt, attempts in image_pull.wait():
@@ -867,7 +1064,7 @@ class Runner:
                 host_metrics = host_metrics_collector.stop()
 
                 # When running Docker containers as root (non-rootless mode), any files
-                # created by the job will be owned by root. Fix ownership here, before
+                # created by the job will be owned by root.  Fix ownership here, before
                 # reading the result file or writing the host-side result, so that the
                 # host user can open them without a PermissionError.
                 if job.run_in_docker and not no_docker and from_root:
@@ -904,7 +1101,8 @@ class Runner:
                     ).dump()
                     exit_code = 0
         finally:
-            # Idempotent no-op if stop() already ran; still joins the sampling thread if TeePopen raised.
+            # Idempotent: a no-op if stop() already ran above; guarantees the
+            # sampling thread is always joined even if TeePopen raised.
             host_metrics_collector.stop()
 
         return exit_code
@@ -964,6 +1162,16 @@ class Runner:
                 status=Result.Status.ERROR,
                 info=f"Failed to read Result json, ex: [{e}]",
             ).dump()
+
+        # The result just loaded is this job's result (from_fs is keyed by
+        # job.name — the normalized filename can collide even when the name the
+        # job's script wrote differs). The workflow report keys each job's row by
+        # exact name, so a mismatched top-level name would never update the row,
+        # leaving it stuck RUNNING even though the job's check goes green. Reset
+        # it to the authoritative job name.
+        if result.name != job.name:
+            result.name = job.name
+            result.dump()
 
         if not result.is_completed():
             if enable_exit_code_result:
@@ -1041,6 +1249,13 @@ class Runner:
 
         is_final_job = job.name == Settings.FINISH_WORKFLOW_JOB_NAME
         is_initial_job = job.name == Settings.CI_CONFIG_JOB_NAME
+        # On the native path the orchestrator owns the workflow summary and the
+        # runner is no longer a writer of it; post_run does not download it
+        # either (see HtmlRunnerHooks.post_run). The summary is materialized
+        # locally only for the final job (by _finish_workflow), so the
+        # summary-consuming steps below run only for the final job here. Off the
+        # native path (GHA) they keep their original per-job behavior.
+        native_report = env.ORCHESTRATOR_OWNS_REPORT
 
         if run_exit_code == 0 or result.do_not_block_pipeline_on_failure():
             providing_artifacts = []
@@ -1150,56 +1365,54 @@ class Runner:
         if env.TRACEBACKS:
             result.set_info("===\n" + "---\n".join(env.TRACEBACKS))
 
-        ci_db = None
-        if workflow.enable_cidb and not Settings.SECRET_CI_DB_CONNECTION:
-            # Clear, non-fatal message instead of a cryptic
-            # "Failed to find secret []" from get_secret("").
-            print(
-                "NOTE: CIDB is enabled but Settings.SECRET_CI_DB_CONNECTION is "
-                "not set — skipping CIDB insert."
-            )
-        elif workflow.enable_cidb:
-            print("Insert results to CIDB")
-            try:
-                conn_secret = workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION)
-                assert conn_secret
-                ci_db = CIDB.from_connection_secret(conn_secret.get_value()).insert(
-                    result, result_name_for_cidb=job.result_name_for_cidb
-                )
-            except Exception as ex:
-                traceback.print_exc()
-                error = f"Failed to insert data into CI DB, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+        # The exporter that inserted the job rows and can build the per-test
+        # statistics link (the internal CIDB today); None if none did.
+        stats_exporter = None
+        if workflow.enable_cidb:
+            from .result_export import build_result_exporters
+
+            for exporter in build_result_exporters(workflow):
+                ok, note = exporter.is_configured()
+                if not ok:
+                    # Clear, non-fatal message instead of a cryptic
+                    # "Failed to find secret []" from get_secret("").
+                    print(note)
+                    continue
+                print(f"Insert results to [{exporter.label}]")
+                try:
+                    exporter.export_job_result(result, job.result_name_for_cidb)
+                    if stats_exporter is None and exporter.supports_stats_link():
+                        stats_exporter = exporter
+                except Exception as ex:
+                    # Best-effort: a down/misconfigured result-export destination
+                    # must not fail the job — one of several destinations may be
+                    # unavailable (e.g. external DB not yet provisioned).
+                    traceback.print_exc()
+                    print(
+                        f"WARNING: failed to insert results into [{exporter.label}], "
+                        f"exception [{ex}]"
+                    )
 
             try:
                 test_cases_result = result.get_sub_result_by_name(
                     name=job.result_name_for_cidb
                 )
-                if test_cases_result and not test_cases_result.is_ok() and ci_db:
+                if test_cases_result and not test_cases_result.is_ok() and stats_exporter:
                     for test_case_result in test_cases_result.results:
                         if not test_case_result.is_ok():
                             test_case_result.set_label(
                                 Result.Label.CIDB,
-                                link=ci_db.get_link_to_test_case_statistics(
-                                    test_case_result.name,
-                                    failure_patterns=Settings.TEST_FAILURE_PATTERNS,
-                                    test_output=test_case_result.info,
-                                    url=Settings.CI_DB_READ_URL,
-                                    user=Settings.CI_DB_READ_USER,
-                                    job_name=job.name,
-                                    pr_base_branches=[
-                                        env.BASE_BRANCH,
-                                        Settings.MAIN_BRANCH,
-                                    ],
+                                link=stats_exporter.get_stats_link(
+                                    test_case_result, job, env
                                 ),
                             )
                     result.dump()
             except Exception as ex:
                 traceback.print_exc()
-                error = f"Failed to set CIDB label for test cases, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+                print(
+                    f"WARNING: failed to set CIDB label for test cases, "
+                    f"exception [{ex}]"
+                )
 
         result.dump()
 
@@ -1213,11 +1426,15 @@ class Runner:
             # should be done before HtmlRunnerHooks.post_run(workflow, job)
             #   to upload updated job and workflow results to S3
             try:
-                if is_final_job:
-                    # re-check entire workflow in the final job as some new issues may appear
+                if is_final_job and not native_report:
+                    # Non-native: re-check the whole workflow in the final job as
+                    # some new issues may appear.
                     workflow_result = Result.from_fs(workflow.name)
                     _check_and_link_open_issues(workflow_result, job_name="")
-                else:
+                elif not is_final_job:
+                    # Per-job check — issues live in real jobs. On the native path
+                    # this is the only open-issues path: the orchestrator owns the
+                    # summary and does not need a final-job workflow re-check.
                     _check_and_link_open_issues(result, job_name=job.name)
             except Exception as e:
                 print(f"ERROR: failed to check open issues: {e}")
@@ -1245,34 +1462,6 @@ class Runner:
                     )
                     print("ERROR: Failed to post commit status for the job")
 
-        # The merge queue reads the merge-ready status, which the final job posts when
-        # every other job has finished. A merge group is lost with its first failed job,
-        # though, and while the queue does not know it, the pull request stays in the
-        # queue and the groups behind it keep building on top of it. Say so at once.
-        # The final job posts the status again, with all the failed jobs.
-        if (
-            info.is_merge_queue_event
-            and not is_final_job
-            and _should_post_commit_status(workflow)
-            and _fails_merge_group(workflow, job, result)
-        ):
-            print(
-                f"Merge group cannot be merged: [{job.name}] is [{result.status}] - "
-                f"report it without waiting for the other jobs"
-            )
-            if not (
-                GHAuth.auth(workflow, no_strict=True)
-                and GH.post_commit_status(
-                    name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
-                    or f"Ready For Merge [{workflow.name}]",
-                    status=Result.Status.FAIL,
-                    description=f"Failed: {job.name}",
-                    url="",
-                )
-            ):
-                print("ERROR: failed to set ReadyForMerge status")
-                env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
-
         # Always run report generation at the end to finalize workflow status with latest job result
         if workflow.enable_report:
             print("Run html report hook")
@@ -1287,42 +1476,75 @@ class Runner:
                         url=Info().get_report_url(latest=False),
                     )
 
-            workflow_result = Result.from_fs(workflow.name)
-            if is_final_job and ci_db:
+            # Off the native path the final job inserts the workflow-usage row and
+            # the consumers below read the summary for it. On the native path the
+            # orchestrator does all of this (run_native_finalizers), so the runner
+            # neither reads nor consumes the summary — reading it for a non-final
+            # job would also raise FileNotFoundError (it is never downloaded).
+            workflow_result = None
+            if not native_report:
+                workflow_result = Result.from_fs(workflow.name)
+            if is_final_job and workflow.enable_cidb and not native_report:
                 # run after HtmlRunnerHooks.post_run(), when the workflow Result
                 # has up-to-date storage/compute/pipeline-utilization data. All
                 # three are written as a single workflow-level summary row into
-                # the `attributes` JSON column.
-                # Highest per-job re-run count in the pipeline (0 = no job was
+                # the `attributes` JSON column, to each configured exporter.
+                # Highest per-job attempt in the pipeline (1-based; 1 = no job was
                 # re-run). Marks a usage row whose storage/compute totals reflect
                 # re-run attempts rather than a single clean pass — the
-                # orchestrator stamps each job's re-run count into its result ext.
-                max_rerun_count = max(
-                    (
-                        int((r.ext or {}).get("rerun_count") or 0)
-                        for r in workflow_result.results
-                    ),
-                    default=0,
-                )
-                ci_db.insert_workflow_usage(
-                    pipeline_utilization=PipelineUtilization.from_dict(
-                        workflow_result.ext.get("pipeline_utilization", {})
-                    ),
-                    storage_usage=StorageUsage.from_dict(
-                        workflow_result.ext.get("storage_usage", {})
-                    ),
-                    compute_usage=ComputeUsage.from_dict(
-                        workflow_result.ext.get("compute_usage", {})
-                    ),
-                    job_counts=self._pipeline_job_counts(workflow_result.results),
-                    start_time=workflow_result.start_time,
-                    duration_s=workflow_result.update_duration().duration,
-                    workflow_status=workflow_result.status,
-                    rerun_count=max_rerun_count,
-                )
+                # orchestrator stamps each job's attempt into its result ext.
+                from .result_export import build_result_exporters
 
-        if workflow.enable_gh_summary_comment and (
-            job.name == Settings.FINISH_WORKFLOW_JOB_NAME or not result.is_ok()
+                def _coerce(cls, v):
+                    # ext may hold a dict (fs) or a live usage object; accept both.
+                    return v if isinstance(v, cls) else cls.from_dict(v or {})
+
+                try:
+                    max_run_attempt = max(
+                        (
+                            int((r.ext or {}).get("run_attempt") or 1)
+                            for r in workflow_result.results
+                        ),
+                        default=1,
+                    )
+                    usage = dict(
+                        pipeline_utilization=_coerce(
+                            PipelineUtilization,
+                            workflow_result.ext.get("pipeline_utilization"),
+                        ),
+                        storage_usage=_coerce(
+                            StorageUsage, workflow_result.ext.get("storage_usage")
+                        ),
+                        compute_usage=_coerce(
+                            ComputeUsage, workflow_result.ext.get("compute_usage")
+                        ),
+                        job_counts=self._pipeline_job_counts(workflow_result.results),
+                        start_time=workflow_result.start_time,
+                        duration_s=workflow_result.update_duration().duration,
+                        workflow_status=workflow_result.status,
+                        run_attempt=max_run_attempt,
+                    )
+                except Exception as e:
+                    print(f"WARNING: failed to build workflow usage: {e}")
+                    usage = None
+                for exporter in build_result_exporters(workflow) if usage else []:
+                    ok, note = exporter.is_configured()
+                    if not ok:
+                        print(note)
+                        continue
+                    try:
+                        exporter.export_workflow_usage(usage)
+                    except Exception as e:
+                        print(
+                            f"WARNING: failed to insert workflow usage into "
+                            f"[{exporter.label}]: {e}"
+                        )
+
+        # On the native path the orchestrator posts the summary comment
+        # (run_native_finalizers); off it, the runner does, per the original
+        # per-job / final-job triggers.
+        if workflow.enable_gh_summary_comment and not native_report and (
+            is_final_job or not result.is_ok()
         ) and GHAuth.auth(workflow, no_strict=True):
             workflow_result = Result.from_fs(workflow.name)
             try:
@@ -1345,6 +1567,7 @@ class Runner:
         if (
             workflow.enable_automerge
             and is_final_job
+            and not native_report
             and workflow.is_event_pull_request()
         ):
             try:
@@ -1371,8 +1594,10 @@ class Runner:
                     file=f,
                 )
 
-        # Send Slack notifications after workflow status is finalized by HtmlRunnerHooks.post_run()
-        if workflow.enable_slack_feed and (
+        # Send Slack notifications after workflow status is finalized by
+        # HtmlRunnerHooks.post_run(). On the native path the orchestrator owns the
+        # feed (run_native_finalizers); off it, the runner does.
+        if workflow.enable_slack_feed and not native_report and (
             is_final_job or is_initial_job or not result.is_ok()
         ):
             updated_emails = []
@@ -1397,7 +1622,14 @@ class Runner:
                     traceback.print_exc()
                     print(f"ERROR: failed to notify Slack users: {e}")
 
-        dirty = Shell.get_output("git status --short --ignore-submodules=dirty", verbose=False) or ""
+        # --ignore-submodules=dirty: see _pre_run. This after-job note is a job's
+        # last step, so the scan directly delayed every job that depends on it.
+        dirty = (
+            Shell.get_output(
+                "git status --short --ignore-submodules=dirty", verbose=False
+            )
+            or ""
+        )
         if dirty:
             print(f"NOTE: Dirty repo state after job:\n{dirty}")
         else:
@@ -1486,6 +1718,17 @@ class Runner:
             )
             sys.stdout = _TimestampedStream(tee) if timestamp else tee
             sys.stderr = sys.stdout
+            # Emit the runtime version now that the tee is live, so it is in the
+            # uploaded job.log (RUN_LOG) too — not just the controller log. The
+            # earlier run_job print (before this tee, so it misses RUN_LOG) is
+            # kept because it still fires on an early crash before run() is ever
+            # reached; a duplicate line in the controller log is fine.
+            try:
+                from .version import current_praktika_version
+
+                print(f"Praktika runtime version: {current_praktika_version()}")
+            except Exception as e:  # noqa: BLE001
+                print(f"Praktika runtime version: unknown ({type(e).__name__}: {e})")
             return self._run_one(
                 workflow=workflow,
                 job=job,
@@ -1555,14 +1798,21 @@ class Runner:
         self._load_local_env()
 
         if workflow_input:
-            inputs = self._parse_workflow_inputs(workflow_input)
+            # `workflow_input` is either the `--workflow-input` CLI string
+            # ("name=value,..."), or a ready dict of inputs passed programmatically
+            # by the orchestrator (GH_IGNITION dispatch, from the trigger message).
+            inputs = (
+                workflow_input
+                if isinstance(workflow_input, dict)
+                else self._parse_workflow_inputs(workflow_input)
+            )
             Info.set_workflow_inputs(inputs)
             print(f"Workflow inputs set: {inputs}")
         elif local_job_run or local_orchestrator_run:
-            # No --workflow-input given — clear any stale file from a previous
-            # local run so Info.get_workflow_input_value does not return old
-            # values. In CI the YAML-generated heredoc has already written the
-            # real dispatch inputs before Runner.run is invoked.
+            # No inputs given — clear any stale file from a previous local run so
+            # Info.get_workflow_input_value does not return old values. In CI the
+            # YAML-generated heredoc has already written the real dispatch inputs
+            # before Runner.run is invoked.
             Info.set_workflow_inputs({})
 
         res = True

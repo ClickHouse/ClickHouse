@@ -34,6 +34,21 @@ from praktika.settings import Settings
 # exact run_id + job to re-run. Kept in sync with the lambda's copy.
 JOB_CHECK_EXTERNAL_ID_KIND = "praktika_job_check"
 
+# Custom per-job check-run action button. Clicking it re-runs this job (+ its
+# failed downstream) on a FRESH ephemeral merge against the current base tip —
+# but only for a FINISHED run; while the run is in progress it falls back to the
+# existing snapshot (see the lambda's _handle_partial_rerun). GitHub caps the
+# label at 20 chars and the description at 40. Identifier kept in sync with the
+# lambda's copy.
+RERUN_FRESH_BASE_ACTION = "rerun_fresh_base"
+_RERUN_FRESH_BASE_ACTIONS = [
+    {
+        "label": "Rerun w/ fresh base",
+        "description": "Re-run on a fresh merge with base",
+        "identifier": RERUN_FRESH_BASE_ACTION,
+    }
+]
+
 
 def _job_check_external_id(run_id, job_name):
     return json.dumps(
@@ -78,7 +93,7 @@ def _queue_prefix():
 
 
 # Job liveness — S3-based heartbeat (see roadmap). The job agent posts
-# ``heartbeat.json`` under ``runs/<run_id>/<job>/`` every
+# ``heartbeat.json`` under ``job-data/<run_id>/<job>/`` every
 # ``HEARTBEAT_INTERVAL_S``. The orchestrator sweeps dispatched jobs once per
 # wait() cycle and marks them dead under two rules:
 #   - still QUEUED (dispatched but never picked up) AND age since kick >
@@ -111,8 +126,11 @@ HEARTBEAT_TIMEOUT_S = int(getattr(Settings, "HEARTBEAT_TIMEOUT_S", 900) or 900)
 
 # wait() blocks for this long between S3 sweeps. Kept short so the
 # orchestrator reacts quickly to cancel signals and finished jobs (no
-# SQS long-poll any more).
-WAIT_POLL_INTERVAL_S = 10
+# SQS long-poll any more): each non-job chain DAG handoff costs up to one
+# interval, so this is the handoff-latency knob. Settings-configurable
+# (default 2s) so a project can trade handoff speed against sweep volume
+# without forking.
+WAIT_POLL_INTERVAL_S = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
 
 # Hard cap on how many times one job may be re-run within a single run (per
 # run_id / commit; a new push starts a fresh run at 0). A pure defence backstop:
@@ -122,9 +140,88 @@ WAIT_POLL_INTERVAL_S = 10
 MAX_RERUNS_PER_JOB = int(getattr(Settings, "MAX_RERUNS_PER_JOB", 5) or 5)
 
 
+# S3 path segment for the UNTRUSTED data plane (per-job final.json + heartbeat.json
+# written by job runners). Nested under the run's trust tier as
+# <PRs|REFs>/job-data/<run_id>/... (see _job_data_s3_prefix), so the existing
+# PRs/*//REFs/* trust Denys partition it and the runner role never needs a
+# standalone job-data grant or write to the trusted runs/ control plane. Must match
+# job_runner.JOB_DATA_S3_PREFIX.
+JOB_DATA_S3_PREFIX = "job-data"
+
+
 def _normalize_job_name_for_s3(name):
     """Turn a job name into an S3-safe path segment (mirrors job log path)."""
     return name.replace(" ", "_").replace("/", "_")
+
+
+def _host_ext(instance_id, pool):
+    """The ``ext["host"]`` object describing the machine that produced a Result:
+    its EC2 ``instance_id`` and ``pool`` (the runner pool / orchestrator pool,
+    which is also the box's component-logs component). Lets a report row link
+    straight to the datalake (``component=<pool> AND instance_id=<id>``).
+
+    Returns None when both are empty so nothing is stamped (e.g. local runs)."""
+    instance_id = (instance_id or "").strip()
+    pool = (pool or "").strip()
+    if not instance_id and not pool:
+        return None
+    return {"instance_id": instance_id, "pool": pool}
+
+
+def _imds(path, timeout=1.0):
+    """Best-effort IMDSv2 GET of ``meta-data/<path>``; "" on any failure (off-box
+    local runs, IMDS disabled, tag absent)."""
+    import urllib.request
+
+    try:
+        token = (
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    "http://169.254.169.254/latest/api/token",
+                    method="PUT",
+                    headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+                ),
+                timeout=timeout,
+            )
+            .read()
+            .decode()
+        )
+        return (
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://169.254.169.254/latest/meta-data/{path}",
+                    headers={"X-aws-ec2-metadata-token": token},
+                ),
+                timeout=timeout,
+            )
+            .read()
+            .decode()
+            .strip()
+        )
+    except Exception:
+        return ""
+
+
+# Resolved once per process (publish_report runs every loop). "" = not yet read.
+_ORCHESTRATOR_POOL = ""
+
+
+def _orchestrator_pool():
+    """The orchestrator's own pool name, read once from the ``praktika_pool``
+    IMDS instance tag and cached. The orchestrator runs the checkout's Praktika
+    (``runtime_source="."``) but boots from an AMI whose controller launcher does
+    not export the pool, so the tag — already on the instance — is the source
+    that needs no new AMI. The tag is slug-namespaced (e.g.
+    ``praktika-workflow-orchestrator``); strip ``PRAKTIKA_PROJECT_SLUG`` so it
+    matches the un-namespaced job-level pool (``runs_on``). "" off-box."""
+    global _ORCHESTRATOR_POOL
+    if not _ORCHESTRATOR_POOL:
+        pool = _imds("tags/instance/praktika_pool")
+        slug = (os.environ.get("PRAKTIKA_PROJECT_SLUG") or "").strip()
+        if slug and pool.startswith(slug + "-"):
+            pool = pool[len(slug) + 1 :]
+        _ORCHESTRATOR_POOL = pool
+    return _ORCHESTRATOR_POOL
 
 
 def _build_check_output(result, rc, instance_id="", report_url="", pool="", rerun_count=0):
@@ -171,6 +268,59 @@ def _build_check_output(result, rc, instance_id="", report_url="", pool="", reru
     except Exception as e:
         print(f"  [warn] could not render job Result as MD: {type(e).__name__}: {e}")
         return None
+
+
+def _result_dict_from_completion(payload, job_name, started_at=None):
+    """Extract a job's Result from a ``final.json`` completion payload as a
+    plain dict.
+
+    A normal completion carries the runner's serialized Result under
+    ``result``. An *infra failure* — the controller died before the job ran
+    (e.g. a bad controller-wheel pin that 404s on self-update) — is itself
+    reported with a real ERROR ``result`` by current controllers
+    (``_write_infra_failure_final``), so it flows through the ``result`` branch
+    below like any other completion.
+
+    The ``infra_error`` branch is a **compat shim**: controllers self-update
+    from the wheel independently of the orchestrator, so during a rollout (and
+    for payloads already written to S3) an older controller may ship
+    ``infra_error`` + ``error`` + ``check_output`` with no ``result``. Synthesize
+    the same ERROR Result from those fields so ``publish_report`` still emits a
+    red report row and ``_build_check_output`` renders the cause — otherwise the
+    job has no ``js.result``, its row stays PENDING, and its check completes
+    ``failure`` with a stale "QUEUED: dispatched to pool…" body. Can be dropped
+    once no pre-``result`` controller remains. Returns a dict, or None when there
+    is nothing usable.
+    """
+    result_dict = payload.get("result")
+    if isinstance(result_dict, dict):
+        return result_dict
+    if payload.get("infra_error"):
+        try:
+            from ..result import Result
+
+            check_output = payload.get("check_output")
+            summary = (
+                check_output.get("summary")
+                if isinstance(check_output, dict)
+                else None
+            )
+            info = (
+                summary
+                or payload.get("error")
+                or "Runner infrastructure failed before the job started."
+            )
+            res = Result.create_new(job_name, Result.Status.ERROR, info=info)
+            if started_at:
+                res.start_time = started_at
+            res.duration = 0
+            return Result.to_dict(res)
+        except Exception as e:
+            print(
+                f"  [warn] could not synthesize infra-error Result for "
+                f"{job_name!r}: {type(e).__name__}: {e}"
+            )
+    return None
 
 
 def _is_missing_s3_key_error(exc):
@@ -264,13 +414,17 @@ class JobCheckRun:
     @classmethod
     def create_completed(
         cls, token, repo, head_sha, name, conclusion, output=None, details_url=None,
-        external_id=None,
+        external_id=None, actions=None,
     ):
         """Create a check run already in its terminal state in one POST.
 
         Used for jobs that never run (skipped) so the check posts its final
         conclusion directly, rather than the queue()->complete() two-call
         dance that briefly surfaces a pending check before flipping it.
+
+        ``actions`` are per-job check-run action buttons (e.g. "Rerun w/ fresh
+        base"); omitted when the caller passes none — see
+        ``JobState._completion_actions``, which withholds them on non-PR runs.
         """
         body = {
             "name": name,
@@ -278,6 +432,8 @@ class JobCheckRun:
             "status": "completed",
             "conclusion": conclusion,
         }
+        if actions:
+            body["actions"] = list(actions)
         if output is not None:
             body["output"] = output
         if details_url is not None:
@@ -311,8 +467,16 @@ class JobCheckRun:
             body,
         )
 
-    def complete(self, conclusion, output=None, details_url=None):
-        body = {"status": "completed", "conclusion": conclusion}
+    def complete(self, conclusion, output=None, details_url=None, actions=None):
+        body = {
+            "status": "completed",
+            "conclusion": conclusion,
+        }
+        # Per-job action buttons (e.g. "Rerun w/ fresh base"); omitted when the
+        # caller passes none — see JobState._completion_actions (withheld on non-PR
+        # runs, where there is no PR head to re-merge against a base).
+        if actions:
+            body["actions"] = list(actions)
         if output is not None:
             body["output"] = output
         if details_url is not None:
@@ -350,6 +514,35 @@ _TERMINAL = {
 }
 
 
+# Row order for the top-level check's per-job table: most actionable first
+# (failures, then in-flight, then waiting), with the "did not really run"
+# outcomes last. "error"/"dropped" are not JobState statuses (they are
+# Result-level), but are listed so the ordering is stable if they ever surface.
+_STATUS_TABLE_ORDER = {
+    status: i
+    for i, status in enumerate(
+        [
+            "error",
+            "failure",
+            "running",
+            "queued",
+            "ready",
+            "pending",
+            "success",
+            "dropped",
+            "cancelled",
+            "skipped",
+        ]
+    )
+}
+
+
+def _job_status_sort_key(js):
+    """Sort key placing a job in ``_STATUS_TABLE_ORDER``; unknown statuses sort
+    last. ``sorted`` is stable, so jobs sharing a status keep DAG order."""
+    return _STATUS_TABLE_ORDER.get(js.status.value, len(_STATUS_TABLE_ORDER))
+
+
 class JobState:
     """Mutable runtime state for one job in a workflow run."""
 
@@ -366,6 +559,10 @@ class JobState:
         self.started_at = None
         self.finished_at = None
         self.filter_reason = None  # set by .skip() when Config Workflow skips it
+        # set by .cancel() — why the job never ran (upstream failed / upstream
+        # cancelled / run cancelled). publish_report turns it into a DROPPED
+        # report row so Finish Workflow doesn't mark it ERROR/NOT_FINALIZED.
+        self.cancel_reason = None
         # Cached-job report link for a SKIPPED (cache-hit) row, so publish_report
         # can author the same report row the runner's hook_html.configure used to
         # (retired on the native path). None for filtered/non-cache skips.
@@ -381,6 +578,14 @@ class JobState:
         # bumps when a dead runner's job_task is redelivered and re-run; the
         # sweep surfaces the bump as a [RETRY] line and in the check output.
         self.attempt = 1
+        # Per-attempt runner identity, for observability: one entry per attempt
+        # ({attempt, instance_id, pool, last_phase, outcome}), so a job that ran
+        # across several runners records *which* instance each attempt used and
+        # how it ended. Ephemeral (NOT snapshotted — like the other heartbeat
+        # scalars it is rebuilt from heartbeats); it is folded into the job
+        # Result's warnings/info when the job finalizes, and that Result is what
+        # persists. See _note_attempt / _attempt_lines.
+        self.attempt_history = []
         # Set once the heartbeat gap crosses HEARTBEAT_STALL_S (runner flagged
         # unresponsive, awaiting redelivery); cleared when a fresh heartbeat
         # arrives. Keeps the [STALE] line and check update one-shot per stall.
@@ -394,20 +599,51 @@ class JobState:
         # apart from the first attempt; persisted in the run snapshot so it
         # survives a finished-run resume.
         self.rerun_count = 0
+        # Wall-clock start (Unix ts) of the current re-run attempt, stamped by
+        # apply_rerun and threaded into the job env (RUN_ATTEMPT_STARTED_AT) so
+        # test selection pins its CIDB cutoff to the re-run; 0 on first attempt.
+        # Persisted in the run snapshot so it survives an orchestrator restart.
+        self.run_attempt_started_at = 0.0
+        # Job chain re-run: True on the one reset member apply_rerun elects as the
+        # chain entry (the earliest); kick() dispatches it. Persisted in the snapshot.
+        self.rerun_is_entry = False
 
     @property
     def name(self):
         return self.job.name
 
+    def effective_pool(self):
+        """The pool this job actually ran on (un-namespaced — prefix the project
+        slug to get its component-logs component). Mirrors dispatch: a job-chain
+        member runs on the chain's effective pool, not its own ``runs_on``
+        (`kick`), and the first meaningful label is selected, skipping
+        ``self-hosted`` (``_queue_for_runs_on``). So ``["self-hosted",
+        "arm-small"]`` → ``arm-small`` and a chained Sleep job → the chain's
+        promoted pool, not ``SMALL_ARM``. "" if unresolvable (e.g. local mode)."""
+        ws = self._workflow_state
+        route = self.job.runs_on
+        if ws is not None and getattr(ws, "workflow", None) is not None:
+            try:
+                head = ws.workflow.job_chain_head_name(self.name)
+                if len(ws.workflow.get_job_chain(head)) > 1:
+                    route = ws.workflow.job_chain_effective_runs_on(head)
+            except Exception:
+                pass
+        for label in route or ():
+            if label and label != "self-hosted":
+                return label
+        return ""
+
     def published_result(self):
         """The job's Result as a fresh dict for the workflow report, with the
-        orchestrator-owned ``rerun_count`` projected into ``ext``.
+        orchestrator-owned attempt number projected into ``ext`` as
+        ``run_attempt`` (1-based; 1 = first attempt).
 
-        ``rerun_count`` lives canonically on the JobState (persisted in the run
-        snapshot). Projecting it here — the single point report rows are built —
-        keeps it consistent across both the live completion path and a resume,
-        instead of mutating and persisting a copy of the runner's raw result.
-        Returns None when no result is set.
+        The re-run count lives canonically on the JobState (persisted in the run
+        snapshot). Projecting ``run_attempt`` here — the single point report rows
+        are built — keeps it consistent across both the live completion path and
+        a resume, instead of mutating and persisting a copy of the runner's raw
+        result. Returns None when no result is set.
         """
         if not isinstance(self.result, dict):
             return None
@@ -418,8 +654,29 @@ class JobState:
         if not isinstance(ext, dict):
             ext = {}
             pub["ext"] = ext
-        ext["rerun_count"] = self.rerun_count
+        ext["run_attempt"] = self.rerun_count + 1
+        # Stamp the runner that produced this job: instance_id + pool (the
+        # effective dispatch pool, which prefixed with the project slug is the
+        # runner's component-logs component). Projected here — the single,
+        # resume-safe point report rows are built — from the JobState, exactly
+        # like run_attempt above. runner_instance_id is persisted in and restored
+        # from the run snapshot (save_snapshot / seed_from_snapshot) so a resume
+        # keeps the log-lookup key for untouched completed jobs.
+        host = _host_ext(self.runner_instance_id, self.effective_pool())
+        if host:
+            ext["host"] = host
         return pub
+
+    @property
+    def _minimal_checks(self):
+        """True when per-job check-runs should be posted only for failures.
+
+        Controlled project-wide by ``Settings.JOB_CHECKS_MODE == "minimal"``.
+        In minimal mode the queued/in-progress/success/skipped check-runs are
+        suppressed to cut GitHub API volume on very large CI; only jobs that end
+        in failure get a (single, already-completed) check-run.
+        """
+        return getattr(Settings, "JOB_CHECKS_MODE", "verbose") == "minimal"
 
     def _update_check(self, transition):
         """Run a check-run API call; never let it take down the orchestrator."""
@@ -430,8 +687,13 @@ class JobState:
         except Exception as e:
             print(f"  [warn] check update for {self.name!r}: {type(e).__name__}: {e}")
 
-    def _create_check(self):
+    def _create_check(self, force=False):
         """Queue the GitHub check run (status=queued) — called at kick time.
+
+        ``force`` overrides minimal mode's suppression: a re-run of a job that
+        previously posted a (failure) check must go through the full
+        queued -> ... -> final lifecycle so its now-possibly-passing outcome
+        supersedes the lingering red check for this name (see ``_reset_job``).
 
         Shows up in the PR as a pending check the moment the orchestrator
         decides to run the job, not back at workflow-start time. The check
@@ -443,6 +705,10 @@ class JobState:
             return
         ws = self._workflow_state
         if ws is None or not ws.can_post_checks:
+            return
+        if self._minimal_checks and not force:
+            # Minimal mode: no queued/in-progress check-run — a per-job check is
+            # posted only if the job ends in failure (see finish/fail_dead).
             return
         check_name = f"{ws.workflow.name} / {self.name}"
         runs_on = ", ".join(self.job.runs_on) if self.job.runs_on else "default"
@@ -465,6 +731,21 @@ class JobState:
                 f"{type(e).__name__}: {e}"
             )
 
+    def _completion_actions(self):
+        """Action buttons to attach to this job's terminal check run.
+
+        The only button is "Rerun w/ fresh base", which re-merges the PR head
+        against the current base tip — meaningful only on a PR run. A
+        push/schedule/dispatch run has no PR head to re-merge, so it gets no
+        action buttons (a plain per-job re-run still works via the check's native
+        "Re-run" button, which resumes the run on its pinned snapshot).
+        """
+        ws = getattr(self, "_workflow_state", None)
+        ev = (getattr(ws, "_event", None) or {}) if ws is not None else {}
+        if ev.get("type") == "pull_request":
+            return list(_RERUN_FRESH_BASE_ACTIONS)
+        return []
+
     def _create_completed_check(self, conclusion, output=None, details_url=None):
         """Post the GitHub check run directly in its terminal state.
 
@@ -476,6 +757,10 @@ class JobState:
             return
         ws = self._workflow_state
         if ws is None or not ws.can_post_checks:
+            return
+        if self._minimal_checks and conclusion != "failure":
+            # Minimal mode posts a per-job check-run only for failures; skip
+            # terminal non-failure conclusions (e.g. a skipped job).
             return
         check_name = f"{ws.workflow.name} / {self.name}"
         try:
@@ -491,6 +776,7 @@ class JobState:
                 external_id=(
                     _job_check_external_id(run_id, self.name) if run_id else None
                 ),
+                actions=self._completion_actions(),
             )
         except Exception as e:
             print(
@@ -524,13 +810,81 @@ class JobState:
         self._create_check()
 
         ws = self._workflow_state
+
+        # Job chain dispatch (see docs/job-chains.md). A member is normally
+        # run by the chain driver — the runner that picked up an EARLIER member — and
+        # must NOT get its own SQS task. But if no earlier member was ever dispatched
+        # (e.g. the head was cache/filter-SKIPPED), this member is the chain entry and
+        # must be dispatched itself, on the job chain's effective pool, so the runner
+        # drives the rest of the chain from here.
+        route_runs_on = self.job.runs_on
+        if ws is not None and not ws.local_mode:
+            head = ws.workflow.job_chain_head_name(self.name)
+            chain = ws.workflow.get_job_chain(head)
+            if len(chain) > 1:  # this job belongs to a job chain
+                idx = chain.index(self.name)
+                earlier = chain[:idx]
+                driver_dispatched = any(
+                    ws.jobs[e].status
+                    in (
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.SUCCESS,
+                        JobStatus.FAILURE,
+                    )
+                    for e in earlier
+                    if e in ws.jobs
+                )
+                # A reset member elected as the chain entry (apply_rerun) is dispatched
+                # even though earlier members already ran; others stay suppressed.
+                is_rerun_entry = self.rerun_is_entry
+                if driver_dispatched and not is_rerun_entry:
+                    # The chain driver runs this member back-to-back on the shared
+                    # runner — there is no queue wait — so show it in_progress right
+                    # away instead of flashing a misleading queued/pending check
+                    # (members often finish before the first heartbeat lands).
+                    # Internal status stays QUEUED so the pickup-timeout still guards
+                    # a member the driver never reaches; a heartbeat then flips it to
+                    # RUNNING (sweep_liveness) as usual.
+                    # All members share one runner, so adopt the chain driver's
+                    # instance id (from the nearest earlier member that recorded one)
+                    # for the check summary and the member's report row now, rather
+                    # than waiting for this member's own first heartbeat.
+                    driver_instance = ""
+                    for e in reversed(earlier):
+                        inst = getattr(ws.jobs.get(e), "runner_instance_id", "") or ""
+                        if inst:
+                            driver_instance = inst
+                            break
+                    if driver_instance:
+                        self.runner_instance_id = driver_instance
+                    summary = (
+                        f"RUNNING on runner `{driver_instance}` (job chain)."
+                        if driver_instance
+                        else "RUNNING: running on the job chain runner."
+                    )
+                    self._update_check(
+                        lambda c, s=summary: c.set_in_progress(
+                            output={"title": "RUNNING", "summary": s}
+                        )
+                    )
+                    print(
+                        f"[KICK ] {self.name:70s} runs_on={runs_on}  "
+                        f"-> (job chain member, run by chain driver)"
+                    )
+                    return
+                # Chain entry: the head, the first member after a cache/filter-skipped
+                # head, or the earliest member of a re-run. Dispatch it on the
+                # effective pool; the runner drives the rest of the chain from here.
+                route_runs_on = ws.workflow.job_chain_effective_runs_on(head)
+
         target = (
             "local"
             if ws is not None and ws.local_mode
-            else _queue_for_runs_on(self.job.runs_on)
+            else _queue_for_runs_on(route_runs_on)
         )
         assert target is not None, (
-            f"Job {self.name!r} has no dispatch target: runs_on={self.job.runs_on!r} "
+            f"Job {self.name!r} has no dispatch target: runs_on={route_runs_on!r} "
             f"and orchestrator is not in local mode"
         )
 
@@ -539,27 +893,50 @@ class JobState:
         if not ok:
             # Dispatch failed (e.g. SQS error) — fail the job with a clear
             # message; nothing else will ever drive it forward. The most common
-            # cause is a runner pool that has no queue yet (not deployed), which
-            # surfaces as a QueueDoesNotExist error from get_queue_url.
+            # cause is a runner pool that has no queue yet (not configured or
+            # not deployed), which surfaces as a QueueDoesNotExist error from
+            # get_queue_url.
             not_deployed = (
                 "QueueDoesNotExist" in reason or "NonExistentQueue" in reason
             )
-            hint = (
-                f" Runner pool `{runs_on}` has no SQS queue — it is likely not "
-                f"deployed. Deploy it (`praktika infrastructure --deploy`) and "
-                f"re-run."
-                if not_deployed
-                else ""
-            )
-            summary = (
-                f"Failed to dispatch job to runner pool `{runs_on}` "
-                f"(queue `{target}`).{hint}"
-            )
-            if reason:
-                summary += f"\n\nError: {reason}"
+            if not_deployed:
+                summary = (
+                    f"Runner pool `{runs_on}` (queue `{target}`) is not "
+                    f"configured or not deployed."
+                )
+            else:
+                summary = (
+                    f"Failed to dispatch job to runner pool `{runs_on}` "
+                    f"(queue `{target}`)."
+                )
+                if reason:
+                    summary += f"\n\nError: {reason}"
+            # Stash a synthesized ERROR Result so the orchestrator republishes a
+            # proper report row carrying this specific reason. Without it the job
+            # has no Result and Finish Workflow stamps the generic NOT_FINALIZED
+            # ("script error or CI runner issue"), hiding the real cause.
+            self._set_dispatch_failure_result(summary)
             self.finish(
                 success=False,
                 output={"title": "Dispatch failed", "summary": summary},
+            )
+
+    def _set_dispatch_failure_result(self, summary):
+        """Build an ERROR Result dict for a job whose dispatch never reached a
+        runner, and stash it on ``self.result`` so ``_republish_report`` emits it
+        as the job's report row (with the specific dispatch-failure reason)
+        instead of the generic ``NOT_FINALIZED``."""
+        try:
+            from ..result import Result
+
+            res = Result.create_new(self.name, Result.Status.ERROR, info=summary)
+            res.start_time = self.started_at
+            res.duration = 0
+            self.result = Result.to_dict(res)
+        except Exception as e:
+            print(
+                f"  [warn] could not synthesize dispatch-failure Result for "
+                f"{self.name!r}: {type(e).__name__}: {e}"
             )
 
     def finish(self, success=True, output=None, details_url=None, non_blocking=False):
@@ -580,13 +957,24 @@ class JobState:
         self.non_blocking = bool(non_blocking) and not success
         self.finished_at = time.time()
         self.rc = 0 if success else 1
-        self._update_check(
-            lambda c: c.complete(
-                "success" if success else "failure",
-                output=output,
-                details_url=details_url,
+        if self.check is None and not success and self._minimal_checks:
+            # Minimal mode: no queued check-run was created, so post the failure
+            # directly in its completed state (single API call). A rerun of a
+            # previously-failed job instead gets a fresh full-lifecycle check in
+            # _reset_job (its old red check is non-None at reset), so here its
+            # check is already set and completes normally via the else branch.
+            self._create_completed_check(
+                "failure", output=output, details_url=details_url
             )
-        )
+        else:
+            self._update_check(
+                lambda c: c.complete(
+                    "success" if success else "failure",
+                    output=output,
+                    details_url=details_url,
+                    actions=self._completion_actions(),
+                )
+            )
         duration = self.finished_at - (self.started_at or self.finished_at)
         tag = "[DONE ]" if success else "[FAIL ]"
         attempt_note = f" (attempt {self.attempt})" if self.attempt > 1 else ""
@@ -615,6 +1003,56 @@ class JobState:
         print(f"[SKIP ] {self.name:70s}{suffix}")
         return True
 
+    def _note_attempt(self, attempt, instance_id, pool, phase):
+        """Record (or refresh) the runner identity for ``attempt``.
+
+        Called on every heartbeat so the orchestrator retains *which* instance
+        ran each attempt and its last phase — the scalar ``runner_instance_id``
+        is overwritten on each retry and would otherwise lose the lost runner's
+        id. Returns the entry so callers can stamp an ``outcome``.
+        """
+        entry = next(
+            (e for e in self.attempt_history if e["attempt"] == attempt), None
+        )
+        if entry is None:
+            entry = {
+                "attempt": attempt,
+                "instance_id": instance_id or "",
+                "pool": pool or "",
+                "last_phase": phase or "",
+                "outcome": "running",
+            }
+            self.attempt_history.append(entry)
+        else:
+            if instance_id:
+                entry["instance_id"] = instance_id
+            if phase:
+                entry["last_phase"] = phase
+        return entry
+
+    def _attempt_lines(self, lost_only=False):
+        """Human-readable one-liner per attempt (instance + pool + phase +
+        outcome), oldest first — e.g. for folding into the job Result.
+
+        ``lost_only`` keeps just the runners this job lost (replaced / dead /
+        never started), which is what should surface as a warning on a job that
+        is still running or has since succeeded — the current, healthy attempt
+        is not a warning. A dead job uses the full list (every attempt failed).
+        """
+        lines = []
+        for e in sorted(self.attempt_history, key=lambda e: e["attempt"]):
+            outcome = e.get("outcome") or "running"
+            if lost_only and "lost" not in outcome and "never" not in outcome:
+                continue
+            who = (
+                f"runner `{e['instance_id']}`"
+                if e.get("instance_id")
+                else f"pool `{e['pool']}`"
+            )
+            phase = f", last phase `{e['last_phase']}`" if e.get("last_phase") else ""
+            lines.append(f"Attempt {e['attempt']}: {who}{phase} — {outcome}")
+        return lines
+
     def fail_dead(self, reason):
         """Transition an in-flight job -> FAILURE because it stopped responding.
 
@@ -629,8 +1067,43 @@ class JobState:
         self.status = JobStatus.FAILURE
         self.finished_at = time.time()
         self.rc = 1
-        output = {"title": reason, "summary": reason}
-        self._update_check(lambda c: c.complete("failure", output=output))
+        # Synthesize an ERROR Result and stash it on ``self.result`` so the next
+        # publish_report overwrites the job's stale RUNNING row with a terminal
+        # one. Without this the dead job matches none of publish_report's buckets
+        # (not terminal — no result dict; not inflight — no longer RUNNING), so
+        # its RUNNING report row is never finalized even though the check is red.
+        # The per-attempt history is folded in (info + warnings) so the report
+        # and check name every runner the job burned through, not just the last.
+        attempt_lines = self._attempt_lines()
+        try:
+            from ..result import Result
+
+            res = Result.create_new(self.name, Result.Status.ERROR, info=reason)
+            res.start_time = self.started_at
+            res.duration = self.finished_at - (self.started_at or self.finished_at)
+            for line in attempt_lines:
+                res.add_warning(line)
+            self.result = Result.to_dict(res)
+        except Exception as e:
+            print(
+                f"  [warn] could not synthesize dead Result for {self.name!r}: "
+                f"{type(e).__name__}: {e}"
+            )
+        summary = reason
+        text = "\n".join(attempt_lines)
+        output = {"title": "ERROR", "summary": summary}
+        if text:
+            output["text"] = text
+        if self.check is None and self._minimal_checks:
+            # Minimal mode: no queued check-run was created; post the failure
+            # directly in its completed state (single API call).
+            self._create_completed_check("failure", output=output)
+        else:
+            self._update_check(
+                lambda c: c.complete(
+                    "failure", output=output, actions=self._completion_actions()
+                )
+            )
         duration = self.finished_at - (self.started_at or self.finished_at)
         print(f"[DEAD ] {self.name:70s} ({duration:.1f}s) {reason}")
 
@@ -656,6 +1129,7 @@ class JobState:
             return
         was_in_flight = self.status in (JobStatus.QUEUED, JobStatus.RUNNING)
         self.status = JobStatus.CANCELLED
+        self.cancel_reason = reason
         if was_in_flight:
             self.finished_at = time.time()
             # Pass an explicit output so the terminal check reflects the
@@ -664,6 +1138,7 @@ class JobState:
                 lambda c: c.complete(
                     "cancelled",
                     output={"title": "CANCELLED", "summary": f"CANCELLED: {reason}."},
+                    actions=self._completion_actions(),
                 )
             )
         print(f"[CANCL] {self.name:70s} ({reason})")
@@ -724,9 +1199,33 @@ class WorkflowState:
         # DAG root, so it is always the first job to report them.
         self._snapshot_sha = ""
         self._repo_snapshot_key = ""
+        # Out-of-repo CI config ({slug}-ci-config in SSM), resolved ONCE by the
+        # controller at run start and passed via env. Frozen into run state (and
+        # state.json) so every job reads the same values instead of re-reading SSM
+        # (which could change mid-run), and a resume reuses the original run's
+        # config. Empty when no config parameter is set. See praktika/docs/ci-config.md.
+        self._ci_config = {}
         self.cancelled = (
             False  # set by sweep_cancel() on cancel-request / cancel-before
         )
+        # When True, the DAG driver stops dispatching not-yet-started jobs (jobs
+        # already in flight keep running). Set by the orchestrator AI advisor in
+        # consolidated drive mode so the in-flight wave drains to a single
+        # consult point, then cleared; no effect when the advisor is off.
+        self.hold_dispatch = False
+
+        # Authoritative workflow summary held in memory. On the native path the
+        # orchestrator is the SOLE writer of the summary (runner pre_run/post_run
+        # and _finish_workflow no longer write it), so publish_report owns this
+        # copy and plain-overwrites the summary object without re-downloading or
+        # versioning it each loop. Seeded by create_initial_report (fresh run) or
+        # lazily loaded once on a resume (see publish_report). None until
+        # seeded/loaded.
+        self._summary_result = None
+        # Set when an overwrite of the summary failed (the in-memory copy is
+        # already mutated, so the next loop's diff would read "unchanged" and
+        # never repair S3) — forces publish_report to retry the overwrite.
+        self._summary_dirty = False
 
         # S3 client used by sweep_liveness, sweep_completions, sweep_cancel,
         # and the orchestrator → runners kill flag. Only created in CI mode;
@@ -745,16 +1244,42 @@ class WorkflowState:
         self._sqs = None
         self._queue_urls = {}
 
-        # Per-run S3 prefix. Lambda → orchestrator cancel flows through S3:
-        # lambda writes either runs/<run_id>/cancel-request (manual UI button)
-        # or a queue-scoped pr/<pr>/cancel-before-<scope> marker (new push,
-        # fan-out to older runs in the same orchestrator scope only);
-        # sweep_cancel polls both. The orchestrator → runners kill flag at
-        # runs/<run_id>/cancel is written by cancel_unfinished_jobs.
+        # Per-run S3 prefixes, split by TRUST so IAM can express the boundary as
+        # a plain prefix scope instead of per-key Deny rules:
+        #
+        #   runs/<run_id>/…      — TRUSTED control plane. state.json, cancel,
+        #                          cancel-request, rerun-request/, resume.lock.
+        #                          Written ONLY by the orchestrator and the
+        #                          webhook lambda; job runners get read-only here
+        #                          (they poll state.json). A compromised job must
+        #                          not be able to forge these, since the rerun
+        #                          handler trusts state.json (event_type,
+        #                          repo_snapshot_key) for its authorization path.
+        #   <PRs|REFs>/job-data/<run_id>/<job>/… — UNTRUSTED data plane. final.json
+        #                          + heartbeat.json, written by the job runner that
+        #                          executes (possibly untrusted PR) code. See
+        #                          _final_state_s3_key / _heartbeat_s3_key and the
+        #                          mirror in job_runner._member_task.
+        #
+        # Lambda → orchestrator cancel flows through the control plane: the lambda
+        # writes runs/<run_id>/cancel-request (manual UI button) or a queue-scoped
+        # pr/<pr>/cancel-before-<scope> marker; sweep_cancel polls both. The
+        # orchestrator → runners kill flag at runs/<run_id>/cancel is written by
+        # cancel_unfinished_jobs.
         from ..settings import Settings
 
         self._cancel_s3_bucket = Settings.S3_ARTIFACT_BUCKET
         self._runs_s3_prefix = f"runs/{self._run_id}"
+        # Untrusted per-job output is NESTED under the run's trust tier (PRs/ for a
+        # PR run, REFs/ for a push/trusted run), so the existing per-pool trust
+        # Denys on PRs/* and REFs/* also partition job output: an untrusted pr-*
+        # runner cannot write a trusted run's final.json/environment (only PR->PR,
+        # which is accepted). The tier mirrors the report prefix
+        # (_Environment.get_s3_prefix_static): PRs when there is a pr_number, else
+        # REFs. Kept in sync with job_runner._member_task via the job_data_s3_prefix
+        # carried on the dispatched task.
+        _tier = "PRs" if self._pr_number else "REFs"
+        self._job_data_s3_prefix = f"{_tier}/{JOB_DATA_S3_PREFIX}/{self._run_id}"
         self._cancel_s3_key = f"{self._runs_s3_prefix}/cancel"
         self._cancel_request_s3_key = f"{self._runs_s3_prefix}/cancel-request"
         # Persisted DAG snapshot (per-job status/check_id + environment +
@@ -787,6 +1312,48 @@ class WorkflowState:
     def can_post_checks(self):
         """True iff we have everything needed to open a GitHub check run."""
         return bool(self._gh_token and self._repo and self._head_sha)
+
+    def seed_repo_snapshot(self, snapshot_sha, repo_snapshot_key):
+        """Pin the controller-established repo snapshot into run state.
+
+        The controller establishes the run's single commit (the ephemeral PR
+        merge, or the plain head), publishes its snapshot, and passes the pinned
+        identity to the orchestrator BEFORE praktika is reinstalled from the
+        checkout. Seeding it here — before any job is dispatched — makes the
+        Config Workflow AND every downstream job restore this exact tree (see
+        ``_dispatch``), and freezes the pin so a later untrusted job's relayed
+        WORKFLOW_CONFIG cannot redirect it (see ``apply_workflow_config``).
+
+        Idempotent and first-write-wins, mirroring the freeze in
+        ``apply_workflow_config``.
+        """
+        if not self._repo_snapshot_key and snapshot_sha and repo_snapshot_key:
+            self._snapshot_sha = snapshot_sha
+            self._repo_snapshot_key = repo_snapshot_key
+
+    def seed_ci_config(self, ci_config):
+        """Pin the controller-resolved CI config into run state.
+
+        The controller reads {slug}-ci-config from SSM once at run start (trusted
+        infra, before any PR code runs) and passes it to the orchestrator via env.
+        Seeding it here — before any job is dispatched — freezes it into state.json
+        and threads it into every job task, so all jobs of the run (and any resume)
+        read one consistent value rather than re-reading SSM. First-write-wins: a
+        resume restores the original config via seed_from_snapshot and must not be
+        overwritten by a fresh env read."""
+        if not self._ci_config and isinstance(ci_config, dict) and ci_config:
+            self._ci_config = ci_config
+
+    def override_repo_snapshot(self, snapshot_sha, repo_snapshot_key):
+        """Force-replace the pinned snapshot (unlike the first-write-wins
+        seed_repo_snapshot). Used only on a fresh-base resume: the controller
+        re-merged the PR head against the CURRENT base tip and published a new
+        snapshot, so re-dispatched jobs must restore that fresh tree instead of
+        the one recorded in the run's state.json. Trusted input (controller env),
+        applied after seed_from_snapshot."""
+        if snapshot_sha and repo_snapshot_key:
+            self._snapshot_sha = snapshot_sha
+            self._repo_snapshot_key = repo_snapshot_key
 
     def apply_workflow_config(self, workflow_config):
         """Apply Config Workflow decisions from the runner environment.
@@ -979,6 +1546,21 @@ class WorkflowState:
                 f"{base_url}/pull/{pr_number}" if (base_url and pr_number > 0) else ""
             )
             commit_url = f"{base_url}/commit/{sha}" if (base_url and sha) else ""
+            # The workflow report's "Run" link points at this run's own GitHub
+            # check run (self._run_id is its check-run id when checks are posted),
+            # falling back to the change URL when there is no check to link to.
+            from ..info import Info
+
+            run_url = (
+                Info.get_check_run_url_static(
+                    repo=repo,
+                    check_run_id=self._run_id,
+                    pr_number=pr_number,
+                    sha=sha,
+                )
+                if (self.can_post_checks and self._run_id)
+                else ""
+            ) or change_url
             _Environment(
                 WORKFLOW_NAME=self.workflow.name,
                 JOB_NAME="",
@@ -995,8 +1577,7 @@ class WorkflowState:
                 COMMIT_MESSAGE=commit_message,
                 BASE_BRANCH=ev.get("base_ref", "") or "",
                 RUN_ID=str(self._run_id or ""),
-                # Mirrors job_runner: the report's run_url is the change_url.
-                RUN_URL=change_url,
+                RUN_URL=run_url,
                 INSTANCE_TYPE="",
                 INSTANCE_ID="",
                 INSTANCE_LIFE_CYCLE="",
@@ -1037,8 +1618,13 @@ class WorkflowState:
                 "could not set up orchestrator report env for initial summary"
             )
         from ..hook_html import HtmlRunnerHooks
+        from ..result import Result
 
         HtmlRunnerHooks.create_initial_report(self.workflow)
+        # Seed the in-memory authoritative summary from what we just wrote (dumped
+        # locally by create_initial_report), so publish_report can re-assert and
+        # plain-overwrite it without re-downloading each loop.
+        self._summary_result = Result.from_fs(self.workflow.name)
 
     def publish_report(self):
         """Re-assert completed jobs' rows into the workflow report summary and
@@ -1074,18 +1660,57 @@ class WorkflowState:
             for name, js in self.jobs.items()
             if js.status == JobStatus.SKIPPED and not isinstance(js.result, dict)
         ]
-        if not terminal and not skipped:
+        # Jobs cascade-cancelled because an upstream dep failed (or the whole run
+        # was cancelled) never reach a runner and produce no Result. Publish a
+        # DROPPED row for each so Finish Workflow sees a completed outcome instead
+        # of marking them ERROR / NOT_FINALIZED ("failed to produce Result").
+        cancelled = [
+            (name, js)
+            for name, js in self.jobs.items()
+            if js.status == JobStatus.CANCELLED and not isinstance(js.result, dict)
+        ]
+        # In-flight jobs (dispatched, no terminal Result yet). Under orchestrator
+        # ownership the runner's pre_run no longer writes a RUNNING row, so the
+        # orchestrator advances the report row PENDING -> RUNNING here. These are
+        # also report-message sources so a re-run's stale warnings/errors get
+        # cleared while it re-runs (what pre_run's clear_report_sources did).
+        inflight = [
+            (name, js)
+            for name, js in self.jobs.items()
+            if js.status in (JobStatus.QUEUED, JobStatus.RUNNING)
+            and not isinstance(js.result, dict)
+        ]
+        if not terminal and not skipped and not cancelled and not inflight:
             return
         if not self._ensure_report_env():
             return
         try:
             from ..host_metrics import HostMetricsCollector
-            from ..result import Result, _ResultS3
+            from ..info import Info
+            from ..result import Result, ResultInfo, _ResultS3
             from ..usage import ComputeUsage, PipelineUtilization, StorageUsage
 
             # Each job's published view is a fresh dict with rerun_count projected
             # into ext (see JobState.published_result).
             published = [(name, js, js.published_result()) for name, js in terminal]
+
+            # Point each job row's "Run" link at that job's own GitHub check run
+            # (the tabbed Checks view under the PR/commit) rather than the runner's
+            # default, which on the native path resolves to the PR itself. Only the
+            # orchestrator knows each job's check-run id, so it is stamped here.
+            for _name, _js, _pub in published:
+                if _js.check is None or not _js.check.id:
+                    continue
+                _ext = _pub.get("ext")
+                if not isinstance(_ext, dict):
+                    _ext = {}
+                    _pub["ext"] = _ext
+                _ext["run_url"] = Info.get_check_run_url_static(
+                    repo=self._repo,
+                    check_run_id=_js.check.id,
+                    pr_number=int(self._pr_number or 0),
+                    sha=self._head_sha or "",
+                )
 
             # Recompute the FULL usage aggregate from every finished job's Result
             # (idempotent — see docstring). storage_usage + metrics ride in each
@@ -1124,9 +1749,157 @@ class WorkflowState:
                 for name, js in skipped
             ]
 
-            _ResultS3.update_workflow_results(
-                workflow_name=self.workflow.name,
-                new_sub_results=rows + skipped_rows,
+            def _cancel_info(reason):
+                # "upstream failed" / "upstream cancelled" both mean the job was
+                # dropped because a prior stage did not succeed.
+                if reason and reason.startswith("upstream"):
+                    return ResultInfo.DROPPED_DUE_TO_PREVIOUS_FAILURE
+                return reason or ResultInfo.DROPPED_DUE_TO_PREVIOUS_FAILURE
+
+            cancelled_rows = [
+                Result.create_new(
+                    name,
+                    Result.Status.DROPPED,
+                    info=_cancel_info(js.cancel_reason),
+                )
+                for name, js in cancelled
+            ]
+
+            # RUNNING rows for in-flight jobs. create_new leaves duration None and
+            # start_time is the fixed kick time, so the serialized row is stable
+            # across loops (no churn / no version bump while the job runs). When
+            # the job finishes it moves into `rows` and overwrites this.
+            running_rows = []
+            for name, js in inflight:
+                _r = Result.create_new(name, Result.Status.RUNNING)
+                if js.started_at:
+                    _r.start_time = js.started_at
+                # Surface runners already lost on earlier attempts while the job
+                # is still retrying — so a flaky/dying runner shows on the report
+                # in real time, not only once the job reaches a terminal state.
+                # Stable across loops: the lines only grow as attempts are lost.
+                for line in js._attempt_lines(lost_only=True):
+                    _r.add_warning(line)
+                # Surface the current runner's instance id so the report can offer
+                # a live-debug shell (jump-host via the S3 proxy) into the box
+                # while the job runs. Stable once the first heartbeat lands; the
+                # row disappears when the job leaves RUNNING, so the link goes with
+                # it. Absent until the runner first heartbeats.
+                if js.runner_instance_id:
+                    _r.add_ext_key_value("instance_id", js.runner_instance_id)
+                # Also stamp the structured host object, as published_result does
+                # for terminal rows, so an in-flight / stuck job is reachable in
+                # the datalake (component=<slug>-<pool> AND instance_id) — the
+                # case infra debugging most needs. pool is known from dispatch;
+                # instance_id fills in once the first heartbeat lands.
+                host = _host_ext(js.runner_instance_id, js.effective_pool())
+                if host:
+                    _r.add_ext_key_value("host", host)
+                running_rows.append(_r)
+
+            top_ext = {}
+            # Stamp the orchestrator that produced this top-level report: its
+            # instance_id (already in the controller env) + pool (from the
+            # praktika_pool IMDS tag, see _orchestrator_pool). Prefixed with the
+            # project slug the pool is the box's component-logs component, so a
+            # reader can jump from the report to the datalake
+            # (component=<slug>-<pool> AND instance_id=<id>). Empty on a local
+            # run, in which case nothing is stamped.
+            orch_host = _host_ext(
+                os.environ.get("INSTANCE_ID", ""),
+                _orchestrator_pool(),
+            )
+            if orch_host:
+                top_ext["host"] = orch_host
+            # Point the top-level "Run" link at this workflow's own GitHub check
+            # run. self._run_id IS the top-level check-run id whenever checks are
+            # posted (set from CheckRun.start in _orchestrate_single); without a
+            # check it is a synthetic uuid, so gate on can_post_checks.
+            if self.can_post_checks and self._run_id:
+                top_run_url = Info.get_check_run_url_static(
+                    repo=self._repo,
+                    check_run_id=self._run_id,
+                    pr_number=int(self._pr_number or 0),
+                    sha=self._head_sha or "",
+                )
+                if top_run_url:
+                    top_ext["run_url"] = top_run_url
+            # Finish Workflow used to stamp this when it dropped unfinished
+            # jobs; on a cancelled run it no longer runs (get_ready skips it),
+            # so the orchestrator marks the report cancelled so the Slack feed
+            # and report render it as cancelled rather than merely finished.
+            # Set it UNCONDITIONALLY (not only when cancelled): a resume of a
+            # cancelled run clears self.cancelled, but the summary loaded from S3
+            # still carries is_cancelled=True from the cancelled generation; since
+            # top_ext is applied via ext.update(), omitting the key would preserve
+            # that stale True and mislabel a now-successful resumed run as
+            # cancelled. Writing False overwrites it (False and absent read the
+            # same to consumers).
+            top_ext["is_cancelled"] = bool(self.cancelled)
+
+            # Aggregate the workflow-level report messages (warnings / errors /
+            # notes) from every finished job's Result ext and re-assert them onto
+            # the TOP summary. The runner's post_run no longer writes these under
+            # ORCHESTRATOR_OWNS_REPORT — the orchestrator owns them, read from each
+            # job's final.json (published_result carries the ext). Re-building from
+            # the live job set every loop is idempotent; clear_report_sources drops
+            # each source's prior top-level entries first so a re-publish (or a
+            # job's re-run) can't duplicate them. Messages also remain on each
+            # job's own row via its ext, matching Info.add_workflow_warning's
+            # "visible at both levels" contract.
+            _EXT_KEY_TO_KIND = {"warnings": "warning", "errors": "error", "notes": "note"}
+            report_messages = []
+            report_sources = set()
+            for _name, _js, _pub in published:
+                # Clear this job's prior top-level entries unconditionally, even
+                # when its current result carries no messages — otherwise a job
+                # that emitted a warning on a previous run but now completes clean
+                # (and is terminal before any loop sees it as inflight) would leave
+                # its stale message on the summary forever. pre_run used to clear
+                # the job source unconditionally at job start.
+                report_sources.add(_name)
+                _ext = _pub.get("ext") or {}
+                for _ext_key, _kind in _EXT_KEY_TO_KIND.items():
+                    for _entry in _ext.get(_ext_key) or []:
+                        if not isinstance(_entry, dict):
+                            continue
+                        _frm = _entry.get("from") or _name
+                        report_messages.append(
+                            {"message": _entry.get("message", ""), "kind": _kind, "from": _frm}
+                        )
+                        report_sources.add(_frm)
+            # Clear any stale top-level messages left by a re-run job while it is
+            # back in flight (pre_run used to do this). First-run jobs have none,
+            # so this is a no-op for them. Also bubble an in-flight job's
+            # already-lost runners to the top summary now (same lines on its
+            # RUNNING row), so a job still retrying surfaces its runner deaths on
+            # the run in real time — parity with the terminal path below.
+            for _name, _js in inflight:
+                report_sources.add(_name)
+                for _line in _js._attempt_lines(lost_only=True):
+                    report_messages.append(
+                        {"message": _line, "kind": "warning", "from": _name}
+                    )
+
+            # Ensure the authoritative summary is in memory. A fresh run seeded it
+            # in create_initial_report; a resume (which does not call that) loads
+            # it from S3 ONCE here, then owns it in memory from then on.
+            if self._summary_result is None:
+                _ResultS3.copy_result_from_s3(
+                    Result.file_name_static(self.workflow.name)
+                )
+                self._summary_result = Result.from_fs(self.workflow.name)
+
+            # Single-writer in-memory publish: apply this loop's rows / usage /
+            # messages to the in-memory summary and plain-overwrite the summary
+            # object only when it changed — no per-loop download, no versioning
+            # (the orchestrator is the sole writer on the native path).
+            self._summary_dirty = _ResultS3.update_workflow_results_inmem(
+                self._summary_result,
+                self._summary_dirty,
+                new_sub_results=rows + skipped_rows + cancelled_rows + running_rows,
+                report_messages=report_messages or None,
+                clear_report_sources=sorted(report_sources) or None,
                 # Only SET usage when a job actually finished this run; passing
                 # zeroed aggregates with replace_usage would wipe existing totals
                 # (skipped jobs can be published before any real job completes).
@@ -1136,9 +1909,34 @@ class WorkflowState:
                     pipeline if (terminal and has_pipeline) else None
                 ),
                 replace_usage=True,
+                top_ext=top_ext or None,
             )
         except Exception as e:
             print(f"  [warn] could not re-publish workflow report: {e}")
+
+    def flush_report(self, attempts=5):
+        """Terminal flush of the workflow summary before the driver exits.
+
+        The per-loop dirty flag (``_summary_dirty``) only retries a failed
+        overwrite on the *next* publish — but the final publication, once the DAG
+        has drained, has no next loop. So if its overwrite failed, retry here a
+        bounded number of times; otherwise a transient failure on the terminal
+        write would leave S3 stale with no retry. No-op when the last publish
+        already landed (the common case) or off the native path. Best-effort.
+        """
+        if self._s3 is None or self.local_mode:
+            return
+        for i in range(attempts):
+            if not self._summary_dirty:
+                return
+            self.publish_report()
+            if self._summary_dirty:
+                time.sleep(min(2**i, 10))
+        if self._summary_dirty:
+            print(
+                "  [warn] workflow summary still dirty after terminal flush retries; "
+                "S3 may be stale"
+            )
 
     def attach_debug_logs(self):
         """When praktika_debug is set, upload the orchestrator instance's two logs
@@ -1179,6 +1977,155 @@ class WorkflowState:
         except Exception as e:
             print(f"  [warn] could not attach orchestrator debug logs: {e}")
 
+    @staticmethod
+    def _pipeline_job_counts(job_results):
+        """Break the pipeline's jobs down by status for CIDB attributes (mirrors
+        Runner._pipeline_job_counts). ``run`` = jobs that actually ran."""
+        return {
+            "total": len(job_results),
+            "run": sum(1 for j in job_results if not (j.is_skipped() or j.is_dropped())),
+            "success": sum(1 for j in job_results if j.is_success()),
+            "failed": sum(1 for j in job_results if j.is_failure() or j.is_error()),
+            "skipped": sum(1 for j in job_results if j.is_skipped()),
+            "dropped": sum(1 for j in job_results if j.is_dropped()),
+        }
+
+    def run_native_finalizers(self):
+        """Run the report-derived side effects that the Finish Workflow runner job
+        used to run — GH summary comment, CIDB workflow-usage row, automerge, and
+        the Slack feed — from the orchestrator instead.
+
+        On the native path (ORCHESTRATOR_OWNS_REPORT) the runner no longer reads
+        the workflow summary for these (its local copy is stale: _finish_workflow
+        downloads the summary before producing its own result). The orchestrator
+        owns the authoritative summary and, by the time this runs (after the DAG
+        incl. Finish Workflow is terminal), holds the finalized report in memory —
+        so it is the correct and timely place. Best-effort: a failure here never
+        fails the run. No-op off the native path, on a cancelled run, or before
+        the summary is seeded.
+        """
+        if self._s3 is None or self.local_mode:
+            return
+        if self.cancelled or self._summary_result is None:
+            return
+        wf = self.workflow
+        if not getattr(wf, "enable_report", False):
+            return
+        if not self._ensure_report_env():
+            return
+
+        from ..gh import GH
+        from ..gh_auth import GHAuth
+
+        summary = self._summary_result
+
+        if getattr(wf, "enable_gh_summary_comment", False):
+            try:
+                if GHAuth.auth(wf, no_strict=True):
+                    body = GH.ResultSummaryForGH.from_result(summary).to_markdown()
+                    if not GH.post_updateable_comment(
+                        comment_tags_and_bodies={"summary": body}, only_update=True
+                    ):
+                        print("ERROR: failed to post CI summary")
+            except Exception as e:
+                print(f"ERROR: failed to post CI summary: {e}")
+
+        if getattr(wf, "enable_cidb", False):
+            self._insert_cidb_workflow_usage(summary)
+
+        if getattr(wf, "enable_automerge", False) and self._pr_number:
+            try:
+                if GHAuth.auth(wf, no_strict=True):
+                    if summary.is_ok():
+                        if not GH.merge_pr():
+                            print("ERROR: Failed to merge the PR")
+                    else:
+                        print(f"NOTE: Workflow status [{summary.status}] - do not merge")
+            except Exception as e:
+                print(f"ERROR: Failed to merge the PR: [{e}]")
+
+        if getattr(wf, "enable_slack_feed", False):
+            self._update_slack_feed(summary)
+
+    def _insert_cidb_workflow_usage(self, summary):
+        """Write the single workflow-level usage row to each configured result
+        exporter (was the final job's ``insert_workflow_usage``). Usage aggregates
+        are read off the summary ext, which the orchestrator owns; status /
+        job-counts are the finalized DAG."""
+        from ..result_export import build_result_exporters
+        from ..usage import ComputeUsage, PipelineUtilization, StorageUsage
+
+        exporters = build_result_exporters(self.workflow)
+        if not exporters:
+            return
+
+        def _coerce(cls, v):
+            # On the orchestrator path summary.ext holds the live usage OBJECTS
+            # (update_workflow_results_inmem with replace_usage=True), but dicts
+            # when read back from fs — accept both (from_dict on an object would
+            # raise "argument after ** must be a mapping").
+            if isinstance(v, cls):
+                return v
+            return cls.from_dict(v or {})
+
+        try:
+            max_run_attempt = max(
+                (int((r.ext or {}).get("run_attempt") or 1) for r in summary.results),
+                default=1,
+            )
+            usage = dict(
+                pipeline_utilization=_coerce(
+                    PipelineUtilization, summary.ext.get("pipeline_utilization")
+                ),
+                storage_usage=_coerce(StorageUsage, summary.ext.get("storage_usage")),
+                compute_usage=_coerce(ComputeUsage, summary.ext.get("compute_usage")),
+                job_counts=self._pipeline_job_counts(summary.results),
+                start_time=summary.start_time,
+                duration_s=summary.update_duration().duration,
+                workflow_status=summary.status,
+                run_attempt=max_run_attempt,
+            )
+        except Exception as e:
+            print(f"ERROR: failed to build workflow usage, skipping export: {e}")
+            return
+        for exporter in exporters:
+            ok, note = exporter.is_configured()
+            if not ok:
+                print(note)
+                continue
+            try:
+                exporter.export_workflow_usage(usage)
+            except Exception as e:
+                print(
+                    f"ERROR: Failed to insert workflow usage into "
+                    f"[{exporter.label}]: {e}"
+                )
+
+    def _update_slack_feed(self, summary):
+        """Push the workflow event to each commit author's Slack timeline (was the
+        final job's ``enable_slack_feed`` block)."""
+        try:
+            from ..event import EventFeed
+            from ..info import Info
+
+            info = Info()
+            commit_authors = info.get_kv_data("commit_authors") or []
+            updated_emails = []
+            for commit_author in commit_authors:
+                try:
+                    EventFeed.update(
+                        commit_author,
+                        summary.to_event(info=info),
+                        s3_path=Settings.EVENT_FEED_S3_PATH,
+                    )
+                    updated_emails.append(commit_author)
+                except Exception as e:
+                    print(f"ERROR: failed to update events for {commit_author}: {e}")
+            if updated_emails:
+                EventFeed.notify_slack_users(updated_emails)
+        except Exception as e:
+            print(f"ERROR: failed to update Slack feed: {e}")
+
     def save_snapshot(self, finalized=False, required=False):
         """Persist the DAG snapshot to ``runs/<run_id>/state.json``.
 
@@ -1196,6 +2143,7 @@ class WorkflowState:
         """
         if self._s3 is None or self.local_mode:
             return
+        _event = getattr(self, "_event", None) or {}
         snap = {
             "run_id": self._run_id,
             "workflow_name": self.workflow.name,
@@ -1203,6 +2151,20 @@ class WorkflowState:
             "head_sha": self._head_sha,
             "pr_number": self._pr_number,
             "event_ts": self._event_ts,
+            # Original GitHub event type ("pull_request"/"push"/"schedule"/
+            # "dispatch") and ref, so a re-run (resume) reconstructs the run's
+            # real context for every event type instead of assuming a PR. Read by
+            # the lambda's rerun handlers and by _orchestrate_resume.
+            "event_type": _event.get("type", ""),
+            "head_ref": _event.get("head_ref", ""),
+            # Push branch head before the push, so a rerun that recomputes
+            # changed files can still diff `before..head_sha`.
+            "before": _event.get("before", ""),
+            # workflow_dispatch inputs (GH_IGNITION) live in a separate per-job
+            # file, not the serialized environment, so a resumed dispatch run must
+            # re-carry them here or re-dispatched jobs would read defaults via
+            # Info.get_workflow_input_value. Empty for events without inputs.
+            "inputs": _event.get("inputs") or {},
             "finalized": bool(finalized),
             "updated_at": time.time(),
             "environment": self._environment,
@@ -1211,6 +2173,9 @@ class WorkflowState:
             # from the (mutable) environment snapshot.
             "snapshot_sha": self._snapshot_sha,
             "repo_snapshot_key": self._repo_snapshot_key,
+            # Frozen CI config so a resumed run reuses the original run's config
+            # rather than re-reading SSM (see seed_ci_config).
+            "ci_config": self._ci_config,
             "jobs": {
                 name: {
                     "status": js.status.value,
@@ -1218,8 +2183,15 @@ class WorkflowState:
                     "rc": js.rc,
                     "non_blocking": js.non_blocking,
                     "filter_reason": js.filter_reason,
+                    "cancel_reason": js.cancel_reason,
                     "skip_details_url": js.skip_details_url,
                     "rerun_count": js.rerun_count,
+                    "run_attempt_started_at": js.run_attempt_started_at,
+                    "rerun_is_entry": js.rerun_is_entry,
+                    # The runner that produced the terminal result, so a resume
+                    # re-publishes untouched completed jobs with their real
+                    # host.instance_id (the log-lookup key) instead of "".
+                    "runner_instance_id": js.runner_instance_id,
                 }
                 for name, js in self.jobs.items()
             },
@@ -1276,8 +2248,7 @@ class WorkflowState:
             payload = json.loads(obj["Body"].read())
         except Exception:
             return None
-        result_dict = payload.get("result")
-        return result_dict if isinstance(result_dict, dict) else None
+        return _result_dict_from_completion(payload, name)
 
     def seed_from_snapshot(self, snap):
         """Rehydrate job statuses / check handles / environment from a snapshot.
@@ -1298,6 +2269,7 @@ class WorkflowState:
         # re-derive from the mutable environment on resume).
         self._snapshot_sha = snap.get("snapshot_sha") or ""
         self._repo_snapshot_key = snap.get("repo_snapshot_key") or ""
+        self._ci_config = snap.get("ci_config") or {}
         for name, rec in (snap.get("jobs") or {}).items():
             js = self.jobs.get(name)
             if js is None or not isinstance(rec, dict):
@@ -1309,8 +2281,12 @@ class WorkflowState:
             js.rc = rec.get("rc")
             js.non_blocking = bool(rec.get("non_blocking"))
             js.filter_reason = rec.get("filter_reason")
+            js.cancel_reason = rec.get("cancel_reason")
             js.skip_details_url = rec.get("skip_details_url")
             js.rerun_count = rec.get("rerun_count", 0) or 0
+            js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
+            js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
+            js.runner_instance_id = rec.get("runner_instance_id") or None
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -1376,13 +2352,44 @@ class WorkflowState:
                 ):
                     to_reset.add(dep)
                     frontier.append(dep)
-        reset_ok = {name for name in to_reset if self._reset_job(name)}
-        # Whatever we meant to reset but couldn't (only reason: _reset_job
-        # returned False) must be retried, not consumed.
-        failed = to_reset - reset_ok
+        # A member is re-run only once its whole job chain is idle: defer the reset
+        # while any member is still non-terminal (return it as `failed` so sweep_rerun
+        # retries). Avoids a second driver racing the one still walking the chain.
+        deferred = set()
+        for head in {self.workflow.job_chain_head_name(n) for n in to_reset}:
+            chain = self.workflow.get_job_chain(head)
+            if len(chain) <= 1:
+                continue  # not a job chain
+            if any(
+                m in self.jobs and self.jobs[m].status not in _TERMINAL for m in chain
+            ):
+                deferred |= {m for m in chain if m in to_reset}
+        if deferred:
+            print(f"[RERUN] deferring {sorted(deferred)}: job chain still running")
+            to_reset -= deferred
+        # One timestamp for the whole re-run batch so all jobs reset together
+        # agree on the test-selection cutoff (mirrors GitHub Actions, where every
+        # job in a re-run shares the attempt's run_started_at).
+        attempt_started_at = time.time()
+        reset_ok = {
+            name for name in to_reset if self._reset_job(name, attempt_started_at)
+        }
+        # Elect one entry per job chain (earliest reset member); kick() dispatches it,
+        # the rest are driven by it. _reset_job defaulted the flag to False.
+        for head in {self.workflow.job_chain_head_name(n) for n in reset_ok}:
+            chain = self.workflow.get_job_chain(head)
+            if len(chain) <= 1:
+                continue  # not a job chain
+            entry = next((m for m in chain if m in reset_ok), None)
+            if entry is not None:
+                self.jobs[entry].rerun_is_entry = True
+        # Whatever we meant to reset but couldn't — _reset_job returned False (stale
+        # final.json), or we deferred it behind a live job chain driver — must be
+        # retried, not consumed.
+        failed = (to_reset - reset_ok) | deferred
         return reset_ok, failed
 
-    def _reset_job(self, name):
+    def _reset_job(self, name, attempt_started_at):
         """Reset a finished job to PENDING for re-run. Returns True on success.
 
         Returns False (and leaves the job untouched) if the stale ``final.json``
@@ -1417,9 +2424,18 @@ class WorkflowState:
         js.runner_instance_id = None
         js.last_heartbeat_phase = None
         js.attempt = 1
+        # Clear the prior run's per-attempt history too: otherwise _note_attempt
+        # would reuse attempt-1's stale entry (keeping its `lost` outcome) and a
+        # clean re-run would falsely warn that its runner was lost / it re-ran.
+        js.attempt_history = []
         js.stale_flagged = False
         js.filter_reason = None
         js.rerun_count += 1
+        js.run_attempt_started_at = attempt_started_at
+        # Default: not the chain entry. apply_rerun elects exactly one entry per
+        # job chain among the members it reset (see below); clearing it here means a
+        # member demoted out of entry on a later re-run does not keep a stale True.
+        js.rerun_is_entry = False
         # Post a NEW check run for the re-run instead of reusing the old one.
         # GitHub does NOT allow un-completing a check: PATCHing a completed check
         # back to queued/in_progress is silently ignored (status stays
@@ -1429,6 +2445,14 @@ class WorkflowState:
         # goes queued -> in_progress -> final, and GitHub surfaces the latest
         # check per name (the previous same-name check collapses). The next
         # snapshot records the new check_id.
+        # In minimal mode a job normally posts no check unless it fails, but a
+        # re-run of a job that already has a check (i.e. a prior attempt failed
+        # and left a red check for this name) MUST drive a fresh full-lifecycle
+        # check — otherwise a now-passing re-run posts nothing and the old
+        # failure stays the latest check for this name. In verbose mode a
+        # finished job always has a check, so this simply preserves today's
+        # behavior.
+        had_check = js.check is not None
         js.check = None
         # Post the fresh QUEUED check now, not at kick() time. The target job is
         # kicked immediately, but a reset *downstream* job isn't kicked until its
@@ -1436,7 +2460,7 @@ class WorkflowState:
         # linger for the whole re-run. Posting here (same path kick() uses) shows
         # every reset job as pending the moment the re-run is applied; each flips
         # to in_progress when it actually runs. No-op without a GH token.
-        js._create_check()
+        js._create_check(force=had_check)
         return True
 
     def _delete_run_key(self, key):
@@ -1512,11 +2536,13 @@ class WorkflowState:
     # ---------------------------------------------------------- liveness
 
     def _heartbeat_s3_key(self, job_name):
-        return f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
+        return f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
 
     def _final_state_s3_key(self, job_name):
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
         return (
-            f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
+            f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
         )
 
     def sweep_cancel(self):
@@ -1573,7 +2599,7 @@ class WorkflowState:
         """Advance in-flight jobs whose ``final.json`` has landed in S3.
 
         Replaces the SQS ``job_completion`` path: the runner writes
-        ``runs/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
+        ``job-data/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
         on exit; we read it here and call ``js.finish``. ``finish`` is a
         no-op for non-in-flight jobs, so seeing the same file twice (e.g.
         across orchestrator restart) is harmless. No-op in local mode and
@@ -1609,14 +2635,50 @@ class WorkflowState:
             instance_id = payload.get("instance_id")
             if isinstance(instance_id, str) and instance_id.strip():
                 js.runner_instance_id = instance_id.strip()
-            # The runner ships the raw job Result in the payload. Stash it on
-            # the JobState for AI observation, then render it into the
-            # check-run output here (the orchestrator owns the check
-            # lifecycle).
+            # The runner ships the raw job Result in the payload (or, on an
+            # infra failure before the job ran, an infra-error payload we
+            # synthesize an ERROR Result from). Stash it on the JobState for AI
+            # observation, then render it into the check-run output here (the
+            # orchestrator owns the check lifecycle).
             output = None
             non_blocking = False
-            result_dict = payload.get("result")
+            result_dict = _result_dict_from_completion(
+                payload, js.name, started_at=js.started_at
+            )
             if isinstance(result_dict, dict):
+                # wait() runs sweep_completions() before sweep_liveness(), so if a
+                # fresh attempt both started and finished between polls its
+                # final.json lands here before any liveness sweep saw its
+                # heartbeat — the RETRY branch never marked the prior attempt
+                # lost, and once this job is terminal the liveness sweep skips it.
+                # Close the race here: the instance that produced this result is
+                # the survivor, so any earlier attempt on a *different* instance
+                # still flagged running/unresponsive is a runner this completion
+                # superseded. (Guard on a known completing instance to avoid
+                # mislabeling when the payload carried none.)
+                completing = js.runner_instance_id
+                if completing:
+                    for e in js.attempt_history:
+                        if (
+                            e["outcome"] in ("running", "unresponsive")
+                            and e.get("instance_id")
+                            and e["instance_id"] != completing
+                        ):
+                            e["outcome"] = "lost (runner replaced)"
+                # If the job burned through earlier runners before this attempt
+                # completed, surface each lost runner as a warning on the job
+                # Result so the report records *which* instances died, not just
+                # the one that finally finished. Same lines the RUNNING row
+                # already carried mid-flight; this persists them on the terminal
+                # row (and lets publish_report bubble them to the top summary).
+                lost_lines = js._attempt_lines(lost_only=True)
+                if lost_lines:
+                    ext = result_dict.setdefault("ext", {})
+                    warnings = ext.setdefault("warnings", [])
+                    for line in lost_lines:
+                        warnings.append(
+                            {"message": line, "from": result_dict.get("name", js.name)}
+                        )
                 # Stash the runner's raw Result. The orchestrator-authoritative
                 # rerun_count is projected into ext at report time by
                 # JobState.published_result (single point, survives resume) — not
@@ -1639,7 +2701,7 @@ class WorkflowState:
                         rc,
                         instance_id=js.runner_instance_id or "",
                         report_url=details_url or "",
-                        pool=", ".join(js.job.runs_on) if js.job.runs_on else "",
+                        pool=js.effective_pool(),
                         rerun_count=js.rerun_count,
                     )
                 except Exception as e:
@@ -1693,6 +2755,7 @@ class WorkflowState:
                     if instance_id:
                         js.runner_instance_id = instance_id
                     attempt = int(hb.get("attempt") or js.attempt)
+                    js._note_attempt(attempt, instance_id, runner_pool, phase)
                     runner_note = f" on runner `{instance_id}`" if instance_id else ""
                     if js.status == JobStatus.QUEUED:
                         js.attempt = attempt
@@ -1715,6 +2778,18 @@ class WorkflowState:
                         # A redelivered job_task re-ran on a fresh runner after
                         # the previous one was lost. Surface it rather than let
                         # the check silently ride through the recovery.
+                        for e in js.attempt_history:
+                            # Convert both running and already-stalled
+                            # (unresponsive) prior attempts: the replacement
+                            # arriving is proof the earlier runner is gone, and
+                            # sweep_completions only persists lost/never outcomes
+                            # — so leaving one "unresponsive" would drop its
+                            # warning on the common succeed-after-retry path.
+                            if e["attempt"] < attempt and e["outcome"] in (
+                                "running",
+                                "unresponsive",
+                            ):
+                                e["outcome"] = "lost (runner replaced)"
                         js.attempt = attempt
                         summary = (
                             f"RUNNING: re-running{runner_note} after the previous "
@@ -1753,6 +2828,16 @@ class WorkflowState:
             age_since_kick = now - kicked
             if js.status == JobStatus.QUEUED:
                 if heartbeat_missing and age_since_kick > RUNNER_PICKUP_TIMEOUT_S:
+                    if not js.attempt_history:
+                        js.attempt_history.append(
+                            {
+                                "attempt": js.attempt,
+                                "instance_id": "",
+                                "pool": runs_on,
+                                "last_phase": "",
+                                "outcome": "never started (no heartbeat)",
+                            }
+                        )
                     js.fail_dead(
                         f"runner pool `{runs_on}` never started job (no heartbeat in "
                         f"{int(age_since_kick)}s, timeout={RUNNER_PICKUP_TIMEOUT_S}s)"
@@ -1762,6 +2847,12 @@ class WorkflowState:
                 if age_since_hb > HEARTBEAT_TIMEOUT_S:
                     runner = js.runner_instance_id
                     phase = js.last_heartbeat_phase
+                    for e in js.attempt_history:
+                        if e["attempt"] == js.attempt and e["outcome"] in (
+                            "running",
+                            "unresponsive",
+                        ):
+                            e["outcome"] = "lost (no heartbeat)"
                     if runner:
                         reason = f"runner `{runner}` in pool `{runs_on}` stopped heartbeating"
                         if phase:
@@ -1779,6 +2870,9 @@ class WorkflowState:
                     js.fail_dead(reason)
                 elif age_since_hb > HEARTBEAT_STALL_S and not js.stale_flagged:
                     js.stale_flagged = True
+                    for e in js.attempt_history:
+                        if e["attempt"] == js.attempt and e["outcome"] == "running":
+                            e["outcome"] = "unresponsive"
                     runner = js.runner_instance_id
                     where = f"runner `{runner}`" if runner else f"pool `{runs_on}`"
                     summary = (
@@ -1805,14 +2899,29 @@ class WorkflowState:
         failure ``kick()`` fails the job with ``reason`` surfaced on the check —
         nothing else will ever drive it forward.
         """
-        # Repo-snapshot mode: the Config Workflow (first job) builds the snapshot
-        # and these are pinned once when it completes (see apply_workflow_config),
-        # read from immutable state here — NOT from the mutable self._environment —
-        # so a later untrusted job cannot redirect dependent jobs. Empty for the
-        # Config Workflow's own dispatch (nothing pinned yet), so it clones the head
-        # and builds the snapshot; every later job restores that exact tree.
+        # Repo-snapshot mode: the controller establishes the run's single commit
+        # (the ephemeral PR merge or the plain head) and publishes its snapshot
+        # before praktika is reinstalled; the orchestrator pins it once via
+        # seed_repo_snapshot before the first dispatch (see _orchestrate_single).
+        # Read from immutable state here — NOT from the mutable self._environment —
+        # so a later untrusted job cannot redirect dependent jobs. Non-empty for
+        # EVERY job including the Config Workflow, so all of them (Config included)
+        # restore this exact tree; the Config job then only verifies it. Empty only
+        # when repo snapshots are disabled, where jobs clone the head as before.
         snapshot_sha = self._snapshot_sha
         repo_snapshot_key = self._repo_snapshot_key
+
+        # A rerun's Lambda event carries neither of these, but seed_from_snapshot
+        # restored the original run's environment — fall back to it so rerun jobs see
+        # the same authors/history as the original run instead of empty. Fresh runs
+        # carry them on the event, which wins.
+        restored_env = self._environment if isinstance(self._environment, dict) else {}
+        commit_authors = self._event.get("commit_authors") or restored_env.get(
+            "COMMIT_AUTHORS", []
+        )
+        base_git_history = self._event.get("base_git_history") or restored_env.get(
+            "BASE_GIT_HISTORY", []
+        )
 
         task = {
             "type": "job_task",
@@ -1821,8 +2930,14 @@ class WorkflowState:
             "head_repo": self._event.get("head_repo", ""),
             "pr_number": self._event.get("pr_number"),
             "head_sha": self._event.get("head_sha", ""),
+            # Push branch head before this push, so the job computing changed
+            # files can diff `before..head_sha` (a push may add several commits).
+            "before": self._event.get("before", ""),
             "snapshot_sha": snapshot_sha,
             "repo_snapshot_key": repo_snapshot_key,
+            # Frozen out-of-repo CI config, read once by the controller and pinned
+            # into run state; every job reads it from here, not from SSM.
+            "ci_config": self._ci_config,
             # When set, the controller uploads its full per-job log next to
             # final.json and the job result links to it (Settings.PRAKTIKA_DEBUG or
             # the workflow's praktika_debug). Distinct from the runner's "debug"
@@ -1833,6 +2948,15 @@ class WorkflowState:
             ),
             "head_ref": self._event.get("head_ref", ""),
             "base_ref": self._event.get("base_ref", ""),
+            # PR branch-head commit subject + author(s), captured by the controller
+            # before the ephemeral merge. Carried so a job restoring the history-free
+            # merge snapshot still reports the branch head, not the merge commit.
+            "commit_message": self._event.get("commit_message", ""),
+            "commit_authors": commit_authors,
+            # Base-branch commit SHAs from the PR merge-base back (newest first),
+            # computed by the controller from its real history so jobs restoring the
+            # history-free snapshot can still read them via Info.base_git_history.
+            "base_git_history": base_git_history,
             "sender": self._event.get("sender", ""),
             "title": self._event.get("title", ""),
             "labels": self._event.get("labels", []),
@@ -1852,13 +2976,22 @@ class WorkflowState:
             "heartbeat_interval_s": HEARTBEAT_INTERVAL_S,
             "final_state_s3_bucket": self._cancel_s3_bucket,
             "final_state_s3_key": self._final_state_s3_key(job_state.name),
+            # Tier-nested untrusted data-plane base (PRs/|REFs//job-data/<run_id>);
+            # job_runner._member_task builds per-member keys from it so a chain's
+            # members land under the same trust tier the orchestrator reads.
+            "job_data_s3_prefix": self._job_data_s3_prefix,
             "check_run_id": job_state.check.id if job_state.check else None,
             "rerun_count": job_state.rerun_count,
+            "run_attempt_started_at": job_state.run_attempt_started_at,
             # The orchestrator run_id (S3 run prefix). Lets the Config job's
             # report-summary create-once guard tell a duplicate Config attempt
             # *within this run* (reuse the summary) from a fresh run reusing the
             # same PR/sha report key (must refresh the stale summary).
             "run_id": self._run_id,
+            # workflow_dispatch inputs carried from the trigger event so native
+            # jobs can read them via Info.get_workflow_input_value (GH_IGNITION
+            # dispatch). Empty for events without inputs.
+            "inputs": self._event.get("inputs") or {},
             "environment": self._environment,
         }
 
@@ -1946,7 +3079,16 @@ class WorkflowState:
         today) promote to READY once every dep reaches *any* terminal
         state, regardless of success/failure/skip/cancel. That's how the
         post-run jobs (CIDB writeback, merge-ready check, Slack notify)
-        fire even when the run was cancelled or the DAG failed.
+        fire even when the DAG failed.
+
+        The one exception is a *cancelled* run: there is nothing to finalize
+        on a runner. The orchestrator already owns the report summary and
+        completes the top-level check as ``cancelled`` (see
+        REPORT_OWNERSHIP.md), and running post_hooks / CIDB / merge-ready for
+        a cancelled run is unwanted. On a cancelled run ``cancel_unfinished_jobs``
+        has already CANCELLED every unfinished job including Finish Workflow, so
+        it never reaches here PENDING; the SKIP below is a defensive fallback
+        for the narrow window before that sweep runs.
         """
         ready = []
         for name, js in self.jobs.items():
@@ -1955,13 +3097,17 @@ class WorkflowState:
             deps = [self.jobs[d] for d in self._deps.get(name, ())]
             if js.job.always_run:
                 if all(d.status in _TERMINAL for d in deps):
-                    js.status = JobStatus.READY
-                    ready.append(js)
+                    if self.cancelled:
+                        js.skip(reason="run cancelled")
+                    else:
+                        js.status = JobStatus.READY
+                        ready.append(js)
                 continue
-            # A dep that FAILED but is non_blocking
-            # (do_not_block_pipeline_on_failure) counts as success-equivalent
-            # for dependency resolution: its failure is advisory, so it must
-            # neither cancel dependents nor hold them back.
+            # A dep that FAILED but is non_blocking (do_not_block_pipeline_on_failure)
+            # counts as success-equivalent for dependency resolution: its failure is
+            # advisory, so it must neither cancel dependents nor hold them back. A job
+            # chain predecessor is an ordinary (cascading) dep: a member's blocking
+            # failure cancels the rest of its chain (fail-stop pipeline).
             if any(
                 d.status == JobStatus.FAILURE and not getattr(d, "non_blocking", False)
                 for d in deps
@@ -1981,25 +3127,36 @@ class WorkflowState:
         return ready
 
     def cancel_unfinished_jobs(self):
-        """When a cancel signal arrives mid-run, mark every PENDING or
-        in-flight job that isn't flagged ``always_run`` as
-        CANCELLED. Leaves unconditional post-run jobs (Finish Workflow)
-        alone so they still fire after their deps settle.
+        """When a cancel signal arrives mid-run, mark every unfinished job —
+        PENDING, QUEUED, or RUNNING — CANCELLED, **including** ``always_run``
+        post-run jobs (Finish Workflow).
+
+        On a cancelled run there is nothing to finalize on a runner: the
+        orchestrator owns the report summary and completes the top-level check
+        as ``cancelled`` (see REPORT_OWNERSHIP.md), so Finish Workflow / CIDB
+        writeback / merge-ready are all unwanted. Cancelling Finish Workflow
+        here — rather than relying on ``get_ready`` to SKIP it — keeps teardown
+        self-contained: the DAG reaches a terminal state and the drive loop
+        exits even while dispatch is held. That matters because an AI
+        ``cancel_and_patch`` / ``cancel_run`` decision sets ``state.cancelled``
+        but leaves ``hold_dispatch`` set (see ai/__init__.py), which gates
+        ``get_ready`` off entirely — so if finalizing Finish Workflow depended
+        on ``get_ready``, the run would spin forever with Finish Workflow stuck
+        PENDING (orphaned orchestrator holding its SQS message in-flight).
 
         In-flight jobs that are cancelled here had their task already
         dispatched to a runner. The cancel flag written to S3 signals those
         runners to tear down; the eventual final state (if it still arrives)
-        will be ignored because finish() only accepts in-flight states.
+        will be ignored because finish() only accepts in-flight states. The flag
+        is only written when a *real* runner job (not ``always_run``) was live —
+        Finish Workflow runs in-process on the orchestrator, never on a runner.
         """
         has_running = any(
             js.status in (JobStatus.QUEUED, JobStatus.RUNNING) and not js.job.always_run
             for js in self.jobs.values()
         )
         for js in self.jobs.values():
-            if (
-                js.status in (JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING)
-                and not js.job.always_run
-            ):
+            if js.status in (JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING):
                 js.cancel(reason="run cancelled")
         if has_running and self._s3 is not None:
             try:
@@ -2045,11 +3202,11 @@ class WorkflowState:
         """End-of-run hook.
 
         Phase 2b retired the per-run SQS queue, so this is now a no-op.
-        Per-run S3 objects under ``runs/<run_id>/`` (heartbeats, final
-        states, cancel flags) are intentionally left in place — they are
-        useful for debugging and small enough to be cleaned up by the
-        bucket's lifecycle policy rather than by the orchestrator at end
-        of run.
+        Per-run S3 objects — control under ``runs/<run_id>/`` (cancel flags,
+        state) and per-job output under ``job-data/<run_id>/`` (heartbeats,
+        final states) — are intentionally left in place: they are useful for
+        debugging and small enough to be cleaned up by the bucket's lifecycle
+        policy rather than by the orchestrator at end of run.
         """
         return
 
@@ -2109,14 +3266,46 @@ class WorkflowState:
     # ------------------------------------------------------------ markdown
 
     def md_status_summary(self):
-        """One-line summary ("2 success, 1 running, 3 pending") for the
-        top-level check's `output.summary`. Uses `JobStatus` values so the
-        wording matches `md_status` and `print_summary`."""
-        counts = defaultdict(int)
+        """One-line summary for the top-level check's `output.summary`/`title`.
+
+        While the run is in flight jobs roll up into three buckets: running
+        (dispatched to a runner or executing), pending (still waiting on deps
+        or a free runner), and finished (any terminal outcome), e.g.
+        "1 running, 3 pending, 2 finished". Once every job is terminal the
+        running/pending counts are always 0, so the finished bucket is instead
+        broken down by outcome — failed (failure/cancelled/error), success and
+        skipped, e.g. "2 failed, 11 success, 1 skipped". Retried /
+        runner-unresponsive jobs are appended as notes."""
+        running = pending = 0
+        failed = success = skipped = 0
         for js in self.jobs.values():
-            counts[js.status] += 1
-        bits = [f"{counts[s]} {s.value}" for s in JobStatus if counts[s]]
-        summary = ", ".join(bits) or "no jobs"
+            if js.status in _TERMINAL:
+                if js.status == JobStatus.SUCCESS:
+                    success += 1
+                elif js.status == JobStatus.SKIPPED:
+                    skipped += 1
+                else:  # FAILURE / CANCELLED (and any error) count as failed
+                    failed += 1
+            elif js.status in (JobStatus.RUNNING, JobStatus.QUEUED):
+                running += 1
+            else:  # PENDING, READY — not yet dispatched
+                pending += 1
+        if not self.jobs:
+            summary = "no jobs"
+        elif running == 0 and pending == 0:
+            # Terminal: running/pending are always 0, so breaking the finished
+            # bucket down by outcome is the only informative view.
+            bits = []
+            if failed:
+                bits.append(f"{failed} failed")
+            if success:
+                bits.append(f"{success} success")
+            if skipped:
+                bits.append(f"{skipped} skipped")
+            summary = ", ".join(bits) or "no jobs"
+        else:
+            finished = failed + success + skipped
+            summary = f"{running} running, {pending} pending, {finished} finished"
         retried = sum(1 for js in self.jobs.values() if js.attempt > 1)
         unresponsive = sum(1 for js in self.jobs.values() if js.stale_flagged)
         notes = []
@@ -2150,7 +3339,7 @@ class WorkflowState:
         lines.append("| Job | Status | Duration | Notes |")
         lines.append("|---|---|---|---|")
         now = time.time()
-        for js in self.jobs.values():
+        for js in sorted(self.jobs.values(), key=_job_status_sort_key):
             if js.started_at:
                 end = js.finished_at or now
                 dur = f"{int(end - js.started_at)}s"
@@ -2164,3 +3353,19 @@ class WorkflowState:
             note = ", ".join(note_bits) or "—"
             lines.append(f"| `{js.name}` | {js.status.value} | {dur} | {note} |")
         return "\n".join(lines)
+
+    def status_signature(self):
+        """Stable fingerprint of everything ``md_status`` / ``md_status_summary``
+        render EXCEPT the elapsed-duration column, which advances every poll
+        (it is computed from ``time.time()``). The top-level check uses this to
+        skip a PATCH when nothing material changed — hashing the rendered text
+        directly would never match, since the durations tick every 10s.
+
+        Keep in sync with ``md_status``: if a new rendered field can change
+        mid-run (status, attempt, stale flag, cancellation), include it here."""
+        parts = ["cancelled" if self.cancelled else ""]
+        for js in self.jobs.values():
+            parts.append(
+                f"{js.name}\x1f{js.status.value}\x1f{js.attempt}\x1f{int(js.stale_flagged)}"
+            )
+        return "\x1e".join(parts)

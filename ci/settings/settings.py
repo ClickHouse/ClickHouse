@@ -59,6 +59,12 @@ KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
 
+# Export job results to the legacy `checks` schema (CI_DB_TABLE_NAME above),
+# connecting via SECRET_CI_DB_CONNECTION. A bare `legacy_cidb` entry inherits
+# those CI_DB_* / SECRET_CI_DB_CONNECTION settings. Plain string so this file
+# stays import-free (the controller reads it without praktika installed).
+RESULT_EXPORT = ["legacy_cidb"]
+
 GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token-min"
 GH_AUTH_LAMBDA_REGION: str = "us-east-1"
 

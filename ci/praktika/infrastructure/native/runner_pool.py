@@ -7,8 +7,15 @@ from praktika.infrastructure.iam_instance_profile import IAMInstanceProfile
 from praktika.infrastructure.iam_role import IAMRole
 from praktika.infrastructure.launch_template import LaunchTemplate
 from praktika.infrastructure.sqs_queue import SQSQueue
+from praktika.settings import Settings
 
 from . import iam_scope
+
+# S3 key prefix (under the project artifact bucket) where the pool autoscaler
+# publishes each ASG's target AMI; runners read it at the idle boundary to decide
+# AMI-drift self-recycle. Must match AMI_TARGET_S3_PREFIX in the autoscaler and
+# the controller consumer (bootstrap/.../common.py).
+AMI_TARGET_S3_PREFIX = "ami-targets"
 
 # Lets the local SSM Agent register and report this EC2 instance as a managed
 # instance. This intentionally omits Parameter Store read actions from AWS's
@@ -20,23 +27,6 @@ from . import iam_scope
 # do allow writing SSM inventory/compliance/association status metadata and
 # reading SSM documents. For public/untrusted jobs, prefer a dedicated runner
 # pool with the minimum required role surface and no sensitive SSM documents.
-# Minimal CloudWatch-agent permissions: the agent config is logs-only (read from
-# a local file), so it needs only log delivery plus PutMetricData.
-_CLOUDWATCH_AGENT_STATEMENT = {
-    "Sid": "CloudWatchAgentPublish",
-    "Effect": "Allow",
-    "Action": [
-        "cloudwatch:PutMetricData",
-        "logs:CreateLogGroup",
-        "logs:CreateLogStream",
-        "logs:PutLogEvents",
-        "logs:PutRetentionPolicy",
-        "logs:DescribeLogStreams",
-        "logs:DescribeLogGroups",
-    ],
-    "Resource": "*",
-}
-
 _SSM_MANAGED_INSTANCE_CORE_STATEMENT = {
     "Sid": "SSMManagedInstanceCore",
     "Effect": "Allow",
@@ -125,6 +115,17 @@ def _secrets_manager_resource(name_or_arn: str) -> str:
     if value.startswith("arn:"):
         return value
     return f"arn:aws:secretsmanager:*:*:secret:{value}*"
+
+
+def _dedup_preserve_order(items):
+    seen = set()
+    result = []
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        result.append(item)
+    return result
 
 
 def _unique(values: List[str]) -> List[str]:
@@ -285,7 +286,16 @@ class RunnerPool:
     `allowed_s3_prefixes` (read+write); `allowed_s3_prefixes_readonly` grants
     read-only S3 access (GetObject/ListBucket, no writes). Bare names are
     project namespaced by CloudInfrastructure.Config; full ARNs are preserved
-    as-is. Each resource type also has an explicit `allow_all_*` escape hatch.
+    as-is.
+
+    Each resource type also has an `allow_all_*` flag. Despite the name, it
+    does NOT grant the whole account: it grants everything under the project
+    namespace (the "{slug}-"/"{slug}/" name prefix). The `allowed_*` lists are
+    ADDITIVE on top of `allow_all_*` — they are how you reach resources that
+    are NOT praktika-managed / live outside the project namespace (e.g. a
+    shared, pre-existing SSM parameter or secret): pass its full ARN there.
+    So `allow_all_ssm_parameters=True` + `allowed_ssm_parameters=["<full-arn>"]`
+    means "all of this project's parameters, plus that one external parameter".
 
     SSM debugging is opt-in through `allow_ssm_debug`. When enabled, the
     runner instance role gets only the instance-side SSM Agent permissions
@@ -295,7 +305,13 @@ class RunnerPool:
     `ext["system_logs"]` (truthy) tags instances so the baked
     praktika-system-logs streamer runs at boot, shipping kernel/OOM/systemd-kill
     evidence to the `/{slug}/praktika-system` CloudWatch log group. Off by
-    default; see docs/logging.md.
+    default; see praktika/docs/logging.md.
+
+    `ext["host_metrics"]` (truthy) tags instances so the baked CloudWatch agent
+    also ships CPU/memory/disk to the `CWAgent` namespace (dimensioned by
+    instance + pool), making a dead runner's resource curve queryable next to
+    its log stream. Off by default: custom metrics are billed per metric and the
+    per-instance dimensions multiply across a churning fleet.
 
     `ext["runtime_source"]` (str) makes this pool install Praktika at runtime
     instead of using the version baked into the AMI. It is surfaced as the
@@ -345,12 +361,18 @@ class RunnerPool:
     user_data: str = ""
     ec2_role: IAMRole.Config | None = None
     instance_profile: IAMInstanceProfile.Config | None = None
+    # Additive extra grants on top of the corresponding `allow_all_*` flag.
+    # Use these to reach non-praktika-managed resources that live outside the
+    # project namespace (pass their full ARNs; bare names get namespaced).
     allowed_ssm_parameters: List[str] = field(default_factory=list)
     allowed_secrets: List[str] = field(default_factory=list)
     allowed_s3_prefixes: List[str] = field(default_factory=list)
     # Read-only S3 prefixes: GetObject/ListBucket only, no writes. Same
     # bare-name/ARN handling as `allowed_s3_prefixes`.
     allowed_s3_prefixes_readonly: List[str] = field(default_factory=list)
+    # `allow_all_*` grants everything in the PROJECT NAMESPACE (the
+    # "{slug}-"/"{slug}/" prefix), not the whole account. For resources
+    # outside the namespace, add them to the `allowed_*` lists above.
     allow_all_ssm_parameters: bool = False
     allow_all_secrets: bool = False
     allow_all_s3_prefixes: bool = False
@@ -358,7 +380,20 @@ class RunnerPool:
     security_group_ids: List[str] = field(default_factory=list)
     security_group_names: List[str] = field(default_factory=list)
     volume_size_gb: int = 30
+    # Provisioned EBS IO for the runner root volume. 0 keeps the gp3 baseline
+    # (3000 IOPS / 125 MiB/s); raise for IO-bound pools. gp3 accepts 3000-16000
+    # IOPS and 125-1000 MiB/s (AWS caps throughput at IOPS/4).
+    volume_iops: int = 0
+    volume_throughput: int = 0
     capacity_reserve: int = 0
+    # Scale-up pacing for auto-scaled pools (ignored when scaling is Disabled):
+    # the fraction (0, 1] of the outstanding demand gap the autoscaler closes each
+    # iteration. 1.0 (default) covers the whole backlog at once (lowest queue wait,
+    # higher chance of transient over-provisioning); 0.8 closes most of the gap each
+    # iteration; 0.3 is a gentler ramp. The iteration period is the autoscaler
+    # schedule (pool_autoscaler_interval_seconds, default 60s), which is global
+    # across pools.
+    scale_coefficient: float = 1.0
     ext: Dict[str, Any] = field(default_factory=dict)
 
     launch_template: LaunchTemplate.Config = field(init=False)
@@ -377,6 +412,10 @@ class RunnerPool:
         assert self.scaling in (self.Scaling.Disabled, self.Scaling.Auto), (
             f"RunnerPool scaling={self.scaling!r} is not supported; "
             f"use Scaling.Disabled or Scaling.Auto"
+        )
+        assert 0.0 < self.scale_coefficient <= 1.0, (
+            f"RunnerPool scale_coefficient={self.scale_coefficient!r} is invalid; "
+            f"must be in (0, 1]"
         )
         min_size = 0 if self.scaling == self.Scaling.Auto else 1
         assert self.size >= min_size, (
@@ -398,33 +437,35 @@ class RunnerPool:
         launch_template_name = f"{self.name}-lt"
 
         if self.ec2_role is None:
-            # allow_all_* grants access to every resource in the project's
-            # namespace (the "{slug}-"/"{slug}/" name prefix), not the whole
-            # account. To reach resources outside the namespace, list their
-            # exact ARNs in the allowed_* fields instead.
-            allowed_ssm_parameter_resources = (
-                iam_scope.ssm_parameter_arns()
-                if self.allow_all_ssm_parameters
-                else [
-                    _ssm_parameter_resource(name)
-                    for name in self.allowed_ssm_parameters
-                    if name and name.strip()
-                ]
-            )
-            allowed_secret_resources = (
-                iam_scope.secret_arns()
-                if self.allow_all_secrets
-                else [
-                    _secrets_manager_resource(name)
-                    for name in self.allowed_secrets
-                    if name and name.strip()
-                ]
-            )
-            s3_readwrite_prefixes = (
-                iam_scope.project_bucket_arns()
-                if self.allow_all_s3_prefixes
-                else list(self.allowed_s3_prefixes)
-            )
+            # allow_all_* grants every resource in the project's namespace (the
+            # "{slug}-"/"{slug}/" name prefix), not the whole account. The
+            # allowed_* lists are ADDITIVE on top of that: they are how you
+            # reach resources outside the namespace (e.g. a shared, pre-existing
+            # parameter/secret) — list their exact ARNs there. So allow_all_* +
+            # allowed_* == the namespace plus those explicit extras.
+            allowed_ssm_parameter_resources = [
+                _ssm_parameter_resource(name)
+                for name in self.allowed_ssm_parameters
+                if name and name.strip()
+            ]
+            if self.allow_all_ssm_parameters:
+                allowed_ssm_parameter_resources = _dedup_preserve_order(
+                    iam_scope.ssm_parameter_arns() + allowed_ssm_parameter_resources
+                )
+            allowed_secret_resources = [
+                _secrets_manager_resource(name)
+                for name in self.allowed_secrets
+                if name and name.strip()
+            ]
+            if self.allow_all_secrets:
+                allowed_secret_resources = _dedup_preserve_order(
+                    iam_scope.secret_arns() + allowed_secret_resources
+                )
+            s3_readwrite_prefixes = list(self.allowed_s3_prefixes)
+            if self.allow_all_s3_prefixes:
+                s3_readwrite_prefixes = _dedup_preserve_order(
+                    iam_scope.project_bucket_arns() + s3_readwrite_prefixes
+                )
             s3_readonly_prefixes = list(self.allowed_s3_prefixes_readonly)
             runner_statements = [
                 {
@@ -456,6 +497,27 @@ class RunnerPool:
                     "Resource": iam_scope.autoscaling_group_arns(),
                 },
             ]
+            # At the idle boundary the controller compares its own AMI to the
+            # ASG's target AMI and recycles itself when the image was rebaked (see
+            # common.should_recycle_for_ami). The target is read from a tiny S3
+            # object the pool autoscaler publishes — runners NO LONGER describe the
+            # ASG / launch template themselves, which caused account-wide
+            # DescribeAutoScalingGroups throttling when thousands crossed the idle
+            # boundary together. Grant read on just that object prefix.
+            ami_target_bucket = (
+                (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "").strip().split("/")[0]
+            )
+            if ami_target_bucket:
+                runner_statements.append(
+                    {
+                        "Sid": "AmiDriftTargetRead",
+                        "Effect": "Allow",
+                        "Action": ["s3:GetObject"],
+                        "Resource": (
+                            f"arn:aws:s3:::{ami_target_bucket}/{AMI_TARGET_S3_PREFIX}/*"
+                        ),
+                    }
+                )
             if self.allow_ssm_debug:
                 runner_statements = [
                     _SSM_MANAGED_INSTANCE_CORE_STATEMENT,
@@ -527,7 +589,39 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
-            runner_statements.append(_CLOUDWATCH_AGENT_STATEMENT)
+            # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+            # "cidb"): add the destination's IAM via LogExport so it matches the
+            # proxy's exactly. The on-box unit is baked into the AMI and
+            # tag-activated; this only adds the IAM.
+            if self.ext.get("log_export"):
+                from .log_export import LogExport, normalize_destinations
+
+                s3_bucket = (
+                    (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "")
+                    .strip()
+                    .split("/")[0]
+                )
+                cidb_secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                for dest in normalize_destinations(self.ext.get("log_export")):
+                    runner_statements.extend(
+                        LogExport(
+                            destination=dest,
+                            deploy_mode="baked",
+                            component=self.name,
+                            files=["/var/log/praktika-controller.log"],
+                            s3_bucket=s3_bucket,
+                            cidb_secret=cidb_secret,
+                        ).iam_statements()
+                    )
+            # CloudWatch agent: scoped inline logs policy instead of the managed
+            # CloudWatchAgentServerPolicy (logs:* on Resource "*"). A PR runner
+            # executes untrusted code, so it must not be able to forge or truncate
+            # another component's log group — notably the S3 proxy's /term audit
+            # trail. Scoped to this instance's own groups (controller/system),
+            # which excludes the proxy's group.
+            runner_statements.extend(iam_scope.cloudwatch_agent_statements())
             self.ec2_role = IAMRole.Config(
                 name=f"{self.name}-role",
                 trust_service="ec2.amazonaws.com",
@@ -552,10 +646,38 @@ class RunnerPool:
             "praktika_scaling": self.scaling,
             "praktika_capacity_reserve": str(self.capacity_reserve),
         }
+        ami_target_bucket = (
+            (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "").strip().split("/")[0]
+        )
+        if ami_target_bucket:
+            # Lets the controller read {bucket}/ami-targets/{asg}.json for the
+            # AMI-drift self-recycle check without a repo clone (no clone exists at
+            # the idle boundary of a reserved, never-worked instance).
+            runtime_tags["praktika_artifact_bucket"] = ami_target_bucket
         if self.ext.get("system_logs"):
             # Activates the baked praktika-system-logs streamer at boot so
             # kernel/OOM/systemd-kill evidence is shipped to CloudWatch.
             runtime_tags["praktika_system_logs"] = "1"
+        if self.ext.get("host_metrics"):
+            # Ships CPU/mem/disk to the CWAgent namespace (dimensioned by
+            # instance + pool) so a dead runner's resource curve is queryable
+            # next to its log stream. Opt-in: custom metrics are billed per
+            # metric and the per-instance dimensions multiply across the fleet.
+            runtime_tags["praktika_host_metrics"] = "1"
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot. The tag value is a
+            # comma-separated list of destinations ("s3_parquet", "cidb", or both),
+            # exported grep-able by instance_id alongside the CloudWatch streams.
+            from .log_export import normalize_destinations
+
+            dests = normalize_destinations(self.ext.get("log_export"))
+            runtime_tags["praktika_log_export"] = ",".join(dests)
+            if "cidb" in dests:
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the
@@ -575,6 +697,8 @@ class RunnerPool:
             user_data=self.user_data,
             root_volume_size_gb=self.volume_size_gb,
             root_volume_type="gp3",
+            root_volume_iops=self.volume_iops,
+            root_volume_throughput=self.volume_throughput,
             tags=runtime_tags,
             praktika_resource_tag="runner",
         )

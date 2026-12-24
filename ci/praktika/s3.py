@@ -46,6 +46,13 @@ except ImportError:
     NoCredentialsError = None
 
 
+# Set by code paths that must always target real S3 regardless of any local-run
+# signal — notably `infra --deploy`, which provisions real buckets and must never
+# be silently diverted to the local filesystem by a stale `environment.json` left
+# over from a prior `--local` dev run. See `S3.set_force_remote`.
+_FORCE_REMOTE = False
+
+
 def _is_local_run() -> bool:
     """True when S3 calls should be redirected to the local filesystem.
 
@@ -53,7 +60,13 @@ def _is_local_run() -> bool:
     when dispatching jobs locally and by ``Runner.generate_local_run_environment``).
     Fallback: read ``LOCAL_RUN`` directly from the dumped environment file
     so jobs that rebuild the env mid-run still see local mode.
+
+    ``set_force_remote(True)`` wins over both signals: infra-provisioning
+    commands must hit real S3 even when a stale ``environment.json`` with
+    ``LOCAL_RUN=true`` is lying around.
     """
+    if _FORCE_REMOTE:
+        return False
     if os.environ.get("PRAKTIKA_LOCAL_RUN") == "1":
         return True
     env_path = Path(Settings.TEMP_DIR) / "environment.json"
@@ -105,6 +118,17 @@ def _file_url(local_path: Path) -> str:
 class S3:
     _boto3_client = None
     _boto3_client_anon = None
+
+    @classmethod
+    def set_force_remote(cls, value: bool = True) -> None:
+        """Pin the module to real S3, ignoring any local-run signal.
+
+        Called by infra-provisioning entrypoints (``infra --deploy``) so a
+        stale ``environment.json`` with ``LOCAL_RUN=true`` from a prior local
+        dev run can't silently divert the deploy to the local filesystem while
+        the logs claim an S3 upload."""
+        global _FORCE_REMOTE
+        _FORCE_REMOTE = bool(value)
 
     @classmethod
     def _get_boto3_client(cls, anonymous=False):
@@ -272,6 +296,9 @@ class S3:
             dst = _to_local_path(s3_full_path)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(local_path, dst)
+            # Say so out loud: a silent divert makes a caller's "Uploaded ... to
+            # s3://" look truthful when nothing reached S3.
+            print(f"LOCAL S3: wrote {dst} (no S3 upload)")
             meta = {}
             if content_type:
                 meta["ContentType"] = content_type
@@ -517,9 +544,6 @@ class S3:
                     if include_pattern and not Path(name).match(include_pattern):
                         continue
                     rel = key[len(prefix):].lstrip("/") if recursive else name
-                    # `..` is a valid part of an S3 key, but here it could leave `local_path`.
-                    if ".." in Path(rel).parts:
-                        raise ValueError(f"S3 key [{key}] has `..` in its path, not downloading it to [{local_path}]")
                     dest = Path(local_path) / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     client.download_file(bucket, key, str(dest))

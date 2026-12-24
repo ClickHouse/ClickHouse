@@ -1,7 +1,9 @@
 import copy
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..settings import _Settings
 from ..version import current_praktika_version, version_key
@@ -35,8 +37,38 @@ if TYPE_CHECKING:
     from .native.pool_autoscaler import PoolAutoscaler
     from .native.runner_pool import RunnerPool
     from .native.s3_proxy import S3Proxy
+    from .native.docker_proxy import DockerProxy
     from .secret_parameter import SecretParameter
     from .sqs_queue import SQSQueue
+
+
+# Seed value for the {slug}-ci-config SSM parameter created at deploy time: an
+# effectively-empty config (parses to {}) documenting every supported key,
+# commented out. JSONC is tolerated by the reader (praktika_controller.common.
+# load_ci_config), so operators uncomment a line to enable it. Keep descriptions
+# short; the full contract lives in praktika/docs/ci-config.md.
+_CI_CONFIG_TEMPLATE = """\
+{
+  // Praktika out-of-repo CI config. JSONC ok (// comments, trailing commas).
+  // Uncomment a key to enable it. Docs: praktika/docs/ci-config.md
+
+  // Force ephemeral PR merge + repo snapshot on every run (migration lever).
+  // "force_merge_commit": true,
+
+  // Pin praktika runtime for a run: version spec / wheel URL / repo path.
+  // "praktika_version": "praktika==0.1.14",
+
+  // Pin controller wheel: version spec / wheel URL / absolute host path.
+  // "praktika_controller_version": "praktika-controller==0.1.8",
+
+  // Warm clone: an idle reserved orchestrator pre-fetches the repo's branches so
+  // the per-task clone only applies the PR delta (needs capacity_reserve > 0).
+  // Both keys required. "repo" is this project's repo (owner/name); branches are
+  // concrete names or globs (release/2*), non-existent names skipped.
+  // "repo": "owner/name",
+  // "warm_branches": ["master"]
+}
+"""
 
 
 class CloudInfrastructure:
@@ -74,6 +106,14 @@ class CloudInfrastructure:
         orchestrator_pools: List["OrchestratorPool"] = field(default_factory=list)
         cidb_cluster: Optional["CIDBCluster"] = None
         s3_proxy: Optional["S3Proxy"] = None
+        docker_proxy: Optional["DockerProxy"] = None
+        # Secrets/parameters that JOBS read at runtime on the runners (a list of
+        # praktika Secret.Config, i.e. objects exposing `.name` and `.type`).
+        # These drive the RunnerRoleAccess verification: `--verify` simulates,
+        # per runner pool, whether the pool's IAM role can actually read each
+        # one — catching the common decoupling where a job consumes a secret the
+        # runner role was never granted (see infrastructure/verify.py).
+        runtime_secrets: List[Any] = field(default_factory=list)
         ext: Dict[str, Any] = field(default_factory=dict)
         _settings: Optional[_Settings] = None
         _pre_namespace_names: Dict[str, List[str]] = field(
@@ -108,6 +148,7 @@ class CloudInfrastructure:
                     "orchestrator_pools": self.orchestrator_pools,
                     "cidb_cluster": self.cidb_cluster,
                     "s3_proxy": self.s3_proxy,
+                    "docker_proxy": self.docker_proxy,
                 }
             )
             for key, value in cloned.items():
@@ -259,6 +300,11 @@ class CloudInfrastructure:
                 # autoscaling_group shape as a pool, so it takes the same VPC and
                 # default security group defaults.
                 _apply_pool_defaults(self.s3_proxy)
+
+            if self.docker_proxy:
+                # DockerProxy has the same pool-like shape as S3Proxy, so it
+                # takes the same VPC and default security group defaults.
+                _apply_pool_defaults(self.docker_proxy)
 
             if self.cidb_cluster:
                 cluster = self.cidb_cluster
@@ -884,9 +930,83 @@ class CloudInfrastructure:
                 # Storages are already namespaced above, so their names are final.
                 if not proxy.proxied_buckets:
                     proxy.proxied_buckets = [config.name for config in self.storages]
+                # Configure the log sink. The proxy defaults to the durable,
+                # private CloudWatch audit trail (the Caddy access log carries
+                # Tailscale user identity + URIs); derive its log group from the
+                # project slug unless set explicitly, mirroring
+                # /{project}/praktika-controller. Only when a project explicitly
+                # opts into s3_parquet do we fill the datalake bucket from the
+                # primary storage.
+                if proxy.log_destination in ("", "cloudwatch") and not proxy.cloudwatch_log_group:
+                    proxy.cloudwatch_log_group = (
+                        f"/{self._project_prefix()}/praktika-s3-proxy"
+                    )
+                if (
+                    proxy.log_destination == "s3_parquet"
+                    and not proxy.s3_bucket
+                    and self.storages
+                ):
+                    proxy.s3_bucket = self.storages[0].name
                 # Re-derive the S3 IAM statement + user_data from the final
-                # hostname and bucket names.
+                # hostname, bucket names, and log sink.
                 proxy._refresh()
+
+            if self.docker_proxy:
+                dproxy = self.docker_proxy
+                if dproxy.vpc_name:
+                    old_vpc = dproxy.vpc_name
+                    dproxy.vpc_name = self._prefixed(dproxy.vpc_name)
+                    self._record_rename(replacements, old_vpc, dproxy.vpc_name)
+                dproxy.security_group_names = [
+                    self._prefixed(name) for name in dproxy.security_group_names
+                ]
+                old_role_name = dproxy.ec2_role.name
+                dproxy.ec2_role.name = self._prefixed(dproxy.ec2_role.name)
+                self._record_rename(replacements, old_role_name, dproxy.ec2_role.name)
+                old_profile_name = dproxy.instance_profile.name
+                dproxy.instance_profile.name = self._prefixed(dproxy.instance_profile.name)
+                self._record_rename(
+                    replacements, old_profile_name, dproxy.instance_profile.name
+                )
+                dproxy.instance_profile.role_name = dproxy.ec2_role.name
+                old_lt = dproxy.launch_template.name
+                dproxy.launch_template.name = self._prefixed(dproxy.launch_template.name)
+                self._record_rename(replacements, old_lt, dproxy.launch_template.name)
+                if getattr(dproxy.launch_template, "vpc_name", ""):
+                    old_lt_vpc = dproxy.launch_template.vpc_name
+                    dproxy.launch_template.vpc_name = self._prefixed(
+                        dproxy.launch_template.vpc_name
+                    )
+                    self._record_rename(
+                        replacements, old_lt_vpc, dproxy.launch_template.vpc_name
+                    )
+                dproxy.launch_template.iam_instance_profile_name = (
+                    dproxy.instance_profile.name
+                )
+                dproxy.launch_template.security_group_names = [
+                    self._prefixed(name)
+                    for name in dproxy.launch_template.security_group_names
+                ]
+                old_asg = dproxy.autoscaling_group.name
+                dproxy.autoscaling_group.name = self._prefixed(dproxy.autoscaling_group.name)
+                self._record_rename(replacements, old_asg, dproxy.autoscaling_group.name)
+                if getattr(dproxy.autoscaling_group, "vpc_name", ""):
+                    old_asg_vpc = dproxy.autoscaling_group.vpc_name
+                    dproxy.autoscaling_group.vpc_name = self._prefixed(
+                        dproxy.autoscaling_group.vpc_name
+                    )
+                    self._record_rename(
+                        replacements, old_asg_vpc, dproxy.autoscaling_group.vpc_name
+                    )
+                dproxy.autoscaling_group.launch_template_name = (
+                    dproxy.launch_template.name
+                )
+                dproxy.name = self._prefixed(dproxy.name)
+                # dns_zone/dns_record/s3_bucket/dockerhub_pat_ssm are external
+                # identities (an existing Route53 zone, S3 bucket, SSM param), so
+                # they are intentionally left un-namespaced. Re-derive IAM +
+                # user_data from the final config.
+                dproxy._refresh()
 
             for config in self.iam_roles:
                 config.inline_policies = self._replace_recursive(config.inline_policies, replacements)
@@ -952,6 +1072,114 @@ class CloudInfrastructure:
                 for instance in cluster.instances:
                     instance.user_data = self._replace_recursive(getattr(instance, "user_data", ""), replacements)
 
+        def _runtime_secret_policy_resources(self):
+            """Turn `runtime_secrets` into IAM policy resource ARNs, split by
+            store. Account/region are wildcarded (`*:*`) to match the runner
+            statements built by RunnerPool. GitHub secrets/vars are skipped —
+            they reach jobs as env vars, not via the instance role. Returns
+            (ssm_parameter_arns, secretsmanager_arns), each de-duplicated.
+            """
+            from praktika.secret import Secret
+
+            ssm_arns: List[str] = []
+            secret_arns: List[str] = []
+            for secret in self.runtime_secrets or []:
+                names = secret.name if isinstance(secret.name, list) else [secret.name]
+                for raw_name in names:
+                    name = (raw_name or "").strip()
+                    if not name:
+                        continue
+                    if secret.type == Secret.Type.AWS_SSM_PARAMETER:
+                        ssm_arns.append(
+                            f"arn:aws:ssm:*:*:parameter/{name.lstrip('/')}"
+                        )
+                    elif secret.type == Secret.Type.AWS_SSM_SECRET:
+                        # A trailing ".key" selects a JSON field of the same
+                        # underlying Secrets Manager secret; the grant is on the
+                        # root, and the "*" matches the random ARN suffix AWS
+                        # appends to every secret.
+                        root = name.split(".", 1)[0]
+                        secret_arns.append(
+                            f"arn:aws:secretsmanager:*:*:secret:{root}*"
+                        )
+                    # GH_SECRET / GH_VAR: env-delivered, no instance-role grant.
+
+            def _dedup(items):
+                seen = set()
+                out = []
+                for item in items:
+                    if item in seen:
+                        continue
+                    seen.add(item)
+                    out.append(item)
+                return out
+
+            return _dedup(ssm_arns), _dedup(secret_arns)
+
+        def _grant_runtime_secrets_to_runner_roles(self):
+            """Append runtime-secret read grants to every praktika-generated
+            runner role (RunnerPool and DedicatedRunnerPool). Idempotent: the
+            grants go into dedicated statements (RuntimeSecrets*) whose resource
+            lists are merged, so re-running never duplicates entries. Roles
+            supplied by the project (no praktika "RunnerAccess" inline policy)
+            are left untouched.
+            """
+            ssm_arns, secret_arns = self._runtime_secret_policy_resources()
+            if not ssm_arns and not secret_arns:
+                return
+
+            pools = list(self.runner_pools) + list(self.dedicated_runner_pools)
+            for pool in pools:
+                role = getattr(pool, "ec2_role", None)
+                inline = getattr(role, "inline_policies", None) if role else None
+                if not inline or "RunnerAccess" not in inline:
+                    # External / non-praktika role — do not mutate it.
+                    continue
+                statements = inline["RunnerAccess"].setdefault("Statement", [])
+                self._merge_grant_statement(
+                    statements,
+                    sid="RuntimeSecretsSSMRead",
+                    actions=["ssm:GetParameter", "ssm:GetParameters"],
+                    resources=ssm_arns,
+                )
+                self._merge_grant_statement(
+                    statements,
+                    sid="RuntimeSecretsManagerRead",
+                    actions=[
+                        "secretsmanager:DescribeSecret",
+                        "secretsmanager:GetSecretValue",
+                    ],
+                    resources=secret_arns,
+                )
+
+        @staticmethod
+        def _merge_grant_statement(statements, sid, actions, resources):
+            """Add or extend an Allow statement identified by `sid` in-place,
+            keeping its Resource list de-duplicated and order-stable."""
+            if not resources:
+                return
+            existing = next((s for s in statements if s.get("Sid") == sid), None)
+            if existing is None:
+                statements.append(
+                    {
+                        "Sid": sid,
+                        "Effect": "Allow",
+                        "Action": list(actions),
+                        "Resource": list(resources),
+                    }
+                )
+                return
+            current = existing.get("Resource", [])
+            if isinstance(current, str):
+                current = [current]
+            merged = list(current)
+            seen = set(current)
+            for resource in resources:
+                if resource not in seen:
+                    seen.add(resource)
+                    merged.append(resource)
+            existing["Resource"] = merged
+
         def __post_init__(self):
             if self.orchestrator_pool:
                 if not self.orchestrator_pools:
@@ -980,6 +1208,13 @@ class CloudInfrastructure:
             # namespacing so their names and cross-references land in the same
             # project namespace as the rest of the config.
             self._apply_project_namespace()
+            # Auto-grant runner IAM roles read access to every runtime secret
+            # jobs consume (config.runtime_secrets). Declaring a secret once
+            # then keeps the IAM grant and the RunnerRoleAccess verification in
+            # lockstep — no separate per-pool allowed_* bookkeeping to drift.
+            # External runtime-secret ARNs are not namespaced, so this is safe
+            # after _apply_project_namespace.
+            self._grant_runtime_secrets_to_runner_roles()
             self.orchestrator_pool = (
                 self.orchestrator_pools[0] if self.orchestrator_pools else None
             )
@@ -1118,6 +1353,14 @@ class CloudInfrastructure:
                 self.launch_templates.append(self.s3_proxy.launch_template)
                 self.autoscaling_groups.append(self.s3_proxy.autoscaling_group)
 
+            if self.docker_proxy:
+                # Same registration shape as s3_proxy: the single instance is
+                # managed by the ASG (min=max=desired=1).
+                _add_role(self.docker_proxy.ec2_role)
+                _add_profile(self.docker_proxy.instance_profile)
+                self.launch_templates.append(self.docker_proxy.launch_template)
+                self.autoscaling_groups.append(self.docker_proxy.autoscaling_group)
+
         def _verify_account(self):
             from botocore.exceptions import (
                 BotoCoreError,
@@ -1228,22 +1471,49 @@ class CloudInfrastructure:
                 "WARNING: Rerun is required after the missing launch template exists."
             )
 
+        def verify(self, only: Optional[List[str]] = None) -> bool:
+            """Run read-only health checks against the deployed infrastructure.
+
+            Unlike `deploy`/`destroy`, this makes no changes: it probes live
+            components and reports whether each is functional. Returns True when
+            every selected check passes, False otherwise.
+
+            `only` filters which check types run, reusing the same component
+            names as `deploy --only` (e.g. `--only GitHubTokenMinter`). The
+            checks themselves live in `verify.py`.
+            """
+            from .verify import verify_infrastructure
+
+            return verify_infrastructure(self, only=only)
+
         def deploy(
             self,
             all=False,
             only: Optional[List[str]] = None,
             is_test: bool = False,
+            plan_only: bool = False,
         ):
             """
-            Deploy Lambda functions.
+            Deploy infrastructure components.
 
             Args:
                 all: If False, only deploy code (skip settings validation and IAM policies).
                      If True, deploy everything (validate settings, deploy code, attach IAM policies).
                 only: If set, deploy only selected component types by name.
+                plan_only: If True, print the plan of what would change (vs the
+                     last-deployed manifest) and return without deploying anything
+                     — the read-only `--plan` check.
             """
             self._validate_min_praktika_version()
             self._verify_account()
+
+            # Infra provisioning always targets real S3. Pin it so a stale
+            # ci/tmp/environment.json (LOCAL_RUN=true) left by a prior `--local`
+            # dev run can't silently divert report-page / artifact uploads to the
+            # local filesystem while reporting success.
+            from ..s3 import S3
+
+            S3.set_force_remote(True)
 
             only_set = {
                 s.strip().lower()
@@ -1292,10 +1562,189 @@ class CloudInfrastructure:
                         f"Missing required settings for Lambda deployment: {', '.join(missing_settings)}"
                     )
 
+            # Incremental-deploy manifest setup. Map each component to a stable
+            # digest; the manifest in SSM lets us skip (with no AWS call) every
+            # one whose digest is unchanged since the last success.
+            digestable = {
+                "vpc": self.vpcs,
+                "dedicated_host": self.dedicated_hosts,
+                "iam_role": self.iam_roles,
+                "iam_instance_profile": self.iam_instance_profiles,
+                "ec2_instance": self.ec2_instances,
+                "secret_parameter": self.secret_parameters,
+                "github_token_minter": self.github_token_minters,
+                "storage": self.storages,
+                "report_page": self.report_pages,
+                "sqs_queue": self.sqs_queues,
+                "lambda_function": self.lambda_functions,
+                "image_builder": self.image_builders,
+                "launch_template": self.launch_templates,
+                "autoscaling_group": self.autoscaling_groups,
+            }
+            # `--all` probes everything live (drift recovery); `--only` and
+            # `--test` touch a subset, so don't skip based on the manifest there.
+            use_manifest = not all and not only_set and not is_test
+
+            def _digest_extra(kind: str, cfg) -> str:
+                # External (non-config) inputs folded into the digest.
+                if kind == "lambda_function":
+                    return self._lambda_source_fingerprint(cfg)
+                if kind == "report_page":
+                    return self._report_page_fingerprint(cfg)
+                if kind == "ec2_instance":
+                    # user_data_file contents are read at deploy time and aren't in
+                    # the config, so hash the file so an edit busts the digest.
+                    uf = getattr(cfg, "user_data_file", "") or ""
+                    return self._file_content_digest([uf]) if uf else ""
+                return ""
+
+            desired: Dict[str, str] = {}
+            all_keys = set()
+            for kind, items in digestable.items():
+                for cfg in items:
+                    key = self._mf_key(kind, cfg)
+                    all_keys.add(key)
+                    digest = self._component_digest(cfg, _digest_extra(kind, cfg))
+                    if digest is not None:
+                        desired[key] = digest
+
+            # The out-of-repo CI config param is create-if-absent; once present,
+            # a constant digest lets it skip on every later deploy.
+            ci_config_key = f"ci_config:{self._project_prefix()}"
+            all_keys.add(ci_config_key)
+            desired[ci_config_key] = "present"
+
+            # CIDB cluster (one per project, no `name` field, so a dedicated
+            # key). Skipping on a config match trades drift recovery for speed:
+            # a terminated replica or a rolled AMI is reconciled by `--all`, not
+            # a routine deploy.
+            cidb_key = f"cidb_cluster:{self._project_prefix()}"
+            if self.cidb_cluster is not None:
+                all_keys.add(cidb_key)
+                cidb_digest = self._component_digest(self.cidb_cluster)
+                if cidb_digest is not None:
+                    desired[cidb_key] = cidb_digest
+
+            # DockerProxy's own deploy() (private hosted zone + SG ingress) isn't
+            # one of the typed/digestable lists, so give it a dedicated key to
+            # keep the fast path from re-running it on every unchanged deploy.
+            docker_proxy_key = f"docker_proxy:{self._project_prefix()}"
+            if self.docker_proxy is not None:
+                all_keys.add(docker_proxy_key)
+                dp_digest = self._component_digest(self.docker_proxy)
+                if dp_digest is not None:
+                    desired[docker_proxy_key] = dp_digest
+
+            # S3Proxy.deploy() (the proxy->runner tcp/22 ingress for the live
+            # debug jump host) is the same kind of side-effect as DockerProxy's,
+            # so give it its own manifest key to keep the fast path from
+            # re-running it on every unchanged deploy.
+            s3_proxy_key = f"s3_proxy:{self._project_prefix()}"
+            if self.s3_proxy is not None:
+                all_keys.add(s3_proxy_key)
+                sp_digest = self._component_digest(self.s3_proxy)
+                if sp_digest is not None:
+                    desired[s3_proxy_key] = sp_digest
+
+            ssm_mf = None
+            loaded: Dict[str, str] = {}
+            recorded: Dict[str, str] = {}
+            if self._settings and self._settings.AWS_REGION:
+                schema = self._manifest_schema_fingerprint()
+                ssm_mf = aws_client(
+                    "ssm", self._settings.AWS_REGION, self._manifest_param_name()
+                )
+                loaded, loaded_schema = self._load_manifest(ssm_mf)
+                # A praktika-version or region change retires the whole manifest
+                # so updated deploy logic re-runs against every component.
+                if loaded_schema != schema:
+                    loaded = {}
+                recorded = dict(loaded)
+
+            # ---- Plan phase: compare desired config vs the last-deployed
+            # manifest. Pure local computation (no AWS calls) — the fast "what
+            # changed" summary. `--plan` prints it and stops; `--deploy` prints it
+            # and then applies only the affected components.
+            to_create, to_update, unchanged, to_delete = [], [], [], []
+            for key in sorted(all_keys):
+                digest = desired.get(key)
+                if digest is None:  # unserializable config -> always (re)deploy
+                    to_update.append(key)
+                elif key not in loaded:
+                    to_create.append(key)
+                elif loaded[key] != digest:
+                    to_update.append(key)
+                else:
+                    unchanged.append(key)
+            to_delete = sorted(k for k in loaded if k not in all_keys)
+
+            def _print_plan() -> None:
+                print("\n" + "=" * 60)
+                print(f"Deploy plan: {self.name}  (config vs last deployed)")
+                print("=" * 60)
+                if ssm_mf is None:
+                    print("  (no manifest: AWS settings not configured)")
+                for label, keys in (
+                    ("+ create", to_create),
+                    ("~ update", to_update),
+                    ("- delete", to_delete),
+                ):
+                    if keys:
+                        print(f"  {label} ({len(keys)}):")
+                        for k in keys:
+                            print(f"      {k}")
+                print(f"  = unchanged: {len(unchanged)}")
+                print("-" * 60)
+                print(
+                    f"Plan: {len(to_create)} to create, {len(to_update)} to update, "
+                    f"{len(to_delete)} to delete, {len(unchanged)} unchanged."
+                )
+                if not use_manifest and not plan_only:
+                    if all:
+                        print(
+                            "Note: --all ignores the manifest — ALL components will "
+                            "be probed and deployed live (drift recovery)."
+                        )
+                    elif only_set:
+                        print(
+                            f"Note: --only {sorted(only_set)} — deploying only "
+                            "matching component types (manifest skip disabled)."
+                        )
+
+            _print_plan()
+            if plan_only:
+                print("\nNo changes applied (--plan is read-only).")
+                return
+
+            def _mf_skip(kind: str, cfg) -> bool:
+                # The plan summary above already reports skips; stay quiet here so
+                # the apply output shows only the components actually deployed.
+                if not use_manifest:
+                    return False
+                key = self._mf_key(kind, cfg)
+                digest = desired.get(key)
+                return digest is not None and loaded.get(key) == digest
+
+            def _mf_record(kind: str, cfg) -> None:
+                _mf_record_key(self._mf_key(kind, cfg))
+
+            def _mf_record_key(key: str) -> None:
+                if ssm_mf is None:
+                    return
+                digest = desired.get(key)
+                if digest is None or recorded.get(key) == digest:
+                    return
+                # Write incrementally so a mid-deploy failure still records the
+                # components that already succeeded; the next run resumes.
+                recorded[key] = digest
+                self._write_manifest(ssm_mf, schema, recorded)
+
             # Deploy VPCs first: EC2 instances (and ASGs) resolve their subnet
             # and security groups from the VPC by name at deploy time.
             if _wants("VPC", "VPCs"):
                 for vpc_config in self.vpcs:
+                    if _mf_skip("vpc", vpc_config):
+                        continue
                     # Respect an explicitly-set region (e.g. a cross-region VPC
                     # for a Mac pool); only fall back to the global setting.
                     if not vpc_config.region:
@@ -1304,10 +1753,13 @@ class CloudInfrastructure:
                     print(f"Deploying VPC: {vpc_config.name}")
                     print("=" * 60)
                     vpc_config.deploy()
+                    _mf_record("vpc", vpc_config)
 
             # Deploy all Dedicated Hosts
             if _wants("DedicatedHost", "DedicatedHosts"):
                 for host_config in self.dedicated_hosts:
+                    if _mf_skip("dedicated_host", host_config):
+                        continue
                     # Only fall back to the global region setting when no explicit AZs are
                     # configured; otherwise _resolved_region() derives the correct region
                     # from the AZ name and a single AWS_REGION would break multi-region setups.
@@ -1322,28 +1774,39 @@ class CloudInfrastructure:
                     print(f"Deploying Dedicated Hosts: {host_config.name}")
                     print("=" * 60)
                     host_config.deploy()
+                    if not host_config.ext.get("deploy_incomplete"):
+                        _mf_record("dedicated_host", host_config)
 
             # Deploy IAM roles before anything that depends on them
             if _wants("IAMRole", "IAMRoles"):
                 for role_config in self.iam_roles:
+                    if _mf_skip("iam_role", role_config):
+                        continue
                     role_config.region = self._settings.AWS_REGION
                     print("\n" + "=" * 60)
                     print(f"Deploying IAM Role: {role_config.name}")
                     print("=" * 60)
                     role_config.deploy()
+                    if not role_config.ext.get("deploy_incomplete"):
+                        _mf_record("iam_role", role_config)
 
             # Deploy IAM Instance Profiles (role must exist first)
             if _wants("IAMInstanceProfile", "IAMInstanceProfiles"):
                 for ip_config in self.iam_instance_profiles:
+                    if _mf_skip("iam_instance_profile", ip_config):
+                        continue
                     ip_config.region = self._settings.AWS_REGION
                     print("\n" + "=" * 60)
                     print(f"Deploying IAM Instance Profile: {ip_config.name}")
                     print("=" * 60)
                     ip_config.deploy()
+                    _mf_record("iam_instance_profile", ip_config)
 
             # Deploy EC2 Instances
             if _wants("EC2Instance", "EC2Instances", "Instance", "Instances"):
                 for instance_config in self.ec2_instances:
+                    if _mf_skip("ec2_instance", instance_config):
+                        continue
                     # Respect an explicitly-set region (e.g. a cross-region Mac
                     # pool); only fall back to the global setting otherwise.
                     if not instance_config.region:
@@ -1353,15 +1816,42 @@ class CloudInfrastructure:
                     print(f"Deploying EC2 Instance: {instance_config.name}")
                     print("=" * 60)
                     instance_config.deploy()
+                    _mf_record("ec2_instance", instance_config)
 
             # Deploy secret parameters (before Lambdas that reference them)
             if _wants("SecretParameter", "SecretParameters", "Secret", "Secrets"):
                 for secret_config in self.secret_parameters:
+                    if _mf_skip("secret_parameter", secret_config):
+                        continue
                     secret_config.region = self._settings.AWS_REGION
                     print("\n" + "=" * 60)
                     print(f"Deploying Secret Parameter: {secret_config.name}")
                     print("=" * 60)
                     secret_config.deploy()
+                    _mf_record("secret_parameter", secret_config)
+
+            # Ensure the GitHub App secret exists (before the minter Lambda).
+            # Non-destructive: creates an empty-valued secret if absent so a
+            # human can fill in the credentials; never overwrites an existing one.
+            if _wants(
+                "GitHubTokenMinter",
+                "GitHubTokenMinters",
+                "github-token-minter",
+                "githubtokenminter",
+                "gh-token",
+            ):
+                for token_minter in self.github_token_minters:
+                    if _mf_skip("github_token_minter", token_minter):
+                        continue
+                    if not token_minter.region:
+                        token_minter.region = self._settings.AWS_REGION
+                    print("\n" + "=" * 60)
+                    print(
+                        f"Deploying GitHub App secret: {token_minter.secret_name}"
+                    )
+                    print("=" * 60)
+                    token_minter.deploy_secret()
+                    _mf_record("github_token_minter", token_minter)
 
             # Deploy CI DB cluster: authorizes SG ingress for ClickHouse ports
             # and launches each replica EC2. Runs after SecretParameter so the
@@ -1370,44 +1860,145 @@ class CloudInfrastructure:
                 _wants("CIDBCluster", "CIDB", "CIDBClusters", "CI_DB")
                 and self.cidb_cluster
             ):
-                self.cidb_cluster.region = self._settings.AWS_REGION
-                print("\n" + "=" * 60)
-                print(f"Deploying CIDB Cluster (size={self.cidb_cluster.size})")
-                print("=" * 60)
-                self.cidb_cluster.deploy()
+                if (
+                    use_manifest
+                    and cidb_key in desired
+                    and loaded.get(cidb_key) == desired[cidb_key]
+                ):
+                    pass  # unchanged — already reported in the plan summary
+                else:
+                    self.cidb_cluster.region = self._settings.AWS_REGION
+                    print("\n" + "=" * 60)
+                    print(f"Deploying CIDB Cluster (size={self.cidb_cluster.size})")
+                    print("=" * 60)
+                    self.cidb_cluster.deploy()
+                    _mf_record_key(cidb_key)
+
+            # DockerProxy needs its private hosted zone + SG ingress (its
+            # deploy()) in addition to the role/profile/LT/ASG. Under a full
+            # deploy the generic IAM/LT/ASG passes cover those, so here we only
+            # run deploy() (zone + SG), ordered before the ASG launches the
+            # instance. Under a filtered `--only DockerProxy` run those generic
+            # passes are skipped, so we also deploy the component's own
+            # role/profile/LT/ASG here to make `--only DockerProxy` a complete
+            # deploy. All deploys are idempotent.
+            if (
+                _wants("DockerProxy", "docker-proxy", "dockerproxy", "dockerhub-proxy")
+                and self.docker_proxy
+            ):
+                dp = self.docker_proxy
+                region = self._settings.AWS_REGION
+                if only_set:
+                    dp.ec2_role.region = region
+                    dp.ec2_role.deploy()
+                    dp.instance_profile.region = region
+                    dp.instance_profile.deploy()
+                # Gate the zone + SG ingress reconciliation on the manifest so an
+                # unchanged deploy doesn't keep probing AWS for it.
+                if (
+                    use_manifest
+                    and docker_proxy_key in desired
+                    and loaded.get(docker_proxy_key) == desired[docker_proxy_key]
+                ):
+                    pass  # unchanged — already reported in the plan summary
+                else:
+                    print("\n" + "=" * 60)
+                    print("Deploying DockerProxy")
+                    print("=" * 60)
+                    dp.region = region
+                    dp.deploy()  # private hosted zone + SG ingress
+                    _mf_record_key(docker_proxy_key)
+                if only_set:
+                    dp.launch_template.region = region
+                    dp.launch_template.deploy()
+                    dp.autoscaling_group.region = region
+                    dp.autoscaling_group.deploy()
+
+            # S3Proxy needs its proxy->runner tcp/22 SG ingress (its deploy())
+            # in addition to the role/profile/LT/ASG. Same shape as DockerProxy:
+            # under a full deploy the generic passes cover role/profile/LT/ASG,
+            # so here we only run deploy() (SG ingress); under a filtered
+            # `--only S3Proxy` run those generic passes are skipped, so we also
+            # deploy the component's own role/profile/LT/ASG to make it complete.
+            # All deploys are idempotent.
+            if (
+                _wants("S3Proxy", "s3-proxy", "s3proxy", "proxy")
+                and self.s3_proxy
+            ):
+                sp = self.s3_proxy
+                region = self._settings.AWS_REGION
+                if only_set:
+                    sp.ec2_role.region = region
+                    sp.ec2_role.deploy()
+                    sp.instance_profile.region = region
+                    sp.instance_profile.deploy()
+                if (
+                    use_manifest
+                    and s3_proxy_key in desired
+                    and loaded.get(s3_proxy_key) == desired[s3_proxy_key]
+                ):
+                    pass  # unchanged — already reported in the plan summary
+                else:
+                    print("\n" + "=" * 60)
+                    print("Deploying S3Proxy")
+                    print("=" * 60)
+                    sp.region = region
+                    sp.deploy()  # proxy -> runner tcp/22 SG ingress
+                    _mf_record_key(s3_proxy_key)
+                if only_set:
+                    sp.launch_template.region = region
+                    sp.launch_template.deploy()
+                    sp.autoscaling_group.region = region
+                    sp.autoscaling_group.deploy()
 
             # Deploy S3 buckets
             if _wants("Storage", "Storages", "S3", "Bucket", "Buckets"):
                 for storage_config in self.storages:
+                    if _mf_skip("storage", storage_config):
+                        continue
                     storage_config.region = self._settings.AWS_REGION
                     print("\n" + "=" * 60)
                     print(f"Deploying Storage: {storage_config.name}")
                     print("=" * 60)
                     storage_config.deploy()
+                    _mf_record("storage", storage_config)
 
             # Upload HTML report pages (after Storage so the bucket exists)
             if _wants("ReportPage", "ReportPages", "Html", "HTML"):
                 for rp in self.report_pages:
+                    if _mf_skip("report_page", rp):
+                        continue
                     print("\n" + "=" * 60)
                     print(f"Deploying ReportPage: {rp.path}")
                     print("=" * 60)
                     rp.deploy(is_test=is_test)
+                    # In --test mode the page is uploaded as an `_test.html`
+                    # variant, so recording the production digest would make a
+                    # later real deploy skip the production HTML. Only record for
+                    # a real (non-test) upload.
+                    if not is_test:
+                        _mf_record("report_page", rp)
 
             # Deploy SQS queues (before Lambdas so queue URLs are available)
             if _wants("SQS", "SQSQueue", "SQSQueues"):
                 for sqs_config in self.sqs_queues:
+                    if _mf_skip("sqs_queue", sqs_config):
+                        continue
                     sqs_config.region = self._settings.AWS_REGION
 
                     print("\n" + "=" * 60)
                     print(f"Deploying SQS Queue: {sqs_config.name}")
                     print("=" * 60)
                     sqs_config.deploy()
+                    _mf_record("sqs_queue", sqs_config)
 
             # Deploy all Lambdas before image-backed compute so webhook/API
             # entrypoints are recreated even while Image Builder pipelines are
             # still producing their first ready AMIs.
             if _wants("Lambda", "Lambdas", "LambdaFunction", "LambdaFunctions"):
                 for lambda_config in self.lambda_functions:
+                    if _mf_skip("lambda_function", lambda_config):
+                        continue
                     # Always set region if available (needed even for code-only deploys)
                     lambda_config.region = self._settings.AWS_REGION
 
@@ -1424,6 +2015,12 @@ class CloudInfrastructure:
                     print(f"Deploying Lambda: {lambda_config.name}")
                     print("=" * 60)
                     lambda_config.deploy()
+                    # In --all the IAM-policy pass below still runs (use_manifest
+                    # is off there, so this record never short-circuits it).
+                    # Skip recording if a secret/policy step failed, so the next
+                    # deploy retries rather than treating it as done.
+                    if not lambda_config.ext.get("deploy_incomplete"):
+                        _mf_record("lambda_function", lambda_config)
 
             # Only attach IAM policies in full deployment mode
             if all and _wants("Lambda", "Lambdas", "LambdaFunction", "LambdaFunctions"):
@@ -1468,28 +2065,42 @@ class CloudInfrastructure:
             # building.
             if _wants("ImageBuilder", "ImageBuilders"):
                 for ib_config in self.image_builders:
+                    if _mf_skip("image_builder", ib_config):
+                        continue
                     ib_config.region = self._settings.AWS_REGION
 
                     print("\n" + "=" * 60)
                     print(f"Deploying Image Builder: {ib_config.name}")
                     print("=" * 60)
                     ib_config.deploy()
+                    # Don't record if a launch template couldn't be wired into the
+                    # distribution config yet (first run) — the next deploy must
+                    # re-run to attach it so its AMI auto-updates.
+                    if not ib_config.ext.get("deploy_incomplete"):
+                        _mf_record("image_builder", ib_config)
 
-            # Deploy all Launch Templates after ImageBuilders so image-builder
-            # backed templates can resolve their latest AMI ids.
+            # Deploy all Launch Templates after ImageBuilders. The AMI itself is
+            # kept current by the Image Builder distribution config (it rolls a
+            # new LT version with setDefaultVersion), so the digest covers only
+            # config — an unchanged template skips without pinning a stale AMI.
             if _wants("LaunchTemplate", "LaunchTemplates"):
                 for lt_config in self.launch_templates:
+                    if _mf_skip("launch_template", lt_config):
+                        continue
                     lt_config.region = self._settings.AWS_REGION
 
                     print("\n" + "=" * 60)
                     print(f"Deploying Launch Template: {lt_config.name}")
                     print("=" * 60)
                     lt_config.deploy()
+                    _mf_record("launch_template", lt_config)
 
             # Deploy all ASGs after Launch Templates.
             deployed_asg_configs = []
             if _wants("AutoScalingGroup", "AutoScalingGroups", "ASG", "ASGs"):
                 for asg_config in self.autoscaling_groups:
+                    if _mf_skip("autoscaling_group", asg_config):
+                        continue
                     asg_config.region = self._settings.AWS_REGION
 
                     print("\n" + "=" * 60)
@@ -1497,8 +2108,496 @@ class CloudInfrastructure:
                     print("=" * 60)
                     asg_config.deploy()
                     deployed_asg_configs.append(asg_config)
+                    if not asg_config.ext.get("deferred_missing_launch_template"):
+                        _mf_record("autoscaling_group", asg_config)
+
+            # Seed the out-of-repo CI config SSM parameter (create-if-absent, so an
+            # operator's existing value is never clobbered by a redeploy).
+            if _wants("CIConfig", "ci-config", "ciconfig"):
+                if use_manifest and loaded.get(ci_config_key) == desired.get(
+                    ci_config_key
+                ):
+                    pass  # unchanged — already reported in the plan summary
+                else:
+                    print("\n" + "=" * 60)
+                    print("Deploying CI config SSM parameter")
+                    print("=" * 60)
+                    self._ensure_ci_config_parameter()
+                    _mf_record_key(ci_config_key)
+
+            # Terraform-style teardown: components present in the manifest but
+            # gone from the config are orphans — delete them in reverse-
+            # dependency order. `--only` is a targeted apply, so it never prunes
+            # (a full deploy reconciles the deletions instead).
+            if ssm_mf is not None and not only_set:
+                orphans = set(recorded) - all_keys
+                by_kind: Dict[str, List[str]] = {}
+                for key in orphans:
+                    kind, _, name = key.partition(":")
+                    by_kind.setdefault(kind, []).append(name)
+
+                deletable = [k for k in self._ORPHAN_DELETE_ORDER if k in by_kind]
+                undeletable = sorted(set(by_kind) - set(self._ORPHAN_DELETE_ORDER))
+
+                if deletable:
+                    region = self._settings.AWS_REGION
+                    print("\n" + "=" * 60)
+                    print("Pruning components removed from config")
+                    print("=" * 60)
+                    # Runner-pool resources all share the pool name (asg/queue =
+                    # <pool>, plus <pool>-lt / -role / -profile). autoscaling_group
+                    # is torn down first (reverse-dependency order), so when its
+                    # ASG is retained as busy we record the pool name here and skip
+                    # the pool's other resources below — tearing down the launch
+                    # template / role / queue out from under a live ASG would break
+                    # the running pool.
+                    retained_pools: set = set()
+                    for kind in deletable:
+                        for name in sorted(by_kind[kind]):
+                            # A retained (busy) pool owns exactly these names;
+                            # match them explicitly rather than by prefix, so an
+                            # independent pool that merely shares a prefix (e.g.
+                            # retained `arm` vs. a separate `arm-large`) is not
+                            # skipped and orphaned along with it.
+                            #
+                            # Known gap: this assumes the default IAM naming
+                            # (<pool>-role / <pool>-profile). A pool with a
+                            # caller-supplied ec2_role/instance_profile, or an
+                            # OrchestratorPool (shared workflow-orchestrator-*
+                            # names), has differently-named IAM that this set
+                            # won't protect — if such a pool is retained busy
+                            # while its role/profile are also orphans, they can
+                            # still be pruned, revoking the live instance's
+                            # access. Protecting those needs pool->dependency
+                            # ownership recorded in the manifest; until then,
+                            # decommission custom/shared-IAM pools manually.
+                            owned = {
+                                resource
+                                for base in retained_pools
+                                for resource in (
+                                    base,
+                                    f"{base}-lt",
+                                    f"{base}-role",
+                                    f"{base}-profile",
+                                )
+                            }
+                            if name in owned:
+                                # Belongs to a pool whose ASG is still busy — defer
+                                # the whole pool; its manifest entry stays so the
+                                # next deploy retries once it drains.
+                                continue
+                            # A pool's ASG, queue, launch template and IAM all share
+                            # the pool name (asg/queue = <pool>, plus -lt/-role/
+                            # -profile), and the ASG is pruned before the queue. An
+                            # idle pool can have desired_capacity=0 yet a job just
+                            # queued awaiting the next autoscaler tick; deleting its
+                            # empty ASG here would then let the launch template / IAM
+                            # be pruned too (the queue is kept, but nothing is left
+                            # to run its message). So before tearing down an ASG,
+                            # check its queue and retain the whole pool if it still
+                            # has work — the queue and the rest are then skipped via
+                            # `owned` above.
+                            if (
+                                kind == "autoscaling_group"
+                                and not SQSQueue.Config(
+                                    name=name, region=region
+                                ).is_empty()
+                            ):
+                                print(
+                                    f"ASG '{name}' is idle but its queue still has "
+                                    f"work - retaining the pool until it drains"
+                                )
+                                retained_pools.add(name)
+                                continue
+                            if not self._orphan_teardown(kind, name, region):
+                                # Still busy (running pool / in-flight queue) —
+                                # left in place with its manifest entry so the
+                                # reminder persists until it drains.
+                                #
+                                # Known gap: a retained pool does not auto-converge
+                                # once it is out of config, because the autoscaler no
+                                # longer manages it, so nothing drains it on its own:
+                                #   - capacity_reserve > 0: a reserved instance that
+                                #     never ran a job preserves itself
+                                #     (common/try_scale_in_if_idle), so the ASG stays
+                                #     non-empty and delete(force=False) keeps failing.
+                                #   - queue has work but ASG is idle (the retain path
+                                #     above): no autoscaler tick will ever spin up a
+                                #     runner to consume the message.
+                                # Either way delete(force=False) never succeeds and
+                                # the pool stays orphaned (retain-and-warn, never a
+                                # force-kill). Such pools must be drained/removed
+                                # manually — set capacity_reserve to 0 or scale the
+                                # ASG to 0, or briefly re-add the pool to drain the
+                                # queue, then deploy.
+                                if kind == "autoscaling_group":
+                                    retained_pools.add(name)
+                                continue
+                            # Drop from the manifest only after a successful
+                            # delete, writing incrementally so an interrupted
+                            # prune resumes cleanly.
+                            recorded.pop(f"{kind}:{name}", None)
+                            self._write_manifest(ssm_mf, schema, recorded)
+
+                for kind in undeletable:
+                    for name in sorted(by_kind[kind]):
+                        # No delete() for this type — keep it in the manifest so
+                        # the reminder persists until it's removed by hand.
+                        print(
+                            f"WARNING: {kind} '{name}' was removed from config but "
+                            f"has no auto-delete; remove it manually"
+                        )
+
+            # Flush any outstanding manifest change (e.g. a `--all`/`--only` run
+            # that refreshed digests without a per-component incremental write).
+            if ssm_mf is not None and recorded != loaded:
+                self._write_manifest(ssm_mf, schema, recorded)
 
             self._print_deployment_warnings(deployed_asg_configs)
+
+        # ---- incremental-deploy manifest -------------------------------------
+        #
+        # A full `--deploy` is slow mostly because every component round-trips to
+        # AWS (describe/get) just to decide it's already up to date. To skip that,
+        # on a successful deploy we store a manifest in SSM mapping each
+        # pure-config component to a stable digest of its desired config. On the
+        # next default deploy we recompute each digest locally and skip (without
+        # any AWS call) every component whose digest is unchanged.
+        #
+        # Every component participates. Those whose desired state is fully in
+        # their config dataclass digest from config alone; those that also read
+        # external inputs fold a fingerprint of that input in (`extra`):
+        #   - Lambda  -> sha of its source files + dependency specs (so a code
+        #                change busts the digest without building the zip).
+        #   - ReportPage -> sha of the HTML (+ favicon) it uploads.
+        # Launch templates digest from config *without* the AMI: Image Builder's
+        # distribution config owns the AMI->LT version update (setDefaultVersion),
+        # so the AMI floats independently and a config-match skip is safe. CIDB
+        # also participates, but note its live EC2 / published private IP drift
+        # outside the config, so recovering a terminated replica needs `--all`.
+        #
+        # The manifest is advisory: `--all` ignores it and probes everything live
+        # (the drift-recovery path), and a region change invalidates the whole
+        # manifest. A routine praktika *version* bump does NOT invalidate it (that
+        # would force a full redeploy on every release). Bump _MANIFEST_SCHEMA
+        # manually when a praktika change alters how any component is deployed, to
+        # intentionally retire old manifests so the new logic re-runs everywhere.
+        _MANIFEST_SCHEMA = "v2"
+
+        def _manifest_param_name(self) -> str:
+            return f"{self._project_prefix()}-infra-manifest"
+
+        def _manifest_schema_fingerprint(self) -> str:
+            # Intentionally excludes the praktika version: a version bump alone
+            # must not invalidate the manifest. Bump _MANIFEST_SCHEMA to force a
+            # rebuild when deploy logic changes.
+            region = (
+                self._settings.AWS_REGION if self._settings else ""
+            ) or ""
+            return f"{region}|{self._MANIFEST_SCHEMA}"
+
+        @staticmethod
+        def _mf_key(kind: str, cfg) -> str:
+            """Stable manifest key for a component. Uses its ``name``, falling
+            back to the basename of ``path`` for path-identified components
+            (e.g. ReportPage)."""
+            import os
+
+            name = getattr(cfg, "name", "") or ""
+            if not name:
+                path = getattr(cfg, "path", "") or ""
+                name = os.path.basename(path) or path
+            return f"{kind}:{name}"
+
+        @staticmethod
+        def _component_digest(obj, extra: str = "") -> Optional[str]:
+            """Stable 16-hex digest of a component's *desired* config.
+
+            Drops ``ext`` (runtime-populated: arns, cached ids) and ``region``
+            (set from settings at deploy time, folded into the schema fingerprint
+            instead) at every nesting level. ``extra`` folds in external inputs
+            not held in config (e.g. a Lambda's source fingerprint). Returns None
+            if the config can't be serialized — the caller then treats the
+            component as always-deploy.
+            """
+
+            from dataclasses import fields, is_dataclass
+
+            seen = set()
+
+            def _canon(value, depth):
+                if is_dataclass(value) and not isinstance(value, type):
+                    # A nested value that is itself a deployable component
+                    # (carries its own deploy()) is a cross-component reference
+                    # — e.g. a launch template -> its image builder. Record it by
+                    # name only: the referenced component has its own manifest
+                    # entry, so this keeps each digest independent and breaks the
+                    # launch-template <-> image-builder reference cycle. Owned
+                    # sub-structures (e.g. a VPC Subnet, no deploy()) recurse.
+                    if depth > 0 and callable(getattr(value, "deploy", None)):
+                        return {"__component_ref__": getattr(value, "name", None)}
+                    oid = id(value)
+                    if oid in seen:  # backstop for any owned-structure cycle
+                        return {"__cycle__": getattr(value, "name", None)}
+                    seen.add(oid)
+                    return {
+                        f.name: _canon(getattr(value, f.name), depth + 1)
+                        for f in fields(value)
+                        if f.name not in ("ext", "region")
+                    }
+                if isinstance(value, dict):
+                    return {
+                        k: _canon(v, depth + 1)
+                        for k, v in value.items()
+                        if k not in ("ext", "region")
+                    }
+                if isinstance(value, (list, tuple)):
+                    return [_canon(v, depth + 1) for v in value]
+                if callable(value):
+                    # A function/class field (e.g. ImageBuilder.parent_image_
+                    # resolver): key by its qualified name, never str() — that
+                    # embeds a memory address and would make the digest unstable.
+                    return {
+                        "__callable__": getattr(value, "__qualname__", None)
+                        or getattr(value, "__name__", None)
+                        or repr(type(value))
+                    }
+                return value
+
+            try:
+                canonical = json.dumps(
+                    {"c": _canon(obj, 0), "x": extra}, sort_keys=True, default=str
+                )
+            except Exception:
+                return None
+            return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+        @staticmethod
+        def _file_content_digest(paths) -> str:
+            """sha256 over the sorted (path, bytes) of each file — deterministic,
+            local-only (no AWS), and insensitive to mtime/order (unlike a built
+            zip). A missing file hashes to a stable marker."""
+            h = hashlib.sha256()
+            for p in sorted(set(paths)):
+                h.update(p.encode("utf-8"))
+                try:
+                    with open(p, "rb") as f:
+                        h.update(f.read())
+                except OSError:
+                    h.update(b"\0MISSING\0")
+            return h.hexdigest()
+
+        @classmethod
+        def _lambda_source_fingerprint(cls, cfg) -> str:
+            """Fingerprint a Lambda's deployable code: the contents of ``path``
+            (file or dir) plus ``include_files``, and the dependency specs. We
+            hash source content, not the packaged zip — the zip embeds mtimes and
+            pip output and so isn't reproducible."""
+            import os
+
+            files: List[str] = []
+
+            def _collect(p: str):
+                if not p:
+                    return
+                if os.path.isdir(p):
+                    for root, _, names in os.walk(p):
+                        files.extend(os.path.join(root, n) for n in names)
+                else:
+                    files.append(p)
+
+            _collect(getattr(cfg, "path", "") or "")
+            for inc in getattr(cfg, "include_files", []) or []:
+                _collect(inc)
+            deps = sorted(getattr(cfg, "python_dependencies", []) or [])
+            return cls._file_content_digest(files) + "|" + json.dumps(deps)
+
+        @classmethod
+        def _report_page_fingerprint(cls, cfg) -> str:
+            """Fingerprint the HTML a ReportPage uploads, plus the optional local
+            favicon it also uploads, AND the destination it lands at.
+
+            The destination key (``Settings.HTML_PAGE_NAME``) and bucket
+            (``cfg.bucket_name``/``Settings.S3_REPORT_BUCKET``) are part of the
+            deployed state: a rename — e.g. the default page name moving from
+            ``praktika.html`` to ``report.html`` — leaves the source HTML
+            unchanged, so without folding the destination in the digest matches
+            and the incremental deploy skips the re-upload, orphaning the old
+            object. Fold it in so a rename invalidates the manifest entry."""
+            import os
+
+            files = [getattr(cfg, "path", "") or ""]
+            dest = getattr(cfg, "bucket_name", "") or ""
+            try:
+                from ..settings import Settings
+
+                fav = os.path.join(
+                    Settings.SETTINGS_DIRECTORY or "", "favicon.png"
+                )
+                if os.path.isfile(fav):
+                    files.append(fav)
+                dest = dest or Settings.S3_REPORT_BUCKET or ""
+                dest = f"{dest}|{Settings.HTML_PAGE_NAME}"
+            except Exception:
+                pass
+            content = cls._file_content_digest([f for f in files if f])
+            return f"{content}|{dest}"
+
+        # Orphan teardown (terraform-style): a component dropped from the config
+        # is in the manifest but no longer in `all_keys`. These are torn down in
+        # reverse-dependency order on the next full deploy. delete() only reads
+        # name+region, so a minimal reconstructed Config suffices; the required
+        # positional fields below are dummies the teardown never looks at. Kinds
+        # whose teardown needs more than name+region to be complete are absent
+        # here and get a manual-removal warning instead: those with no teardown at
+        # all (ec2_instance, dedicated_host) and image_builder (its delete()
+        # matches recipes by version and owns inline components). sqs_queue is
+        # reconstructable (shutdown() only reads name+region), so it prunes too.
+        _ORPHAN_DELETE_ORDER = (
+            "autoscaling_group",
+            "sqs_queue",
+            "launch_template",
+            "lambda_function",
+            "iam_instance_profile",
+            "iam_role",
+            "storage",
+            "secret_parameter",
+            "vpc",
+        )
+
+        @staticmethod
+        def _orphan_delete_config(kind: str, name: str, region: str):
+            """Reconstruct a deletable component's Config from kind+name, or None
+            if this kind has no auto-delete."""
+            from .iam_instance_profile import IAMInstanceProfile
+            from .iam_role import IAMRole
+            from .secret_parameter import SecretParameter
+            from .storage import Storage
+            from .vpc import VPC
+
+            if kind == "autoscaling_group":
+                return AutoScalingGroup.Config(name=name, region=region)
+            if kind == "sqs_queue":
+                return SQSQueue.Config(name=name, region=region)
+            if kind == "launch_template":
+                return LaunchTemplate.Config(name=name, region=region)
+            # image_builder is intentionally NOT auto-deleted: ImageBuilder.delete()
+            # matches recipes by name+version and also owns inline components, none
+            # of which can be reconstructed from the name alone, so a name-only
+            # delete would leave custom-version recipes/components behind. Fall
+            # through to the manual-removal warning instead.
+            if kind == "lambda_function":
+                from .lambda_function import Lambda
+
+                return Lambda.Config(
+                    name=name, path="", handler="", region=region
+                )
+            if kind == "iam_instance_profile":
+                return IAMInstanceProfile.Config(
+                    name=name, role_name="", region=region
+                )
+            if kind == "iam_role":
+                return IAMRole.Config(
+                    name=name, trust_service="ec2.amazonaws.com", region=region
+                )
+            if kind == "storage":
+                return Storage.Config(name=name, retention_days=1, region=region)
+            if kind == "secret_parameter":
+                return SecretParameter.Config(name=name, region=region)
+            if kind == "vpc":
+                return VPC.Config(name=name, region=region)
+            return None
+
+        def _orphan_teardown(self, kind: str, name: str, region: str) -> bool:
+            """Tear down one orphaned component. Returns True once it's gone (so
+            the caller drops its manifest entry), False if it was intentionally
+            left intact because it is still busy (so the entry stays and the
+            prune retries on the next deploy).
+
+            Two kinds can be busy and must not be force-killed mid-work: an
+            autoscaling_group with live instances / an in-flight scaling activity
+            (``delete(force=False)`` refuses and returns False), and an sqs_queue
+            that still holds messages waiting for a runner to pick them up
+            (``is_empty()`` is False). Every other kind tears down
+            unconditionally via its ``delete()``."""
+            cfg = self._orphan_delete_config(kind, name, region)
+            if cfg is None:
+                # Not name-reconstructable (classified undeletable upstream) —
+                # nothing torn down, keep the manifest entry.
+                return False
+            print(f"Deleting {kind} '{name}' (removed from config)")
+            if kind == "autoscaling_group":
+                return cfg.delete(force=False)
+            if kind == "sqs_queue":
+                if not cfg.is_empty():
+                    print(
+                        f"SQS queue '{name}' still has messages in flight - "
+                        f"leaving intact until it drains"
+                    )
+                    return False
+                cfg.shutdown()
+                return True
+            cfg.delete()
+            return True
+
+        def _load_manifest(self, ssm) -> Tuple[Dict[str, str], Optional[str]]:
+            """Return (components-map, schema_fingerprint) from the SSM manifest.
+
+            A missing, unreadable, or corrupt manifest degrades to ({}, None) so
+            the deploy falls back to probing everything — never a hard failure."""
+            try:
+                resp = ssm.get_parameter(Name=self._manifest_param_name())
+                data = json.loads(resp["Parameter"]["Value"])
+                components = data.get("components") or {}
+                if not isinstance(components, dict):
+                    return {}, None
+                return components, data.get("schema_version")
+            except Exception:
+                return {}, None
+
+        def _write_manifest(self, ssm, schema: str, components: Dict[str, str]):
+            top = hashlib.sha256(
+                "\n".join(
+                    f"{k}={components[k]}" for k in sorted(components)
+                ).encode("utf-8")
+            ).hexdigest()[:16]
+            ssm.put_parameter(
+                Name=self._manifest_param_name(),
+                Type="String",
+                Overwrite=True,
+                # Intelligent-Tiering auto-upgrades to the 8KB Advanced tier only
+                # if the manifest outgrows the 4KB standard limit (no cost until
+                # then), so large fleets keep working without a tier decision.
+                Tier="Intelligent-Tiering",
+                Value=json.dumps(
+                    {"schema_version": schema, "top": top, "components": components},
+                    sort_keys=True,
+                ),
+            )
+
+        def _ensure_ci_config_parameter(self):
+            """Create the ``{slug}-ci-config`` SSM parameter with a commented-out
+            template (parses to ``{}`` — every feature off) if it does not exist.
+
+            Create-if-absent only: a redeploy must never overwrite an operator's
+            live value (it's edited out-of-band, not from the repo). The name
+            matches what the controller reads (``PRAKTIKA_PROJECT_SLUG`` = the
+            project prefix). See praktika/docs/ci-config.md."""
+            region = self._settings.AWS_REGION
+            name = f"{self._project_prefix()}-ci-config"
+            client = aws_client("ssm", region, f"{self._project_prefix()}-ci-config")
+            try:
+                client.put_parameter(
+                    Name=name,
+                    Type="String",
+                    Value=_CI_CONFIG_TEMPLATE,
+                    Description=(
+                        "Praktika out-of-repo CI config; see praktika/docs/ci-config.md"
+                    ),
+                )
+                print(f"Created SSM parameter {name} (commented-out template)")
+            except client.exceptions.ParameterAlreadyExists:
+                print(f"SSM parameter {name} already exists; leaving its value unchanged")
 
         def destroy_runtime(
             self,
@@ -2400,13 +3499,60 @@ class CloudInfrastructure:
                 )
             print("=" * 60)
 
-        def restart_instances(self):
-            """Trigger an instance refresh on all configured ASGs."""
+        def restart_instances(self, only: Optional[List[str]] = None):
+            """Trigger an instance refresh on the configured ASGs.
+
+            With no ``only`` filter this refreshes every ASG (all runner and
+            orchestrator pools too), which rolls their instances and kills any
+            in-flight jobs -- use it deliberately. Pass ``only`` to scope the
+            refresh, e.g. ``--only DockerProxy`` to roll just the DockerHub proxy
+            (a stateless single-instance cache, safe to replace) onto its current
+            launch template version.
+            """
             self._verify_account()
-            if not self.autoscaling_groups:
-                print("No ASGs configured")
+
+            only_set = {
+                s.strip().lower()
+                for s in (only or [])
+                if isinstance(s, str) and s.strip()
+            }
+
+            def _wants(type_name: str, *aliases: str) -> bool:
+                if not only_set:
+                    return True
+                keys = {type_name.lower(), *{a.lower() for a in aliases if a}}
+                return bool(keys & only_set)
+
+            # De-dupe by ASG name: the DockerProxy ASG is also present in
+            # self.autoscaling_groups, so a plain "all" pass would list it twice.
+            selected: Dict[str, "AutoScalingGroup.Config"] = {}
+
+            if self.docker_proxy and _wants(
+                "DockerProxy", "docker-proxy", "dockerproxy", "dockerhub-proxy"
+            ):
+                selected[self.docker_proxy.autoscaling_group.name] = (
+                    self.docker_proxy.autoscaling_group
+                )
+
+            # Same scoping for the S3 report proxy: `--only S3Proxy` rolls just
+            # the single proxy instance (stateless; safe to replace) onto the
+            # current launch template version, without disturbing runner pools.
+            if self.s3_proxy and _wants(
+                "S3Proxy", "s3-proxy", "s3proxy", "proxy"
+            ):
+                selected[self.s3_proxy.autoscaling_group.name] = (
+                    self.s3_proxy.autoscaling_group
+                )
+
+            if _wants("AutoScalingGroup", "AutoScalingGroups", "ASG", "ASGs"):
+                for asg_config in self.autoscaling_groups:
+                    selected.setdefault(asg_config.name, asg_config)
+
+            if not selected:
+                print(f"No ASGs match the selection: {sorted(only_set)}")
                 return
-            for asg_config in self.autoscaling_groups:
+
+            for asg_config in selected.values():
                 asg_config.region = self._settings.AWS_REGION
                 print("\n" + "=" * 60)
                 print(f"Restarting instances in ASG: {asg_config.name}")
