@@ -11,13 +11,18 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTProjectionSelectQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
+#include <Core/Names.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -222,6 +227,80 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
+/// Whether normalizing the function names renames a column of a `SELECT` of a view or a projection: an expression without
+/// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the stored columns keep the old names.
+/// Every `SELECT` in the query is checked, since the columns of a subquery can reach the view through `*` or by name.
+/// The keys of an aggregate projection are stored as columns too, also when they are not selected.
+/// The columns of a projection are stored under the name of the expression even when it has an alias, also when the
+/// expression is defined in `WITH`, so in a projection an alias does not help.
+/// The whole text of an expression is compared, since the name of a matcher such as
+/// `COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x))` leaves out its transformers, while the columns it expands to are named after them.
+static bool normalizationRenamesSelectColumns(const IAST & ast)
+{
+    ASTs column_lists;
+    bool skip_aliased_columns = true;
+    if (const auto * select_query = ast.as<ASTSelectQuery>())
+        column_lists = {select_query->select()};
+    else if (const auto * projection_query = ast.as<ASTProjectionSelectQuery>())
+    {
+        column_lists = {projection_query->with(), projection_query->select(), projection_query->groupBy()};
+        skip_aliased_columns = false;
+    }
+
+    for (const auto & column_list : column_lists)
+    {
+        if (!column_list)
+            continue;
+
+        for (const auto & expression : column_list->children)
+        {
+            if (skip_aliased_columns && !expression->tryGetAlias().empty())
+                continue;
+
+            auto normalized_expression = expression->clone();
+            FunctionNameNormalizer::visit(normalized_expression.get());
+            if (normalized_expression->formatWithSecretsOneLine() != expression->formatWithSecretsOneLine())
+                return true;
+        }
+    }
+
+    return std::ranges::any_of(ast.children, [](const auto & child) { return normalizationRenamesSelectColumns(*child); });
+}
+
+static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, size_t> & calls, NameSet & aliases)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        ++calls[function->name];
+        if (isASTLambdaFunction(*function))
+            aliases.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*function));
+    }
+
+    if (auto alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast.children)
+        collectCallsAndAliases(*child, calls, aliases);
+}
+
+/// Whether normalizing the function names renames a call to or from an alias or a lambda argument, such as `readWKBPoint(wkb)`
+/// in `WITH x -> x AS readWKBPoint` or in `readWKBPoint -> readWKBPoint(wkb)`: a call is resolved, before a function, to a lambda
+/// with an alias of its name or to a lambda passed as an argument of that name.
+/// A call is renamed only from a name that is not canonical to a canonical one, so the number of calls of the alias changes.
+static bool normalizationRenamesCallOfAlias(const IAST & ast)
+{
+    std::unordered_map<String, size_t> calls;
+    NameSet aliases;
+    collectCallsAndAliases(ast, calls, aliases);
+
+    auto normalized_ast = ast.clone();
+    FunctionNameNormalizer::visit(normalized_ast.get());
+    std::unordered_map<String, size_t> normalized_calls;
+    collectCallsAndAliases(*normalized_ast, normalized_calls, aliases);
+
+    return std::ranges::any_of(aliases, [&](const String & alias) { return calls[alias] != normalized_calls[alias]; });
+}
+
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
@@ -242,6 +321,17 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     auto query2 = adjust_before_comparison(create_query_from_backup);
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
+
+    /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
+    /// It is not when that renames a column of a view or a projection, which then would not match the stored columns,
+    /// or a call to or from an alias or a lambda argument, which then would call another function.
+    if (!normalizationRenamesSelectColumns(create_query_from_backup) && !normalizationRenamesCallOfAlias(create_query_from_backup))
+    {
+        FunctionNameNormalizer::visit(query1.get());
+        FunctionNameNormalizer::visit(query2.get());
+        if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
+            return true;
+    }
 
     /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
     /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
