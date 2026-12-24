@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/BitHelpers.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/setThreadName.h>
 #include <Common/formatReadable.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
@@ -23,6 +24,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/castColumn.h>
+#include <base/sleep.h>
+#include <base/unit.h>
 
 #include <atomic>
 #include <cmath>
@@ -57,6 +60,11 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt64 max_build_vector_similarity_index_thread_pool_size;
+}
+
+namespace FailPoints
+{
+    extern const char slowdown_vector_similarity_index_load[];
 }
 
 namespace ErrorCodes
@@ -160,24 +168,40 @@ void USearchIndexWithSerialization::serialize(WriteBuffer & ostr) const
 
 void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
 {
-    auto callback = [&istr](void * from, size_t n)
+    static constexpr size_t cancellation_check_interval_bytes = 1_MiB;
+    size_t bytes_since_cancellation_check = cancellation_check_interval_bytes;
+    std::exception_ptr exception;
+
+    auto callback = [&istr, &bytes_since_cancellation_check, &exception](void * from, size_t n)
     {
-        /// USearch may call callback from noexcept function
+        /// USearch may call callback from noexcept function, so the exception is rethrown after `load_from_stream` returns
         try
         {
+            if (bytes_since_cancellation_check >= cancellation_check_interval_bytes)
+            {
+                CurrentThread::checkIfNotCancelled();
+                bytes_since_cancellation_check = 0;
+                fiu_do_on(FailPoints::slowdown_vector_similarity_index_load, { sleepForMilliseconds(3000); });
+            }
             istr.readStrict(reinterpret_cast<char *>(from), n);
+            bytes_since_cancellation_check += n;
             return true;
         }
         catch (...)
         {
-            tryLogCurrentException("VectorSimilarityIndex", "An error while deserializing USearch index");
+            exception = std::current_exception();
             return false;
         }
     };
 
     if (auto result = Base::load_from_stream(callback); !result)
+    {
+        const char * error = result.error.release();
+        if (exception)
+            std::rethrow_exception(exception);
         /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", result.error.release());
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
+    }
 
     /// USearch pre-allocates internal data structures for at most N threads. This makes the implicit assumption that the caller (this
     /// class) uses at most this number of threads. The problem here is that there is no such guarantee in ClickHouse because of potential
