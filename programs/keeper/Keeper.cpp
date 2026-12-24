@@ -25,9 +25,11 @@
 #include <base/scope_guard.h>
 #include <base/safeExit.h>
 #include <base/Numa.h>
+#include <base/argsToConfig.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
 #include <Poco/Util/HelpFormatter.h>
+#include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Environment.h>
 #include <sys/stat.h>
 #include <pwd.h>
@@ -662,8 +664,12 @@ try
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
             /// Before `config().replace`: `ConfigReloader` does not roll back, and `updateKeeperConfiguration` throws on such a host.
-            if (loaded_config->has("keeper_server"))
-                KeeperStateManager::validateHosts(*loaded_config);
+            /// Checked with the command line on top of the file, as in `config()`, which `updateKeeperConfiguration` reads.
+            Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
+            file_and_command_line->add(loaded_config, PRIO_DEFAULT);
+            argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
+            if (file_and_command_line->has("keeper_server"))
+                KeeperStateManager::validateHosts(*file_and_command_line);
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
