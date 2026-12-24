@@ -978,7 +978,8 @@ Columns RegExpTreeDictionary::getColumnsImpl(
     }
 
     /// calculate matches
-    const ColumnString * key_column = typeid_cast<const ColumnString *>(key_columns[0].get());
+    const auto full_key_column = key_columns[0]->convertToFullColumnIfConst();
+    const auto * key_column = typeid_cast<const ColumnString *>(full_key_column.get());
     if (key_column == nullptr)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a ColumnString column");
 
