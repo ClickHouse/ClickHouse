@@ -1,8 +1,5 @@
-#include "config.h"
-
-#if USE_ULID
-
 #include <Common/intExp10.h>
+#include <Common/ULID.h>
 #include <Core/DecimalFunctions.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -15,24 +12,21 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 
-#include <ulid.h>
-
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 class FunctionULIDStringToDateTime final : public IFunction
 {
 public:
-    static constexpr size_t ULID_LENGTH = 26;
+    static constexpr size_t ULID_LENGTH = ULID::TEXT_LENGTH;
     static constexpr UInt32 DATETIME_SCALE = 3;
 
     static constexpr auto name = "ULIDStringToDateTime";
@@ -42,48 +36,45 @@ public:
         return std::make_shared<FunctionULIDStringToDateTime>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (arguments.empty() || arguments.size() > 2)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "Wrong number of arguments for function {}: should be 1 or 2",
-                getName());
-
-        const auto * arg_fixed_string = checkAndGetDataType<DataTypeFixedString>(arguments[0].type.get());
-        const auto * arg_string = checkAndGetDataType<DataTypeString>(arguments[0].type.get());
-
-        if (!arg_string && !(arg_fixed_string && arg_fixed_string->getN() == ULID_LENGTH))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}. Must be String or FixedString(26).",
-                arguments[0].type->getName(),
-                getName());
-
-        String timezone;
-        if (arguments.size() == 2)
-        {
-            timezone = extractTimeZoneNameFromColumn(arguments[1].column.get(), arguments[1].name);
-
-            if (timezone.empty())
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Function {} supports a 2nd argument (optional) that must be a valid time zone",
-                    getName());
-        }
-
-        return std::make_shared<DataTypeDateTime64>(DATETIME_SCALE, timezone);
+        /// `FixedString(26)` encodes the exact ULID byte length, so a wrong-width FixedString is
+        /// rejected during analysis (with ILLEGAL_TYPE_OF_ARGUMENT) rather than only at execution.
+        static_assert(ULID_LENGTH == 26, "the signature string below hardcodes the ULID length");
+        return
+            "(String | FixedString(26), const tz StringOrFixedString) -> DateTime64(3, tz)"
+            " OR (String | FixedString(26)) -> DateTime64(3)";
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        /// Validate arity and argument types through the declarative signature first (it also
+        /// enforces the FixedString(26) width now), so e.g. `ULIDStringToDateTime(1, 2)` is rejected
+        /// on its non-string first argument with ILLEGAL_TYPE_OF_ARGUMENT (and a zero-argument call
+        /// with NUMBER_OF_ARGUMENTS_DOESNT_MATCH) before we inspect the optional timezone argument.
+        /// This also computes the result type and guarantees `arguments` is non-empty below.
+        auto result_type = IFunction::getReturnTypeImpl(arguments);
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+        /// Preserve the legacy rejection of an explicitly provided empty timezone; the DSL
+        /// `DateTime64(3, tz)` type function silently falls back to the server timezone when tz == ''.
+        if (arguments.size() == 2 && extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false).empty())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Function {} supports a 2nd argument (optional) that must be a valid time zone", getName());
+        return result_type;
+    }
+
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// An empty string is not a ULID.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_res = ColumnDateTime64::create(input_rows_count, DATETIME_SCALE);
         auto & vec_res = col_res->getData();
@@ -147,9 +138,7 @@ public:
 
     static DateTime64 decode(const UInt8 * data)
     {
-        /// Validate that all bytes are ASCII before passing to ulid_decode,
-        /// which uses char values as array indices. Signed chars with values
-        /// >= 128 would produce negative indices and out-of-bounds reads.
+        /// Report a non-ASCII byte separately, because it is likely an encoding problem rather than a typo.
         for (size_t i = 0; i < ULID_LENGTH; ++i)
         {
             if (data[i] >= 128)
@@ -159,9 +148,8 @@ public:
                     i);
         }
 
-        unsigned char buffer[16];
-        int ret = ulid_decode(buffer, reinterpret_cast<const char *>(data));
-        if (ret != 0)
+        ULID::Binary buffer;
+        if (!ULID::decode(reinterpret_cast<const char *>(data), buffer))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot parse ULID {}",
@@ -170,7 +158,7 @@ public:
 
         /// Timestamp in milliseconds is the first 48 bits of the decoded ULID
         Int64 ms = 0;
-        memcpy(reinterpret_cast<UInt8 *>(&ms) + 2, buffer, 6);
+        memcpy(reinterpret_cast<UInt8 *>(&ms) + 2, buffer.data(), 6);
 
         if constexpr (std::endian::native == std::endian::little)
             ms = std::byteswap(ms);
@@ -213,5 +201,3 @@ SELECT ULIDStringToDateTime('01GNB2S2FGN2P93QPXDNB4EN2R')
 }
 
 }
-
-#endif

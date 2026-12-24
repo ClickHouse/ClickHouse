@@ -34,11 +34,16 @@ public:
     {
     }
 
-    String getName() const override { return Data::name(); }
+    [[nodiscard]] String getName() const override { return Data::name(); }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -48,6 +53,15 @@ public:
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).roaring_bitmap_with_small_set.merge(this->data(rhs).roaring_bitmap_with_small_set);
+    }
+
+    [[nodiscard]] bool canIntersect() const override { return true; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    {
+        auto & bitmap = this->data(place).roaring_bitmap_with_small_set;
+        bitmap.rb_and(this->data(rhs).roaring_bitmap_with_small_set);
+        return bitmap.size() > 0;
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -80,13 +94,21 @@ public:
     {
     }
 
-    String getName() const override { return Policy::name; }
+    [[nodiscard]] String getName() const override { return Policy::name; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    DataTypePtr getStateType() const override
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (Policy::ignores_repeated_values)
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+        else
+            return {};
+    }
+
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         return this->argument_types.at(0);
     }
@@ -125,11 +147,11 @@ public:
         }
     }
 
-    bool isVersioned() const override { return true; }
+    [[nodiscard]] bool isVersioned() const override { return true; }
 
-    size_t getDefaultVersion() const override { return 1; }
+    [[nodiscard]] size_t getDefaultVersion() const override { return 1; }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         if (revision >= STATE_VERSION_1_MIN_REVISION)
             return 1;
@@ -170,6 +192,8 @@ class BitmapAndPolicy
 {
 public:
     static constexpr auto name = "groupBitmapAnd";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_and(rhs.roaring_bitmap_with_small_set); }
 };
 
@@ -178,6 +202,8 @@ class BitmapOrPolicy
 {
 public:
     static constexpr auto name = "groupBitmapOr";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_or(rhs.roaring_bitmap_with_small_set); }
 };
 
@@ -186,6 +212,8 @@ class BitmapXorPolicy
 {
 public:
     static constexpr auto name = "groupBitmapXor";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = false;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_xor(rhs.roaring_bitmap_with_small_set); }
 };
 
@@ -278,7 +306,7 @@ void registerAggregateFunctionsBitmap(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description = R"(
 Creates a bitmap (bit array) from a column of unsigned integers, then returns the count of unique values (cardinality) in that bitmap.
-By appending the `-State` combinator suffix, instead of returning the count, it returns the actual [bitmap object](/sql-reference/functions/bitmap-functions).
+By appending the `-State` combinator suffix, instead of returning the count, it returns the actual [bitmap object](/reference/functions/regular-functions/bitmap-functions).
     )";
     FunctionDocumentation::Syntax syntax = R"(
 groupBitmap(expr)
@@ -309,11 +337,11 @@ SELECT groupBitmap(UserID) AS num FROM t;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("groupBitmap", {createAggregateFunctionBitmap<AggregateFunctionGroupBitmapData>, documentation});
+    factory.registerFunction("groupBitmap", {createAggregateFunctionBitmap<AggregateFunctionGroupBitmapData>, documentation, {.ignores_identical_values = true}});
 
     FunctionDocumentation::Description description_and = R"(
 Calculates the AND of a bitmap column and returns it's cardinality.
-If suffix combinator [`-State`](/sql-reference/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
+If suffix combinator [`-State`](/reference/functions/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
     )";
     FunctionDocumentation::Syntax syntax_and = R"(
 groupBitmapAnd(expr)
@@ -344,7 +372,7 @@ SELECT groupBitmapAnd(z) FROM bitmap_column_expr_test2 WHERE like(tag_id, 'tag%'
         )",
         R"(
 ┌─groupBitmapAnd(z)─┐
-│               3   │
+│                 3 │
 └───────────────────┘
         )"
     },
@@ -368,8 +396,8 @@ SELECT arraySort(bitmapToArray(groupBitmapAndState(z))) FROM bitmap_column_expr_
 
     FunctionDocumentation::Description description_or = R"(
 Calculates the OR of a bitmap column and returns it's cardinality.
-If suffix combinator [`-State`](/sql-reference/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
-This is equivalent to `groupBitmapMerge` ([`groupBitmap`](/sql-reference/aggregate-functions/reference/groupbitmap) with the [`-Merge`](/sql-reference/aggregate-functions/combinators#-merge) combinator suffix).
+If suffix combinator [`-State`](/reference/functions/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
+This is equivalent to `groupBitmapMerge` ([`groupBitmap`](/reference/functions/aggregate-functions/groupBitmap) with the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator suffix).
     )";
     FunctionDocumentation::Syntax syntax_or = R"(
 groupBitmapOr(expr)
@@ -400,7 +428,7 @@ SELECT groupBitmapOr(z) FROM bitmap_column_expr_test2 WHERE like(tag_id, 'tag%')
         )",
         R"(
 ┌─groupBitmapOr(z)─┐
-│             15   │
+│               15 │
 └──────────────────┘
         )"
     },
@@ -424,7 +452,7 @@ SELECT arraySort(bitmapToArray(groupBitmapOrState(z))) FROM bitmap_column_expr_t
 
     FunctionDocumentation::Description description_xor = R"(
 Calculates the XOR of a bitmap column and returns it's cardinality.
-If suffix combinator [`-State`](/sql-reference/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
+If suffix combinator [`-State`](/reference/functions/aggregate-functions/combinators#-state) is added, then it returns a bitmap object.
     )";
     FunctionDocumentation::Syntax syntax_xor = R"(
 groupBitmapXor(expr)
@@ -455,7 +483,7 @@ SELECT groupBitmapXor(z) FROM bitmap_column_expr_test2 WHERE like(tag_id, 'tag%'
         )",
         R"(
 ┌─groupBitmapXor(z)─┐
-│              10   │
+│                10 │
 └───────────────────┘
         )"
     },
@@ -466,7 +494,7 @@ SELECT arraySort(bitmapToArray(groupBitmapXorState(z))) FROM bitmap_column_expr_
         )",
         R"(
 ┌─arraySort(bitmapToArray(groupBitmapXorState(z)))─┐
-│ [1, 3, 5, 6, 8, 10, 11, 13, 14, 15]              │
+│ [1,3,5,6,8,10,11,13,14,15]                       │
 └──────────────────────────────────────────────────┘
         )"
     }

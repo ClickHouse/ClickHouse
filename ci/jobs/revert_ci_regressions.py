@@ -19,12 +19,18 @@ credential endpoints firewalled off (see `run_agent`). It answers one question:
 did a recently merged pull request introduce this failure, and which one. Its
 answer is a verdict with a confidence and an explanation.
 
-Only `regression` with `high` confidence acts. The offending pull request is
-reverted, the revert is merged immediately with administrator privileges -- no
-checks are awaited, because `master` is already broken and the revert restores
-the state that was green -- and a draft pull request that reintroduces the
-change is opened right after, so the author can fix the problem and bring the
-change back through normal CI instead of recovering the diff by hand.
+Only `regression` with `high` or `medium` confidence acts; `low` never does.
+Both require the agent to have pinned the failure to one merge commit, and the
+deterministic guards below stand between any verdict and a revert, so the job
+does not wait for certainty about the mechanism when `master` keeps failing on a
+named culprit. The offending pull request is
+reverted, and a draft pull request that reintroduces the change is opened on
+top of the revert, so the author can fix the problem and bring the change back
+through normal CI instead of recovering the diff by hand. The revert is never
+merged around its checks: a revert can break what the checks guard as much as
+any other change (`CH Inc sync` among them), so every run adds the open reverts
+of this job to the merge queue, which GitHub accepts only once their required
+checks have passed.
 
 Every investigation is recorded in the `checks_investigated` table of the CI
 database, the negative ones too: the table is the log of what the job looked at
@@ -54,9 +60,10 @@ import tempfile
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ci.defs.defs import BASE_BRANCH
+from ci.defs.defs import BASE_BRANCH, GH_AUTH_WRITE_LAMBDA_NAME
 from ci.praktika import Secret
 from ci.praktika.cidb import CIDB
 from ci.praktika.gh import GH
@@ -65,7 +72,7 @@ from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.settings import Settings
-from ci.praktika.utils import Shell
+from ci.praktika.utils import Shell, Utils
 
 # How far back the failures are taken from, and on how many distinct `master`
 # commits a failure has to appear in that window to be investigated ("failed
@@ -92,11 +99,15 @@ SYNTHETIC_TEST_NAMES = frozenset(
         "Check failed",
         "Check errors",
         "Server died",
+        "Server liveness check failed",
+        "Test command killed by signal",
         "Unknown error",
         "Unknown job error",
         "Parse failure error",
         "Job error",
         "Timeout",
+        # Names a dmesg line the host wrote, not the test that was running.
+        "OOM in dmesg",
     }
 )
 
@@ -115,11 +126,12 @@ OCCURRENCE_LIMIT = 100
 INVESTIGATION_COOLDOWN_HOURS = 6
 
 # How long after a revert its failure may still be reported without counting as
-# a new one. The revert is merged at once, but the checks that were already
-# running keep reporting for a while, on commits that predate it. Occurrences
+# a new one. The revert lands only after its own checks and the merge queue, and
+# the checks that were already running keep reporting for a while after that,
+# on commits that predate it. Occurrences
 # newer than this are a fresh breakage of the same test -- by somebody else,
 # after the revert made it green -- and are investigated again.
-REVERT_SETTLE_HOURS = 2
+REVERT_SETTLE_HOURS = 8
 
 # Bounds per run. The job runs hourly, so it has to be finished well within the
 # hour: overlapping runs would investigate the same failures and could revert
@@ -234,6 +246,9 @@ ORDER BY (investigation_time, test_name)
 # one finds the branch (or the pull request opened from it) and stands down.
 REVERT_BRANCH_PREFIX = "revert-"
 REINTRODUCE_BRANCH_PREFIX = "reapply-"
+# With the author and the branch, how a run finds the reverts this job opened.
+REVERT_BODY_MARKER = "This pull request was reverted automatically by the `Revert CI regressions` job"
+APP_AUTHOR = "app/clickhouse-gh"
 
 ROBOT_NAME = "robot-clickhouse"
 ROBOT_EMAIL = "robot-clickhouse@users.noreply.github.com"
@@ -261,12 +276,30 @@ IMDS_PROBE_URL = "http://169.254.169.254/latest/meta-data/"
 INVESTIGATION_RESERVE_SEC = MAX_AGENT_ATTEMPTS * AGENT_TIMEOUT_SEC + REVERT_RESERVE_SEC
 
 TEMP_DIR = "./ci/tmp"
+# Where the agent's scratch space lives -- the disposable clone, `CODEX_HOME`,
+# `GH_CONFIG_DIR`. Not `TEMP_DIR`: resolving a path needs the execute bit on
+# every ancestor directory, `TEMP_DIR` is inside the checkout, inside the job
+# user's home, and a stock Ubuntu image creates `/home/<user>` 0750 (since
+# 21.04) -- the agent's user would own its workspace and still be stopped at
+# the door of an ancestor. Opening those ancestors is not an option either:
+# with the home traversable, every world-readable file of the job user's
+# becomes readable to the agent by known name. So the agent's directories are
+# simply not put behind the job user's door: every ancestor of `/var/tmp` is
+# world-traversable by construction, and unlike `/tmp` it is on disk rather
+# than in memory on a tmpfs image. See `agent_scratch_root`.
+AGENT_SCRATCH_PARENT = "/var/tmp"
 # How much of the recorded failure output is put in front of the agent. The full
 # text can be a megabyte of stress-test log; the head is what identifies it.
 CONTEXT_LIMIT = 4000
 
 VERDICTS = ("regression", "not_a_regression", "inconclusive")
 CONFIDENCES = ("high", "medium", "low")
+# Which confidences of a `regression` verdict are acted on. `medium` acts too:
+# the attribution is still held to the merge commit by `culprit_guard`, and
+# `already_fixed`, `already_handled`, `MAX_CULPRIT_AGE_DAYS` and
+# `MAX_REVERTS_PER_RUN` do not depend on the agent at all. Waiting for `high`
+# left `master` broken for hours on verdicts that named the right pull request.
+ACTIONABLE_CONFIDENCES = ("high", "medium")
 
 
 class Action:
@@ -522,13 +555,13 @@ class Investigation:
         """Whether the verdict is certain enough to revert on.
 
         Both halves of the attribution are required: the pull request to revert
-        and the `master` commit it came in on. `high` confidence means the first
-        failing commit was identified, so a verdict without one does not mean
-        what it claims, and the commit is what `culprit_guard` checks the pull
-        request number against."""
+        and the `master` commit it came in on. Both acting confidences mean the
+        first failing commit was identified, so a verdict without one does not
+        mean what it claims, and the commit is what `culprit_guard` checks the
+        pull request number against."""
         return (
             self.verdict == "regression"
-            and self.confidence == "high"
+            and self.confidence in ACTIONABLE_CONFIDENCES
             and self.offending_pull_request_number > 0
             and bool(self.offending_commit_sha)
         )
@@ -784,7 +817,7 @@ def branch_positions(shas) -> Dict[str, int]:
     An older commit's slow check can start after a newer commit's, so a
     time-ordered walk can meet an older clean commit before the newest failing
     one and count it as "clean since the failure" -- a false "already fixed"
-    in the exact path that decides whether to admin-merge a revert. The
+    in the exact path that decides whether to revert. The
     checkout has the full commit history of the base branch (`prepare`
     unshallows it and fails closed when it cannot), so the branch itself is
     available to ask.
@@ -828,7 +861,7 @@ def already_fixed(cidb: CIDB, failure: Failure) -> str:
     - neither can be established -- a reason, and the revert stands down.
 
     The third one is the point. This is the last stop before a pull request is
-    reverted and the revert merged with no checks, so "I could not tell" has to
+    reverted, so "I could not tell" has to
     have the same effect as "it is fixed" and not the same effect as "it is
     still broken". Answering the question needs the checks the failure was seen
     in to still be reporting under those names; when one of them was renamed or
@@ -1144,8 +1177,8 @@ def parse_verdict(text: str) -> dict:
 
     if name == "regression" and not pull_request:
         raise ValueError("the verdict is a regression but names no pull request")
-    # The commit is what makes the attribution checkable. `high` confidence is
-    # defined as having identified the first failing commit, and `culprit_guard`
+    # The commit is what makes the attribution checkable. Both confidences a
+    # revert is made on are defined as having identified the first failing commit, and `culprit_guard`
     # holds the named pull request to it: without a commit there is nothing to
     # hold it to, and a pull request number on its own is exactly the part of the
     # answer a mistaken agent can produce out of thin air. So a regression states
@@ -1196,8 +1229,7 @@ def genuine_revert(pull_request: dict, repo: str) -> str:
     A pull request that forges the full canonical shape can still exempt
     itself, and stays exempt: that is a deliberate, visible lie in the pull
     request record, and the cost of honoring it is a broken `{BASE_BRANCH}`
-    left to a human -- against merging a wrong revert with administrator
-    privileges on the strength of a substring."""
+    left to a human -- against a wrong revert on the strength of a substring."""
     number = pull_request.get("number")
     title = pull_request.get("title") or ""
     claims = [claim for claim in revert_claims(pull_request, repo) if claim != number]
@@ -1307,9 +1339,7 @@ def culprit_guard(
     merged_at = pull_request.get("mergedAt") or ""
     if not merged_at:
         return f"pull request #{number} has no merge time recorded"
-    merged = datetime.strptime(merged_at, "%Y-%m-%dT%H:%M:%SZ").replace(
-        tzinfo=timezone.utc
-    )
+    merged = Utils.to_datetime(merged_at, input_format="iso")
     if now - merged > timedelta(days=MAX_CULPRIT_AGE_DAYS):
         return (
             f"pull request #{number} was merged {(now - merged).days} days ago, longer "
@@ -1378,7 +1408,7 @@ def search_pull_requests(repo: str, search: str, fields: str) -> List[dict]:
     `gh pr list --json` prints `[]` when nothing matched, and
     `GH.get_output_with_retries` returns nothing at all when the command kept
     failing. The two must not be confused: the caller is a guard that decides
-    whether a revert may be merged with administrator privileges, so a GitHub
+    whether a revert may be opened, so a GitHub
     answer that could not be read has to stand the investigation down rather
     than read as "no revert exists".
     """
@@ -1683,18 +1713,23 @@ How to investigate:
    Query the newest `{BASE_BRANCH}` runs of this test in this check, and look at what was merged after
    the failure appeared: if it passes on the newest commits, or a pull request fixing it is already
    merged, the change is not what breaks `{BASE_BRANCH}` any more. Say which commit or pull request
-   fixed it, and do not answer with `high` confidence.
+   fixed it, and answer with `low` confidence. The same holds when the pull request was already
+   reverted.
 
-Be honest about how sure you are. A `regression` verdict with `high` confidence makes CI revert the
-pull request and merge the revert immediately, without waiting for any checks. Use it only when all
-of this holds:
-- the failure is new -- the test passed consistently before it appeared;
-- the first failing commit is identified and the range narrows down to one pull request;
-- you can state the causal mechanism from the diff;
-- the failure is still happening, and nothing that looks like a fix for it is already merged.
-Otherwise answer with `medium` or `low` confidence, or with the `inconclusive` verdict. "I could not
-tell" is a useful answer that costs nothing; a wrong revert throws away somebody's work and breaks
-the branch a second time.
+Be honest about how sure you are. A `regression` verdict with `high` or `medium` confidence makes CI
+revert the pull request; the revert is merged as soon as its checks pass.
+- `high`: all of this holds:
+  - the failure is new -- the test passed consistently before it appeared;
+  - the first failing commit is identified and the range narrows down to one pull request;
+  - you can state the causal mechanism from the diff;
+  - the failure is still happening, and nothing that looks like a fix for it is already merged.
+- `medium`: the first failing commit is identified and narrows down to one pull request, the failure
+  is still happening, and nothing that looks like a fix for it is already merged, but some doubt is
+  left -- for example the mechanism is inferred rather than read from the diff, the failure is
+  intermittent, or the test was added by that pull request and has no passing history.
+- `low`: anything less, including a failure that is already fixed or a pull request already reverted.
+Use the `inconclusive` verdict when you cannot tell. "I could not tell" is a useful answer that costs
+nothing; a wrong revert throws away somebody's work and breaks the branch a second time.
 
 Change nothing: no commits, no pushes, no pull requests, no comments, no labels, no reviews, no edits
 to tracked files. Investigate only. The one file you write is the verdict.
@@ -1727,9 +1762,9 @@ def revert_body(pull_request: dict, investigation: Investigation) -> str:
     return f"""\
 Reverts ClickHouse/ClickHouse#{pull_request["number"]}
 
-This pull request was reverted automatically by the `Revert CI regressions` job, which found that it
-introduced a failure that keeps happening on `{BASE_BRANCH}`, and merged this revert without waiting
-for checks so that `{BASE_BRANCH}` is usable again.
+{REVERT_BODY_MARKER}, which found that it
+introduced a failure that keeps happening on `{BASE_BRANCH}`. The job adds this revert to the merge
+queue as soon as its required checks pass, so that `{BASE_BRANCH}` is usable again.
 
 **Failure:** {failure.markdown}
 
@@ -1742,7 +1777,7 @@ Most recent report: {failure.report_url}
 
 {investigation.explanation}
 
-A draft pull request reintroducing the change is opened right after this one is merged, so the change
+A draft pull request reintroducing the change is opened on top of this one, so the change
 can come back through normal CI once the failure is fixed. Every investigation this job makes,
 including the ones that revert nothing, is recorded in the `{INVESTIGATION_TABLE}` table of the CI
 database.
@@ -1878,6 +1913,57 @@ def chown(owner: str, *paths: str) -> None:
     Shell.check(f"sudo -n chown -R {owner} {quoted}", verbose=True, strict=True)
 
 
+def agent_scratch_root() -> str:
+    """A fresh directory under `AGENT_SCRATCH_PARENT` that `AGENT_USER` can
+    traverse and nobody but the job user can plant names in.
+
+    The parent is world-writable (`/var/tmp` is 1777), which is exactly why
+    nothing is created there at a name chosen in advance: `mkdtemp` picks a
+    random name and creates it exclusively, so a leftover process of an
+    earlier agent cannot have squatted the path. The root is then the job
+    user's, mode 0711 -- execute without read or write for everyone else --
+    so the agent can resolve the known names inside it, but cannot list it,
+    plant names in it, or discover the per-attempt directories `investigate`
+    makes inside it."""
+    root = tempfile.mkdtemp(prefix="praktika-agent-", dir=AGENT_SCRATCH_PARENT)
+    os.chmod(root, 0o711)
+    return root
+
+
+def kill_agent_processes() -> None:
+    """Kill every process of `AGENT_USER`, so that none is left to watch the
+    next agent run.
+
+    The scratch paths are unpredictable and their ancestors unlistable, but
+    against a survivor of an earlier attempt that is no boundary at all: it
+    runs as the same uid as the next attempt's agent, and that agent's own
+    `/proc` -- its environment, its working directory -- would hand it every
+    path the moment the agent starts. What holds is absence: nothing of the
+    agent's user runs before a workspace is handed over, and nothing after
+    it is taken back.
+
+    `pkill` exits 1 when there was nothing to kill, which is the expected
+    case, not a failure -- but the 1 that may pass has to be `pkill`'s own.
+    `sudo` exits 1 for its own failures too: a `pkill` it cannot execute, a
+    rule that stopped matching. Those are precisely the failures this guard
+    exists for, so judging the status after `sudo` has returned -- where the
+    two are indistinguishable -- would turn them into a silent no-op and let
+    a survivor of the previous attempt watch the next agent. The status is
+    judged inside the privileged shell instead, while it is still `pkill`'s:
+    1 becomes success, and everything else -- a `pkill` error, a shell that
+    could not run it, `sudo`'s own 1 -- fails the check, so `run_agent`
+    raises and hands no workspace over."""
+    kill = (
+        f"pkill -KILL -U {AGENT_USER}; status=$?; "
+        f'[ "$status" -eq 1 ] && exit 0; exit "$status"'
+    )
+    Shell.check(
+        f"sudo -n /bin/sh -c {shlex.quote(kill)}",
+        verbose=True,
+        strict=True,
+    )
+
+
 def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
     """Run the codex agent once in `workdir` and return what it wrote to
     `verdict_file`.
@@ -1918,7 +2004,11 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
       to whom the job user's files -- and `/proc` environments -- are another
       user's and unreadable. `confine_agent_user` establishes all of that
       strictly, probes the metadata service as that user, and refuses to run
-      the agent unless the probe is refused.
+      the agent unless the probe is refused. And no process of that user
+      outlives an attempt (`kill_agent_processes`, before the workspace is
+      handed over and again before it is taken back): a survivor would share
+      the next agent's uid, and the next agent's own `/proc` would hand it
+      the workspace paths that unpredictable names keep from everyone else.
     - The agent's environment is built from nothing (`env -i`): no
       `GH_TOKEN`/`GITHUB_TOKEN`, no `AWS_*` keys, nothing inherited at all --
       only `HOME`, `PATH`, `CODEX_HOME` and a `GH_CONFIG_DIR` pointing at an
@@ -1956,8 +2046,14 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
     openai_key = Secret.Config(
         name=OPENAI_KEY_SECRET, type=Secret.Type.AWS_SSM_PARAMETER
     ).get_value()
-    with tempfile.TemporaryDirectory(dir=TEMP_DIR) as codex_home, (
-        tempfile.TemporaryDirectory(dir=TEMP_DIR)
+    # Next to the workdir, in the scratch directory of this one attempt (see
+    # `investigate`) -- never `TEMP_DIR`, which is behind the job user's
+    # closed home. The agent's user can reach them there, and nothing else
+    # can find them: the ancestors are execute-only, and the attempt
+    # directory's random name dies with the attempt.
+    scratch = os.path.dirname(workdir)
+    with tempfile.TemporaryDirectory(dir=scratch) as codex_home, (
+        tempfile.TemporaryDirectory(dir=scratch)
     ) as gh_config_dir:
         subprocess.run(
             [codex, "login", "--with-api-key"],
@@ -1967,10 +2063,13 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
             env={**os.environ, "CODEX_HOME": codex_home},
         )
         try:
+            kill_agent_processes()
             chown(f"{AGENT_USER}:", workdir, codex_home, gh_config_dir)
             # The runner's directory layout must actually let the other uid
-            # in -- a home directory without world-execute would stop the
-            # agent at the door, and better loudly here than obscurely there.
+            # in. Everything the agent touches lives under
+            # `AGENT_SCRATCH_PARENT`, outside the job user's 0750 home,
+            # precisely so that it does -- and the probe checks that it
+            # holds: better loudly here than obscurely there.
             Shell.check(
                 f"sudo -n -u {AGENT_USER} test -w {shlex.quote(workdir)}",
                 strict=True,
@@ -1983,7 +2082,7 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
                 f"CODEX_HOME={shlex.quote(codex_home)} "
                 f"GH_CONFIG_DIR={shlex.quote(gh_config_dir)} "
                 f"{shlex.quote(codex)} exec "
-                f"-m gpt-5.4 -c 'model_reasoning_effort=xhigh' "
+                f"-m gpt-6.1-sol -c 'model_reasoning_effort=xhigh' "
                 f"-s workspace-write "
                 f"-c sandbox_workspace_write.network_access=true "
                 f"-c approval_policy=never "
@@ -1993,6 +2092,7 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
                 timeout=AGENT_TIMEOUT_SEC,
             )
         finally:
+            kill_agent_processes()
             chown(f"{os.getuid()}:{os.getgid()}", workdir, codex_home, gh_config_dir)
     if not os.path.exists(verdict_file):
         raise ValueError(f"the agent did not write {verdict_file}")
@@ -2017,19 +2117,23 @@ def investigation_clone(path: str, repo: str) -> None:
 
     Cloned from GitHub anonymously -- the URL carries no token and the
     checkout's git config holds none (`persist-credentials: false`), so there
-    is nothing to leak into the clone's config. `--reference` points the clone
-    at the job checkout's object store: the objects come from the local disk
-    via an alternates *path*, which shares no file the agent could write
-    through (unlike hardlinks), and only what the checkout is missing is
-    fetched over the network. `--filter=tree:0` matches how the checkout
-    itself was unshallowed: the full commit history is present for `git log`,
-    and trees and blobs of older commits are fetched on demand -- from
-    `origin`, which in this clone is the public GitHub URL, so the lazy
-    fetches are anonymous too."""
+    is nothing to leak into the clone's config. `--reference .` borrows the
+    job checkout's object store for the transfer, so only what the checkout
+    is missing is fetched over the network, and `--dissociate` then copies
+    the borrowed objects into the clone and drops the alternates link. The
+    link could not stay: it is a *path* back into the checkout, behind the
+    job user's closed home (see `AGENT_SCRATCH_PARENT`), where the agent's
+    `git` could not follow it. The dissociated clone stands alone, and shares
+    no file the agent could write through either -- which is also what ruled
+    out hardlinks. `--filter=tree:0` matches how the checkout itself was
+    unshallowed: the full commit history is present for `git log`, and trees
+    and blobs of older commits are fetched on demand -- from `origin`, which
+    in this clone is the public GitHub URL, so the lazy fetches are anonymous
+    too."""
     Shell.check(f"rm -rf {shlex.quote(path)}", verbose=True, strict=True)
     Shell.check(
         f"git clone --filter=tree:0 --no-tags --single-branch "
-        f"--branch {BASE_BRANCH} --reference . "
+        f"--branch {BASE_BRANCH} --reference . --dissociate "
         f"https://github.com/{repo}.git {shlex.quote(path)}",
         verbose=True,
         strict=True,
@@ -2046,8 +2150,9 @@ def reset_worktree() -> None:
     either way, and the reset costs nothing. The branch is re-fetched every
     time because the job moves it itself: a second revert in the same run has
     to be built on top of the first one, not on the master the run started
-    with. `ci/tmp` is spared, since that is where the job keeps its own state,
-    including the investigation clones and the verdict files."""
+    with. `ci/tmp` is spared, since that is where the job keeps its own
+    state. (The investigation clones and the verdict files are elsewhere
+    entirely -- under `AGENT_SCRATCH_PARENT`, outside the checkout.)"""
     Shell.check("git revert --abort", verbose=False)
     Shell.check(
         f"git fetch --no-tags --prune --no-recurse-submodules origin "
@@ -2082,13 +2187,13 @@ def write_temp(text: str) -> str:
 
 
 def create_pull_request(
-    repo: str, branch: str, title: str, body: str, draft=False
+    repo: str, branch: str, title: str, body: str, draft=False, base=BASE_BRANCH
 ) -> int:
     body_file = write_temp(body)
     try:
         url = Shell.get_output(
             f"gh pr create{' --draft' if draft else ''} --repo {shlex.quote(repo)} "
-            f"--base {BASE_BRANCH} --head {shlex.quote(branch)} "
+            f"--base {shlex.quote(base)} --head {shlex.quote(branch)} "
             f"--title {shlex.quote(title)} --body-file {shlex.quote(body_file)}",
             verbose=True,
             strict=True,
@@ -2098,27 +2203,37 @@ def create_pull_request(
     return pull_request_number_from_url(url.splitlines()[-1] if url else "")
 
 
-def merge_immediately(number: int, repo: str) -> None:
-    """Merge the revert with administrator privileges, bypassing the required
-    checks and the merge queue on the base branch.
+def enqueue_open_reverts(repo: str) -> None:
+    """Add the open reverts of this job to the merge queue.
 
-    `gh pr merge` is retried internally, and a retry of an already merged pull
-    request fails, so the outcome is decided by asking GitHub for the state
-    rather than by the exit code of the last attempt."""
-    GH.merge_pr(pr=number, repo=repo, admin=True)
-    state = GH.get_output_with_retries(
-        f"gh pr view {int(number)} --repo {shlex.quote(repo)} --json state --jq .state"
-    ).strip()
-    if state != "MERGED":
-        raise RuntimeError(
-            f"the revert pull request #{number} is {state or 'unreadable'} after merging it"
+    GitHub refuses `enqueuePullRequest` until the required checks of the pull
+    request (`Mergeable Check`, `CH Inc sync`) have passed, so a revert with
+    pending checks is left to a later run, and one with red checks to a human."""
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
+        print("WARNING: could not refresh the GitHub token; continuing on the old one")
+    pull_requests = json.loads(
+        GH.get_output_with_retries(
+            f"gh pr list --repo {shlex.quote(repo)} --state open --base {BASE_BRANCH} "
+            f"--author {APP_AUTHOR} --limit 100 "
+            "--json number,headRefName,isDraft,isCrossRepository,body",
+            strict=True,
         )
+    )
+    for pull_request in pull_requests:
+        if (
+            pull_request["isDraft"]
+            or pull_request["isCrossRepository"]
+            or not pull_request["headRefName"].startswith(REVERT_BRANCH_PREFIX)
+            or REVERT_BODY_MARKER not in (pull_request["body"] or "")
+        ):
+            continue
+        Git.enqueue_pull_request(pull_request["number"], repo)
 
 
 def create_revert(
     pull_request: dict, merge_commit: str, investigation: Investigation, repo: str
 ) -> Tuple[str, int]:
-    """Revert the merge, open the revert pull request, and merge it immediately.
+    """Revert the merge and open the revert pull request.
 
     Returns the sha of the revert commit and the number of the revert pull
     request. Raises `RevertConflict` when the revert does not apply, which is not
@@ -2164,10 +2279,6 @@ def create_revert(
         # `already_handled` recognizes the orphan and cleans it up itself.
         Git.push(repo, f":refs/heads/{branch}")
         raise
-    # Detach before merging: merging deletes the branch, including locally, and
-    # git refuses to delete the branch that is checked out.
-    Shell.check("git checkout --detach", verbose=True, strict=True)
-    merge_immediately(revert_pull_request, repo)
     return revert_commit, revert_pull_request
 
 
@@ -2193,9 +2304,10 @@ def create_reintroduce(
 ) -> int:
     """Open the draft pull request that brings the reverted change back.
 
-    Built on top of the revert commit, and opened only once the revert has been
-    merged, so that the base branch already contains the revert and GitHub shows
-    the reintroduced change as the diff instead of an empty one."""
+    Built on top of the revert commit, against the revert branch, so that GitHub
+    shows the reintroduced change as the diff instead of an empty one. Once the
+    revert merges, GitHub deletes its branch and retargets this pull request to
+    the base branch."""
     number = pull_request["number"]
     branch = f"{REINTRODUCE_BRANCH_PREFIX}{number}"
     Shell.check(
@@ -2216,41 +2328,54 @@ def create_reintroduce(
         reapply_title(pull_request["title"]),
         reintroduce_body(pull_request, revert_pull_request, investigation),
         draft=True,
+        base=f"{REVERT_BRANCH_PREFIX}{number}",
     )
 
 
 def investigate(failure: Failure, index: int, repo: str) -> Investigation:
     """Ask the agent about one failure and return the recorded investigation."""
     investigation = Investigation(failure=failure)
-    clone = os.path.abspath(f"{TEMP_DIR}/investigation_{index}")
-    verdict_file = os.path.join(clone, "verdict.json")
-    prompt = investigation_prompt(failure, verdict_file)
+    root = agent_scratch_root()
     raw = ""
     error = ""
-    for attempt in range(1, MAX_AGENT_ATTEMPTS + 1):
-        # No GitHub token is minted here, deliberately. The agent must not hold a
-        # credential that can write -- see `run_agent` -- and this process makes
-        # no GitHub call until the guards in `act` do, which mint their own.
-        reset_worktree()
-        try:
-            # A fresh clone per attempt, not per failure: whatever the previous
-            # attempt's agent left in it is exactly what must not carry over.
-            investigation_clone(clone, repo)
-            raw = run_agent(prompt, verdict_file, clone)
-            for name, value in parse_verdict(raw).items():
-                setattr(investigation, name, value)
-            error = ""
-            break
-        except Exception as e:  # noqa: BLE001 -- any failure here is worth one retry
-            error = f"{type(e).__name__}: {e}"
-            print(
-                f"WARNING: investigation attempt {attempt}/{MAX_AGENT_ATTEMPTS} of "
-                f"{failure.title!r} failed: {error}"
-            )
-            traceback.print_exc()
-        finally:
-            Shell.check(f"rm -rf {shlex.quote(clone)}", verbose=False)
+    try:
+        for attempt in range(1, MAX_AGENT_ATTEMPTS + 1):
+            # No GitHub token is minted here, deliberately. The agent must not
+            # hold a credential that can write -- see `run_agent` -- and this
+            # process makes no GitHub call until the guards in `act` do, which
+            # mint their own.
             reset_worktree()
+            # A scratch directory per attempt, not per investigation: the
+            # second attempt must not reappear at a path the first attempt's
+            # agent was already handed, and `mkdtemp` inside the unlistable
+            # root keeps the name unknowable from outside as well.
+            attempt_dir = tempfile.mkdtemp(prefix="attempt-", dir=root)
+            os.chmod(attempt_dir, 0o711)
+            clone = os.path.join(attempt_dir, f"investigation_{index}")
+            verdict_file = os.path.join(clone, "verdict.json")
+            prompt = investigation_prompt(failure, verdict_file)
+            try:
+                # A fresh clone per attempt, not per failure: whatever the
+                # previous attempt's agent left in it is exactly what must not
+                # carry over.
+                investigation_clone(clone, repo)
+                raw = run_agent(prompt, verdict_file, clone)
+                for name, value in parse_verdict(raw).items():
+                    setattr(investigation, name, value)
+                error = ""
+                break
+            except Exception as e:  # noqa: BLE001 -- worth one retry
+                error = f"{type(e).__name__}: {e}"
+                print(
+                    f"WARNING: investigation attempt {attempt}/"
+                    f"{MAX_AGENT_ATTEMPTS} of {failure.title!r} failed: {error}"
+                )
+                traceback.print_exc()
+            finally:
+                Shell.check(f"rm -rf {shlex.quote(attempt_dir)}", verbose=False)
+                reset_worktree()
+    finally:
+        Shell.check(f"rm -rf {shlex.quote(root)}", verbose=False)
     if error:
         investigation.verdict = "error"
         investigation.confidence = ""
@@ -2277,7 +2402,7 @@ def act(investigation: Investigation, repo: str, now: datetime) -> None:
     # already minted in this process, which the previous revert of the same run
     # would have done -- and because the calls that follow must not fail on an
     # expired one halfway through a revert.
-    if not GHAuth.auth(force=True, no_strict=True):
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
         print("WARNING: could not refresh the GitHub token; continuing on the old one")
     pull_request = get_pull_request(number, repo)
     if not pull_request:
@@ -2341,18 +2466,18 @@ def act(investigation: Investigation, repo: str, now: datetime) -> None:
 
     investigation.action = Action.REVERTED
     investigation.revert_pull_request_number = revert_pull_request
-    print(f"Reverted #{number} in #{revert_pull_request} and merged it")
+    print(f"Reverted #{number} in #{revert_pull_request}")
 
     try:
         investigation.reintroduce_pull_request_number = create_reintroduce(
             pull_request, revert_commit, revert_pull_request, investigation, repo
         )
     except Exception as e:  # noqa: BLE001 -- recorded first, then re-raised
-        # The revert is already merged, so the change is off master with nothing
-        # holding it. Say so in the row and fail the job: somebody has to reopen
-        # it by hand.
+        # The revert merges once its checks pass, and then the change is off
+        # master with nothing holding it. Say so in the row and fail the job:
+        # somebody has to reopen it by hand.
         investigation.note(
-            f"The revert is merged, but reintroducing the change failed: "
+            f"The revert is open, but reintroducing the change failed: "
             f"{type(e).__name__}: {e}. Pull request #{number} has to be reopened "
             f"by hand."
         )
@@ -2368,8 +2493,8 @@ def prepare(info: Info) -> bool:
     get the checkout ready.
 
     The job is scheduled, but GitHub also allows dispatching it and replaying old
-    runs, and this one merges pull requests with administrator privileges: that
-    must never happen from a feature branch. Full history is fetched because
+    runs, and this one pushes reverts and merges them: that must never happen
+    from a feature branch. Full history is fetched because
     reverting a merge needs the commit and its parents, which a shallow checkout
     does not have."""
     if info.git_branch != BASE_BRANCH:
@@ -2398,6 +2523,21 @@ def prepare(info: Info) -> bool:
                 file=sys.stderr,
             )
             return False
+        # The unshallow turned the checkout into a partial clone, but the pack
+        # `actions/checkout` downloaded is still a regular, non-promisor pack.
+        # Once the base branch moves, the next fetch brings commits whose
+        # parent is in that pack, `index-pack` tries to repack these "local
+        # links" into a promisor pack, and `pack-objects` stops on
+        # `BUG: should_include_obj should only be called on existing objects`
+        # when the traversal reaches a tree the filter left out. All these
+        # objects came from `origin`, the promisor remote, so mark their pack
+        # as a promisor pack, as if the checkout had been a partial clone from
+        # the start.
+        pack_dir = Shell.get_output(
+            "git rev-parse --git-path objects/pack", strict=True
+        ).strip()
+        for pack in Path(pack_dir).glob("*.pack"):
+            pack.with_suffix(".promisor").touch()
     Shell.check(
         f"git fetch --no-tags --prune --no-recurse-submodules origin "
         f"+refs/heads/{BASE_BRANCH}:refs/remotes/origin/{BASE_BRANCH}",
@@ -2416,13 +2556,9 @@ def prepare(info: Info) -> bool:
 
 def connect() -> CIDB:
     info = Info()
-    url, user, password = (
-        info.get_secret(Settings.SECRET_CI_DB_URL)
-        .join_with(info.get_secret(Settings.SECRET_CI_DB_USER))
-        .join_with(info.get_secret(Settings.SECRET_CI_DB_PASSWORD))
-        .get_value()
+    return CIDB.from_connection_secret(
+        info.get_secret(Settings.SECRET_CI_DB_CONNECTION).get_value()
     )
-    return CIDB(url=url, user=user, passwd=password)
 
 
 def table_exists(cidb: CIDB, table: str) -> bool:
@@ -2564,7 +2700,7 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
     number = investigation.offending_pull_request_number
     # As in `act`: the guards read GitHub, so the token is minted here and not
     # while the agent was running.
-    if not GHAuth.auth(force=True, no_strict=True):
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
         print("WARNING: could not refresh the GitHub token; continuing on the old one")
     pull_request = get_pull_request(number, repo)
     if not pull_request:
@@ -2602,7 +2738,7 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
     investigation.action = Action.REVERTED
     investigation.note(
         f"Would revert pull request #{number} in a new `{REVERT_BRANCH_PREFIX}{number}` "
-        f"pull request, merge it with administrator privileges, and open a draft "
+        f"pull request, merge it once its checks pass, and open a draft "
         f"`{REINTRODUCE_BRANCH_PREFIX}{number}` pull request reintroducing the change."
     )
     print(f"Would revert #{number} and reintroduce it as a draft")
@@ -2760,6 +2896,15 @@ def run(results: List[Result], dry_run=False) -> None:
                 lambda: record(cidb, investigations) or True,
             )
         results[-1].set_info(summary(investigations))
+        # Last, so that no GitHub credential is minted before the agent ran.
+        if dry_run:
+            print("Dry run: open reverts are not added to the merge queue")
+        else:
+            step(
+                results,
+                "Enqueue open reverts",
+                lambda: enqueue_open_reverts(info.repo_name) or True,
+            )
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@
 #include <Common/iota.h>
 #include <Common/logger_useful.h>
 
-#include <numeric>
 
 namespace DB
 {
@@ -41,7 +40,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
     if (sorting_key_columns_count == 0)
     {
         other_column_indexes.resize(block.columns());
-        iota(other_column_indexes.begin(), other_column_indexes.end(), 0);
+        iota(other_column_indexes.data(), other_column_indexes.size(), size_t{0});
     }
     else
     {
@@ -56,7 +55,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
         sorted_column_indexes.erase(std::unique(sorted_column_indexes.begin(), sorted_column_indexes.end()), sorted_column_indexes.end());
 
         std::vector<size_t> all_column_indexes(all_columns_count);
-        std::iota(all_column_indexes.begin(), all_column_indexes.end(), 0);
+        iota(all_column_indexes.data(), all_column_indexes.size(), size_t{0});
         std::set_difference(
             all_column_indexes.begin(),
             all_column_indexes.end(),
@@ -81,7 +80,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
 ///          --------
 ///          2      1     a     3
 ///          ----------------------
-EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_description, const IColumn::Permutation & permutation)
+EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_description, IColumn::PermutationView permutation)
 {
     EqualRanges ranges;
     const size_t rows = block.rows();
@@ -106,7 +105,7 @@ EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_des
 std::vector<size_t> getCardinalitiesInPermutedRange(
     const Block & block,
     const std::vector<size_t> & other_column_indexes,
-    const IColumn::Permutation & permutation,
+    IColumn::PermutationView permutation,
     const EqualRange & equal_range)
 {
     std::vector<size_t> cardinalities(other_column_indexes.size());
@@ -130,7 +129,7 @@ void updatePermutationInEqualRange(
     LOG_TEST(log, "Starting optimization in equal range");
 
     std::vector<size_t> column_order(other_column_indexes.size());
-    iota(column_order.begin(), column_order.end(), 0);
+    iota(column_order.data(), column_order.size(), size_t{0});
     auto cmp = [&](size_t lhs, size_t rhs) -> bool { return cardinalities[lhs] < cardinalities[rhs]; };
     stable_sort(column_order.begin(), column_order.end(), cmp);
 

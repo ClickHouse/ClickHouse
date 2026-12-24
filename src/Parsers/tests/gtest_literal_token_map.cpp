@@ -10,6 +10,7 @@
 #include <random>
 #include <unordered_map>
 #include <vector>
+#include <base/sanitizer_defs.h>
 
 using namespace DB;
 
@@ -23,7 +24,8 @@ const ASTLiteral * fakeLiteral(uintptr_t n)
     return reinterpret_cast<const ASTLiteral *>((n + 1) * alignof(void *));
 }
 
-LiteralTokenInfo someTokenInfo(uintptr_t n)
+/// The fake pointers are built by multiplying, which wraps for the large `n` the test feeds in.
+LiteralTokenInfo NO_SANITIZE_UNSIGNED_OVERFLOW someTokenInfo(uintptr_t n)
 {
     return LiteralTokenInfo{reinterpret_cast<const char *>(n * 2 + 1), reinterpret_cast<const char *>(n * 2 + 2)};
 }
@@ -103,7 +105,7 @@ TEST(LiteralTokenMap, GrowsBeyondInlineCapacity)
 
 TEST(LiteralTokenMap, AgreesWithUnorderedMap)
 {
-    std::mt19937_64 rng(12345); /// NOLINT(cert-msc32-c,cert-msc51-cpp) deterministic seed, so a failure is reproducible
+    std::mt19937_64 rng(12345); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) deterministic seed, so a failure is reproducible
 
     for (int round = 0; round < 500; ++round)
     {
