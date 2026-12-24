@@ -13,7 +13,7 @@ public:
     ~PrecedenceAllocation() override;
 
     // ISchedulerNode
-    std::string_view getTypeName() const override;
+    [[nodiscard]] std::string_view getTypeName() const override;
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_base) override;
     void removeChild(ISchedulerNode * child_base) override;
     ISchedulerNode * getChild(const String & child_name) override;
@@ -41,7 +41,8 @@ private:
 
     ISpaceSharedNode * increase_child = nullptr; /// Child that requested the current `increase`
     ISpaceSharedNode * decrease_child = nullptr; /// Child that requested the current `decrease`
-    std::unordered_map<String, SpaceSharedNodePtr> children; // basename -> child
+    /// Keyed by node, not by name: a workload may have the same name as an internal node next to it (e.g. `p1_fair`)
+    std::unordered_map<ISchedulerNode *, SpaceSharedNodePtr> children;
 };
 
 }
