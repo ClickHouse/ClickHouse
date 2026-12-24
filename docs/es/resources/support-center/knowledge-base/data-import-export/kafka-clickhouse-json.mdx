@@ -5,16 +5,12 @@ date: 2024-11-06
 tags: ['Formatos de datos', 'Ingestión de datos']
 ---
 
-<div id="kafka-and-the-json-data-type">
-  ## Kafka y el tipo de datos JSON
-</div>
+## Kafka y el tipo de datos JSON {#kafka-and-the-json-data-type}
 
 Con la introducción del nuevo tipo de datos [`JSON`](/es/reference/data-types/newjson), ClickHouse es ahora una buena opción como [base de datos para analizar JSON](https://clickhouse.com/engineering-resources/json-database).
 En esta guía, aprenderemos a cargar mensajes JSON desde Apache Kafka directamente en una sola columna `JSON` de ClickHouse.
 
-<div id="setup-kafka">
-  ## Configurar Kafka
-</div>
+## Configurar Kafka {#setup-kafka}
 
 Empecemos ejecutando un broker de Kafka en nuestra máquina. También vamos a mapear el puerto 9092 al puerto 9092 de nuestro sistema operativo anfitrión para que sea más fácil interactuar con Kafka:
 
@@ -22,9 +18,7 @@ Empecemos ejecutando un broker de Kafka en nuestra máquina. También vamos a ma
 docker run --name broker -p 9092:9092 apache/kafka:3.8.1
 ```
 
-<div id="ingest-data-into-kafka">
-  ## Ingesta de datos en Kafka
-</div>
+## Ingesta de datos en Kafka {#ingest-data-into-kafka}
 
 Una vez que esté en funcionamiento, necesitamos ingestar algunos datos.
 El feed de cambios recientes de Wikimedia es una buena fuente de datos en tiempo real, así que vamos a ingestarlo en el topic `wiki_events`:
@@ -49,16 +43,13 @@ kcat -C -b localhost:9092  -t wiki_events
 
 Hasta aquí, todo bien.
 
-<div id="ingest-data-into-clickhouse">
-  ## Ingestar datos en ClickHouse
-</div>
+## Ingestar datos en ClickHouse {#ingest-data-into-clickhouse}
 
 A continuación, ingestaremos los datos en ClickHouse.
-Primero, habilitemos el tipo JSON (que actualmente es experimental) estableciendo la siguiente propiedad:
 
-```sql
-SET allow_experimental_json_type = 1;
-```
+<Note>
+  En las versiones 24.8 a 25.2, habilita el tipo `JSON` con `SET allow_experimental_json_type = 1;` antes de crear las tablas siguientes.
+</Note>
 
 Ahora, crearemos la tabla `wiki_queue`, que utiliza el [motor de tabla `Kafka`](/es/integrations/connectors/data-ingestion/kafka/kafka-table-engine).
 
@@ -98,31 +89,30 @@ SELECT json
 FROM wiki_queue;
 ```
 
-<div id="querying-json-data-in-clickhouse">
-  ## Consulta de datos JSON en ClickHouse
-</div>
+## Consulta de datos JSON en ClickHouse {#querying-json-data-in-clickhouse}
 
 Luego podemos escribir consultas sobre la tabla `wiki`.
+Las rutas de la columna `json` tienen el tipo `Dynamic`, que de forma predeterminada no se admite como clave de `GROUP BY`, por lo que las consultas siguientes leen las rutas por las que agrupan como [sub-columns tipadas](/es/reference/data-types/newjson#reading-json-paths-as-sub-columns).
 Por ejemplo, podríamos contar la cantidad de bots que han realizado cambios:
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
 O podríamos averiguar qué usuarios hacen más cambios en `en.wikipedia.org`:
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -132,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

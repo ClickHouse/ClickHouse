@@ -15,8 +15,8 @@ SELECT * APPLY (x -> x + {p:UInt8}) FROM (SELECT 1 AS i);
 SET param_q = 0.5;
 SELECT * APPLY (quantile({q:Float64})) FROM (SELECT number AS i FROM numbers(11));
 
--- Integer division follows `exact_division_for_integers`.
-SELECT * APPLY (x -> x / 2) FROM (SELECT 3 AS i) SETTINGS exact_division_for_integers = 1;
+-- Integer division follows `sql_compatible_division_for_integers`.
+SELECT * APPLY (x -> x / 2) FROM (SELECT 3 AS i) SETTINGS sql_compatible_division_for_integers = 1;
 
 -- The query cache refuses a non-deterministic function and a system table.
 SELECT * APPLY (x -> x + rand()) FROM (SELECT 1 AS i) SETTINGS use_query_cache = 1, query_cache_nondeterministic_function_handling = 'throw'; -- { serverError QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS }
