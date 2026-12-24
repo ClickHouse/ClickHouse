@@ -234,7 +234,8 @@
         "integrations/connectors/sql-clients/probedeck",
         "integrations/connectors/sql-clients/qstudio",
         "integrations/connectors/sql-clients/tablum",
-        "integrations/connectors/sql-clients/marimo"
+        "integrations/connectors/sql-clients/marimo",
+        "integrations/connectors/sql-clients/clouddm"
       ]
     },
     {
