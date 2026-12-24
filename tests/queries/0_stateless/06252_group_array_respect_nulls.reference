@@ -1,0 +1,31 @@
+[NULL,42,NULL,7]	[NULL,42,NULL,7]	[NULL,42,NULL,7]	[NULL,42,NULL,7]	Array(Nullable(Int32))
+[42,7]	[42,7]	[42,7]	[NULL,42,NULL,7]	Array(Int32)
+[NULL,42,NULL]
+['a',NULL,'b']
+['a',NULL,'b']	Array(Nullable(String))
+[42,7]	[NULL,42,NULL,7]	Array(Variant(Int32, String))
+[42,7]	[NULL,42,NULL,7]
+[1,2]	AggregateFunction(groupArray_respect_nulls, Int32)
+['a','b']
+[NULL,NULL,NULL]	Array(Nullable(Nothing))
+[]
+1	[NULL,NULL]
+2	[5,NULL]
+[NULL,1,NULL,3]
+[NULL,7]
+[1,NULL]
+[1,NULL,NULL]
+([NULL,2],[1,3])	Tuple(AggregateFunction(groupArray_respect_nulls, Nullable(Int32)), AggregateFunction(groupArray_respect_nulls, Int32))
+[NULL,1]
+AggregateFunction(groupArray_respect_nulls, Nullable(Int32))
+[NULL,1]	[NULL,1]	[NULL,1]
+[NULL,1]
+[1,2,NULL]
+1	[1,2,NULL,NULL]
+1	[1,2,NULL,NULL]
+[1]
+1	[NULL]
+2	[NULL,42]
+3	[NULL,42,NULL]
+[1,1,NULL,NULL]
+2	4

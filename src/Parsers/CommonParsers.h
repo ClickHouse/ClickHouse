@@ -2,6 +2,7 @@
 
 #include <Parsers/IParserBase.h>
 
+#include <array>
 #include <string_view>
 #include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -539,6 +540,7 @@ namespace DB
     MR_MACROS(SET, "SET") \
     MR_MACROS(SETTING, "SETTING") \
     MR_MACROS(SETTINGS, "SETTINGS") \
+    MR_MACROS(SFTP, "SFTP") \
     MR_MACROS(SHARDS, "SHARDS") \
     MR_MACROS(SHARED, "SHARED") \
     MR_MACROS(SHOW_ACCESS, "SHOW ACCESS") \
@@ -774,9 +776,9 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::array<TokenType, 2> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(TokenType first, TokenType second) : token_types{first, second} {}
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }
