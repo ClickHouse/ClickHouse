@@ -41,3 +41,23 @@ WHERE explain LIKE '%Read type%';
 
 DROP TABLE t_literal_nested_lc_two;
 DROP TABLE t_literal_nested_lc;
+
+-- A shipped singleton matches both signs of zero, so it cannot fix the sign-sensitive second sort key.
+SET enable_parallel_replicas = 0, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+    distributed_plan_fallback_to_local_execution = 0, distributed_plan_read_in_order = 1,
+    distributed_plan_default_reader_bucket_count = 1, rewrite_in_to_join = 0, distributed_plan_max_rows_to_broadcast = 0;
+
+DROP TABLE IF EXISTS zero_nested;
+CREATE TABLE zero_nested (k Array(Tuple(Float64, LowCardinality(String))))
+ENGINE = MergeTree ORDER BY (k, 1 / k[1].1);
+INSERT INTO zero_nested VALUES ([(0., 'a')]), ([(-0., 'a')]);
+
+SELECT 1 / k[1].1 FROM zero_nested
+WHERE k IN (SELECT CAST([(0., 'a')], 'Array(Tuple(Float64, LowCardinality(String)))'))
+ORDER BY 1 / k[1].1 DESC LIMIT 1 SETTINGS optimize_read_in_order = 1;
+
+SELECT 1 / k[1].1 FROM zero_nested
+WHERE k IN (SELECT CAST([(0., 'a')], 'Array(Tuple(Float64, LowCardinality(String)))'))
+ORDER BY 1 / k[1].1 DESC LIMIT 1 SETTINGS optimize_read_in_order = 0;
+
+DROP TABLE zero_nested;

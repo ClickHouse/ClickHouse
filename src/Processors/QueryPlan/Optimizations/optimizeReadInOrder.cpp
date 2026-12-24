@@ -4,11 +4,13 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -401,7 +403,16 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     /// LowCardinality at any level changes no value, and getElementsTypes has none.
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
     auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    return probe_type->equals(*set_type);
+    if (!probe_type->equals(*set_type))
+        return false;
+
+    /// Set::execute normalizes signed zeros even inside compound keys. A singleton containing
+    /// zero can match both signs, so an expression such as 1 / k[1].1 is not fixed.
+    if (!hasTypeThatCanContainFloat(probe_type))
+        return true;
+
+    const auto elements = set->getSetElements();
+    return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)
