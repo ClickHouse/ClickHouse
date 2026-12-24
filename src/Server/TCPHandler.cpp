@@ -192,9 +192,11 @@ namespace DB::ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int OPENSSL_ERROR;
+    extern const int QUERY_IS_TOO_LARGE;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
     extern const int UNKNOWN_EXCEPTION;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
@@ -2857,7 +2859,23 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             compression);
     state->compression = static_cast<Protocol::Compression>(compression);
 
-    readStringBinary(state->query, *in, session->sessionOrGlobalContext()->getSettingsRef()[Setting::max_query_size]);
+    /// Do not allocate memory for a query text larger than `max_query_size` (0 means unlimited): the bytes
+    /// are skipped instead, so the rest of the packet is still read in sync, and the error is thrown once
+    /// the packet is read completely, as it would be by the parser. The per-query setting overrides the
+    /// one of the session.
+    const UInt64 max_query_size = passed_settings.isChanged("max_query_size")
+        ? passed_settings[Setting::max_query_size]
+        : session->sessionOrGlobalContext()->getSettingsRef()[Setting::max_query_size];
+    UInt64 query_size = 0;
+    readVarUInt(query_size, *in);
+    if (query_size > DEFAULT_MAX_STRING_SIZE)
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size.");
+    const bool query_is_too_large = max_query_size != 0 && query_size > max_query_size;
+    state->query.clear();
+    if (query_is_too_large)
+        in->ignore(query_size);
+    else
+        readStringGrowing(state->query, query_size, *in);
 
     NameToNameMap passed_params;
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
@@ -2867,6 +2885,13 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// or not the rest of the query is set up successfully. Marking it any later would strand that
     /// data for the next query on this connection to read as its first packet.
     state->read_all_data = false;
+
+    if (query_is_too_large)
+        throw Exception(
+            ErrorCodes::QUERY_IS_TOO_LARGE,
+            "Max query size exceeded: the query has {} bytes, the limit is {} (can be increased with the `max_query_size` setting)",
+            query_size,
+            max_query_size);
 
     if (is_interserver_mode)
     {
