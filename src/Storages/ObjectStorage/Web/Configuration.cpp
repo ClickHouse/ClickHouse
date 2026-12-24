@@ -136,17 +136,27 @@ StorageObjectStorageQuerySettings StorageWebConfiguration::getQuerySettings(cons
 
 String StorageWebConfiguration::getHivePartitioningPath(const String & object_path) const
 {
+    /// An archive member's path is `<object path>::<path in archive>` (`ObjectInfoInArchive::getPath`), possibly after the host,
+    /// which has `::` itself for an IPv6 address. The path in archive is the member's literal name: it stays as it is.
+    size_t object_path_end = object_path.size();
+    if (isArchive())
+    {
+        const String host_prefix = getNamespace() + "/";
+        object_path_end = std::min(object_path.find("::", object_path.starts_with(host_prefix) ? host_prefix.size() : 0), object_path.size());
+    }
+
+    const std::string_view url_path = std::string_view(object_path).substr(0, object_path_end);
     String decoded;
     try
     {
-        Poco::URI::decode(object_path.substr(0, object_path.find_first_of("?#")), decoded);
+        Poco::URI::decode(std::string(url_path.substr(0, url_path.find_first_of("?#"))), decoded);
     }
     catch (const Poco::SyntaxException &)
     {
         /// An invalid escape in a listed link: Hive partition values are read from the path as it is.
         return object_path;
     }
-    return decoded;
+    return decoded + object_path.substr(object_path_end);
 }
 
 std::string StorageWebConfiguration::getPathInArchive() const

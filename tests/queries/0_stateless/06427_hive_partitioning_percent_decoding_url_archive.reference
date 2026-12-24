@@ -1,0 +1,28 @@
+--- enable_url_encoding = 0
+schema	a/b
+schema	c d
+virtual	a/b
+virtual	c d
+filter	1
+virtual filter	1
+inferred	LowCardinality(String)	a/b
+inferred	LowCardinality(String)	c d
+default	a/b!
+default	c d!
+query and fragment characters	x?y#z
+archive in partition	a b	a/b
+archive in partition filter	1
+--- enable_url_encoding = 1
+schema	a/b
+schema	c d
+virtual	a/b
+virtual	c d
+filter	1
+virtual filter	1
+inferred	LowCardinality(String)	a/b
+inferred	LowCardinality(String)	c d
+default	a/b!
+default	c d!
+query and fragment characters	x?y#z
+archive in partition	a b	a/b
+archive in partition filter	1
