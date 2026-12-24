@@ -66,7 +66,8 @@ namespace FailPoints
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_,
-    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, ProgressCallback progress_callback_,
+    LoggerPtr logger_,
     DistributedPlanStageProgressPtr stage_progress_)
     : unique_query_id(std::move(unique_query_id_))
     , initial_query_id(std::move(initial_query_id_))
@@ -79,6 +80,7 @@ RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, String initial_que
         ? context->getQueryLog() : nullptr)
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
+    , progress_callback(std::move(progress_callback_))
     , thread_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
         std::max<size_t>(workers, 1), /*max_free_threads=*/ 0, /*queue_size=*/ std::max<size_t>(workers, 1))
     , logger(std::move(logger_))
@@ -480,7 +482,6 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (isTerminalTaskStatus(update.status))
         handleWorkerQueryLog(task, update);
 
-    auto progress_callback = context->getProgressCallback();
     if (progress_callback)
         progress_callback(update.progress);
 

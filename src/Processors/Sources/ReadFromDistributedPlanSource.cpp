@@ -53,7 +53,8 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
         {
             started = true;
             distributed_query_executor = createDistributedQueryExecutor(
-                unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, cancellation->getWakeup());
+                unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, cancellation->getWakeup(),
+                [progress = task_progress](const Progress & value) { progress->incrementPiecewiseAtomically(value); });
             distributed_query_executor->start();
         }
 
@@ -88,6 +89,26 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
 #endif
 
     return Chunk();
+}
+
+std::optional<ISource::ReadProgress> ReadFromDistributedPlanSource::getReadProgress()
+{
+    /// The cleanup gets the last progress of the tasks, and a cancellation can run it on another thread, so a cancelled
+    /// query reports its progress only once the cleanup is done.
+    if (cancellation->isCancelled())
+    {
+        std::lock_guard lock(executor_mutex);
+        cleanupLocked();
+    }
+
+    const Progress value = task_progress->fetchAndResetPiecewiseAtomically();
+    if (value.total_rows_to_read)
+        addTotalRowsApprox(value.total_rows_to_read);
+    if (value.total_bytes_to_read)
+        addTotalBytes(value.total_bytes_to_read);
+    if (value.read_rows || value.read_bytes)
+        progress(value.read_rows, value.read_bytes);
+    return ISource::getReadProgress();
 }
 
 void ReadFromDistributedPlanSource::onPipelineFinished()

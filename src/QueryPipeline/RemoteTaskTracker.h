@@ -40,7 +40,7 @@ public:
     /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
     /// `initial_query_id_` is the id of the query the tasks belong to, which their rows of `system.query_log` must have.
     RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, ProgressCallback progress_callback_, LoggerPtr logger_,
         DistributedPlanStageProgressPtr stage_progress_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
@@ -189,6 +189,7 @@ private:
     UnorderedMapWithMemoryTracking<String, std::shared_future<void>> stage_results TSA_GUARDED_BY(lock);
     DistributedQueryCancellationPtr cancellation;
     StageWakeupPtr stage_wakeup;
+    ProgressCallback progress_callback;
     ThreadPool thread_pool;
     LoggerPtr logger;
 

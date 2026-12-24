@@ -195,7 +195,7 @@ private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
 
 protected:
-    DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_);
+    DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, ProgressCallback task_progress_callback_);
 
     virtual void startStage(const String & stage_name, const DistributedQueryStage & stage) = 0;
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
@@ -212,6 +212,7 @@ protected:
     QueryStatusPtr query_status;
     DistributedQueryCancellationPtr cancellation;
     StageWakeupPtr stage_wakeup;
+    ProgressCallback task_progress_callback;
     DequeWithMemoryTracking<String> running_stages;
     LoggerPtr logger;
 
@@ -225,7 +226,8 @@ std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
     TaskToHostMapPtr task_to_host_map,
     ContextPtr context,
     DistributedQueryCancellationPtr cancellation,
-    StageWakeupPtr stage_wakeup);
+    StageWakeupPtr stage_wakeup,
+    ProgressCallback task_progress_callback);
 
 /// Wake every in-memory exchange waiter of the query; the waiters rethrow `failure` (or a
 /// generic cancellation error when it is null) instead of treating the stream as complete.

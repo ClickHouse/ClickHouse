@@ -48,10 +48,9 @@ FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
 -- The initiator reads only what the exchanges hand it, one aggregate state per reader bucket, so its
--- own row reports neither the parts nor the rows its tasks read. Where the tasks are not rows of
--- their own, each of them logs one that claims to be the initial query and reports the whole query's
--- read_rows instead (measured: 300185 against 1).
-SELECT 'dispatched initiator', count() > 0, max(ProfileEvents['SelectedParts']), max(read_rows) < 1000
+-- own row reports none of the parts its tasks read. Like a `Distributed` query, it reports the rows
+-- they read, which come with their progress.
+SELECT 'dispatched initiator', count() > 0, max(ProfileEvents['SelectedParts']), max(read_rows) >= 150000
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM start_ts)
   AND current_database = currentDatabase()
@@ -88,7 +87,7 @@ WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM start_ts)
 -- distributed reader over a concurrently written system table.
 SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
-SELECT 'in-process initiator', count() > 0, max(ProfileEvents['SelectedParts']), max(read_rows) < 1000
+SELECT 'in-process initiator', count() > 0, max(ProfileEvents['SelectedParts']), max(read_rows) >= 150000
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM start_ts)
   AND current_database = currentDatabase()
