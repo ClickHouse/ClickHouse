@@ -18,7 +18,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Core/Joins.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>

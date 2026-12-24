@@ -222,6 +222,8 @@
     M(TextIndexLazySegmentsSkippedResolved, "Number of segments skipped because the output region was already resolved (all-ones for OR, no row left in all the posting lists applied so far for AND) in lazy posting list mode.", ValueType::Number) \
     M(TextIndexLazyBlocksSkippedResolved, "Number of packed blocks skipped because the output region was already resolved (all-ones for OR, no row left in all the posting lists applied so far for AND) in lazy posting list mode.", ValueType::Number) \
     M(TextIndexLazyBlocksSkippedDense, "Number of packed blocks of consecutive row ids padded as a whole (memset for OR, increment for AND) instead of being decoded, in lazy posting list mode.", ValueType::Number) \
+    M(TextIndexAnalysisPackedBlocksDecoded, "Number of packed blocks of compressed posting lists decoded to fold the posting lists during the text index analysis.", ValueType::Number) \
+    M(TextIndexAnalysisPackedBlocksSkipped, "Number of packed blocks of compressed posting lists skipped during the text index analysis, because they have no readable row or no row of the posting lists already intersected for the queries that need them.", ValueType::Number) \
     M(TextIndexFilledFromFoldedPostings, "Number of times a text index virtual column was filled for all rows of a read directly from the posting lists folded during the index analysis, instead of from posting lists built for each granule.", ValueType::Number) \
     M(TextIndexDictionaryDFABuilds, "Number of times a DFA was built from a LIKE pattern to skip dictionary blocks of a text index. Reusing an already built DFA is not counted.", ValueType::Number) \
     M(TextIndexDiscardPatternScan, "Number of times pattern-based dictionary scan in a text index was discarded because the number of posting lists to read exceeded the threshold.", ValueType::Number) \
@@ -819,7 +821,7 @@
     M(RowPolicyCacheRecalculations, "Number of times the row policy cache re-mixed filters for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
     M(RowPolicyCacheRecalculationMicroseconds, "Total time spent re-mixing row policy filters for all live enabled sets, off the RowPolicyCache mutex (so it does not block the ContextAccess build path).", ValueType::Microseconds) \
     M(RoleCacheRecalculations, "Number of times the role cache recalculated all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
-    M(RoleCacheRecalculationMicroseconds, "Total time spent recalculating all live enabled role sets (held under the cache mutex that the ContextAccess build path also takes).", ValueType::Microseconds) \
+    M(RoleCacheRecalculationMicroseconds, "Total time spent recalculating all live enabled role sets, off the RoleCache mutex (so it does not block the ContextAccess build path).", ValueType::Microseconds) \
     M(SettingsProfileCacheRecalculations, "Number of times the settings profile cache re-merged settings and constraints for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
     M(SettingsProfileCacheRecalculationMicroseconds, "Total time spent re-merging settings and constraints for all live enabled sets (held under the cache mutex that the ContextAccess build path also takes).", ValueType::Microseconds) \
     M(QuotaCacheRecalculations, "Number of times the quota cache re-chose quotas for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
@@ -1344,6 +1346,9 @@ The server successfully detected this situation and will download merged part fr
     M(BlobKillerThreadLockBlobsErrors, "Number of blobs lock errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRemoveBlobsErrors, "Number of blobs removal errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRecordBlobsErrors, "Number of blobs recording errors occurred during BlobKiller execution", ValueType::Number) \
+    M(BlobKillerThreadSlowDownTasks, "Number of BlobKiller removal tasks whose request the object storage rejected with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadSlowDownRounds, "Number of BlobKiller cleanup rounds after which the load was reduced because the object storage rejected a request with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadReducedLoadRounds, "Number of BlobKiller cleanup rounds that ran with the load reduced after a throttling error (`SlowDown`), until it grew back to the load the queue size allows.", ValueType::Number) \
     M(BlobCopierThreadRuns, "Number of BlobCopier thread executes", ValueType::Number) \
     M(BlobCopierThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobCopierThreadReplicatedBlobs, "Number of blobs replicated by BlobCopier", ValueType::Number) \
@@ -1739,6 +1744,8 @@ The server successfully detected this situation and will download merged part fr
     M(DistributedPlanQueryCleanupRequests, "Number of `cleanup_query` requests a distributed query sent to the stateless workers it was opened on.", ValueType::Number) \
     M(DistributedPlanTaskStatusRequests, "Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.", ValueType::Number) \
     M(DistributedPlanLocalExecution, "Set to 1 when a make_distributed_plan query was executed in-process via the local executor (distributed_plan_execute_locally) instead of being dispatched to remote workers.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRows, "Number of rows of `system.query_log` that stateless workers forwarded for the tasks of distributed query plans and that this server, as the coordinator, added to its own `system.query_log`.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRejectedPayloads, "Number of payloads of `system.query_log` rows from stateless worker tasks that this server, as the coordinator, did not write, because it could not read them or they did not belong to the task.", ValueType::Number) \
     M(DistributedPlanHostsUsed, "Number of distinct hosts that were assigned at least one task when executing a query with make_distributed_plan.", ValueType::Number) \
     M(DistributedPlanWorkerPartsReceived, "Number of data parts the coordinator assigned to a worker of a distributed query plan, summed over the bucketed reads a query runs on that worker. A part assigned to several buckets counts once per read.", ValueType::Number) \
     M(DistributedPlanWorkerPartsScanned, "Number of the assigned data parts the worker keeps to read.", ValueType::Number) \
