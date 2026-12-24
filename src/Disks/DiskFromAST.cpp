@@ -49,16 +49,11 @@ static void checkCustomDiskRemoteHosts(DiskPtr disk, const ContextPtr & context)
     const auto & filter = context->getGlobalContext()->getRemoteHostFilter();
     while (disk && disk->isCustomDisk())
     {
-        DiskPtr inner = disk;
-        /// `read_only = true` wraps the disk built for the same definition; only the wrapper is marked as custom.
-        if (dynamic_cast<const ReadOnlyDiskWrapper *>(inner.get()))
-            inner = inner->getDelegateDiskIfExists();
-
-        const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get());
+        const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(disk.get());
         if (!object_disk)
         {
-            /// `encrypted`.
-            disk = inner->getDelegateDiskIfExists();
+            /// `encrypted` or `read_only`.
+            disk = disk->getDelegateDiskIfExists();
         }
         else if (auto wrapped = object_disk->getWrappedDisk())
         {
@@ -290,6 +285,11 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         }
         auto result = DiskFactory::instance().create(
             disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
+        /// `read_only = true` wraps the disk built for the same definition, so the inner disk is the same custom disk. A `cache`
+        /// layer refers to the inner disk directly, and the checks that follow the layers stop at a disk that is not custom.
+        if (dynamic_cast<const ReadOnlyDiskWrapper *>(result.get()))
+            result->getDelegateDiskIfExists()->markDiskAsCustom(
+                disk_settings_hash, uses_server_credentials || wraps_server_credentials, named_collections);
         /// Mark that disk can be used without storage policy.
         result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials, std::move(named_collections));
         return result;
