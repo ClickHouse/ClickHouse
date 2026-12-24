@@ -2,7 +2,7 @@
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/SettingsChanges.h>
@@ -71,5 +71,8 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const RemoteDescriptionCaller & caller = {},
     bool limit_total_addresses = true,
     String * used_named_collection_name = nullptr);
+
+/// Whether a `Remote`/`RemoteSecure` engine argument is the sharding key or the table function, kept as expressions.
+bool isRemoteExpressionArgument(const ASTs & arguments, size_t position);
 
 }

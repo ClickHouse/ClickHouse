@@ -19,6 +19,8 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TableNameHints.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Storages/IStorage.h>
 #include <Storages/MemorySettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -51,7 +53,7 @@
 #endif
 
 #include <base/isSharedPtrUnique.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <fmt/ranges.h>
 
 #include <config.h>
@@ -146,7 +148,7 @@ public:
 
         VectorWithMemoryTracking<String> result;
         auto databases_list = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
-        for (const auto & database_name : databases_list | boost::adaptors::map_keys)
+        for (const auto & database_name : databases_list | std::views::keys)
         {
             if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
                 continue;
@@ -1259,10 +1261,21 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
+{
+    if (database_name == TEMPORARY_DATABASE)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE);
+}
+
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
+
+    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
+    /// it is the name of a temporary table of some session, not necessarily of this one.
+    if (table_id.database_name == TEMPORARY_DATABASE)
+        return false;
 
     DatabasePtr db;
     {
@@ -1771,7 +1784,11 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
         auto full_path = elem.first;
         auto storage_id = elem.second.first;
         auto db_disk = elem.second.second;
-        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]() { this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path); });
+        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]()
+        {
+            this->addUUIDMapping(storage_id.uuid);
+            this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path);
+        });
     }
     runner.waitForAllToFinishAndRethrowFirstError();
 }
@@ -1802,17 +1819,18 @@ String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
 }
 
 void DatabaseCatalog::enqueueDroppedTableCleanup(
-    StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
+    const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
 {
     chassert(table_id.hasUUID());
     chassert(!table || table->getStorageID().uuid == table_id.uuid);
     chassert(dropped_metadata_path == getPathForDroppedMetadata(table_id));
+    chassert(hasUUIDMapping(table_id.uuid));
 
     /// Table was removed from database. Enqueue removal of its data from disk.
     time_t drop_time = 0;
+    bool skip_disk_cleanup = false;
     if (table)
     {
-        chassert(hasUUIDMapping(table_id.uuid));
         drop_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         /// Do not postpone removal of in-memory tables
         ignore_delay = ignore_delay || !table->storesDataOnDisk();
@@ -1845,13 +1863,43 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
                                             ". Will remove metadata and " + data_path +
                                             ". Garbage may be left in ZooKeeper.");
             }
+
+            /// Fail close: if the storage object could not be materialized but the
+            /// metadata declares `leader_election = 1`, the table's data lives on
+            /// shared object storage owned by another node. `removeRecursive` here
+            /// would delete data the live leader still owns. Skip per-disk cleanup
+            /// instead — leaking the metadata file is preferable to destroying
+            /// shared data on a transient load failure.
+            if (!table && create->storage && create->storage->settings)
+            {
+                /// The last occurrence of the setting: a definition may state it several times, and the last
+                /// one is the value that the table had.
+                const Field * value = nullptr;
+                for (const auto & change : create->storage->settings->changes)
+                    if (change.name == "leader_election")
+                        value = &change.value;
+
+                if (value)
+                {
+                    try
+                    {
+                        skip_disk_cleanup = !value->isNull() && applyVisitor(FieldVisitorConvertToNumber<bool>(), *value);
+                    }
+                    catch (...) /// Ok: fail close on any parse error
+                    {
+                        /// Treat an unparsable `leader_election` value as fail close: we
+                        /// cannot prove the table is local, so do not risk a destructive
+                        /// `removeRecursive` against shared object storage.
+                        skip_disk_cleanup = true;
+                    }
+                }
+            }
         }
         else
         {
             LOG_WARNING(log, "Cannot parse metadata of partially dropped table {} from {}. Will remove metadata file and data directory. Garbage may be left in /store directory and ZooKeeper.", table_id.getNameForLogs(), dropped_metadata_path);
         }
 
-        addUUIDMapping(table_id.uuid);
         drop_time = db_disk->getLastModified(dropped_metadata_path).epochTime();
     }
 
@@ -1861,7 +1909,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         /// Insert it before first_async_drop_in_queue, so sync drop queries will have priority over async ones,
         /// but the queue will remain fair for multiple sync drop queries.
         tables_marked_dropped.emplace(
-            first_async_drop_in_queue, TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time});
+            first_async_drop_in_queue,
+            TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time, skip_disk_cleanup});
     }
     else
     {
@@ -1871,7 +1920,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
              db_disk,
              dropped_metadata_path,
              drop_time
-                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec])});
+                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec]),
+             skip_disk_cleanup});
         if (first_async_drop_in_queue == tables_marked_dropped.end())
             --first_async_drop_in_queue;
     }
@@ -1884,7 +1934,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         (*drop_task)->schedule();
 }
 
-void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> throw_if_cancelled)
+void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled)
 {
     auto database = getDatabase(table_id.database_name);
     auto db_disk = database->getDisk();
@@ -1927,6 +1977,10 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
+        if (!dropped_table.table)
+            throw Exception(ErrorCodes::UNKNOWN_TABLE,
+                "Table {} cannot be undropped because it could not be loaded",
+                dropped_table.table_id.getNameForLogs());
         /// Check the limit before moving the metadata file: a table that cannot be attached must
         /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
@@ -2198,16 +2252,39 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
         return is_disk_eligible;
     };
 
-    /// Even if table is not loaded, try remove its data from disks.
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+    /// Storages whose data lives on shared object storage (for example, `MergeTree`
+    /// with `leader_election = 1`) manage cleanup externally. Their own `drop()` has
+    /// already skipped local cleanup; iterating disks here would have us retry the
+    /// `removeRecursive` against a prefix that the leader has already deleted, and
+    /// the per-table dropper retries indefinitely on every failure — hanging
+    /// `DROP TABLE ... SYNC` on every node except the one that actually owned the
+    /// data when it was dropped.
+    ///
+    /// If the storage object itself could not be materialized (`table.table` is
+    /// null because `createTableFromAST` failed during dropped-metadata recovery),
+    /// `enqueueDroppedTableCleanup` precomputes the same skip from the metadata
+    /// AST — see `TableMarkedAsDropped::skip_disk_cleanup`.
+    bool skip_disk_cleanup = table.skip_disk_cleanup
+        || (table.table && table.table->dropSkipsDataDirectoryCleanup());
+    if (skip_disk_cleanup)
     {
-        String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
-        auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
-        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
-            continue;
+        LOG_INFO(log,
+            "Skipping per-disk data cleanup of dropped table {}: storage manages its data externally",
+            table.table_id.getNameForLogs());
+    }
+    else
+    {
+        /// Even if table is not loaded, try remove its data from disks.
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+        {
+            String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
+            auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
+            if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
+                continue;
 
-        LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
-        disk->removeRecursive(data_path);
+            LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
+            disk->removeRecursive(data_path);
+        }
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
@@ -2797,9 +2874,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 {
     /// load all available databases from the DatabaseCatalog instance
     auto & database_catalog = DatabaseCatalog::instance();
-    /// NOTE Skip cross-database data lake catalog hints to avoid unnecessary access to remote services (can be expensive).
-    /// Remote databases are checked in `TableNameHints::getAllRegisteredNames` before listing their tables.
-    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
+    /// Data lake catalogs and remote databases are skipped: listing their tables is a request to another server.
+    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false});
 
     /// Cross-database hints would otherwise leak existence of databases the user cannot `SHOW`.
     /// Match the access checks done by `DatabaseNameHints`: skip databases the user does not have
@@ -2818,6 +2894,10 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
     {
         /// this case should be covered already by getHintForTable
         if (database && db_name == database->getDatabaseName())
+            continue;
+
+        /// An `Overlay` database lists the tables of its sources, which can be remote databases; its sources are visited on their own.
+        if (!db->ownsTables())
             continue;
 
         if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, db_name))

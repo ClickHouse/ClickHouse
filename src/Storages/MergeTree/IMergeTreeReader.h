@@ -147,7 +147,7 @@ public:
     /// Readers with streams pass it on to them.
     virtual void updateReadRequestMap(MarkRangesPtr request_map);
 
-    [[nodiscard]] StorageSnapshotPtr getStorageSnapshot() const { return storage_snapshot; }
+    [[nodiscard]] const StorageSnapshotPtr & getStorageSnapshot() const { return storage_snapshot; }
 
     /// Read hints (currently vector-search results) are per-reader state: they are set once after the
     /// reader is created and consumed later by `MergeTreeRangeReader`. They live on the reader rather
@@ -208,6 +208,15 @@ protected:
     DeserializeBinaryBulkStateMap deserialize_binary_bulk_state_map_for_subcolumns;
     DeserializeBinaryBulkStateMap cached_deserialize_binary_bulk_state_map_for_subcolumns;
 
+    /// The columns of the part without those that pending mutations drop: the part is read as the mutations will
+    /// leave it. Set only if a requested column is in the `Nested` of such a column, the second one only if a wide part
+    /// collects `Nested` columns.
+    std::optional<ColumnsDescription> stored_columns_without_dropped;
+    std::optional<ColumnsDescription> part_columns_without_dropped;
+
+    /// The columns of the part as they are stored (not collected into `Nested`).
+    [[nodiscard]] const ColumnsDescription & getStoredColumns() const;
+
    /// Actual columns description in part.
     const ColumnsDescription & part_columns;
     /// Actual column names and types of columns in part, which may differ from table metadata.
@@ -256,6 +265,13 @@ protected:
     /// by a pending mutation that hasn't been applied to this part yet.
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// The same for the column of the part named @name_in_part.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(const String & name_in_part) const;
+
+    /// The names of the columns of `columns_to_read` that are missing from the part only because a pending mutation
+    /// drops their column. Its files are still in the part, and they must not be read for them.
+    NameSet columns_read_in_place_of_dropped;
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
@@ -357,6 +373,7 @@ private:
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -399,6 +416,7 @@ private:
     {
         size_t index; /// position in `converted_requested_columns`
         String name_in_storage; /// the current name of the column
+        bool is_subcolumn; /// a subcolumn was requested, not the whole column
         ColumnPtr default_row; /// one row of the default of the requested column or subcolumn
         bool once_per_block; /// the row is the value of a whole block, the other rows stay empty (see `isOncePerBlockSubcolumn`)
     };

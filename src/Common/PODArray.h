@@ -442,7 +442,7 @@ public:
     template <typename U, typename ... TAllocatorParams>
     void push_back(U && x, TAllocatorParams &&... allocator_params) /// NOLINT
     {
-        if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
+        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
             this->reserveForNextSize(std::forward<TAllocatorParams>(allocator_params)...);
         new (reinterpret_cast<void*>(t_end())) T(std::forward<U>(x));
         this->c_end += sizeof(T);
@@ -454,7 +454,7 @@ public:
     template <typename... Args>
     void emplace_back(Args &&... args) /// NOLINT
     {
-        if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
+        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
             this->reserveForNextSize();
 
         new (t_end()) T(std::forward<Args>(args)...);

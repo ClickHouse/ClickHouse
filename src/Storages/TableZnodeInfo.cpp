@@ -7,7 +7,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Core/ServerSettings.h>
 #include <Core/UUID.h>

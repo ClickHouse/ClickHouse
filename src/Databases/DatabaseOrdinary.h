@@ -123,6 +123,13 @@ public:
     /// table before their side effects.
     static bool isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
 
+    /// The same for `leader_election`, which `StorageReplicatedMergeTree` refuses to attach with.
+    static bool hasLeaderElectionAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
+
+    /// Whether the table has `leader_election = 1` as it is (not replicated): from its stored definition, or, if that
+    /// does not set it, from the server's `merge_tree` defaults. Both conversion entrypoints refuse such a table too.
+    static bool hasLeaderElectionAsNotReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
+
 protected:
     /// Erase pending async load/startup task references for a table. Must hold `mutex`.
     /// Shared by detachTableUnlocked and the Atomic rename detach path (issue #91777).
@@ -157,6 +164,8 @@ protected:
     std::atomic<size_t> total_tables_to_startup{0};
     std::atomic<size_t> tables_started{0};
     AtomicStopwatch startup_watch;
+
+    [[nodiscard]] bool loadsTablesLazily() const override;
 
     DatabaseMetadataDiskSettings database_metadata_disk_settings;
     DiskPtr metadata_disk_ptr;
