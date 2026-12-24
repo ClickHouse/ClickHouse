@@ -40,6 +40,8 @@ struct LeftBlockState
     VectorWithMemoryTracking<DisjunctState> disjuncts;
     /// The key type of the first call. The types of the kept key getters follow from it.
     HashJoin::Type key_type{};
+    /// `HashJoinResult::getAvgBytesPerRow` of the source block, computed by the first call whose output can be split by bytes.
+    std::optional<size_t> avg_left_bytes_per_row;
     /// The last batch that the key search ran on: the block rows `[first_row, end_row)`. When the row limit stops a call
     /// inside this batch, the next call of the block starts with the rest of its rows and does not look them up again.
     struct LookedUpRows
@@ -62,6 +64,13 @@ struct LeftBlockState
     IColumn::Offsets row_replicate_offset;
     /// With several disjuncts: the right rows that one disjunct of a left row added, so later disjuncts of the row skip them.
     PODArray<UInt64> new_known_rows;
+
+    /// The join Bloom filter, if it was deciding when the probe of this block began. The probe reports its rows to it.
+    HashJoinBloomFilter * probe_hit_rate_sink = nullptr;
 };
+
+/// Calls `HashJoinBloomFilter::onProbedRows`, so that the probe templates need not include `JoinBloomFilterBuild.h`.
+/// `found_keys` counts probe rows whose lookup found a key, including rows whose match the join discards.
+void reportProbeHits(HashJoinBloomFilter & sink, size_t rows, size_t found_keys);
 
 }
