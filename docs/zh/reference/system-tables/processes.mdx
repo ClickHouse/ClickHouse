@@ -3,7 +3,7 @@ description: '用于实现 `SHOW PROCESSLIST` 查询的系统表。'
 keywords: ['系统表', '进程']
 slug: /operations/system-tables/processes
 title: 'system.processes'
-doc_type: '参考'
+doc_type: 'reference'
 ---
 
 import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
@@ -28,6 +28,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `initial_address` ([IPv6](/zh/reference/data-types/ipv6)) — 同一查询链中初始查询发起时使用的 IP 地址。
 * `initial_port` ([UInt16](/zh/reference/data-types/int-uint)) — 同一查询链中初始查询发起时使用的客户端端口。
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/zh/reference/data-types/enum)) — 客户端报告的、发送该查询所使用的接口。如果报告的接口不是该服务器所能识别的接口，则为 `Unknown`。
+* `tls_sni` ([String](/zh/reference/data-types/string)) — 客户端在 TLS 握手的服务器名称指示 (SNI) 扩展中请求的服务器名称，可据此看出客户端访问服务器时所用的主机名。对于分布式查询，该值取自初始查询。如果连接未加密或客户端未发送 SNI，则为空。
 * `os_user` ([String](/zh/reference/data-types/string)) — 运行 clickhouse-client 的操作系统用户名。
 * `client_hostname` ([String](/zh/reference/data-types/string)) — 运行 clickhouse-client 或其他 TCP 客户端的客户端主机名。
 * `client_name` ([String](/zh/reference/data-types/string)) — clickhouse-client 或其他 TCP 客户端的名称。
@@ -37,6 +38,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `client_version_minor` ([UInt64](/zh/reference/data-types/int-uint)) — clickhouse-client 或其他 TCP 客户端的次版本。
 * `client_version_patch` ([UInt64](/zh/reference/data-types/int-uint)) — clickhouse-client 或其他 TCP 客户端版本的补丁版本号。
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/zh/reference/data-types/enum)) — 发起查询所使用的 HTTP 方法。如果查询并非通过 HTTP 到达，或者报告的方法不是该服务器所能识别的方法，则为 `UNKNOWN`。
+* `http_host` ([String](/zh/reference/data-types/string)) — HTTP 查询中传递的 `Host` HTTP 请求头，表示客户端访问服务器时所使用的主机名 (可能还包括端口) 。如果查询并非通过 HTTP 到达，则为空。
 * `http_user_agent` ([String](/zh/reference/data-types/string)) — HTTP 查询中传递的 UserAgent HTTP 请求头。
 * `http_referer` ([String](/zh/reference/data-types/string)) — HTTP 查询中传递的 Referer HTTP 请求头 (包含发起查询页面的完整或部分地址) 。
 * `forwarded_for` ([String](/zh/reference/data-types/string)) — HTTP 查询中传递的 X-Forwarded-For HTTP 请求头。
@@ -52,6 +54,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `written_bytes` ([UInt64](/zh/reference/data-types/int-uint)) — 写入存储的字节数。
 * `memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 查询使用的 RAM 量，可能不包括某些类型的专用内存。
 * `peak_memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 当前内存使用量的峰值。
+* `spillable_memory_bytes` ([Int64](/zh/reference/data-types/int-uint)) — 当前可落盘的内存量。
 * `query` ([String](/zh/reference/data-types/string)) — 查询文本。对于 INSERT，不包含待插入的数据。
 * `normalized_query_hash` ([UInt64](/zh/reference/data-types/int-uint)) — 数值哈希值；例如，仅字面量值不同的查询具有相同的哈希值。
 * `query_kind` ([String](/zh/reference/data-types/string)) — 查询类型，例如 SELECT、INSERT 等。

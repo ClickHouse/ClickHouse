@@ -111,8 +111,8 @@ done
 echo "$PRESIGNED_LOGGED"
 
 # A setting that is not in the list is left alone, even when its value looks like a presigned URL.
-$CLICKHOUSE_CLIENT -q "SELECT value FROM system.settings WHERE name = 'log_comment'
-    SETTINGS log_comment = 'https://h/f?X-Amz-Signature=$PRESIGNED_CANARY'"
+$CLICKHOUSE_CLIENT -q "SELECT value FROM system.settings WHERE name = 'query_cache_tag'
+    SETTINGS query_cache_tag = 'https://h/f?X-Amz-Signature=$PRESIGNED_CANARY'"
 
 # `getSetting` reads the same value as `system.settings`, so it must hide the same secret. A setting
 # profile is what makes this matter: the secret is put there by an administrator, and the user the

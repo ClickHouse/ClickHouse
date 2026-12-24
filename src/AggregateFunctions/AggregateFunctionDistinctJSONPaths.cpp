@@ -117,7 +117,7 @@ struct AggregateFunctionDistinctJSONPathsData
 
     static DataTypePtr getResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 };
 
@@ -256,7 +256,7 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
 
     static DataTypePtr getResultType()
     {
-        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()));
+        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()));
     }
 };
 
@@ -275,9 +275,9 @@ public:
             typed_paths_type_names[path] = type->getName();
     }
 
-    String getName() const override { return Data::name; }
+    [[nodiscard]] String getName() const override { return Data::name; }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
