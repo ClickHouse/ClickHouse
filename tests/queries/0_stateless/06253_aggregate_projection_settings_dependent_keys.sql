@@ -93,6 +93,35 @@ DROP TABLE tab;
 
 SET cast_string_to_date_time_mode = DEFAULT;
 
+-- A time zone computed from an expression over a column is not folded in the query tree, but in the actions, and its value
+-- depends on `enable_extended_results_for_datetime_functions`.
+SET enable_extended_results_for_datetime_functions = 0;
+
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    PROJECTION p
+    (
+        SELECT toDate(t, if(toTypeName(toStartOfDay(toDateTime64(t, 3, 'UTC'))) = 'DateTime(\'UTC\')', 'America/New_York', 'UTC')), count()
+        GROUP BY toDate(t, if(toTypeName(toStartOfDay(toDateTime64(t, 3, 'UTC'))) = 'DateTime(\'UTC\')', 'America/New_York', 'UTC'))
+    )
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
+
+SET enable_extended_results_for_datetime_functions = 1;
+
+SELECT 'A time zone over a column', toYYYYMM(t) AS m, count() FROM tab GROUP BY m ORDER BY m SETTINGS optimize_use_projection_day_keys = 1;
+SELECT 'A time zone over a column, a range', count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS optimize_use_projection_day_keys = 1;
+SELECT 'A time zone over a column, DISTINCT', groupArray(m) FROM (SELECT DISTINCT toYYYYMM(t) AS m FROM tab ORDER BY m) SETTINGS optimize_use_projection_day_keys = 1;
+SELECT toYYYYMM(t) AS m, count() FROM tab GROUP BY m SETTINGS optimize_use_projection_day_keys = 1, force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+
+DROP TABLE tab;
+
+SET enable_extended_results_for_datetime_functions = DEFAULT;
+
+SET cast_string_to_date_time_mode = DEFAULT;
+
 -- The moment of the key has to be a column: an expression can depend on settings.
 SET cast_string_to_date_time_mode = 'best_effort';
 

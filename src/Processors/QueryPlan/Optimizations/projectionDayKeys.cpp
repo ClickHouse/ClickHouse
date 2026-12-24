@@ -184,12 +184,22 @@ bool isDayKey(const FunctionOfDayCall & call)
 ///   session;
 /// - the expression is deterministic: an argument with the time zone can be a constant folded from a function such as
 ///   `currentDatabase`, whose value in the query is not the one of the `INSERT`.
-/// A constant folded from deterministic functions can still depend on settings, as `CAST` of a `String` does, and the actions
-/// do not tell it from a literal, so the caller does not use the day keys of a projection whose keys have folded constants.
+/// - the other arguments, such as the time zone, are literals: a constant computed from deterministic functions can still
+///   depend on settings, as `toTypeName(toStartOfDay(toDateTime64(t, 3, 'UTC')))` does on
+///   `enable_extended_results_for_datetime_functions`. A constant that refers to a column is a function in the actions with
+///   a folded value, and it is rejected here. A constant folded from constants only is a column in the actions, and the
+///   actions do not tell it from a literal, so the caller does not use the day keys of a projection whose keys have such
+///   constants in the query tree.
 bool isStableAcrossSessions(const FunctionOfDayCall & call)
 {
-    return call.time_zone_is_explicit && skipAliases(call.moment)->type == ActionsDAG::ActionType::INPUT
-        && VirtualColumnUtils::isDeterministic(call.node);
+    if (!call.time_zone_is_explicit || skipAliases(call.moment)->type != ActionsDAG::ActionType::INPUT)
+        return false;
+
+    for (const auto * argument : call.node->children)
+        if (argument != call.moment && skipAliases(argument)->type != ActionsDAG::ActionType::COLUMN)
+            return false;
+
+    return VirtualColumnUtils::isDeterministic(call.node);
 }
 
 /// A key of a projection that is the day of a moment.
