@@ -2,7 +2,11 @@
     <!-- Not on Iceberg tables: the setup asserts one part, and the test measures the MergeTree lazy read. -->
     <settings>
         <max_threads>16</max_threads>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
     </settings>
+
+    <!-- The setting does not exist on the reference binary of the PR that adds it, so the whole test runs on the new binary only in that PR. -->
+    <create_query do_not_check_in_pr="146486">SELECT 1 SETTINGS lazy_materialization_async_read_of_marks = 1</create_query>
 
     <create_query>
         CREATE TABLE lazy_async_marks (id UInt64, text String)
