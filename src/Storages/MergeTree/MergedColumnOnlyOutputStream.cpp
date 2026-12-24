@@ -49,6 +49,14 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
 
     writer_settings.external_packed_skip_indices_writer = external_packed_skip_indices_writer;
     writer_settings.stream_base_manifest = std::move(stream_base_manifest);
+    writer_settings.temporary_data_scope = data_part->storage.getContext()->getSerializationSpillsParentScope();
+    if (auto disk = data_part->storage.getStoragePolicy()->tryGetDiskByName(data_part_storage->getDiskName()))
+    {
+        writer_settings.create_part_disk_temporary_data_scope = [&storage = data_part->storage, disk](const TemporaryDataOnDiskSettings & settings)
+        {
+            return storage.createPartDiskTemporaryDataScope(disk, settings);
+        };
+    }
 
     writer = createMergeTreeDataPartWriter(
         data_part->getType(),
@@ -73,11 +81,6 @@ void MergedColumnOnlyOutputStream::write(const Block & block)
 
     writer->write(block, nullptr, nullptr);
     new_serialization_infos.add(block);
-}
-
-void MergedColumnOnlyOutputStream::finalizeIndexGranularity()
-{
-    writer->finalizeIndexGranularity();
 }
 
 MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(MergeTreeData::MutableDataPartPtr & new_part, MergeTreeDataPartChecksums & all_checksums)

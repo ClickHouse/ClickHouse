@@ -1,7 +1,7 @@
 has_prefetching_concat_final
 1
-no_prefetching_residual_filter_final
-0	1
+prefetching_above_residual_filter_final
+1	1
 residual_filter_final_correctness
 1	1
 no_prefetching_aggregation_in_order_final
