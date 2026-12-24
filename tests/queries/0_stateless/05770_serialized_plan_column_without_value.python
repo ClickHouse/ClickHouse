@@ -29,6 +29,10 @@ PACKET_DATA = 2
 
 BINARY_TYPE_UINT8 = 0x01
 
+# Query plan serialization versions that add fields (see Core/ProtocolDefines.h).
+WITH_FORMAT = 23  # plan format after the version
+WITH_ACTIONS_DAG_VERSION = 23  # version at the start of a top-level ActionsDAG
+
 # ActionsDAG::ActionType
 ACTION_COLUMN = 1
 
@@ -220,6 +224,8 @@ def queryPlanPacket(query_plan_version, dag_node):
     ba = bytearray()
     writeVarUInt(PACKET_QUERY_PLAN, ba)
     writeVarUInt(query_plan_version, ba)
+    if query_plan_version >= WITH_FORMAT:
+        writeVarUInt(0, ba)  # format: Binary
     writeVarUInt(0, ba)  # max_threads
     ba.append(0)  # concurrency_control
 
@@ -242,6 +248,8 @@ def queryPlanPacket(query_plan_version, dag_node):
     ba.append(BINARY_TYPE_UINT8)
     writeStringBinary("", ba)  # step settings terminator
 
+    if query_plan_version >= WITH_ACTIONS_DAG_VERSION:
+        writeVarUInt(1, ba)  # ActionsDAG version
     writeVarUInt(1, ba)  # DAG nodes
     ba.extend(dag_node)
     writeVarUInt(0, ba)  # DAG inputs

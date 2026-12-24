@@ -110,3 +110,51 @@ SELECT toUnixTimestamp64Milli(json.a) AS v
 FROM (SELECT materialize(CAST('{"a":"1900-01-01 00:00:00.5"}', 'JSON(a DateTime64(1, \'UTC\'))')) AS json FROM remote('127.0.0.1', system.one))
 ORDER BY v
 SETTINGS date_time_input_format = 'best_effort_us', compatibility = '26.7';
+
+-- Nested queries with their own `date_time_input_format` must serialize constants using their own scope.
+SELECT 'remote, nested basic inside outer best_effort';
+SELECT toUnixTimestamp64Micro(json.a) AS v
+FROM remote('127.0.0.1', system.one) AS r
+CROSS JOIN
+(
+    SELECT materialize(CAST('{"a":"2286-11-20 17:46:40.123456"}', 'JSON(a DateTime64(6, \'UTC\'))')) AS json
+    FROM system.one
+    SETTINGS date_time_input_format = 'basic'
+) AS s
+ORDER BY v
+SETTINGS date_time_input_format = 'best_effort';
+
+SELECT 'remote, nested best_effort inside outer basic';
+SELECT toUnixTimestamp64Micro(json.a) AS v
+FROM remote('127.0.0.1', system.one) AS r
+CROSS JOIN
+(
+    SELECT materialize(CAST('{"a":"2286-11-20 17:46:40.123456"}', 'JSON(a DateTime64(6, \'UTC\'))')) AS json
+    FROM system.one
+    SETTINGS date_time_input_format = 'best_effort'
+) AS s
+ORDER BY v
+SETTINGS date_time_input_format = 'basic';
+
+-- Local AST reparsing (e.g. `Buffer` over `Distributed`) must respect the query's `date_time_input_format = 'basic'`.
+SELECT 'buffer over distributed, basic';
+DROP TABLE IF EXISTS buf_05023;
+DROP TABLE IF EXISTS dist_05023;
+DROP TABLE IF EXISTS dest_05023;
+
+CREATE TABLE dest_05023 (x UInt64) ENGINE = Memory;
+CREATE TABLE dist_05023 AS dest_05023 ENGINE = Distributed(test_shard_localhost, currentDatabase(), dest_05023);
+CREATE TABLE buf_05023 AS dest_05023 ENGINE = Buffer(currentDatabase(), dist_05023, 1, 100000, 1000000, 100000, 1000000, 100000, 1000000);
+INSERT INTO buf_05023 VALUES (2);
+
+SELECT sum(x), any(toUnixTimestamp64Micro(json.a))
+FROM
+(
+    SELECT x, materialize(CAST('{"a":"2286-11-20 17:46:40.123456"}', 'JSON(a DateTime64(6, \'UTC\'))')) AS json
+    FROM buf_05023
+)
+SETTINGS date_time_input_format = 'basic';
+
+DROP TABLE buf_05023;
+DROP TABLE dist_05023;
+DROP TABLE dest_05023;

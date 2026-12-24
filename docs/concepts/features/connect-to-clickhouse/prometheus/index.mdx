@@ -61,13 +61,14 @@ Configure one prefix-routed handler on the main ClickHouse HTTP port:
 | `/prometheus/api/v1/query` | Instant PromQL queries |
 | `/prometheus/api/v1/query_range` | Range PromQL queries |
 | `/prometheus/api/v1/format_query` | PromQL expression formatting |
+| `/prometheus/api/v1/features` | PromQL capability discovery |
 | `/prometheus/api/v1/series` | Series metadata |
 | `/prometheus/api/v1/labels` | Label names |
 | `/prometheus/api/v1/label/<name>/values` | Label values |
 | `/prometheus/api/v1/metadata` | Metric-family metadata |
 | `/prometheus/api/v1/federate` | Federation of the latest samples |
 
-The example omits `database` and `table` from the handler. Each request must provide the `table` query parameter (except for `/format_query`, which only parses the given PromQL expression and doesn't need a table). It can also provide `database`, use a qualified table name such as `prometheus.metrics`, or omit the database to use `default`. This allows one handler to serve multiple `TimeSeries` tables.
+The example omits `database` and `table` from the handler. Each request must provide the `table` query parameter (except for `/format_query` and `/features`, which don't need a table). It can also provide `database`, use a qualified table name such as `prometheus.metrics`, or omit the database to use `default`. This allows one handler to serve multiple `TimeSeries` tables.
 
 To use one fixed table for every request, configure it in the handler:
 
@@ -121,6 +122,28 @@ Because each request waits for its flush, asynchronous inserts limit how fast on
 - Raise `max_shards` (50 by default) or `max_samples_per_send` in the `queue_config` of [`remote_write`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write). Prometheus adds shards on its own when it falls behind, up to `max_shards`.
 - Lower `async_insert_busy_timeout_max_ms` in the URL or in the user profile, for example `&async_insert_busy_timeout_max_ms=50`. Flushes then happen more often, and each flush creates new parts in the inner tables.
 - Disable asynchronous inserts with `async_insert=0`. Each request then creates its own parts in the inner tables.
+
+### Native histograms {#remote-write-native-histograms}
+
+Prometheus sends [native histograms](https://prometheus.io/docs/specs/native_histograms/) over remote-write only when asked to:
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    send_native_histograms: true
+```
+
+A `TimeSeries` table stores them in the `histograms` column of its [samples table](/reference/engines/table-engines/integrations/time-series#samples-table), next to the float samples, as they were sent: integer and float histograms (each keeps its own count type), histograms with custom buckets, and stale markers. They can be read through the `histograms` column of the table.
+
+PromQL queries don't support native histograms yet: they evaluate the float samples of the selected time series only and ignore their histogram samples, reading only their timestamps. A query over a series with histogram samples only returns nothing for it.
+
+A histogram which Prometheus itself would reject, for example one whose bucket spans do not match its bucket counts, makes ClickHouse reject the whole request with HTTP status 400, and Prometheus drops the request without retrying, as it does with any 4xx status.
+
+:::note
+Prometheus does not send native histograms with custom buckets (such as classic histograms converted with `convert_classic_histograms_to_nhcb`) over remote-write 1.0, which is the protocol version ClickHouse supports: Prometheus 3.7 and later drop them on the sending side with a warning, and earlier versions send them without their bucket bounds, which ClickHouse rejects as soon as a histogram has a bucket beyond the first one (one custom bucket needs no bound). Exponential native histograms are sent by every version. Other senders do send custom-bucket histograms over remote-write 1.0, for example the OpenTelemetry Collector with `convert_explicit_histograms_to_nhcb` enabled, and ClickHouse stores them.
+:::
+
+A table of an older [version](/reference/engines/table-engines/integrations/time-series#schema-versioning) stores no histograms. Such a table stores the float samples of a request and drops its native histograms: rejecting the request would make Prometheus drop the float samples too. Every drop is counted in the `PrometheusRemoteWriteDroppedHistograms` profile event and logged with a warning, at most once a minute. To store native histograms, create a table of version 12 or later and move the data into it.
 
 ## Query with PromQL {#promql-query-support}
 
@@ -199,7 +222,7 @@ Grafana appends `/api/v1/query` or `/api/v1/query_range` to this base URL and ad
 With `httpMethod: POST`, Grafana sends the query parameters in the request body. ClickHouse reads the request body and the URL query string, so `customQueryParameters` still applies. Use `POST` for long PromQL expressions, because a URL has a length limit.
 
 <Note>
-Only the query endpoints `/api/v1/query`, `/api/v1/query_range`, and `/api/v1/format_query`, the metadata endpoints `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, and `/api/v1/metadata`, and the [federation](#federation) endpoint `/api/v1/federate` are implemented. `/api/v1/series` requires at least one `match[]` series selector, supports the optional `start`, `end`, and `limit` parameters, and returns the union of the series matched by each selector. `/api/v1/labels` accepts the same parameters, with `match[]` being optional, and returns the sorted label names of the matched series (or of all series when no selectors are given). `/api/v1/label/<name>/values` accepts the same parameters as `/api/v1/labels` and returns the sorted values of one label, with `<name>` optionally using the Prometheus `U__...` escaping of label names that contain characters outside `[a-zA-Z0-9_]`. These endpoints cover what a Grafana Prometheus datasource uses for label browsing, template variables, and query-builder autocomplete.
+Only the query endpoints `/api/v1/query`, `/api/v1/query_range`, and `/api/v1/format_query`, the metadata endpoints `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, and `/api/v1/metadata`, the [federation](#federation) endpoint `/api/v1/federate`, and the capability endpoint `/api/v1/features` are implemented. `/api/v1/series` requires at least one `match[]` series selector, supports the optional `start`, `end`, and `limit` parameters, and returns the union of the series matched by each selector. `/api/v1/labels` accepts the same parameters, with `match[]` being optional, and returns the sorted label names of the matched series (or of all series when no selectors are given). `/api/v1/label/<name>/values` accepts the same parameters as `/api/v1/labels` and returns the sorted values of one label, with `<name>` optionally using the Prometheus `U__...` escaping of label names that contain characters outside `[a-zA-Z0-9_]`. These endpoints cover what a Grafana Prometheus datasource uses for label browsing, template variables, and query-builder autocomplete.
 </Note>
 
 ### SQL entry points {#sql-entry-points}
@@ -277,6 +300,14 @@ remote_read:
       username: default
       password: <password>
 ```
+
+For a `TimeSeries` table storing [native histograms](#remote-write-native-histograms), remote read returns them too, as they were sent: an integer histogram is returned as an integer histogram, a float histogram as a float one. The counter reset hint is `GAUGE`, `NO` or `UNKNOWN`, never `YES`, as in the responses of Prometheus itself: a stored reset, whether sent explicitly or detected on insert, is returned as `UNKNOWN`, like the first sample of a chunk in Prometheus, so the reader detects resets from the data (PromQL trusts `YES` without checking it). The first histogram of a series in a response is returned as `UNKNOWN` too unless it is a gauge: its predecessor isn't in the response.
+
+If a time series has several samples with the same timestamp, remote read returns one of them, as close to Prometheus as possible. Prometheus keeps the sample written first and rejects the others; ClickHouse doesn't keep the order of writes, so it resolves the conflict when reading:
+- Identical samples count as one sample, as in Prometheus.
+- A float sample is returned instead of a histogram sample, as Prometheus does for samples sent in the same request.
+- Of float samples with different values, the greatest value is returned.
+- Of different histograms, the histogram with the greatest count of observations is returned.
 
 ## Recording rules {#recording-rules}
 

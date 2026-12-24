@@ -23,7 +23,8 @@ public:
     AlterConversions(
         const MutationCommands & mutation_commands_,
         const PatchPartsForReader & patch_parts_,
-        const ContextPtr & context);
+        const ContextPtr & context,
+        bool is_patch_part_ = false);
 
     struct RenamePair
     {
@@ -44,6 +45,7 @@ public:
 
     /// Column was dropped by a pending mutation (data in part is stale).
     /// `name` is the name the column has in the part, not in the current metadata.
+    /// Never true for a system column of a patch part (`isPatchPartSystemColumn`).
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
@@ -54,6 +56,8 @@ public:
     static void addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns);
 
     [[nodiscard]] const NameSet & getAllUpdatedColumns() const { return all_updated_columns; }
+    /// The `UPDATE` and `DELETE` commands applied on the fly, those of masking policies included.
+    [[nodiscard]] const MutationCommands & getMutationCommands() const { return mutation_commands; }
 
     /// The columns a skip index must not depend on to be usable for this part: the columns updated on
     /// the fly (`getAllUpdatedColumns`) plus every name touched by a pending `DROP COLUMN` or
@@ -124,6 +128,9 @@ private:
 
     /// Rename map new_name -> old_name.
     std::vector<RenamePair> rename_map;
+
+    /// The conversions are for a patch part, whose system columns are not columns of the table.
+    bool is_patch_part = false;
 
     /// Columns that were dropped by pending mutations.
     /// If a column with the same name is re-added, old data in parts should be ignored.

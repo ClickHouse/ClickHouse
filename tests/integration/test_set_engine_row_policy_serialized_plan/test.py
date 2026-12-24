@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 initiator = cluster.add_instance(
@@ -163,8 +164,9 @@ def replicated_set_with_row_policy(started_cluster):
     initiator.query("GRANT CREATE TEMPORARY TABLE ON *.* TO view_mutator")
     initiator.query("GRANT SELECT ON replicated_view_rp.v TO view_mutator")
     initiator.query("GRANT SELECT ON replicated_view_rp.set_rp TO view_mutator")
+    # The predicates and assigned values read the columns of `data_rp`, which requires `SELECT` on them.
     initiator.query(
-        "GRANT ALTER DELETE, ALTER UPDATE ON replicated_view_rp.data_rp "
+        "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON replicated_view_rp.data_rp "
         "TO view_mutator"
     )
     initiator.query(
@@ -262,9 +264,15 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     initiator.query("CREATE ROLE cluster_mutator_role")
     initiator.query("CREATE USER cluster_mutator DEFAULT ROLE cluster_mutator_role")
     initiator.query("GRANT CLUSTER ON *.* TO cluster_mutator_role")
+    # The predicates and assigned values read the columns of the mutated tables, which requires `SELECT` on them.
     initiator.query(
-        "GRANT ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
+        "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
         "TO cluster_mutator_role"
+    )
+    # Grant only the columns: this checks that the initiator, which doesn't have this table, treats
+    # `cluster_set_rp` in `IN` as a table and not as a column.
+    initiator.query(
+        "GRANT SELECT(k, v) ON default.remote_cluster_data_rp TO cluster_mutator_role"
     )
     initiator.query(
         "CREATE ROW POLICY cluster_set_rp_filter ON cluster_set_rp "
@@ -406,6 +414,38 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     assert (
         worker.query("SELECT count(), sum(v) FROM remote_cluster_data_rp") == "2\t30\n"
     )
+
+    # The initiator does not have the table, so it cannot map a subcolumn to its column: `t.s` requires `SELECT`
+    # on the column `t`. A name that an alias of the expression defines is read as a column of that name too.
+    worker.query(
+        "CREATE TABLE remote_tuple_rp (k UInt64, v UInt64, t Tuple(s UInt64)) "
+        "ENGINE = MergeTree ORDER BY k"
+    )
+    worker.query(
+        "INSERT INTO remote_tuple_rp VALUES (1, 10, tuple(100)), (2, 20, tuple(200))"
+    )
+    initiator.query(
+        "GRANT SELECT(k, v), ALTER UPDATE ON default.remote_tuple_rp TO cluster_mutator_role"
+    )
+    subcolumn_access_error = initiator.query_and_get_error(
+        "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only UPDATE v = t.s WHERE 1",
+        user="cluster_mutator",
+    )
+    assert_privilege_error(subcolumn_access_error, "SELECT", "default.remote_tuple_rp")
+    alias_access_error = initiator.query_and_get_error(
+        "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only "
+        "UPDATE v = 0 WHERE (toString(k) AS hidden) != '' AND hidden = 'x'",
+        user="cluster_mutator",
+    )
+    assert_privilege_error(alias_access_error, "SELECT", "default.remote_tuple_rp")
+    initiator.query(
+        "GRANT SELECT(t) ON default.remote_tuple_rp TO cluster_mutator_role"
+    )
+    initiator.query(
+        "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only UPDATE v = t.s WHERE 1",
+        user="cluster_mutator",
+    )
+    assert_eq_with_retry(worker, "SELECT sum(v) FROM remote_tuple_rp", "300")
 
 
 def test_on_cluster_mutation_defers_worker_only_set_to_worker(started_cluster):

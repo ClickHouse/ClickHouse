@@ -163,7 +163,7 @@ private:
 };
 
     ConstantNode::ConstantNode(ConstantValue constant_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(constant_value_))
     , is_deterministic(is_deterministic_)
 {
@@ -183,17 +183,17 @@ ConstantNode::ConstantNode(ColumnConstPtr constant_column_)
 {}
 
 ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_)))
 {}
 
 ConstantNode::ConstantNode(Field value_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_)))
 {}
 
 ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(deferred_value_))
     , source_expression(std::move(source_expression_))
     , is_deterministic(is_deterministic_)
@@ -255,6 +255,18 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
         return true;
 
     return field_type->getTypeId() != data_type->getTypeId();
+}
+
+DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
+{
+    if (value.getType() == Field::Types::Int64)
+    {
+        const Int64 signed_value = value.safeGet<Int64>();
+        if (signed_value >= 0)
+            return applyVisitor(FieldToDataType(), Field(static_cast<UInt64>(signed_value)));
+    }
+
+    return applyVisitor(FieldToDataType(), value);
 }
 
 bool ConstantNode::receivedFromInitiatorServer() const
@@ -475,8 +487,7 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     {
         try
         {
-            auto field_type = applyVisitor(FieldToDataType(), getValue());
-            return requiresCastCall(field_type, getResultType());
+            return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
         }
         catch (...)
         {

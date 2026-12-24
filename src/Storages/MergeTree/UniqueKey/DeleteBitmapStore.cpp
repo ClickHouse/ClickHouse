@@ -94,23 +94,30 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
         const auto versions = pinVersions(part_info, *entry, csns);
         auto united = std::make_shared<DeleteBitmap>();
 
+        /// Several versions can land between two reads, so the longest cached union may be more than one version
+        /// below. A hit cannot be stale: the key carries the version count, so a version landing below the newest
+        /// one changes the key. Each lookup costs less than the file read it saves.
+        size_t cached_prefix_size = 0;
         if (cache && versions.size() > 1)
         {
-            const auto below = DeleteBitmapCache::makeKey(
-                part->getDeleteBitmapCacheIdentity(),
-                versions[versions.size() - 2].csn,
-                versions.size() - 1);
-
-            if (const auto prefix = cache->get(below))
+            /// Built once, so the part identity is copied once
+            auto cache_key = DeleteBitmapCache::makeKey(part->getDeleteBitmapCacheIdentity(), /*version=*/0);
+            for (size_t prefix_size = versions.size() - 1; prefix_size >= 1; --prefix_size)
             {
-                united->merge(*prefix);
-                united->merge(*readVersion(*part, versions.back()));
-                return united;
+                cache_key.version = versions[prefix_size - 1].csn;
+                cache_key.version_count = prefix_size;
+
+                if (const auto prefix = cache->get(cache_key))
+                {
+                    united->merge(*prefix);
+                    cached_prefix_size = prefix_size;
+                    break;
+                }
             }
         }
 
-        for (const auto & version : versions)
-            united->merge(*readVersion(*part, version));
+        for (size_t i = cached_prefix_size; i < versions.size(); ++i)
+            united->merge(*readVersion(*part, versions[i]));
 
         return united;
     };
@@ -165,7 +172,7 @@ DeleteBitmapStore::PartEntryPtr DeleteBitmapStore::findEntry(const MergeTreePart
     return it == entries.end() ? nullptr : it->second;
 }
 
-void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
+void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock)
 {
     PartEntryPtr dropped;
     {
@@ -198,15 +205,15 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
             if (link.target == part.info)
                 continue;
 
-            /// A version is a delta, so no holder is redundant: a target left with no holder has
-            /// lost real kills. Index-only, not a part lookup:
-            /// `forcefullyMovePartToDetachedAndRemoveFromMemory` calls this under the parts lock.
+            /// A version is a delta, so no holder is redundant: an Active target left with no holder
+            /// has lost real kills.
             const auto target_entry = findEntry(link.target);
             if (!target_entry)
                 continue;
 
             std::lock_guard target_lock(target_entry->mutex);
-            if (target_entry->inward.empty())
+            if (target_entry->inward.empty()
+                && data.getPartIfExistsUnlocked(link.target, {MergeTreeData::DataPartState::Active}, parts_lock))
                 orphaned.push_back(link.target.getPartNameV1());
         }
 
@@ -218,9 +225,21 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
                 "and its directory is already removed, so the kills it held are lost",
                 partNameV1(part), orphaned.size(), fmt::join(orphaned, ", "));
     }
+}
 
-    if (cache)
-        cache->removeEntriesForPart(part.getDeleteBitmapCacheIdentity());
+void DeleteBitmapStore::dropParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & parts_lock)
+{
+    for (const auto & part : parts)
+        dropPart(*part, parts_lock);
+
+    /// One cache scan for the whole batch, not one per part.
+    if (!cache)
+        return;
+
+    std::unordered_set<String> identities;
+    for (const auto & part : parts)
+        identities.insert(part->getDeleteBitmapCacheIdentity());
+    cache->removeEntriesForParts(identities);
 }
 
 void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage)
@@ -443,10 +462,9 @@ DeleteBitmapStore::selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & s
             if (merged.contains(link.target))
                 continue;
 
-            /// A dead entry, derived rather than stored: the target has left the part set, so
+            /// A dead entry, derived rather than stored: no reader can see the target any more, so
             /// nothing can observe what this bitmap kills.
-            const auto target = findPart(link.target);
-            if (!target)
+            if (!data.isVisibleToAnyReader(link.target, data.readLockParts()))
                 continue;
 
             const auto version = link.csn != Tx::UnknownCSN
@@ -523,8 +541,8 @@ bool DeleteBitmapStore::isPinned(const IMergeTreeDataPart & part, const DataPart
         if (hasPublishedInwardLink(link.target, part.info, csn, lock))
             continue;
 
-        /// Still readable, and nowhere else: this part is the only place the kills exist.
-        if (data.getPartIfExistsUnlocked(link.target, RESOLVABLE_STATES, lock))
+        /// Still visible, and nowhere else: this part is the only place the kills exist.
+        if (data.isVisibleToAnyReader(link.target, lock))
             return true;
     }
     return false;

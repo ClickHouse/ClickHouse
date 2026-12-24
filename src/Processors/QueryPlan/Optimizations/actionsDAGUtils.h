@@ -21,6 +21,9 @@ namespace DB
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG::Node * predicate);
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name);
 
+/// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
+
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 

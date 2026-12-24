@@ -4,14 +4,18 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <ostream>
 #include <thread>
 #include <unordered_map>
 
-struct termios;
-
 namespace DB
 {
+
+class WriteBuffer;
+
+/// The terminal settings this interceptor replaced, to be put back when it stops. What they are
+/// differs by platform - a `termios` on POSIX, a console mode word on Windows - and neither
+/// belongs in a header, so the type is opaque here and defined in the implementation.
+struct TerminalState;
 
 class TerminalKeystrokeInterceptor
 {
@@ -19,7 +23,8 @@ class TerminalKeystrokeInterceptor
     using CallbackMap = std::unordered_map<char, Callback>;
 
 public:
-    explicit TerminalKeystrokeInterceptor(int fd_, std::ostream & error_stream_);
+    /// `error_stream_` is written by the thread that owns the interceptor, not by the one that reads the keys.
+    TerminalKeystrokeInterceptor(int fd_, WriteBuffer & error_stream_);
     ~TerminalKeystrokeInterceptor();
     void registerCallback(char key, Callback cb);
 
@@ -31,13 +36,13 @@ private:
     void runImpl(const CallbackMap &) const;
 
     const int fd;
-    std::ostream & error_stream;
+    WriteBuffer & error_stream;
 
     std::mutex mutex;
 
     CallbackMap callbacks;
     std::unique_ptr<std::thread> intercept_thread;
-    std::unique_ptr<struct termios> orig_termios;
+    std::unique_ptr<TerminalState> orig_terminal_state;
 
     bool stop_requested = false;
     std::mutex stop_requested_mutex;

@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
+    extern const int NO_DATA_TO_INSERT;
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
@@ -419,9 +420,9 @@ void LocalConnection::sendQuery(
         CurrentThread::attachInternalProfileEventsQueue(state->profile_queue);
     }
     state->logs_queue = std::make_shared<InternalTextLogsQueue>();
-    const auto client_logs_level = getContext()->getSettingsRef()[Setting::send_logs_level];
+    const auto client_logs_level = query_context->getSettingsRef()[Setting::send_logs_level];
     state->logs_queue->max_priority = Poco::Logger::parseLevel(client_logs_level.toString());
-    state->logs_queue->setSourceRegexp(getContext()->getSettingsRef()[Setting::send_logs_source_regexp]);
+    state->logs_queue->setSourceRegexp(query_context->getSettingsRef()[Setting::send_logs_source_regexp]);
     CurrentThread::attachInternalTextLogsQueue(state->logs_queue, client_logs_level);
 
     if (send_progress)
@@ -567,6 +568,12 @@ void LocalConnection::sendQuery(
         }
 
         chassert(in, "ReadBuffer should be initialized");
+        if (in->isCanceled())
+        {
+            /// Deliver the exception instead of the sample block, otherwise the client sends the data itself.
+            next_packet_type.reset();
+            throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+        }
 
         auto source = context->getInputFormat(
             current_format,

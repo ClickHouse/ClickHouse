@@ -301,6 +301,10 @@ public:
     /// status is a no-op, so a backstop cannot overwrite an outcome recorded on the main path.
     void finish(SpanStatus status, String status_message = {}) noexcept;
 
+    /// Same, with the end time given by the caller: for an operation that ended before its owner
+    /// observed the end, e.g. a stage whose last task finished while the owner waited on another stage.
+    void finish(SpanStatus status, std::chrono::system_clock::time_point finish_time) noexcept;
+
     /// For parenting spans created elsewhere under this one (`ParentSpanGuard`, a seeded `TracingContextOnThread`).
     [[nodiscard]] UInt64 getSpanId() const
     {
@@ -308,6 +312,8 @@ public:
     }
 
 private:
+    void emit(std::chrono::system_clock::time_point finish_time) noexcept;
+
     Span span;
 
     /// The span log captured at construction: by the time the span is finished, the ambient

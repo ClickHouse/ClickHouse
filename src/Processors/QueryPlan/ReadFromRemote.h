@@ -8,7 +8,7 @@
 #include <Client/IConnections.h>
 #include <Common/GetPriorityForLoadBalancing.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Core/UUID.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -55,7 +55,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
 
     bool hasSerializedPlan() const;
 
@@ -84,6 +84,8 @@ private:
     UnavailableShardTrackerPtr unavailable_shard_tracker;
     std::optional<GetPriorityForLoadBalancing> priority_func_factory;
     bool allow_reading_shard_from_several_replicas = false;
+    /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
+    bool aggregation_in_order_enforced = false;
 
     /// An EXPLAIN runs extra executors of its own, whose skips are not the query's: it passes no tracker.
     Pipes addPipes(
@@ -141,7 +143,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
@@ -192,7 +194,8 @@ ASTPtr tryBuildAdditionalFilterAST(
     /// `context` is empty on the `conjunctsLeftOutOfRemoteQuery` path, where only external tables need it.
     FormatSettings::DateTimeInputFormat date_time_input_format,
     /// The conjuncts the conversion leaves out of a positive `AND`, when asked.
-    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr);
+    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
+    bool convert_sets_from_subqueries = true);
 
 /// The conjuncts of `condition` (`ActionsDAG::extractConjunctionAtoms`) the splice would leave out of the
 /// remote query - all of them where it does not run.

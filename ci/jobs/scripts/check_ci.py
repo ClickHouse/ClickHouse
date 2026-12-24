@@ -57,6 +57,9 @@ class JobTypes:
 
 
 GROENEAI_LOGIN = "groeneai"
+# Master test jobs run in the hourly `MasterTests` workflow on the newest master head,
+# not in `MasterCI`, which only builds every push (see `ci/workflows/master_tests.py`).
+MASTER_TESTS_WORKFLOW = "MasterTests"
 MAX_COMMENT_LENGTH = 65536
 
 
@@ -65,7 +68,7 @@ def get_job_report_url(pr_number, head_sha, job_name=""):
     if not pr_number:
         res = (
             "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
-            f"?REF=master&sha={head_sha}&name_0=MasterCI"
+            f"?REF=master&sha={head_sha}&name_0={MASTER_TESTS_WORKFLOW}"
         )
     else:
         res = (
@@ -89,7 +92,7 @@ class CommitStatusCheck:
             workflow = Utils.normalize_string("PR")
             ref_prefix = f"PRs/{pr_number}"
         else:
-            workflow = Utils.normalize_string("MasterCI")
+            workflow = Utils.normalize_string(MASTER_TESTS_WORKFLOW)
             ref_prefix = "REFs/master"
         report_url = (
             f"https://s3.amazonaws.com/clickhouse-test-reports/"
@@ -100,6 +103,12 @@ class CommitStatusCheck:
         if not Shell.check(
             f"curl -f {report_url} -o /tmp/result_pr.json > /dev/null 2>&1"
         ):
+            if pr_number == 0:
+                raise RuntimeError(
+                    f"Failed to fetch CI report from {report_url}: {MASTER_TESTS_WORKFLOW} "
+                    "tests only the newest master head once an hour, so this commit may not "
+                    "have been tested on its own; check the next tested head instead"
+                )
             raise RuntimeError(f"Failed to fetch CI report from {report_url}")
         return Result.from_file("/tmp/result_pr.json")
 

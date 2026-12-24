@@ -48,6 +48,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool use_variant_as_common_type;
 }
 
@@ -57,7 +58,7 @@ UnionNode::UnionNode(
     SettingsChanges settings_changes_,
     std::vector<String> default_settings_,
     NameToNameVector query_parameters_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::UNION, children_size)
     , context(std::move(context_))
     , union_mode(union_mode_)
     , settings_changes(std::move(settings_changes_))
@@ -216,6 +217,13 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (recursive_cte_table)
         buffer << ", recursive_cte_table: " << recursive_cte_table->storage->getStorageID().getNameForLogs();
 
+    if (!recursive_cte_key_columns.empty())
+    {
+        buffer << ", recursive_cte_key_columns: ";
+        for (size_t i = 0; i < recursive_cte_key_columns.size(); ++i)
+            buffer << (i != 0 ? ", " : "") << recursive_cte_key_columns[i];
+    }
+
     if (!cte_name.empty())
         buffer << ", cte_name: " << cte_name;
 
@@ -256,6 +264,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && is_cte == rhs_typed.is_cte
         && is_materialized == rhs_typed.is_materialized
         && is_recursive_cte == rhs_typed.is_recursive_cte
+        && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
         && settings_changes == rhs_typed.settings_changes
@@ -275,6 +284,13 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         auto full_name = recursive_cte_table->getStorageID().getFullNameNotQuoted();
         state.update(full_name.size());
         state.update(full_name);
+    }
+
+    state.update(recursive_cte_key_columns.size());
+    for (const auto & key_column_name : recursive_cte_key_columns)
+    {
+        state.update(key_column_name.size());
+        state.update(key_column_name);
     }
 
     state.update(cte_name.size());
@@ -319,6 +335,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->is_materialized = is_materialized;
     result_union_node->is_recursive_cte = is_recursive_cte;
     result_union_node->recursive_cte_table = recursive_cte_table;
+    result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
 
     return result_union_node;
@@ -326,6 +343,10 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
 
 ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
+    ConvertToASTOptions node_options = options;
+    if (const auto & union_context = getContext())
+        node_options.date_time_input_format = union_context->getSettingsRef()[Setting::date_time_input_format];
+
     /// The union's own query-level `SETTINGS` clause is intentionally NOT serialized onto the
     /// `ASTSelectWithUnionQuery` here. The SQL grammar has no place for it on a *nested* union: the
     /// parser attaches a trailing `SETTINGS` clause of a union to its LAST arm (only the top-level
@@ -337,7 +358,7 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
     auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
     select_with_union_query->union_mode = union_mode;
     select_with_union_query->is_normalized = true;
-    select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
+    select_with_union_query->children.push_back(getQueriesNode()->toAST(node_options));
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
 
     /// Every `QueryNode` is converted to a `ASTSelectWithUnionQuery` wrapping its `ASTSelectQuery`, which is
@@ -400,6 +421,13 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 
         auto with_element_ast = make_intrusive<ASTWithElement>();
         with_element_ast->name = cte_name;
+        if (!recursive_cte_key_columns.empty())
+        {
+            auto key_columns_list_ast = make_intrusive<ASTExpressionList>();
+            for (const auto & key_column_name : recursive_cte_key_columns)
+                key_columns_list_ast->children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
+            with_element_ast->key_columns = std::move(key_columns_list_ast);
+        }
         with_element_ast->subquery = make_intrusive<ASTSubquery>(std::move(result_query));
         with_element_ast->children.push_back(with_element_ast->subquery);
 

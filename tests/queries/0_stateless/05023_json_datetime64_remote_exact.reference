@@ -32,3 +32,9 @@ remote, before 1970, whole seconds, best_effort_us
 -2000
 remote, in 1900, fractional, best_effort_us
 -2208988799500
+remote, nested basic inside outer best_effort
+10000000000123456
+remote, nested best_effort inside outer basic
+10000000000123456
+buffer over distributed, basic
+2	10000000000123456

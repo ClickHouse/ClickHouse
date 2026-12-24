@@ -187,7 +187,7 @@ public:
     }
 
     AggregateFunctionMap(AggregateFunctionPtr nested, const DataTypes & types)
-        : Base(types, nested->getParameters(), std::make_shared<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
+        : Base(types, nested->getParameters(), make_intrusive<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
         , nested_func(nested), arguments_num(types.size())
     {
         key_type = getKeyType(types, nested_func);
@@ -212,7 +212,7 @@ public:
         return types.back();
     }
 
-    void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
+    ALWAYS_INLINE void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
     {
         const typename Data::SearchType key = keyAt(key_column, position);
 
@@ -244,7 +244,7 @@ public:
     }
 
     /// Reads one key out of a key column in the representation `merged_maps` is keyed by.
-    typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
+    ALWAYS_INLINE typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
     {
         if constexpr (std::is_same_v<KeyType, String>)
         {
@@ -278,7 +278,7 @@ public:
         {
             const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
             const auto & map_nested_tuple = map_column.getNestedData();
-            const IColumn::Offsets & map_array_offsets = map_column.getNestedColumn().getOffsets();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
             const size_t offset = row_num == 0 ? 0 : map_array_offsets[row_num - 1];
             const size_t size = map_array_offsets[row_num] - offset;
 
@@ -292,6 +292,43 @@ public:
                 addSingleKey(place, key_column, nested_columns, offset + i, arena);
             }
 
+        }
+    }
+
+    void addBatchSinglePlace( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (Plain)
+        {
+            Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+        }
+        else
+        {
+            const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
+            const auto & map_nested_tuple = map_column.getNestedData();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
+
+            const auto & key_column = map_nested_tuple.getColumn(0);
+            const IColumn * nested_columns[1] = {&map_nested_tuple.getColumn(1)};
+
+            const UInt8 * flags = nullptr;
+            if (if_argument_pos >= 0)
+                flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+            for (size_t row = row_begin; row < row_end; ++row)
+            {
+                if (flags && !flags[row])
+                    continue;
+
+                const size_t end = map_array_offsets[row];
+                for (size_t i = row == 0 ? 0 : map_array_offsets[row - 1]; i < end; ++i)
+                    addSingleKey(place, key_column, nested_columns, i, arena);
+            }
         }
     }
 
@@ -647,7 +684,7 @@ public:
         const auto * map_type = arguments.size() == 1 ? checkAndGetDataType<DataTypeMap>(arguments[0].get()) : nullptr;
         if (map_type)
         {
-            arguments[0] = std::make_shared<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
+            arguments[0] = make_intrusive<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
             return;
         }
 
@@ -657,12 +694,12 @@ public:
             DataTypes arrays = *value_arrays;
             chassert(arrays.size() == converted_nested_arguments.size() + 1);
             for (size_t i = 0; i < converted_nested_arguments.size(); ++i)
-                arrays[i + 1] = std::make_shared<DataTypeArray>(converted_nested_arguments[i]);
+                arrays[i + 1] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
 
             if (const auto * tuple_type = checkAndGetDataType<DataTypeTuple>(arguments[0].get()))
                 arguments[0] = tuple_type->hasExplicitNames()
-                    ? std::make_shared<DataTypeTuple>(arrays, tuple_type->getElementNames())
-                    : std::make_shared<DataTypeTuple>(arrays);
+                    ? make_intrusive<DataTypeTuple>(arrays, tuple_type->getElementNames())
+                    : make_intrusive<DataTypeTuple>(arrays);
             else
                 arguments = std::move(arrays);
             return;

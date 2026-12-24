@@ -58,9 +58,9 @@ public:
     /// second time.
     void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
 
-    /// Forget the index entry and the cached bitmaps of a part that is no longer in
+    /// Forget the index entries and the cached bitmaps of parts that are no longer in
     /// {Active, Outdated}.
-    void dropPart(const IMergeTreeDataPart & part);
+    void dropParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & parts_lock);
 
     /// Record that `holder` holds a staged bitmap for each of `targets`, so reads of those find it
     void registerStagedBitmaps(const MergeTreePartInfo & holder, const std::vector<MergeTreePartInfo> & targets);
@@ -94,7 +94,8 @@ public:
         DeleteBitmapFileOps::BitmapFile file;
     };
 
-    /// Whether removing `part` would take the only copy of some other part's kills with it.
+    /// Whether removing `part` would take the only copy of some other part's kills with it,
+    /// while a reader can still see that part.
     /// Answering resolves parts, and `grabOldParts` asks while holding the parts lock, so the
     /// caller passes the lock it has rather than letting this take a second one.
     bool isPinned(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
@@ -102,6 +103,7 @@ public:
     /// The bitmaps a merge has to copy into its result: everything its retiring `sources` hold
     /// for a target that is NOT itself being merged. Throws if a source cannot be resolved -- it
     /// may hold kills, and a merge that silently skips them resurrects rows.
+    /// A target no reader can see any more is skipped.
     std::vector<CarriedBitmap> selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & sources) const;
 
     /// Record that `holder` now holds each of `links`, at the version each already had. Both
@@ -197,6 +199,8 @@ private:
     void removeAllLinks(const MergeTreePartInfo & holder, const MergeTreePartInfo & target);
 
     std::vector<BitmapLink> getOutwardLinks(const MergeTreePartInfo & holder) const;
+
+    void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
 
     /// Whether a committed part other than `holder` already carries version `csn` of `target`,
     /// which is what lets `holder` go without losing the kill.

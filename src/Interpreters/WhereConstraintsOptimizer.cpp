@@ -112,10 +112,12 @@ bool checkIfAtomAlwaysFalseFullMatch(const CNFQueryAtomicFormula & atom, const C
     const auto constraint_atom_ids = constraints_description.getAtomIds(atom.ast);
     if (constraint_atom_ids)
     {
-        for (const auto & constraint_atom : constraints_description.getAtomsById(*constraint_atom_ids))
+        const auto & constraints_data = constraints_description.getConstraintData();
+        for (const auto & id : *constraint_atom_ids)
         {
-            const auto match_result = match(constraint_atom, atom);
-            if (match_result == MatchState::NOT_MATCH)
+            /// Only a single-atom group holds its atom for every row, a row can satisfy a wider group through another atom.
+            const auto & group = constraints_data[id.group_id];
+            if (group.size() == 1 && match(group[id.atom_id], atom) == MatchState::NOT_MATCH)
                 return true;
         }
     }

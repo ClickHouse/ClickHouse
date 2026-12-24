@@ -156,14 +156,14 @@ void tryRegisterVersionedTestStep()
             QueryPlanStepRegistry::instance().registerStep(
                 "VersionedTest",
                 &VersionedTestStep::deserialize,
-                {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS}});
+                {{0, 0}, {1, DBMS_QUERY_PLAN_SERIALIZATION_VERSION}});
         }
     } registered;
 }
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 
@@ -176,7 +176,7 @@ QueryPlan roundTrip(UInt64 payload, UInt64 plan_version)
     plan.addStep(std::make_unique<VersionedTestStep>(makeHeader(), payload));
 
     WriteBufferFromOwnString out;
-    plan.serialize(out, plan_version);
+    plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(plan_version)});
 
     ReadBufferFromString in(out.str());
     auto deserialized = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/0);

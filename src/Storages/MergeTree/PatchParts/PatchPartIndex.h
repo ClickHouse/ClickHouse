@@ -41,6 +41,7 @@ public:
         const MergeTreePartInfo & original_part,
         const DataPartPtr & patch_part,
         std::shared_ptr<const KeyDescription> effective_sorting_key,
+        bool sorted_by_identity_within_keys,
         NameSet stored_sorting_key_columns) const;
 
     static PatchPartIndex build(

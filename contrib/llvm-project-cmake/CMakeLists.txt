@@ -5,21 +5,19 @@
 
 if (SANITIZE STREQUAL "memory")
     set (ENABLE_EMBEDDED_COMPILER_DEFAULT OFF)
-    set (ENABLE_DWARF_PARSER_DEFAULT OFF)
 else()
     set (ENABLE_EMBEDDED_COMPILER_DEFAULT ${ENABLE_LIBRARIES})
-    set (ENABLE_DWARF_PARSER_DEFAULT ${ENABLE_LIBRARIES})
 endif()
 
 option (ENABLE_EMBEDDED_COMPILER "Enable JIT compilation" ${ENABLE_EMBEDDED_COMPILER_DEFAULT})
-option (ENABLE_DWARF_PARSER "Enable DWARF input format" ${ENABLE_DWARF_PARSER_DEFAULT})
+option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 option (ENABLE_BLAKE3 "Enable BLAKE3 function" ${ENABLE_LIBRARIES})
 
 if (ENABLE_GPU AND NOT ENABLE_EMBEDDED_COMPILER)
     message(FATAL_ERROR "ENABLE_GPU requires ENABLE_EMBEDDED_COMPILER: the GPU engine compiles its expressions with LLVM")
 endif()
 
-if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_DWARF_PARSER AND NOT ENABLE_BLAKE3)
+if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_BLAKE3)
     message(STATUS "Not using LLVM")
     return()
 endif()
@@ -116,7 +114,16 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
-# Include source file lists
+# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
+if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
+    set (LLVM_ENABLE_NVPTX 1)
+    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
+else()
+    set (LLVM_ENABLE_NVPTX 0)
+endif()
+
+# The common lists contain the sources used by the trimmed X86 and AArch64 builds.
+# Other backends and the untrimmed JIT add their own dependencies in the same lists.
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMSupport.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMTableGen.cmake)
@@ -184,14 +191,6 @@ endif()
 
 if (ENABLE_XRAY)
     include(${LLVM_CMAKE_DIR}/sources/LLVMXRay.cmake)
-endif()
-
-# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
-if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
-    set (LLVM_ENABLE_NVPTX 1)
-    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
-else()
-    set (LLVM_ENABLE_NVPTX 0)
 endif()
 
 #
@@ -338,14 +337,19 @@ set(LLVM_COMPILE_DEFINITIONS
 #   another library, `LLVMDebugInfoDWARF`, and is not affected.
 # - `LLVM_DISABLE_ASM_PRINTING`: the instruction printer, the assembly streamer and the assembly parser.
 #   The GPU engine compiles to PTX, which is text, so it keeps them.
+# - `LLVM_DISABLE_OPTIONAL_PASSES`: the passes that the default optimization pipeline adds only when they are asked
+#   for: with a profile (PGO, sample PGO, MemProf), with options that are off by default (the Attributor, NewGVN,
+#   the IR outliner, ...), and the passes for OpenMP and coroutines, which do nothing on code without them. The JIT
+#   and the GPU engine optimize their modules with this pipeline and never ask for them, so the generated code is the
+#   same (about 3.5 MiB of the binary).
 # Turn the option off to print the assembly of the compiled code (`PRINT_ASSEMBLY` in `CHJIT.cpp`).
-option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 if (LLVM_TRIM_FOR_JIT)
     list (APPEND LLVM_COMPILE_DEFINITIONS
         LLVM_DISABLE_GLOBAL_ISEL
         LLVM_DISABLE_FAST_ISEL
         LLVM_DISABLE_PIPELINE_PARSING
         LLVM_DISABLE_DEBUG_INFO_EMISSION
+        LLVM_DISABLE_OPTIONAL_PASSES
     )
     if (NOT LLVM_ENABLE_NVPTX)
         list (APPEND LLVM_COMPILE_DEFINITIONS LLVM_DISABLE_ASM_PRINTING)
@@ -922,6 +926,15 @@ add_dependencies(llvm_tablegen_outputs llvm_gen_vt)
 function(add_llvm_library name)
     cmake_parse_arguments(ARG "NO_TABLEGEN" "" "SOURCES;DEPENDS" ${ARGN})
 
+    if (NOT ARG_SOURCES)
+        # Nothing of this library is linked into ClickHouse, but other libraries still depend on it.
+        add_library(${name} INTERFACE)
+        if(ARG_DEPENDS)
+            target_link_libraries(${name} INTERFACE ${ARG_DEPENDS})
+        endif()
+        return()
+    endif()
+
     add_library(${name} STATIC ${ARG_SOURCES})
 
     target_include_directories(${name} PUBLIC ${LLVM_INCLUDE_DIRS})
@@ -1042,7 +1055,7 @@ endif()
 #
 # Create the interface library that ClickHouse links against
 #
-if (NOT ENABLE_EMBEDDED_COMPILER AND NOT ENABLE_DWARF_PARSER)
+if (NOT ENABLE_EMBEDDED_COMPILER)
     set (REQUIRED_LLVM_LIBRARIES LLVMSupport)
 else()
     set (REQUIRED_LLVM_LIBRARIES
