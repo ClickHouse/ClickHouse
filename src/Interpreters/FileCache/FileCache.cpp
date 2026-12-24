@@ -2932,7 +2932,7 @@ void FileCache::assertCacheCorrectness()
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheCheckCorrectnessMicroseconds);
     ProfileEvents::increment(ProfileEvents::FilesystemCacheCheckCorrectness);
 
-    metadata.iterate([&](LockedKey & locked_key)
+    metadata.forEachLockedKey([&](LockedKey & locked_key)
     {
         for (const auto & [_, file_segment_metadata] : locked_key)
         {
