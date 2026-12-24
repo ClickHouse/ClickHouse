@@ -1,0 +1,9 @@
+-- without a row policy the index is readable
+engineering
+finance
+hr
+-- base table honours the policy
+1	engineering
+3	engineering
+-- mergeTreeIndex must not expose primary key values of policy-hidden rows
+-- mergeTreeAnalyzeIndexes tells whether there are rows that match a predicate, also among the policy-hidden rows

@@ -3,6 +3,7 @@
 #include "config.h"
 
 #if USE_ARROWFLIGHT
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
 
@@ -21,7 +22,7 @@ public:
     struct Configuration
     {
         String host;
-        int port;
+        int port{};
         String dataset_name;
         /// Whether the client should authenticate to the server with HTTP basic authentication.
         bool use_basic_authentication = false;
@@ -68,6 +69,9 @@ private:
     String dataset_name;
     Poco::Logger * log;
 };
+
+/// The `SecretArgumentsSpec` of the `ArrowFlight` table engine and the `arrowFlight` table function.
+SecretArgumentsSpec arrowFlightSecretArguments();
 
 void registerStorageArrowFlight(StorageFactory & factory);
 
