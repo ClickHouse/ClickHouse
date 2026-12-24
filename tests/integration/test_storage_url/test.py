@@ -1796,45 +1796,63 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
 
 
 SYNC_LOAD_CONFIG_PATH = "/etc/clickhouse-server/config.d/sync_load_databases.xml"
-S3_NO_RETRIES_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_no_retries.xml"
+NO_RETRIES_CONFIG_PATH = "/etc/clickhouse-server/users.d/no_retries.xml"
 
 
-def test_stored_s3_table_without_format_endpoint_down_on_restart():
+@pytest.mark.parametrize(
+    "engine, collection_arguments, path, expected, is_writable",
+    [
+        pytest.param("S3", "no_sign_request = 1", "data/no_extension/part1", "3\n", True, id="s3"),
+        pytest.param("URL", "compression_method = 'none'", "data/2025/part*", "12\n", False, id="url_wildcard"),
+    ],
+)
+def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
+    engine, collection_arguments, path, expected, is_writable
+):
     # A stored table whose format cannot be detected because its endpoint is down loads, also when the server waits for it.
     def write_config(path, config):
         node1.exec_in_container(["bash", "-c", f"echo '<clickhouse>{config}</clickhouse>' > {path}"])
 
-    collection = "s3_endpoint_down"
-    table = "s3_endpoint_down_without_format"
-    data_url = "http://resolver:8087/data/no_extension/part1"
+    collection = f"endpoint_down_{engine}"
+    table = f"endpoint_down_without_format_{engine}"
+    data_url = f"http://resolver:8087/{path}"
     node1.query(f"DROP TABLE IF EXISTS {table}")
     node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
-    node1.query(f"CREATE NAMED COLLECTION {collection} AS url = '{data_url}', no_sign_request = 1, format = 'TSV'")
+    node1.query(f"CREATE NAMED COLLECTION {collection} AS url = '{data_url}', {collection_arguments}, format = 'TSV'")
     try:
-        node1.query(f"CREATE TABLE {table} (x UInt64) ENGINE = S3({collection})")
-        assert node1.query(f"SELECT * FROM {table} ORDER BY ALL") == "1\n2\n"
+        node1.query(
+            f"CREATE TABLE {table} (x UInt64) ENGINE = {engine}({collection})",
+            settings={"allow_url_wildcard_from_index_pages": 1},
+        )
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
         # Like the definition of a table created before 24.12, which has no format.
-        node1.query(f"ALTER NAMED COLLECTION {collection} SET format = 'auto', url = 'http://127.0.0.1:1/data/no_extension/part1'")
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET format = 'auto', url = 'http://127.0.0.1:1/{path}'")
         # Else the client retries the refused connection for minutes.
-        write_config(S3_NO_RETRIES_CONFIG_PATH, "<profiles><default><s3_retry_attempts>0</s3_retry_attempts></default></profiles>")
+        write_config(
+            NO_RETRIES_CONFIG_PATH,
+            "<profiles><default><s3_retry_attempts>0</s3_retry_attempts><http_max_tries>1</http_max_tries></default></profiles>",
+        )
         write_config(SYNC_LOAD_CONFIG_PATH, "<async_load_databases>false</async_load_databases>")
         node1.restart_clickhouse()
 
         assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table}'") == f"{table}\n"
-        for query in (f"SELECT * FROM {table}", f"INSERT INTO {table} VALUES (3)"):
+        queries = [f"SELECT * FROM {table}"]
+        if is_writable:
+            queries.append(f"INSERT INTO {table} VALUES (3)")
+        for query in queries:
             error = node1.query_and_get_error(query)
             assert "Connection refused" in error, error
 
         node1.query(f"ALTER NAMED COLLECTION {collection} SET url = '{data_url}'")
         node1.query(f"DETACH TABLE {table}")
         node1.query(f"ATTACH TABLE {table}")
-        assert node1.query(f"SELECT * FROM {table} ORDER BY ALL") == "1\n2\n"
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
     finally:
         node1.exec_in_container(["rm", "-f", SYNC_LOAD_CONFIG_PATH])
         node1.restart_clickhouse()
         node1.query(f"DROP TABLE IF EXISTS {table}")
         node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
-        node1.exec_in_container(["rm", "-f", S3_NO_RETRIES_CONFIG_PATH])
+        node1.exec_in_container(["rm", "-f", NO_RETRIES_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
 
 

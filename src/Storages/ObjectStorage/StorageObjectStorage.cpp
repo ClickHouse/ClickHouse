@@ -331,9 +331,10 @@ StorageObjectStorage::StorageObjectStorage(
         {
             resolveSchemaAndFormat(columns, configuration->format, object_storage, configuration, format_settings, sample_path, context);
         }
-        catch (const Exception &)
+        catch (const Poco::Exception &)
         {
             /// A stored definition loads with the format unresolved: its reads and writes detect it again, see `checkHeadersAndFormat`.
+            /// The HTTP requests of a wildcard `URL` table throw a `Poco::Exception`, not an `Exception`.
             if (!configuration->may_keep_format_unresolved || configuration->format != "auto" || columns_in_table_or_function_definition.empty())
                 throw;
             tryLogCurrentException(log, "Cannot detect the format, it stays unresolved", LogsLevel::warning);
