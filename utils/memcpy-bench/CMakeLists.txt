@@ -17,7 +17,9 @@ clickhouse_add_executable (memcpy-bench
     glibc/memmove-avx512-no-vzeroupper.S
     )
 
-add_compile_options(memcpy-bench PRIVATE -fno-tree-loop-distribute-patterns)
+# Do not let the compiler replace copy and fill loops of the benchmarked implementations with calls to `memcpy`, `memmove`, `memset`.
+# It is the Clang equivalent of `-fno-tree-loop-distribute-patterns` from GCC, which Clang rejects.
+target_compile_options(memcpy-bench PRIVATE -fno-builtin-memcpy -fno-builtin-memmove -fno-builtin-memset)
 
 if (OS_SUNOS)
     target_compile_options(memcpy-bench PRIVATE "-Wa,--divide")
@@ -31,4 +33,6 @@ set_source_files_properties(memcpy-bench.cpp PROPERTIES COMPILE_FLAGS "-Wno-used
 
 target_include_directories(memcpy-bench PRIVATE .)
 target_link_libraries(memcpy-bench PRIVATE clickhouse_common_io boost::program_options ch_contrib::stringzilla)
+# No wasmtime objects are linked, see `contrib/wasmtime-cmake`.
+set_target_properties(memcpy-bench PROPERTIES CLICKHOUSE_WITHOUT_WASMTIME TRUE)
 
