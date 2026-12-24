@@ -1,0 +1,38 @@
+1
+1
+3
+5
+10
+4
+TABLE alias: __table1, table_name: t1
+TABLE alias: __table1, table_name: t2
+TABLE alias: __table1, table_name: t3
+TABLE alias: __table1, table_name: t4
+-
+TABLE alias: __table1, table_name: t1
+TABLE alias: __table1, table_name: t2
+TABLE alias: __table1, table_name: t3
+TABLE alias: __table1, table_name: t4
+TABLE alias: __table1, table_name: system.one
+TABLE alias: __table5, table_name: t2
+-
+TABLE alias: __table1, table_name: t1
+TABLE alias: __table1, table_name: t2
+TABLE alias: __table1, table_name: t3
+TABLE alias: __table1, table_name: t2
+TABLE alias: __table1, table_name: t3
+-
+TABLE alias: __table1, table_name: t1
+TABLE alias: __table2, table_name: _materialized_cte_s
+QUERY alias: __table3, is_subquery: 1, is_cte: 1, is_materialized: 1, cte_name: s
+TABLE alias: __table4, table_name: t2
+TABLE alias: __table1, table_name: t3
+TABLE alias: __table7, table_name: _materialized_cte_s
+QUERY alias: __table8, is_subquery: 1, is_cte: 1, is_materialized: 1, cte_name: s
+TABLE alias: __table9, table_name: t2
+TABLE alias: __table1, table_name: t3
+4
+6
+10
+20
+6
