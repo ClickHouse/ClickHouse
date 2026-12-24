@@ -211,6 +211,10 @@ void ASTColumnsReplaceTransformer::Replacement::formatImpl(
 {
     chassert(children.size() == 1);
 
+    /// `(expr AS alias) AS name`: without the parentheses it would be `expr AS alias AS name`, which cannot be parsed.
+    if (!children[0]->tryGetAlias().empty())
+        frame.need_parens = true;
+
     children[0]->format(ostr, settings, state, frame);
     ostr << " AS " << backQuoteIfNeed(name);
 }
