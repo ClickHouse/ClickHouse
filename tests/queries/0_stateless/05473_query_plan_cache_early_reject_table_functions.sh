@@ -36,3 +36,5 @@ run "WITH c AS MATERIALIZED (SELECT x FROM t) SELECT count() FROM c AS a, c AS b
 
 echo "-- table function in an IN subquery"
 run "SELECT count() FROM t WHERE x IN (SELECT a FROM format(JSONEachRow, '{\"a\":1}\n{\"a\":2}'))"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t"

@@ -101,4 +101,11 @@ run_inline
 $CLICKHOUSE_CLIENT --query "
     DROP ROW POLICY ${POLICY_NAME} ON ${CLICKHOUSE_DATABASE}.v_inline;
     DROP USER ${USER_NAME};
+    DROP VIEW v_now;
+    DROP VIEW v_current_timestamp;
+    DROP VIEW v_alias;
+    DROP VIEW v_deterministic;
+    DROP VIEW v_inline;
+    DROP TABLE t_alias;
+    DROP TABLE t;
 "
