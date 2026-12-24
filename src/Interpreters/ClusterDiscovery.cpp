@@ -36,6 +36,11 @@
 #include <fmt/ranges.h>
 
 
+namespace ProfileEvents
+{
+    extern const Event ZooKeeperWatchTriggeredClusterDiscovery;
+}
+
 namespace DB
 {
 
@@ -54,9 +59,9 @@ namespace FailPoints
 namespace
 {
 
-fs::path getShardsListPath(const String & zk_root)
+String getShardsListPath(const String & zk_root)
 {
-    return fs::path(zk_root + "/shards");
+    return zk_root + "/shards";
 }
 
 }
@@ -66,8 +71,8 @@ ClusterDiscovery::ClusterInfo::ClusterInfo(const String & name_,
     const String & zk_root_,
     const String & host_name,
     const String & username_,
-    const String & password_,
-    const String & cluster_secret_,
+    std::string_view password_,
+    std::string_view cluster_secret_,
     UInt16 port,
     bool secure,
     size_t shard_id,
@@ -170,7 +175,7 @@ ClusterDiscovery::ClusterDiscovery(
     : context(Context::createCopy(context_))
     , current_node_name(toString(ServerUUID::get()))
     , log(getLogger("ClusterDiscovery"))
-    , macros(macros_)
+    , macros(std::move(macros_))
 {
     LOG_DEBUG(log, "Cluster discovery is enabled");
 
@@ -191,6 +196,14 @@ ClusterDiscovery::ClusterDiscovery(
         const auto & cluster_secret = config.getString(cluster_config_prefix + ".secret", "");
         if (!password.empty() && !cluster_secret.empty())
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Both 'password' and 'secret' are specified for cluster '{}', only one option can be used at the same time", key);
+
+        /// Warn here, once per cluster, and not in `makeCluster`, which runs on every change of the members.
+        if (!cluster_secret.empty() && !config.getBool(cluster_config_prefix + ".secure", false))
+            LOG_WARNING(log,
+                "Cluster '{}' has a `<secret>` in its `<discovery>` configuration, but not `<secure>1</secure>`. "
+                "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
+                "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
+                key);
 
         if (!zk_multicluster_name_and_root.empty())
         {
@@ -227,6 +240,19 @@ ClusterDiscovery::ClusterDiscovery(
         String zk_root = zkutil::extractZooKeeperPath(zk_name_and_root, true);
         String zk_name = zkutil::extractZooKeeperName(zk_name_and_root);
 
+        /// Advertise the port peers must actually dial: with `secure` enabled that is `tcp_port_secure`, not `tcp_port`.
+        /// Observers do not register themselves, so they only need client-side TLS and no local secure listener.
+        bool is_secure_connection = config.getBool(cluster_config_prefix + ".secure", false);
+        UInt16 advertised_port = context->getTCPPort();
+        if (is_secure_connection && !is_observer)
+        {
+            auto secure_port = context->getTCPPortSecure();
+            if (!secure_port)
+                throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
+                    "Cluster '{}' has 'secure' enabled in its discovery config, but 'tcp_port_secure' is not set", key);
+            advertised_port = *secure_port;
+        }
+
         clusters_info.emplace(
             key,
             ClusterInfo(
@@ -237,8 +263,8 @@ ClusterDiscovery::ClusterDiscovery(
                 /* username= */ config.getString(cluster_config_prefix + ".user", context->getUserName()),
                 /* password= */ password,
                 /* cluster_secret= */ cluster_secret,
-                /* port= */ context->getTCPPort(),
-                /* secure= */ config.getBool(cluster_config_prefix + ".secure", false),
+                /* port= */ advertised_port,
+                /* secure= */ is_secure_connection,
                 /* shard_id= */ config.getUInt(cluster_config_prefix + ".shard", 0),
                 /* observer_mode= */ is_observer,
                 /* invisible= */ ConfigHelper::getBool(config, cluster_config_prefix + ".invisible")
@@ -257,7 +283,7 @@ ClusterDiscovery::ClusterDiscovery(
     /// Init get_nodes_callbacks after init clusters_to_update.
     for (const auto & e : clusters_info)
         get_nodes_callbacks[e.first] = std::make_shared<Coordination::WatchCallback>(
-            [cluster_name = e.first, my_clusters_to_update = clusters_to_update](auto)
+            [cluster_name = e.first, my_clusters_to_update = clusters_to_update](const auto &)
             {
                 my_clusters_to_update->set(cluster_name);
             });
@@ -265,7 +291,7 @@ ClusterDiscovery::ClusterDiscovery(
     for (auto & path : multicluster_discovery_paths)
     {
         path.watch_callback = std::make_shared<Coordination::WatchCallback>(
-            [my_need_update = path.need_update, my_flag = clusters_to_update](auto)
+            [my_need_update = path.need_update, my_flag = clusters_to_update](const auto &)
             {
                 my_need_update->store(true);
                 my_flag->set();
@@ -294,7 +320,7 @@ Strings ClusterDiscovery::getNodeNames(zkutil::ZooKeeperPtr & zk,
                 cluster_name,
                 my_clusters_to_update = clusters_to_update,
                 my_discovery_paths_need_update = multicluster_discovery_paths[zk_root_index - 1].need_update
-                ](auto)
+                ](const auto &)
                 {
                     my_discovery_paths_need_update->store(true);
                     my_clusters_to_update->set(cluster_name);
@@ -302,7 +328,10 @@ Strings ClusterDiscovery::getNodeNames(zkutil::ZooKeeperPtr & zk,
             auto res = get_nodes_callbacks.insert(std::make_pair(cluster_name, watch_dynamic_callback));
             callback = res.first;
         }
-        nodes = zk->getChildrenWatch(getShardsListPath(zk_root), &stat, callback->second);
+        nodes = zk->getChildrenWatch(
+            getShardsListPath(zk_root),
+            &stat,
+            Coordination::WatchCallbackPtrOrEventPtr{callback->second, ProfileEvents::ZooKeeperWatchTriggeredClusterDiscovery});
     }
     else
         nodes = zk->getChildren(getShardsListPath(zk_root), &stat);
@@ -320,7 +349,7 @@ ClusterDiscovery::NodesInfo ClusterDiscovery::getNodes(zkutil::ZooKeeperPtr & zk
     for (const auto & node_uuid : node_uuids)
     {
         String payload;
-        bool ok = zk->tryGet(getShardsListPath(zk_root) / node_uuid, payload) &&
+        bool ok = zk->tryGet(zkutil::joinZooKeeperPath(getShardsListPath(zk_root), node_uuid), payload) &&
                   NodeInfo::parse(payload, result[node_uuid]);
         if (!ok)
         {
@@ -338,7 +367,7 @@ ClusterDiscovery::NodesInfo ClusterDiscovery::getNodes(zkutil::ZooKeeperPtr & zk
 bool ClusterDiscovery::needUpdate(const Strings & node_uuids, const NodesInfo & nodes)
 {
     bool has_difference = node_uuids.size() != nodes.size() ||
-                          std::any_of(node_uuids.begin(), node_uuids.end(), [&nodes] (auto u) { return !nodes.contains(u); });
+                          std::any_of(node_uuids.begin(), node_uuids.end(), [&nodes] (const auto & u) { return !nodes.contains(u); });
     {
         /// Just to log updated nodes, suboptimal, but should be ok for expected update sizes
         std::set<String> new_names(node_uuids.begin(), node_uuids.end());
@@ -372,6 +401,11 @@ bool ClusterDiscovery::needUpdate(const Strings & node_uuids, const NodesInfo & 
 ClusterPtr ClusterDiscovery::makeCluster(const ClusterInfo & cluster_info)
 {
     std::vector<Strings> shards;
+    /// The shard ids the shards are grouped by, in the order the shards end up numbered. `Cluster`
+    /// renumbers them `1..N`, so these are what a shard number of the resulting cluster actually means:
+    /// once the last node of some shard is gone from the visible set, every later shard shifts down
+    /// while the cluster name stays the same.
+    Strings shard_ids;
     {
         std::map<size_t, Strings> replica_addresses;
 
@@ -386,15 +420,22 @@ ClusterPtr ClusterDiscovery::makeCluster(const ClusterInfo & cluster_info)
         }
 
         shards.reserve(replica_addresses.size());
-        for (auto & [_, replicas] : replica_addresses)
+        shard_ids.reserve(replica_addresses.size());
+        for (auto & [shard_id, replicas] : replica_addresses)
+        {
             shards.emplace_back(std::move(replicas));
+            shard_ids.emplace_back(toString(shard_id));
+        }
     }
 
     bool secure = cluster_info.current_node.secure;
+    /// The port is used to decide which members are this server itself. Without a local secure listener
+    /// (possible for an observer) no member can be this server, so use 0, which never matches: falling back to
+    /// the default secure port would mark another server on the same host listening on it as local.
     ClusterConnectionParameters params{
         /* username= */ cluster_info.username,
         /* password= */ cluster_info.password,
-        /* clickhouse_port= */ secure ? context->getTCPPortSecure().value_or(DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort(),
+        /* clickhouse_port= */ secure ? context->getTCPPortSecure().value_or(0) : context->getTCPPort(),
         /* treat_local_as_remote= */ false,
         /* treat_local_port_as_remote= */ false, /// should be set only for clickhouse-local, but cluster discovery is not used there
         /* secure= */ secure,
@@ -402,10 +443,18 @@ ClusterPtr ClusterDiscovery::makeCluster(const ClusterInfo & cluster_info)
         /* priority= */ Priority{1},
         /* cluster_name= */ cluster_info.name,
         /* cluster_secret= */ cluster_info.cluster_secret};
+    /// The nodes register at `<zk_root>/shards/<server uuid>` with no component for the name the cluster
+    /// is configured under, so two `remote_servers` entries over one discovery path read the same znodes
+    /// and agree on which shard a node belongs to. Keying the identity by the discovery path rather than
+    /// by the entry's name therefore keeps parallel replicas through either name, while two discovery
+    /// paths whose nodes happen to carry the same `discovery.shard` numbers stay foreign to each other.
+    const String shard_scope_key = Cluster::makeKeeperScopeKey(cluster_info.zk_name, cluster_info.zk_root);
     auto cluster = std::make_shared<Cluster>(
         context->getSettingsRef(),
         shards,
-        params);
+        params,
+        shard_ids,
+        shard_scope_key);
     return cluster;
 }
 
@@ -423,13 +472,13 @@ bool ClusterDiscovery::upsertCluster(ClusterInfo & cluster_info)
 
     auto zk = context->getDefaultOrAuxiliaryZooKeeper(cluster_info.zk_name);
 
-    int start_version;
+    int start_version = 0;
     Strings node_uuids = getNodeNames(zk, cluster_info.zk_root, cluster_info.name, &start_version, false, cluster_info.zk_root_index);
     auto & nodes_info = cluster_info.nodes_info;
     auto on_exit = [this, start_version, &zk, &cluster_info, &nodes_info]()
     {
         /// in case of successful update we still need to check if configuration of cluster still valid and also set watch callback
-        int current_version;
+        int current_version = 0;
         getNodeNames(zk, cluster_info.zk_root, cluster_info.name, &current_version, true, cluster_info.zk_root_index);
 
         if (current_version != start_version)
@@ -470,9 +519,7 @@ bool ClusterDiscovery::upsertCluster(ClusterInfo & cluster_info)
 
     if (nodes_info.empty())
     {
-        String name = cluster_info.name;
-        /// cluster_info removed inside removeCluster, can't use reference to name.
-        removeCluster(name);
+        removeCluster(cluster_info.name, /* is_dynamic_cluster */cluster_info.zk_root_index != 0);
         return true;
     }
 
@@ -483,21 +530,27 @@ bool ClusterDiscovery::upsertCluster(ClusterInfo & cluster_info)
     return true;
 }
 
-void ClusterDiscovery::removeCluster(const String & name)
+void ClusterDiscovery::removeCluster(const String & name, bool is_dynamic)
 {
     {
         std::lock_guard lock(mutex);
         cluster_impls.erase(name);
     }
-    clusters_to_update->remove(name);
-    get_nodes_callbacks.erase(name);
-    LOG_DEBUG(log, "Dynamic cluster '{}' removed successfully", name);
+    /// For static clusters (defined in config), `clusters_to_update` and `get_nodes_callbacks`
+    /// are initialized once at startup and must persist so the cluster can be re-registered after
+    /// a ZooKeeper session loss. Dynamic clusters own their entries and must clean them up.
+    if (is_dynamic)
+    {
+        clusters_to_update->remove(name);
+        get_nodes_callbacks.erase(name);
+        LOG_DEBUG(log, "Dynamic cluster '{}' removed successfully", name);
+    }
 }
 
 void ClusterDiscovery::registerInZk(zkutil::ZooKeeperPtr & zk, ClusterInfo & info)
 {
     /// Create root node in observer mode not to get 'No node' error
-    String node_path = getShardsListPath(info.zk_root) / current_node_name;
+    String node_path = zkutil::joinZooKeeperPath(getShardsListPath(info.zk_root), current_node_name);
     zk->createAncestors(node_path);
 
     if (info.current_node_is_observer)
@@ -584,7 +637,10 @@ void ClusterDiscovery::findDynamicClusters(
 
         auto zk = context->getDefaultOrAuxiliaryZooKeeper(path.zk_name);
 
-        auto clusters = zk->getChildrenWatch(path.zk_path, nullptr, path.watch_callback);
+        auto clusters = zk->getChildrenWatch(
+            path.zk_path,
+            nullptr,
+            Coordination::WatchCallbackPtrOrEventPtr{path.watch_callback, ProfileEvents::ZooKeeperWatchTriggeredClusterDiscovery});
 
         for (const auto & cluster : clusters)
         {
@@ -719,7 +775,7 @@ bool ClusterDiscovery::runMainThread(std::function<void()> up_to_date_callback)
             clusters_to_insert.insert(cluster_name);
 
         for (const auto & cluster_name : clusters_to_remove)
-            removeCluster(cluster_name);
+            removeCluster(cluster_name, /* is_dynamic_cluster */true);
 
         clusters_info.merge(new_dynamic_clusters_info);
 
@@ -862,12 +918,10 @@ String ClusterDiscovery::NodeInfo::serialize() const
     Poco::JSON::Object json;
     json.set("version", data_ver);
     json.set("address", address);
+    json.set("secure", secure);
     json.set("shard_id", shard_id);
 
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 }

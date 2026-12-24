@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Access/Common/AccessEntityType.h>
 
@@ -8,7 +9,6 @@ namespace DB
 {
 class ASTRowPolicyNames;
 
-using Strings = std::vector<String>;
 
 /** SHOW CREATE USER [name | CURRENT_USER]
   * SHOW CREATE USERS [name [, name2 ...]
@@ -26,7 +26,7 @@ using Strings = std::vector<String>;
 class ASTShowCreateAccessEntityQuery : public ASTQueryWithOutput
 {
 public:
-    AccessEntityType type;
+    AccessEntityType type{};
     Strings names;
     boost::intrusive_ptr<ASTRowPolicyNames> row_policy_names;
 

@@ -1,9 +1,13 @@
 #include <Storages/MergeTree/MergeTreePartInfo.h>
+
+#include <algorithm>
+#include <cctype>
+#include <Core/ProtocolDefines.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/DateLUTImpl.h>
-#include <Core/ProtocolDefines.h>
+#include <Common/SipHash.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 
@@ -13,7 +17,9 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_DATA_PART_NAME;
+    extern const int INCORRECT_DATA;
     extern const int INVALID_PARTITION_VALUE;
+    extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
 
@@ -83,7 +89,7 @@ std::optional<MergeTreePartInfo> MergeTreePartInfo::tryParsePartName(
     {
         while (!in.eof())
         {
-            char c;
+            char c = 0;
             readChar(c, in);
             if (c == '_')
                 break;
@@ -204,6 +210,18 @@ String MergeTreePartInfo::getPartNameForLogs() const
     return getPartNameV1();
 }
 
+UInt64 MergeTreePartInfo::hash() const
+{
+    /// Every field `operator==` compares except `kind`, which is a pure function of the partition id
+    SipHash state;
+    state.update(partition_id);
+    state.update(min_block);
+    state.update(max_block);
+    state.update(level);
+    state.update(mutation);
+    return state.get64();
+}
+
 String MergeTreePartInfo::getPartNameV1() const
 {
     WriteBufferFromOwnString wb;
@@ -216,7 +234,7 @@ String MergeTreePartInfo::getPartNameV1() const
     writeChar('_', wb);
     if (use_legacy_max_level)
     {
-        assert(level == MAX_LEVEL);
+        chassert(level == MAX_LEVEL);
         writeIntText(LEGACY_MAX_LEVEL, wb);
     }
     else
@@ -255,7 +273,7 @@ String MergeTreePartInfo::getPartNameV0(DayNum left_date, DayNum right_date) con
     writeChar('_', wb);
     if (use_legacy_max_level)
     {
-        assert(level == MAX_LEVEL);
+        chassert(level == MAX_LEVEL);
         writeIntText(LEGACY_MAX_LEVEL, wb);
     }
     else
@@ -274,7 +292,14 @@ String MergeTreePartInfo::getPartNameV0(DayNum left_date, DayNum right_date) con
 
 void MergeTreePartInfo::serialize(WriteBuffer & out) const
 {
-    UInt64 version = DBMS_MERGE_TREE_PART_INFO_VERSION;
+    serialize(out, DBMS_MERGE_TREE_PART_INFO_VERSION);
+}
+
+void MergeTreePartInfo::serialize(WriteBuffer & out, UInt64 version) const
+{
+    if (version == 0 || version > DBMS_MERGE_TREE_PART_INFO_VERSION)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write MergeTreePart info at version {}, the newest is {}",
+            version, DBMS_MERGE_TREE_PART_INFO_VERSION);
     /// Must be the first
     writeIntBinary(version, out);
 
@@ -295,18 +320,26 @@ String MergeTreePartInfo::describe() const
 
 void MergeTreePartInfo::deserialize(ReadBuffer & in)
 {
-    UInt64 version;
+    UInt64 version = 0;
     readIntBinary(version, in);
-    if (version != DBMS_MERGE_TREE_PART_INFO_VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Version for MergeTreePart info mismatched. Got: {}, supported version: {}",
+    /// A newer server reads what an older one wrote.
+    if (version == 0 || version > DBMS_MERGE_TREE_PART_INFO_VERSION)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Version for MergeTreePart info mismatched. Got: {}, supported versions: 1 to {}",
             version, DBMS_MERGE_TREE_PART_INFO_VERSION);
 
-    readStringBinary(partition_id, in);
+    /// Through the setter, which re-derives `kind` from the id; a direct assignment to the field would not.
+    String new_partition_id;
+    readStringBinary(new_partition_id, in);
+    setPartitionId(new_partition_id);
+
     readIntBinary(min_block, in);
     readIntBinary(max_block, in);
     readIntBinary(level, in);
     readIntBinary(mutation, in);
     readBoolText(use_legacy_max_level, in);
+    if (use_legacy_max_level && level != MAX_LEVEL)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Part info {}_{}_{} has the legacy max level flag with level {}, expected {}",
+            partition_id, min_block, max_block, level, MAX_LEVEL);
 }
 
 bool MergeTreePartInfo::areAllBlockNumbersCovered(const MergeTreePartInfo & blocks_range, std::vector<MergeTreePartInfo> candidates)
@@ -343,7 +376,21 @@ DetachedPartInfo DetachedPartInfo::parseDetachedPartName(
     part_info.disk = disk;
     part_info.dir_name = dir_name;
 
-    /// First, try to find known prefix and parse dir_name as <prefix>_<part_name>.
+    /// First let's check if it ends with the "_tryN" suffix
+    if (const auto try_n_pos = dir_name.rfind(TRY_N_SUFFIX); try_n_pos != String::npos)
+    {
+        chassert(dir_name.size() >= 2);
+        const auto first_char_pos_after_try_n = try_n_pos + TRY_N_SUFFIX.size();
+        /// Require at least one digit after "_try" and accept any number of trailing digits
+        if (first_char_pos_after_try_n < dir_name.size()
+            && std::all_of(dir_name.begin() + first_char_pos_after_try_n, dir_name.end(), [](unsigned char c) { return std::isdigit(c); }))
+        {
+            dir_name.remove_suffix(dir_name.size() - try_n_pos);
+            part_info.has_try_suffix = true;
+        }
+    }
+
+    /// Second, try to find known prefix and parse dir_name as <prefix>_<part_name>.
     /// Arbitrary strings are not allowed for partition_id, so known_prefix cannot be confused with partition_id.
     for (std::string_view known_prefix : DETACH_REASONS)
     {
@@ -399,7 +446,6 @@ DetachedPartInfo DetachedPartInfo::parseDetachedPartName(
     else
         part_info.valid_name = false;
 
-    // TODO what if name contains "_tryN" suffix?
     return part_info;
 }
 

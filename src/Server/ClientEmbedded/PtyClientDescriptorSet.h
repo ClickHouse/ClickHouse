@@ -1,10 +1,6 @@
 #pragma once
 
-#if defined(OS_LINUX)
-
 #include <Server/ClientEmbedded/IClientDescriptorSet.h>
-#include <boost/iostreams/device/file_descriptor.hpp>
-#include <boost/iostreams/stream.hpp>
 #include <Poco/Pipe.h>
 #include <base/types.h>
 
@@ -23,11 +19,10 @@ public:
     }
 
     DescriptorSet getDescriptorsForServer() override { return DescriptorSet{.in = pty_master.get(), .out = pty_master.get(), .err = -1}; }
-    StreamSet getStreamsForClient() override { return StreamSet{.in = input_stream, .out = output_stream, .err = output_stream}; }
     void changeWindowSize(int width, int height, int width_pixels, int height_pixels) const;
     void closeServerDescriptors() override { pty_master.close(); }
     void closeStdIn() override {}
-    bool isPty() const override { return true; }
+    [[nodiscard]] bool isPty() const override { return true; }
 
 private:
     class FileDescriptorWrapper
@@ -41,11 +36,14 @@ private:
             fd = fd_;
         }
 
-        int get() const { return fd; }
+        [[nodiscard]] int get() const { return fd; }
 
         void close();
 
-        ~FileDescriptorWrapper() { close(); } // may throw, thus std::terminate
+        /// Destructor must not throw: a thrown ErrnoException during stack
+        /// unwinding (e.g. on session teardown for `/webterminal`) would call
+        /// `std::terminate` and bring the server down. Swallow and log instead.
+        ~FileDescriptorWrapper();
 
     private:
         int fd = -1;
@@ -54,14 +52,6 @@ private:
     String term_name;
     FileDescriptorWrapper pty_master;
     FileDescriptorWrapper pty_slave;
-
-    // Provide streams on top of file descriptors
-    boost::iostreams::file_descriptor_source fd_source; // handles pty_slave lifetime
-    boost::iostreams::file_descriptor_sink fd_sink;
-    boost::iostreams::stream<boost::iostreams::file_descriptor_source> input_stream;
-    boost::iostreams::stream<boost::iostreams::file_descriptor_sink> output_stream;
 };
 
 }
-
-#endif

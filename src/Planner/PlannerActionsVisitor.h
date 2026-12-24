@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/Names.h>
-#include <Core/NamesAndTypes.h>
 
 #include <Interpreters/Context_fwd.h>
 
@@ -42,7 +41,7 @@ class PlannerActionsVisitor
 public:
     explicit PlannerActionsVisitor(
       const PlannerContextPtr & planner_context_,
-      const ColumnNodePtrWithHashSet & correlated_columns_set_,
+      const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
       bool use_column_identifier_as_action_node_name_ = true);
 
     /** Add actions necessary to calculate expression node into expression dag.
@@ -53,7 +52,7 @@ public:
 
 private:
     const PlannerContextPtr planner_context;
-    const ColumnNodePtrWithHashSet & correlated_columns_set;
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     bool use_column_identifier_as_action_node_name = true;
 };
 
@@ -88,8 +87,7 @@ String calculateConstantActionNodeName(const Field & constant_literal);
   * Window node action name can only be part of window function action name.
   * For column node column node identifier from planner context is used, if use_column_identifier_as_action_node_name = true.
   */
-String calculateWindowNodeActionName(const QueryTreeNodePtr & function_node,
-    const QueryTreeNodePtr & window_node,
+String calculateWindowNodeActionName(const QueryTreeNodePtr & window_node,
     const PlannerContext & planner_context,
     bool use_column_identifier_as_action_node_name = true);
 

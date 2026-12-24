@@ -27,9 +27,23 @@ public:
     template <typename CharT>
     requires (sizeof(CharT) == 1)
     ReadBufferFromMemory(const CharT * buf, size_t size)
-        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0) {}
+        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0)
+    {
+        never_refills = true;
+    }
     explicit ReadBufferFromMemory(std::string_view str)
-        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0) {}
+        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0)
+    {
+        never_refills = true;
+    }
+
+    [[nodiscard]] bool isMemoryBuffer() const override { return true; }
+
+    template <PaddedBufferStorage Storage>
+    void setPaddedStorage(const Storage & storage, size_t storage_offset, size_t size)
+    {
+        BufferBase::setPaddedStorage(storage, storage_offset, size, 0);
+    }
 
     off_t seek(off_t off, int whence) override
     {
@@ -43,6 +57,9 @@ public:
 
 private:
     friend class ReadBufferFromMemoryHelper<ReadBufferFromMemory>;
+
+    /// `final`: `never_refills` makes `refill` skip `nextImpl`, so a subclass must not override it.
+    bool nextImpl() final { return false; }
 };
 
 class ReadBufferFromMemoryFileBase : public ReadBufferFromFileBase, private ReadBufferFromMemoryHelper<ReadBufferFromMemoryFileBase>
@@ -66,6 +83,13 @@ protected:
     {
         return getPositionImpl();
     }
+
+    /// Memory-backed file buffers expose the whole content in `working_buffer` at construction;
+    /// there is no producer behind `nextImpl` to honor an external buffer pointer. Reporting true
+    /// (the `ReadBuffer` default) would make `ReaderExecutor::readIntoBlock` call set(dest, n) +
+    /// next() and see an immediate EOF, losing the bytes. Opt out like the MMap buffers so callers
+    /// fall back to `read(dest, n)`.
+    bool supportsExternalBufferMode() const override { return false; }
 
 private:
     friend class ReadBufferFromMemoryHelper<ReadBufferFromMemoryFileBase>;
