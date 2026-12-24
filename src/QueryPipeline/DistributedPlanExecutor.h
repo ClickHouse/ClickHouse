@@ -81,6 +81,7 @@ String makeUniqueTaskId(const UUID & unique_query_id, const String & task_id);
 String makeUniqueTaskId(const String & unique_query_id, const String & task_id);
 
 struct DistributedQueryPlan;
+struct QueryLogElement;
 
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
@@ -293,10 +294,12 @@ struct DistributedQueryTaskBatch
 /// `execute_locally` is true only when the whole query runs in-process on the initiator, false on a
 /// worker. It selects the exchange transport, so the caller must pass it (see `createExchangeLookup`).
 /// `on_failure` is called while the task's exception is handled and before the task frees its resources.
+/// If `query_log_rows` is set, the rows the task adds to `system.query_log` are also appended to it; it must have
+/// capacity for `MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK` rows, so the append after an exception does not allocate.
 void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
     bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
-    std::function<void()> on_failure = nullptr);
+    std::function<void()> on_failure = nullptr, VectorWithMemoryTracking<QueryLogElement> * query_log_rows = nullptr);
 
 /// Returns object storage and path for temporary files. The storage is created on the first call and belongs to
 /// the global context: see `Context::getOrCreateDistributedQueryTemporaryFilesStorage`.
@@ -317,6 +320,7 @@ struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
 
 struct ExchangeDescription;
+class DistributedExecutionFormatsVersion;
 
 /// `execute_locally` must be the value the plan was built with, not a fresh read of
 /// `distributed_plan_execute_locally`: an ambient read can disagree with the plan and pick a
@@ -328,6 +332,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedExecutionFormatsVersion & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation);

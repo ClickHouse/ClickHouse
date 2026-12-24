@@ -434,7 +434,7 @@ const char * analyzeImpl(
                             flag = true;
                     };
                     /// A flag group, `(?flags)` or `(?flags:regex)`. re2 also accepts an empty flag list, `(?)`.
-                    if (pos + 2 < end && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
+                    if (end - pos > 2 && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
                     {
                         size_t offset = 2;
                         bool seen_i = false;
@@ -472,12 +472,12 @@ const char * analyzeImpl(
                         }
                     }
                     /// (?:regex) means non-capturing parentheses group
-                    else if (pos + 2 < end && pos[1] == '?' && pos[2] == ':')
+                    else if (end - pos > 2 && pos[1] == '?' && pos[2] == ':')
                     {
                         is_non_capturing_group = true;
                         pos += 2;
                     }
-                    else if (pos + 3 < end && pos[1] == '?' && (pos[2] == '<' || pos[2] == '\'' || (pos[2] == 'P' && pos[3] == '<')))
+                    else if (end - pos > 3 && pos[1] == '?' && (pos[2] == '<' || pos[2] == '\'' || (pos[2] == 'P' && pos[3] == '<')))
                     {
                         has_capture = true;
                         pos = skipNameCapturingGroup(pos, pos[2] == 'P' ? 3: 2, end);
