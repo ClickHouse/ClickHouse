@@ -1,0 +1,17 @@
+-- the cached disk is read-only and has a cache
+cached	1	1
+ro	1	0
+-- the second read is served from the cache
+first
+first
+1	0
+-- writes are refused
+TABLE_IS_PERMANENTLY_READ_ONLY
+-- a cache on top of the cached disk
+first
+1
+-- the readers changed nothing in the storage
+same files
+-- a new part of the writer appears
+first
+second
