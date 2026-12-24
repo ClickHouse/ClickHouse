@@ -635,10 +635,10 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const size_t haystack_size = haystack_end - haystack;
-            for (size_t offset = step - sizeof(VolnitskyTraits::Ngram); offset + sizeof(VolnitskyTraits::Ngram) <= haystack_size; offset += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
-                const auto * pos = haystack + offset;
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
@@ -669,10 +669,10 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const size_t haystack_size = haystack_end - haystack;
-            for (size_t offset = step - sizeof(VolnitskyTraits::Ngram); offset + sizeof(VolnitskyTraits::Ngram) <= haystack_size; offset += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
-                const auto * pos = haystack + offset;
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
@@ -708,10 +708,10 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const size_t haystack_size = haystack_end - haystack;
-            for (size_t offset = step - sizeof(VolnitskyTraits::Ngram); offset + sizeof(VolnitskyTraits::Ngram) <= haystack_size; offset += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
-                const auto * pos = haystack + offset;
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
@@ -741,10 +741,10 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const size_t haystack_size = haystack_end - haystack;
-            for (size_t offset = step - sizeof(VolnitskyTraits::Ngram); offset + sizeof(VolnitskyTraits::Ngram) <= haystack_size; offset += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
-                const auto * pos = haystack + offset;
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
