@@ -2893,6 +2893,9 @@ public:
                     pushResult(makeASTFunction(interval_kind.toNameOfFunctionToIntervalDataType(), expr));
                 }
 
+                if (token_pos->type != TokenType::EndOfStream)
+                    return false;
+
                 finished = true;
             }
             return true;
