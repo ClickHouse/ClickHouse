@@ -199,6 +199,11 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
+    /// The name of the stream of the part, or nothing if the part doesn't have it. A column read in place of one that
+    /// a pending mutation drops has only the array sizes it shares with the columns of its `Nested` that stay: the
+    /// other streams named after it are the dropped column's.
+    std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
+
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(
         bool seek_to_start,

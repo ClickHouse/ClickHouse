@@ -39,7 +39,7 @@ namespace
 constexpr MergeTreeData::DataPartStates RESOLVABLE_STATES
     = {MergeTreeData::DataPartState::Active, MergeTreeData::DataPartState::Outdated};
 
-/// Not `part.name`: a bitmap file name may not depend on the table's `format_version`, and the two
+/// Not `part.name`: a bitmap's member name may not depend on the table's `format_version`, and the two
 /// spellings differ for the pre-custom-partitioning one.
 String partNameV1(const IMergeTreeDataPart & part)
 {
@@ -81,9 +81,12 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
 
     const auto part = findPart(part_info);
     if (!part)
+    {
+        throwIfRemovedDuringRead(part_info, *entry);
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Delete bitmap versions of part {} are indexed, but the part is in neither Active nor "
             "Outdated", part_info.getPartNameV1());
+    }
 
     /// The newest visible version names the union.
     const CSN newest = csns.back();
@@ -91,6 +94,10 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
     auto load = [&]
     {
         const auto versions = pinVersions(*entry, newest);
+        /// The pinning skips a version whose holder is out of the set, so a drop that took the parts before it
+        /// would make the read find nothing. The drop erases the entry under the exclusive parts lock that the
+        /// pinning took shared, so it is seen here.
+        throwIfRemovedDuringRead(part_info, *entry);
         auto united = std::make_shared<DeleteBitmap>();
 
         /// Several versions can land between two reads, so the longest cached union may be more than one version
@@ -115,7 +122,7 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
         }
 
         for (size_t i = cached_prefix_size; i < versions.size(); ++i)
-            united->merge(*readVersion(*part, versions[i]));
+            united->merge(*readVersion(*part, *entry, versions[i]));
 
         return united;
     };
@@ -139,8 +146,8 @@ ConstDeleteBitmapPtr DeleteBitmapStore::readLatestBitmap(const MergeTreePartInfo
     return readBitmap(part, UNBOUNDED_CSN).first;
 }
 
-/// Deliberately a directory listing and not the index: this is `system.parts` introspection, and
-/// what it must show is the files physically present -- including the ones this part stages for
+/// Deliberately the part's pack and not the index: this is `system.parts` introspection, and
+/// what it must show is the bitmaps physically present -- including the ones this part stages for
 /// others, which are versions of those targets and appear nowhere in this part's index entry.
 std::vector<DeleteBitmapFileOps::BitmapFile>
 DeleteBitmapStore::listBitmaps(const MergeTreePartInfo & part_info) const
@@ -151,7 +158,7 @@ DeleteBitmapStore::listBitmaps(const MergeTreePartInfo & part_info) const
     if (!part)
         return {};
 
-    auto files = DeleteBitmapFileOps::enumerateFiles(part->getDataPartStorage());
+    auto files = DeleteBitmapFileOps::enumerateFiles(part->getDeleteBitmapsPackReader());
     DeleteBitmapFileOps::sortByVersion(files);
     return files;
 }
@@ -172,6 +179,14 @@ DeleteBitmapStore::PartEntryPtr DeleteBitmapStore::findEntry(const MergeTreePart
     std::lock_guard lock(entries_mutex);
     const auto it = entries.find(part);
     return it == entries.end() ? nullptr : it->second;
+}
+
+void DeleteBitmapStore::throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const
+{
+    std::lock_guard lock(entries_mutex);
+    const auto it = entries.find(part);
+    if (it == entries.end() || it->second.get() != &entry)
+        throw Exception(ErrorCodes::ABORTED, "Part {} was removed while its delete bitmap was being read", part.getPartNameV1());
 }
 
 void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock)
@@ -244,10 +259,10 @@ void DeleteBitmapStore::dropParts(const std::vector<DataPartPtr> & parts, const 
     cache->removeEntriesForParts(identities);
 }
 
-void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage)
+void DeleteBitmapStore::loadPart(const IMergeTreeDataPart & part)
 {
     std::vector<BitmapLink> links;
-    for (const auto & file : DeleteBitmapFileOps::enumerateFiles(storage))
+    for (const auto & file : DeleteBitmapFileOps::enumerateFiles(part.getDeleteBitmapsPackReader()))
     {
         const auto target = MergeTreePartInfo::tryParsePartName(
             file.target, MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING);
@@ -255,13 +270,13 @@ void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPart
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Delete bitmap '{}' in part '{}' does not name a parseable part, so the rows it "
                 "kills cannot be found. Refusing to load the part rather than serve those rows",
-                file.fileName(), part.getPartNameV1());
+                file.memberName(), part.name);
 
         links.push_back({*target, file.version});
     }
 
     if (!links.empty())
-        registerLinks(part, links);
+        registerLinks(part.info, links);
 }
 
 void DeleteBitmapStore::addInwardLink(PartEntry & entry, const HeldBy & link)
@@ -363,11 +378,12 @@ DeleteBitmap DeleteBitmapStore::CarriedBitmap::readUnion() const
     DeleteBitmap bitmap_union;
     for (const auto & [held_in, file] : files)
     {
-        const auto version = DeleteBitmapFileOps::tryReadBitmap(held_in->getDataPartStorage(), file);
+        const auto version
+            = DeleteBitmapFileOps::tryReadBitmap(held_in->getDataPartStorage(), held_in->getDeleteBitmapsPackReader(), file);
         if (!version)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Part {} holds a delete bitmap for part {}, but its directory does not have {}",
-                held_in->name, link.target.getPartNameV1(), file.fileName());
+                "Part {} holds a delete bitmap for part {}, but has no {}",
+                held_in->name, link.target.getPartNameV1(), file.memberName());
         bitmap_union.merge(*version);
     }
     return bitmap_union;
@@ -403,7 +419,7 @@ DeleteBitmapStore::pinVersions(PartEntry & entry, CSN newest) const
     return versions;
 }
 
-DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const Version & version) const
+DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const
 {
     ProfileEventTimeIncrement<Time::Microseconds> measure(ProfileEvents::UniqueKeyBitmapLoadMicroseconds);
     const String name = partNameV1(part);
@@ -414,12 +430,16 @@ DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, 
     /// knows exactly where the bytes are -- and a resolver that tried the other names could not
     /// tell a wrong name from a missing file, which is how a lost bitmap reads as an empty one.
     const auto file = version.fileFor(name);
-    if (auto held = DeleteBitmapFileOps::tryReadBitmap(version.held_in->getDataPartStorage(), file))
+    if (auto held = DeleteBitmapFileOps::tryReadBitmap(
+            version.held_in->getDataPartStorage(), version.held_in->getDeleteBitmapsPackReader(), file))
         return held;
 
+    if (!findPart(part.info))
+        throwIfRemovedDuringRead(part.info, entry);
+
     throw Exception(ErrorCodes::LOGICAL_ERROR,
-        "Delete bitmap version {} of part {} is indexed as held by part {}, but that part's "
-        "directory does not have it",
+        "Delete bitmap version {} of part {} is indexed as held by part {}, but that part "
+        "does not have it",
         version.csn, name, partNameV1(*version.held_in));
 }
 

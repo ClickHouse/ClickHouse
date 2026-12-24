@@ -49,6 +49,51 @@ namespace MergeTreeSetting
 namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
+
+    /// The columns of the part without those that pending mutations drop, or nothing if none of them is in the `Nested`
+    /// of a requested column. Other readers use the cached columns of the part.
+    std::optional<ColumnsDescription> getStoredColumnsWithoutDropped(
+        const IMergeTreeDataPartInfoForReader & part, const NamesAndTypesList & requested_columns, bool share_nested_offsets)
+    {
+        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+        auto alter_conversions = part.getAlterConversions();
+        if (!alter_conversions || !alter_conversions->hasDroppedColumns() || part.isProjectionPart())
+            return {};
+
+        /// A requested column is looked up only among the columns of its `Nested`, under its name or its name before
+        /// a pending rename. Every split of the name into a column and a subcolumn starts with its first part.
+        auto get_nested_name = [](const String & name) { return name.substr(0, name.find('.')); };
+
+        NameSet requested_nested_names;
+        for (const auto & column : requested_columns)
+        {
+            auto name_in_storage = column.getNameInStorage();
+            requested_nested_names.insert(get_nested_name(name_in_storage));
+            if (alter_conversions->isColumnRenamed(name_in_storage))
+                requested_nested_names.insert(get_nested_name(alter_conversions->getColumnOldName(name_in_storage)));
+        }
+
+        auto is_dropped = [&](const NameAndTypePair & column)
+        {
+            return alter_conversions->isColumnDropped(column.name, share_nested_offsets);
+        };
+
+        auto is_dropped_in_requested_nested = [&](const NameAndTypePair & column)
+        {
+            return is_dropped(column) && requested_nested_names.contains(get_nested_name(column.name));
+        };
+
+        if (std::ranges::none_of(part.getColumns(), is_dropped_in_requested_nested))
+            return {};
+
+        NamesAndTypesList columns;
+        for (const auto & column : part.getColumns())
+        {
+            if (!is_dropped(column))
+                columns.push_back(column);
+        }
+        return ColumnsDescription(std::move(columns));
+    }
 }
 namespace ErrorCodes
 {
@@ -71,8 +116,15 @@ IMergeTreeReader::IMergeTreeReader(
     const ValueSizeMap & avg_value_size_hints_)
     : data_part_info_for_read(data_part_info_for_read_)
     , avg_value_size_hints(avg_value_size_hints_)
-    , part_columns(data_part_info_for_read->isWidePart()
-        ? data_part_info_for_read->getColumnsDescriptionWithCollectedNested()
+    , stored_columns_without_dropped(getStoredColumnsWithoutDropped(
+        *data_part_info_for_read, columns_, (*storage_settings_)[MergeTreeSetting::share_nested_offsets]))
+    , part_columns_without_dropped(stored_columns_without_dropped && data_part_info_for_read->isWidePart()
+        && (*storage_settings_)[MergeTreeSetting::share_nested_offsets]
+        ? std::optional<ColumnsDescription>(Nested::collect(stored_columns_without_dropped->getAllPhysical()))
+        : std::nullopt)
+    , part_columns(part_columns_without_dropped ? *part_columns_without_dropped
+        : stored_columns_without_dropped ? *stored_columns_without_dropped
+        : data_part_info_for_read->isWidePart() ? data_part_info_for_read->getColumnsDescriptionWithCollectedNested()
         : data_part_info_for_read->getColumnsDescription())
     , uncompressed_cache(uncompressed_cache_)
     , columns_cache(columns_cache_)
@@ -113,6 +165,8 @@ IMergeTreeReader::IMergeTreeReader(
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
+        if (column_and_serialization_in_part.in_place_of_dropped)
+            columns_read_in_place_of_dropped.insert(column_to_read.name);
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
@@ -225,6 +279,16 @@ const ValueSizeMap & IMergeTreeReader::getAvgValueSizeHints() const
 
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 {
+    return isColumnDroppedByPendingMutation(columns_to_read[pos].getNameInStorage());
+}
+
+const ColumnsDescription & IMergeTreeReader::getStoredColumns() const
+{
+    return stored_columns_without_dropped ? *stored_columns_without_dropped : data_part_info_for_read->getColumnsDescription();
+}
+
+bool IMergeTreeReader::isColumnDroppedByPendingMutation(const String & name_in_part) const
+{
     /// Projection parts use a fake data_version of 0 (FAKE_RESULT_PART_FOR_PROJECTION),
     /// which causes all mutations to appear as "pending" even if the parent part
     /// has already had them applied. Skip the dropped-column check for projection parts
@@ -235,7 +299,7 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
         return false;
 
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    return alter_conversions && alter_conversions->isColumnDropped(columns_to_read[pos].getNameInStorage(), share_nested);
+    return alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested);
 }
 
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
@@ -680,7 +744,7 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     const std::optional<String> & nested_leaf_in_part) const
 {
     auto name_in_part = Nested::concatenateName(name_in_storage, subcolumn_name);
-    const auto & stored_columns = data_part_info_for_read->getColumnsDescription();
+    const auto & stored_columns = getStoredColumns();
 
     /// The lookup goes through subcolumns because for a wide part the flattened columns of a `Nested` column are
     /// collected back into one column, whose subcolumns they become. A column of the table must not be answered that
@@ -797,6 +861,9 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     if (!column_in_part)
     {
+        const bool in_place_of_dropped = stored_columns_without_dropped
+            && isColumnDroppedByPendingMutation(nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first);
+
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
         /// must not be looked up in that column, so the column is read as the missing column `a.x` in its own right.
@@ -806,7 +873,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             if (parent_in_part && !isNested(parent_in_part->type))
             {
                 NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column)};
+                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped};
             }
         }
 
@@ -838,7 +905,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
@@ -1204,7 +1271,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
 
     /// Find column that has maximal number of matching
     /// offsets columns with required_column.
-    for (const auto & part_column : Nested::convertToSubcolumns(data_part_info_for_read->getColumns()))
+    for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
         if (name_in_storage != required_name_in_storage)
