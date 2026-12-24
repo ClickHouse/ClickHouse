@@ -4,7 +4,7 @@
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IASTHash.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <base/UUID.h>
