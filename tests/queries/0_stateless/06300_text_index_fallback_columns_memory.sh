@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel-replicas
+# Random settings limits: index_granularity=(8192, 8192); index_granularity_bytes=(10485760, None)
+# Granules of 8192 rows: the index skips a granule with no row of the 101 phrases, and the two queries would read different rows.
 
 # The direct read of a text index evaluates the original predicate for each virtual column that falls back,
 # and must not keep the results of all these columns in memory at the same time.
@@ -36,8 +38,10 @@ predicates()
 }
 
 # `text_index_hint_max_selectivity = 0` makes every phrase column fall back to the evaluation of `hasPhrase`.
+# The fallback counter is per reader, and the prefetched read pool of a remote disk can create a reader per task.
 settings="text_index_hint_max_selectivity = 0, use_skip_indexes = 1, use_skip_indexes_on_data_read = 1,
-    query_plan_direct_read_from_text_index = 1, use_query_condition_cache = 0, max_threads = 1, max_block_size = 65000"
+    query_plan_direct_read_from_text_index = 1, use_query_condition_cache = 0, max_threads = 1, max_block_size = 65000,
+    allow_prefetched_read_pool_for_remote_filesystem = 0"
 
 for n in 100 300; do
     where=$(predicates $n)
