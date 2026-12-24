@@ -12,7 +12,6 @@
 --                      assumeNotNull / accurateCastOrNull conversions, absent for lossless ones
 -- and then the query results.
 
-SET enable_analyzer = 1;
 SET allow_correlated_subqueries = 1;
 SET correlated_subqueries_substitute_equivalent_expressions = 1;
 SET explain_query_plan_default = 'legacy';
@@ -22,7 +21,7 @@ SET correlated_subqueries_default_join_kind = 'left';
 SET enable_parallel_replicas = 0;
 -- Pinned because filter-to-Prewhere relocation, filter merging, and the join-order conversion
 -- change which step descriptions are visible to the plan probes below.
-SET query_plan_optimize_prewhere = 1, optimize_move_to_prewhere = 1;
+SET optimize_move_to_prewhere = 1;
 SET query_plan_merge_filters = 1;
 SET query_plan_optimize_join_order_limit = 10;
 -- Pinned off to isolate the guarded float case 24 (and case 12 in part 1) from issue #116358: under the default,
@@ -115,7 +114,7 @@ SELECT s FROM t_outer_21 AS o WHERE EXISTS (SELECT 1 FROM t_inner_21 AS i WHERE 
 -- Scalar count() through the accurate-cast pre-filter: the outer default value (0) is
 -- sensitive to non-convertible inner values folding into the nested default, so the counts
 -- (not only the plan probes) must show that they are filtered out. Unmatched outer rows
--- print NULL, as established in case 5.
+-- print 0, as established in case 5.
 
 SELECT '-- Case 22: scalar count() through narrowing, outer Int32 vs inner Int64; outer 0 must count only the genuine inner 0 (non-convertible values must not fold into it), and 705032704 (= 5000000000 mod 2^32) must not count 5000000000';
 CREATE TABLE t_outer_22 (x Int32) ENGINE = MergeTree ORDER BY tuple();

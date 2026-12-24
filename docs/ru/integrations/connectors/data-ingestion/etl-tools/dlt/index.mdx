@@ -1,0 +1,50 @@
+---
+sidebarTitle: 'Обзор'
+slug: /integrations/dlt
+title: 'dltHub и ClickHouse'
+description: 'Используйте dlt и dltHub для загрузки данных в ClickHouse из API, баз данных, файлов и SaaS-источников.'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'agents', 'ClickHouse Agents', 'MCP', 'clickhousectl', 'ontology', 'etl', 'data ingestion']
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/ru/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+## Обзор {#overview}
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> — это библиотека Python с открытым исходным кодом, которая загружает данные из API, баз данных, файлов и SaaS-источников в пункт назначения, например в ClickHouse. Она автоматически определяет схему, создаёт таблицы и поддерживает инкрементальную загрузку.
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> предоставляет управляемую инфраструктуру и агентные инструменты для вашего хранилища данных. Наборы инструментов для агентов создают конвейер dlt по запросу, сформулированному на обычном английском языке, а управляемая среда выполнения развёртывает его, запускает по расписанию и отслеживает его работу.
+
+ClickHouse — один из <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">пунктов назначения, поддерживаемых dlt</a>, поэтому любой из этих вариантов можно использовать как с ClickHouse Cloud, так и с самоуправляемым ClickHouse.
+
+## Зачем использовать dltHub с ClickHouse {#why-dlthub}
+
+* **Конвейеры по промпту**: наборы инструментов создают конвейеры загрузки в ClickHouse из REST API, SQL-баз данных и файловых систем.
+* **От ноутбука до продакшна**: начните с локального ClickHouse, затем перейдите на ClickHouse Cloud, а после этого разверните конвейер в среде выполнения dltHub. CLI `dlthub` построен по тому же принципу, что и [`clickhousectl`](/ru/concepts/features/connect-to-clickhouse/native-tools/clickhousectl).
+* **Секреты не попадают к агенту**: навык по одноразовому токену выделяет и настраивает сервис ClickHouse (или использует существующий) и передаёт учётные данные в конвейер.
+* **Более точные ответы ClickHouse Agents**: наборы инструментов сопоставляют ваши данные с онтологией и канонической моделью данных, которые хранятся в вашем репозитории, и при каждом запуске записывают их в `COMMENT` для каждой таблицы и каждого столбца. ClickHouse Agents читают эти комментарии, прежде чем составить запрос.
+* **Общие определения**: комментарии хранятся в ClickHouse, поэтому они доступны всем пользователям и инструментам. Исходные файлы остаются в вашем репозитории, поэтому они сохранятся даже после удаления таблицы.
+* **Проверка работоспособности конвейеров**: установите наборы инструментов как навыки в ClickHouse Agents и с помощью MCP-сервера dltHub проверяйте последнюю загрузку и наличие неудачных запусков.
+
+## Начало работы {#get-started}
+
+<CardGroup cols={2}>
+  <Card title="Пошаговое руководство: развертывание конвейера в dltHub" href="/ru/integrations/connectors/data-ingestion/etl-tools/dlt/tutorial">
+    Загрузите данные из API в ClickHouse Cloud, затем настройте расписание и запускайте конвейер в среде выполнения dltHub.
+  </Card>
+
+  <Card title="dlt OSS" href="/ru/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss">
+    Загружайте данные в ClickHouse с помощью Python-библиотеки dlt с открытым исходным кодом.
+  </Card>
+</CardGroup>
+
+## Связанные страницы {#related-pages}
+
+* <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">Наборы инструментов dltHub для агентов</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">Справочник по пункту назначения ClickHouse в dlt</a>
