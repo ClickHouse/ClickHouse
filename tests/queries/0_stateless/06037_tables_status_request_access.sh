@@ -70,4 +70,4 @@ with socket.create_connection((host, port), timeout=30) as sock:
         print(table)
 EOF_PYTHON
 
-${CLICKHOUSE_CLIENT} -q "DROP USER $user"
+${CLICKHOUSE_CLIENT} -q "DROP USER $user; DROP TABLE $db.granted; DROP TABLE $db.secret"
