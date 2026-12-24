@@ -749,22 +749,20 @@ FilesPtr makeObjectStorageFiles(const String & url, const ContextPtr & context)
     if (target == URLSchemeTarget::URL && (scheme == "http" || scheme == "https"))
         target = URLSchemeTarget::S3;
 
-    switch (target)
-    {
-        case URLSchemeTarget::S3:
-            return makeFilesOfS3(url, context);
-        case URLSchemeTarget::Azure:
-        case URLSchemeTarget::HDFS:
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The segment {} of a kdb+ database is in a storage that is not supported for kdb+ tables yet. "
-                "The storages that are compatible with S3 are supported: `s3://`, `gs://`, `gcs://`, `oss://`, "
-                "and the URL of an endpoint with `http://` or `https://`", url);
-        case URLSchemeTarget::File:
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The file `par.txt` of a kdb+ database lists the segment {}. A directory of the local file system is listed by its path", url);
-        case URLSchemeTarget::URL:
-            break;
-    }
+    if (target == URLSchemeTarget::S3)
+        return makeFilesOfS3(url, context);
+
+    if (target == URLSchemeTarget::File)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The file `par.txt` of a kdb+ database lists the segment {}. A directory of the local file system is listed by its path", url);
+
+    /// Every other storage that `classifyURLScheme` tells apart: Azure Blob Storage, HDFS, and whatever it learns to tell later.
+    /// The kinds are not listed, so that a segment in a storage of a new kind is refused as well, and not read in some other way.
+    if (target != URLSchemeTarget::URL)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The segment {} of a kdb+ database is in a storage that is not supported for kdb+ tables yet. "
+            "The storages that are compatible with S3 are supported: `s3://`, `gs://`, `gcs://`, `oss://`, "
+            "and the URL of an endpoint with `http://` or `https://`", url);
 
     if (scheme == "ms")
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
