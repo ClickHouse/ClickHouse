@@ -7,7 +7,7 @@
 #include <Storages/StorageSnapshot.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/assert_cast.h>
