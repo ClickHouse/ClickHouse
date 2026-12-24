@@ -81,7 +81,7 @@ elseif(CCACHE_EXECUTABLE MATCHES "/sccache$")
     set(LAUNCHER ${CCACHE_EXECUTABLE})
 
     option(ENABLE_SCCACHE_BASEDIRS "Share sccache entries with checkouts at other paths: give each compile SCCACHE_BASEDIRS, set to the source and build directories with ENABLE_BUILD_PATH_MAPPING and empty without it (needs sccache 0.21.0)" ON)
-    option(ENABLE_SCCACHE_CI_CACHE "Read the sccache entries of ClickHouse CI (S3, anonymous, read-only) after a disk cache in the build directory, through an sccache server of this build directory (needs sccache 0.21.0)" OFF)
+    option(ENABLE_SCCACHE_CI_CACHE "Read the sccache entries of ClickHouse CI (S3, anonymous, read-only) after a disk cache in the build directory, through an sccache server of this build directory (needs the sccache version of CI)" OFF)
     if (ENABLE_SCCACHE_BASEDIRS OR ENABLE_SCCACHE_CI_CACHE)
         execute_process(COMMAND "${CCACHE_EXECUTABLE}" --version OUTPUT_VARIABLE SCCACHE_VERSION ERROR_QUIET)
         string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" SCCACHE_VERSION "${SCCACHE_VERSION}")
@@ -116,7 +116,8 @@ elseif(CCACHE_EXECUTABLE MATCHES "/sccache$")
             # The local disk cache supports only one server at a time, so it is in the build directory too.
             set(SCCACHE_CI_ENV "SCCACHE_SERVER_UDS=${SCCACHE_CI_SOCKET}" "SCCACHE_DIR=${CMAKE_BINARY_DIR}/sccache-ci"
                 SCCACHE_MULTILEVEL_CHAIN=disk,s3 SCCACHE_BUCKET=clickhouse-builds SCCACHE_S3_KEY_PREFIX=ccache/sccache
-                SCCACHE_REGION=us-east-1 SCCACHE_S3_RW_MODE=READ_ONLY SCCACHE_S3_NO_CREDENTIALS=true)
+                SCCACHE_REGION=us-east-1 SCCACHE_S3_RW_MODE=READ_ONLY SCCACHE_S3_NO_CREDENTIALS=true
+                SCCACHE_SKIP_CACHE_CHECK=1)
             list(APPEND SCCACHE_COMPILE_ENV ${SCCACHE_CI_ENV})
             list(APPEND SCCACHE_CUDA_COMPILE_ENV ${SCCACHE_CI_ENV})
             # sccache refuses SCCACHE_S3_NO_CREDENTIALS when these are set.
@@ -124,6 +125,12 @@ elseif(CCACHE_EXECUTABLE MATCHES "/sccache$")
             execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --version OUTPUT_VARIABLE SCCACHE_CI_COMPILER_VERSION ERROR_QUIET)
             if (NOT SCCACHE_CI_COMPILER_VERSION MATCHES "ClickHouse/llvm-project")
                 message(WARNING "sccache CI cache: ${CMAKE_CXX_COMPILER} is not the compiler of CI, so the cache of CI has no entries for this build. Configure a new build directory with the compiler of utils/download-ci-toolchain.sh")
+            endif()
+            # An sccache with another cache version, which is part of every key, finds no entries of CI.
+            file(STRINGS "${PROJECT_SOURCE_DIR}/ci/docker/fasttest/Dockerfile" SCCACHE_CI_VERSION REGEX "^ARG SCCACHE_VERSION=")
+            string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" SCCACHE_CI_VERSION "${SCCACHE_CI_VERSION}")
+            if (NOT SCCACHE_VERSION VERSION_EQUAL SCCACHE_CI_VERSION)
+                message(WARNING "sccache CI cache: sccache ${SCCACHE_VERSION} is not the version of CI (${SCCACHE_CI_VERSION}), so the cache of CI may have no entries for this build. Use that version, for example with -DCCACHE_EXECUTABLE=<path to its sccache>")
             endif()
             message(STATUS "sccache CI cache: s3://clickhouse-builds/ccache/sccache (read-only), server socket ${SCCACHE_CI_SOCKET}")
         endif()
