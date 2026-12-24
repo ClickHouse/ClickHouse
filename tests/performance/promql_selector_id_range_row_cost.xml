@@ -31,11 +31,11 @@
     </fill_query>
 
     <!-- whole-metric selectors over the full window: every sample of the metric is read -->
-    <query>SELECT sum(value) FROM timeSeriesSelector('promql_row_cost_ts', 'rowcost_metric', 1000000, 1061440, 'timestamp_and_value') SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT sum(value) FROM timeSeriesSelector('promql_row_cost_ts', 'rowcost_metric', min_time = 1000000, max_time = 1061440, return_columns = 'timestamp_and_value', store_tags_in_context = true) SETTINGS max_threads = 4 FORMAT Null</query>
     <query>SELECT * FROM prometheusQueryRange('promql_row_cost_ts', 'sum(rowcost_metric)', 1000000, 1061440, 10000) SETTINGS max_threads = 4 FORMAT Null</query>
 
     <!-- label-filtered selector: one eighth of the series (control) -->
-    <query>SELECT sum(value) FROM timeSeriesSelector('promql_row_cost_ts', 'rowcost_metric{{dc="0"}}', 1000000, 1061440, 'timestamp_and_value') SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT sum(value) FROM timeSeriesSelector('promql_row_cost_ts', 'rowcost_metric{{dc="0"}}', min_time = 1000000, max_time = 1061440, return_columns = 'timestamp_and_value', store_tags_in_context = true) SETTINGS max_threads = 4 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_row_cost_ts</drop_query>
 </test>

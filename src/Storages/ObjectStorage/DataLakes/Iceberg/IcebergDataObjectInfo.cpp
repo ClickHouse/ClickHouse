@@ -153,7 +153,7 @@ void IcebergDataObjectInfo::addPositionDeleteFile(
         reference_data_file_path = info.data_object_file_path_key.serialize();
     info.position_deletes_objects.emplace_back(
         resolved_storage_path, position_delete_file->parsed_entry->file_format, std::move(reference_data_file_path),
-        position_delete_file->sequence_number);
+        position_delete_file->sequence_number, position_delete_file->parsed_entry->file_size_in_bytes);
 }
 
 void IcebergDataObjectInfo::addDeletionVector(const Iceberg::ProcessedManifestFileEntryPtr & deletion_vector, const String & resolved_storage_path)

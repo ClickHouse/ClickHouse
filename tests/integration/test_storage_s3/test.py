@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import random
-import threading
 import time
 import uuid
 
@@ -19,7 +18,6 @@ from helpers.cluster import (
 )
 from helpers.config_cluster import minio_secret_key
 from helpers.mock_servers import start_mock_servers
-from helpers.network import PartitionManager
 from helpers.s3_tools import prepare_s3_bucket
 from helpers.test_tools import assert_eq_with_retry, exec_query_with_retry
 from helpers.s3_queue_common import generate_random_string
@@ -1574,63 +1572,22 @@ def test_predefined_connection_configuration(started_cluster):
     instance.query(f"DROP TABLE {name}")
 
 
-result = ""
-
-
 def test_url_reconnect_in_the_middle(started_cluster):
-    bucket = started_cluster.minio_bucket
     instance = started_cluster.instances["dummy"]
-    table_format = "id String, data String"
-    filename = "test_url_reconnect_{}.tsv".format(random.randint(0, 1000))
-
-    instance.query(
-        f"""insert into table function
-                   s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{filename}', 'TSV', '{table_format}')
-                   select number, randomPrintableASCII(number % 1000) from numbers(1000000)"""
+    table_format = "column1 Int64, column2 Int64, column3 Int64, column4 Int64"
+    query_id = uuid.uuid4().hex
+    # The mock cuts every response after at most 1.3 MB and a cut range resumes only in whole MiB, hence 2 MiB ranges and 30 tries.
+    result = instance.query(
+        f"SELECT count(), sum(column3), sum(column4) FROM url('http://resolver:8081/{started_cluster.minio_bucket}/test.csv', 'CSV', '{table_format}') "
+        "SETTINGS http_max_tries = 30, http_retry_max_backoff_ms = 2000, max_download_threads = 4, max_download_buffer_size = 2097152 FORMAT CSV",
+        query_id=query_id,
     )
-
-    with PartitionManager() as pm:
-        pm_rule_reject = {
-            "instance": instance,
-            "chain": "INPUT",
-            "probability": 0.02,
-            "destination": instance.ip_address,
-            "source_port": started_cluster.minio_port,
-            "action": "REJECT --reject-with tcp-reset",
-            "protocol": "tcp",
-        }
-        pm_rule_drop_all = {
-            "instance": instance,
-            "chain": "INPUT",
-            "destination": instance.ip_address,
-            "source_port": started_cluster.minio_port,
-            "action": "DROP",
-            "protocol": "tcp",
-        }
-
-        pm.add_rule(pm_rule_reject)
-
-        def select():
-            global result
-            result = instance.query(
-                f"""select count(), sum(cityHash64(x)) from (select toUInt64(id) + sleep(0.1) as x from
-                url('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{filename}', 'TSV', '{table_format}')
-                settings http_max_tries = 10, http_retry_max_backoff_ms=2000, http_send_timeout=1, http_receive_timeout=1)"""
-            )
-            assert result == "1000000\t3914219105369203805\n"
-
-        thread = threading.Thread(target=select)
-        thread.start()
-        time.sleep(4)
-        pm.add_rule(pm_rule_drop_all)
-
-        time.sleep(2)
-        pm.delete_rule(pm_rule_drop_all)
-        pm.delete_rule(pm_rule_reject)
-
-        thread.join()
-
-        assert result == "1000000\t3914219105369203805\n"
+    assert result.splitlines() == ["500001,500000,0"]
+    assert instance.contains_in_log(
+        f"{query_id}.*Using ParallelReadBuffer with 4 workers with chunks of 2097152 bytes"
+    )
+    assert instance.contains_in_log(f"{query_id}.*Parallel reading is used")
+    assert instance.contains_in_log(f"{query_id}.*Unexpected EOF")
 
 
 # At the time of writing the actual read bytes are respectively 148 and 169, so -10% to not be flaky
@@ -1690,9 +1647,10 @@ def _write_wide_parquet(instance, started_cluster, shape):
 # Limits sit above what the reader needs on a healthy build and below the peaks
 # these shapes used to reach. Measured on 26.2.19.43 from system.query_log:
 # reads 1.25 GiB from one row group and 257-337 MiB from many, inserts 1.25 GiB
-# and 871 MiB.
+# and 871 MiB. On master the inserts vary from run to run, up to 946 MiB and
+# 727 MiB, with how many of the writer's 16 MiB buffers are alive at once.
 READ_MEMORY_LIMIT = {"one_row_group": "1Gi", "many_row_groups": "512Mi"}
-INSERT_MEMORY_LIMIT = {"one_row_group": "1Gi", "many_row_groups": "720Mi"}
+INSERT_MEMORY_LIMIT = {"one_row_group": "1152Mi", "many_row_groups": "800Mi"}
 
 # Empty in tree: master has one Parquet reader, and
 # `input_format_parquet_use_native_reader_v3` no longer selects between two.
@@ -3969,6 +3927,7 @@ def test_gcs_decompressive_transcoding(started_cluster):
     )
     assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
+
 def test_query_condition_cache(started_cluster):
     instance = started_cluster.instances["dummy"]
     bucket = started_cluster.minio_bucket
@@ -4186,6 +4145,104 @@ def test_row_policy_over_csv(started_cluster):
     finally:
         run_query(instance, "DROP ROW POLICY test_row_policy_csv_p ON test_row_policy_csv")
         run_query(instance, "DROP TABLE test_row_policy_csv")
+
+
+def test_gcs_decompressive_transcoding_gz(started_cluster):
+    """Same mock but with .log.gz extension. The server signals transcoding via
+    x-goog-stored-content-encoding: gzip + no Content-Encoding + no Content-Length,
+    so ClickHouse skips auto-decompression
+    See https://github.com/ClickHouse/ClickHouse/issues/47980"""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT count() FROM s3("
+        "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == "3"
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    # A cluster function does not fetch the metadata of an object before the read,
+    # so the transcoding has to be found out when the object is read.
+    for validate_etag in (0, 1):
+        result = instance.query(
+            "SELECT * FROM s3Cluster('cluster', "
+            "'http://resolver:8084/bucket/data.log.gz', NOSIGN, 'LineAsString', 'line String') "
+            f"ORDER BY line SETTINGS s3_validate_etag_on_read = {validate_etag}"
+        )
+        assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_not_transcoded_content_encoding_present(started_cluster):
+    """Negative case: x-goog-stored-content-encoding: gzip alone must not disable
+    decompression. The mock keeps Content-Encoding: gzip and serves gzip bytes
+    (still no Content-Length), so extension-based decompression must be applied."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_encoded.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_decompressive_transcoding_keeps_file_compression(started_cluster):
+    """Decompressive transcoding removes only the `Content-Encoding: gzip` layer:
+    a bzip2 file stored with it is served as bzip2 bytes, which must still be
+    decompressed, both by the file extension and by an explicit compression method."""
+    instance = started_cluster.instances["dummy"]
+
+    for compression in ("auto", "bz2"):
+        result = instance.query(
+            "SELECT * FROM s3("
+            "'http://resolver:8084/bucket/data.log.bz2', NOSIGN, 'LineAsString', 'line String', "
+            f"'{compression}')"
+        )
+        assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
+def test_gcs_decompressive_transcoding_of_gzip_file(started_cluster):
+    """A gzip file stored with `Content-Encoding: gzip` is served by GCS with only
+    the outer layer removed, so the served gzip stream must still be decompressed.
+    Also check schema inference: the transcoded object has no known size, which
+    must not be taken for an empty file."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_double.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    # The two bytes of the gzip magic number are in different buffers.
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_double.log.gz', NOSIGN, 'LineAsString', 'line String') "
+        "SETTINGS max_read_buffer_size_remote_fs = 1, max_read_buffer_size = 1"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    result = instance.query(
+        "SELECT id FROM s3("
+        "'http://resolver:8084/bucket/data_infer.json.gz', NOSIGN, 'JSONEachRow') ORDER BY id"
+    )
+    assert result.strip() == "1\n2\n3"
+
+
+def test_gcs_transcoding_marker_in_object_metadata(started_cluster):
+    """An ordinary object with `Content-Length` and the user-defined metadata key used
+    as the internal marker of transcoding is read with the compression of its name."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_forged.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
 
 def test_hive_partition_key_named_headers_with_map_value(started_cluster):
