@@ -12,6 +12,7 @@
 #include <future>
 #include <mutex>
 #include <span>
+#include <tuple>
 
 namespace DB
 {
@@ -84,8 +85,16 @@ private:
         /// Only the running insert uses it.
         ProducerCache producers;
     };
-    /// Bucket, and whether to wait for a quorum.
-    using QueueKey = std::pair<String, bool>;
+    struct QueueKey
+    {
+        String bucket;
+        /// Whether to wait for a quorum.
+        bool quorum;
+        /// The settings, quotas and default expressions of an insert are those of its user.
+        UUID user;
+
+        bool operator<(const QueueKey & rhs) const { return std::tie(bucket, quorum, user) < std::tie(rhs.bucket, rhs.quorum, rhs.user); }
+    };
 
     static constexpr size_t max_insert_records = kafka_offsets_per_block;
     static constexpr size_t max_insert_bytes = 64 << 20;

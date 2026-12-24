@@ -996,7 +996,12 @@ void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, cons
             return writer.writeArray(names, [&](Writer & w, const auto & name)
             {
                 w.writeString(name);
-                w.writeInt16(guarded([&] { return deleteGroup(name); }));
+                w.writeInt16(guarded([&]
+                {
+                    /// The group can belong to others.
+                    checkKafkaAccess(session.sessionContext(), endpoint, AccessType::ALTER_DELETE);
+                    return deleteGroup(name);
+                }));
             });
         }
         default: throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));

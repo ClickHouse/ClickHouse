@@ -194,7 +194,7 @@ KafkaWriter::append(Session & session, const KafkaKey & key, const Kafka::Protoc
     /// Make the context here, because a session cannot be used from several threads.
     Submission submission{session.makeQueryContext(), key, &batch, bytes, timeout_ms, {}, {}, {}};
     auto result = submission.promise.get_future();
-    const QueueKey queue_key{log.bucketOf(key), quorum};
+    const QueueKey queue_key{log.bucketOf(key), quorum, *session.sessionContext()->getUserID()};
     std::lock_guard lock(mutex);
     auto & queue = queues[queue_key];
     queue.submissions.push_back(std::move(submission));
@@ -219,7 +219,7 @@ KafkaWriter::append(Session & session, const KafkaKey & key, const Kafka::Protoc
 
 void KafkaWriter::schedule(const QueueKey & queue_key)
 {
-    (queue_key.second ? quorum_pool : pool).scheduleOrThrowOnError([this, queue_key] { run(queue_key); });
+    (queue_key.quorum ? quorum_pool : pool).scheduleOrThrowOnError([this, queue_key] { run(queue_key); });
 }
 
 void KafkaWriter::failAll(Queue & queue)
@@ -339,7 +339,7 @@ bool KafkaWriter::tryInsert(
     const QueueKey & queue_key, ProducerCache & producer_cache, std::span<Submission> submissions, bool & can_be_stored) const
 {
     auto component_guard = Coordination::setCurrentComponent("KafkaWriter::tryInsert");
-    const auto & [bucket, quorum] = queue_key;
+    const auto & [bucket, quorum, _] = queue_key;
     const auto keeper = getKafkaKeeper(submissions.front().query_context, endpoint);
     const auto directory = zkutil::joinZooKeeperPath(keeper.table_path, "kafka_producers");
     const auto now = std::chrono::steady_clock::now();

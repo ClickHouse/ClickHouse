@@ -1717,6 +1717,26 @@ def clients_log_in(c):
     assert int(c.a.query("SELECT value FROM system.metrics WHERE metric = 'KafkaConnection'")) >= 2
 
 
+@test(replicas=1, partitions=8, default_user="")
+def users_do_not_share_inserts(c):
+    """Batches that wait at the same time share an insert, but an insert has one user."""
+    c.a.query("ALTER TABLE kafka_log ADD COLUMN stored_by String DEFAULT currentUser()")
+    users = ("first", "second", "third")
+    for user in users:
+        c.a.query(f"CREATE USER {user} IDENTIFIED BY 'secret'")
+        c.a.query(f"GRANT SELECT, INSERT ON kafka_log TO {user}")
+    clients = [(user, Client(c.a.host)) for user in users for _ in range(4)]
+    for user, client in clients:
+        assert client.log_in(user, "secret") == 0
+    for _ in range(20):
+        for i, (user, client) in enumerate(clients):
+            client.socket.sendall(client.frame(0, 3, client.produce_body({i % 8: encode_batch([user.encode()] * 3)})))
+        for _, client in clients:
+            client.response()
+    rows = c.a.query("SELECT value, stored_by, count(), uniqExact(_block_number) < 80 FROM kafka_log GROUP BY ALL ORDER BY ALL")
+    assert rows == "\n".join(f"{user}\t{user}\t240\t1" for user in users), rows
+
+
 @test(replicas=1)
 def the_default_user_can_be_replaced(c):
     c.a.query("CREATE USER writer IDENTIFIED BY 'secret'")
