@@ -43,7 +43,7 @@ empty part	1
 -- all rows lightweight
 (UPDATE _row_exists = 0 WHERE id < 3)	3
 (DELETE WHERE id < 6)	3
-(DELETE WHERE id >= 4)	4
+(DELETE WHERE toString(id) >= \'4\')	4
 empty part	0
 -- lightweight by key
 (UPDATE _row_exists = 0 WHERE id < 5)	5
