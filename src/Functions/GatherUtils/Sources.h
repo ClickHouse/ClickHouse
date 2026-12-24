@@ -699,7 +699,7 @@ private:
         return pos;
     }
 
-    NO_INLINE Slice getSliceFromLeftNoInline(size_t offset) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -711,7 +711,7 @@ private:
         return {res_begin, size_t(end - res_begin)};
     }
 
-    NO_INLINE Slice getSliceFromLeftNoInline(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -728,7 +728,7 @@ private:
         return {res_begin, size_t(res_end - res_begin)};
     }
 
-    NO_INLINE Slice getSliceFromRightNoInline(size_t offset) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -737,7 +737,7 @@ private:
         return {res_begin, size_t(end - res_begin)};
     }
 
-    NO_INLINE Slice getSliceFromRightNoInline(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
