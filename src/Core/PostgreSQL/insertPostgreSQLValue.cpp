@@ -17,6 +17,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Formats/ParseError.h>
 #include <IO/ReadHelpers.h>
+#include <IO/parseDateTimeBestEffort.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -39,6 +40,13 @@ void insertDefaultPostgreSQLValue(IColumn & column, const IColumn & sample_colum
     column.insertFrom(sample_column, 0);
 }
 
+
+/// PostgreSQL appends a numeric offset to timestamptz, after the optional fractional seconds.
+/// A plain timestamp has no offset and must still be interpreted in the column's time zone.
+static bool hasPostgreSQLTimestampOffset(std::string_view value)
+{
+    return value.find_first_of("+-", 19) != std::string_view::npos;
+}
 
 void insertPostgreSQLValue(
         IColumn & column, std::string_view value,
@@ -122,7 +130,11 @@ try
         {
             ReadBufferFromString in(value);
             time_t time = 0;
-            readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(data_type.get())->getTimeZone());
+            const auto & time_zone = assert_cast<const DataTypeDateTime &>(*data_type).getTimeZone();
+            if (hasPostgreSQLTimestampOffset(value))
+                parseDateTimeBestEffort(time, in, time_zone, DateLUT::instance("UTC"));
+            else
+                readDateTimeText(time, in, time_zone);
             time = std::max<time_t>(time, 0);
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(time));
             break;
@@ -134,7 +146,10 @@ try
             /// Parse with the column's own scale: the inferred type is no longer always `DateTime64(6)`
             /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
             const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*data_type);
-            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
+            if (hasPostgreSQLTimestampOffset(value))
+                parseDateTime64BestEffort(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone(), DateLUT::instance("UTC"));
+            else
+                readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
             assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
             break;
         }
