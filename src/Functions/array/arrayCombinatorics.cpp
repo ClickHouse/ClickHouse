@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <vector>
 
 #include <Columns/ColumnArray.h>
@@ -9,7 +8,7 @@
 #include <Core/Types.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/CancellationBudget.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -18,6 +17,7 @@
 #include <Common/Exception.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -248,16 +248,16 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionArrayPermutations>(std::move(context_)); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     /// The default implementation for constants would execute only one row and wrap the result into a constant,
     /// so `function_range_max_elements_in_block` would be checked against one row instead of the whole block.
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool isSuitableForConstantFolding() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors args{
             {"array", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
@@ -265,10 +265,10 @@ public:
         validateFunctionArguments(*this, arguments, args);
 
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(array_type->getNestedType()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(array_type->getNestedType()));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         bool array_is_const = false;
         const ColumnArray * column_array = getArrayColumn(arguments[0].column, array_is_const);
@@ -316,7 +316,7 @@ public:
 
             builder.prepareSourceRow(array_data, source_row_begin, n);
             permutation_indexes.resize(n);
-            std::iota(permutation_indexes.begin(), permutation_indexes.end(), 0);
+            iota(permutation_indexes.data(), permutation_indexes.size(), size_t{0});
 
             do
             {
@@ -346,16 +346,16 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionArrayKCombinatorics>(std::move(context_)); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     /// The default implementation for constants would execute only one row and wrap the result into a constant,
     /// so `function_range_max_elements_in_block` would be checked against one row instead of the whole block.
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool isSuitableForConstantFolding() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors args{
             {"array", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
@@ -364,10 +364,10 @@ public:
         validateFunctionArguments(*this, arguments, args);
 
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(array_type->getNestedType()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(array_type->getNestedType()));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         bool array_is_const = false;
         const ColumnArray * column_array = getArrayColumn(arguments[0].column, array_is_const);
@@ -495,7 +495,7 @@ public:
             else
             {
                 combination_indexes.resize(k);
-                std::iota(combination_indexes.begin(), combination_indexes.end(), 0);
+                iota(combination_indexes.data(), combination_indexes.size(), size_t{0});
 
                 while (true)
                 {

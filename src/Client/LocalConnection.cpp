@@ -34,6 +34,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/FailPoint.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ASTFromJSON.h>
@@ -51,6 +52,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char local_connection_receive_packet_throw[];
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_settings_after_format_in_insert;
@@ -93,6 +99,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
+    extern const int NO_DATA_TO_INSERT;
+    extern const int FAULT_INJECTED;
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
@@ -268,6 +276,9 @@ void LocalConnection::sendQuery(
     const std::vector<String> & /*external_roles*/,
     std::function<void(const Progress &)> process_progress_callback)
 {
+    /// In case the client did not report releasing the output of the previous query.
+    finished_query_scope = {};
+
     /// Last query may not have been finished or cancelled due to exception on client side.
     if (state && !state->is_finished && !state->is_cancelled)
         sendCancel();
@@ -416,9 +427,9 @@ void LocalConnection::sendQuery(
         CurrentThread::attachInternalProfileEventsQueue(state->profile_queue);
     }
     state->logs_queue = std::make_shared<InternalTextLogsQueue>();
-    const auto client_logs_level = getContext()->getSettingsRef()[Setting::send_logs_level];
+    const auto client_logs_level = query_context->getSettingsRef()[Setting::send_logs_level];
     state->logs_queue->max_priority = Poco::Logger::parseLevel(client_logs_level.toString());
-    state->logs_queue->setSourceRegexp(getContext()->getSettingsRef()[Setting::send_logs_source_regexp]);
+    state->logs_queue->setSourceRegexp(query_context->getSettingsRef()[Setting::send_logs_source_regexp]);
     CurrentThread::attachInternalTextLogsQueue(state->logs_queue, client_logs_level);
 
     if (send_progress)
@@ -564,6 +575,12 @@ void LocalConnection::sendQuery(
         }
 
         chassert(in, "ReadBuffer should be initialized");
+        if (in->isCanceled())
+        {
+            /// Deliver the exception instead of the sample block, otherwise the client sends the data itself.
+            next_packet_type.reset();
+            throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+        }
 
         auto source = context->getInputFormat(
             current_format,
@@ -668,6 +685,13 @@ void LocalConnection::sendQueryPlan(const QueryPlan &)
 
 void LocalConnection::sendData(const Block & block, const String &, bool)
 {
+    /// Data sent to the server always has columns.
+    if (block.columns() == 0 && block.rows() > 0)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot send a block of {} rows without columns as data to the server",
+            block.rows());
+
     if (block.empty())
         return;
 
@@ -717,6 +741,28 @@ void LocalConnection::sendCancel()
         state->pushing_async_executor->cancel();
 }
 
+bool LocalConnection::checkConnected(const ConnectionTimeouts &)
+{
+    /// The client calls it to resynchronize after a failed query exchange: end the query it has abandoned.
+    if (state)
+    {
+        if (!state->is_finished && !state->is_cancelled)
+        {
+            try
+            {
+                sendCancel();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch) Ok: the cancellation can rethrow the failure of the abandoned pipeline
+            {
+            }
+        }
+        resetEndedQueryState();
+        next_packet_type.reset();
+        last_sent_snapshots.clear();
+    }
+    return true;
+}
+
 bool LocalConnection::pullBlock(Block & block)
 {
     chassert(state);
@@ -749,8 +795,18 @@ void LocalConnection::finishQuery()
     }
 
     state->io.onFinish();
-    state.reset();
+    resetEndedQueryState();
     last_sent_snapshots.clear();
+}
+
+void LocalConnection::resetEndedQueryState()
+{
+    /// The state of the query is freed while the thread is still attached to it.
+    QueryScope query_scope = std::move(state->query_scope_holder);
+    const bool client_output_created = state->client_output_created;
+    state.reset();
+    if (client_output_created)
+        finished_query_scope = std::move(query_scope);
 }
 
 bool LocalConnection::poll(size_t)
@@ -1002,6 +1058,11 @@ Packet LocalConnection::receivePacket()
         return packet;
     }
 
+    fiu_do_on(FailPoints::local_connection_receive_packet_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while receiving a packet of a local connection");
+    });
+
     if (!next_packet_type)
         poll(0);
 
@@ -1056,6 +1117,9 @@ Packet LocalConnection::receivePacket()
         {
             packet.exception.reset(state->exception->clone());
             next_packet_type.reset();
+            /// An exception is the last packet of the query, as `EndOfStream` is.
+            resetEndedQueryState();
+            last_sent_snapshots.clear();
             break;
         }
         case Protocol::Server::Progress:

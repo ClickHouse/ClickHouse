@@ -311,7 +311,7 @@ private:
     DistributionLimits limits;
 
     template <typename ResultType>
-    ResultType getParameterFromConstColumn(size_t parameter_number, const ColumnsWithTypeAndName & arguments) const
+    [[nodiscard]] ResultType getParameterFromConstColumn(size_t parameter_number, const ColumnsWithTypeAndName & arguments) const
     {
         if (parameter_number >= arguments.size())
             throw Exception(
@@ -324,7 +324,19 @@ private:
         if (!isColumnConst(*col))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Parameter number {} of function {} must be constant.", parameter_number, getName());
 
-        auto parameter = applyVisitor(FieldVisitorConvertToNumber<ResultType>(), assert_cast<const ColumnConst &>(*col).getField());
+        const Field field = assert_cast<const ColumnConst &>(*col).getField();
+
+        /// FieldVisitorConvertToNumber wraps a negative Int64 around when converting it to an unsigned type.
+        if constexpr (std::is_unsigned_v<ResultType>)
+        {
+            if (field.getType() == Field::Types::Int64 && field.safeGet<Int64>() < 0)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Parameter number {} of function {} cannot be negative, got {}",
+                    parameter_number, getName(), field.safeGet<Int64>());
+        }
+
+        auto parameter = applyVisitor(FieldVisitorConvertToNumber<ResultType>(), field);
 
         if (isNaN(parameter) || !std::isfinite(parameter))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter number {} of function {} cannot be NaN of infinite", parameter_number, getName());
@@ -346,26 +358,26 @@ public:
     }
 
     static constexpr auto name = Distribution::getName();
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return Distribution::getNumberOfArguments(); }
-    bool isVariadic() const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return Distribution::getNumberOfArguments(); }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         const String return_type = typename Distribution::ReturnType{}.getName();
         String args;
         for (size_t i = 0; i < Distribution::getNumberOfArguments(); ++i)
         {
             if (i) args += ", ";
-            args += "Float | NativeUInt";
+            args += "Float | NativeInteger";
         }
         return "(" + args + ", [Any]) -> " + return_type;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         if constexpr (std::is_same_v<Distribution, BernoulliDistribution>)
         {
