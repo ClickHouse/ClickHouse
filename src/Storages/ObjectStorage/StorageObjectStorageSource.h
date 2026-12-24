@@ -16,6 +16,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
@@ -154,7 +155,9 @@ public:
         std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
         /// When set, the source shares the readers that it creates ahead with the other sources
         /// that have it, which take the files of the same iterator, see `createReaderAhead`.
-        ReadersAheadPtr readers_ahead_ = nullptr);
+        ReadersAheadPtr readers_ahead_ = nullptr,
+        /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -291,6 +294,8 @@ protected:
         /// Whether the entries under `top_k_query_condition_cache_key` made the file skip row groups that
         /// the entries of the predicate alone did not.
         bool skipped_row_groups_by_top_k_entry = false;
+        /// Set if the rows are only counted, and their number comes from the cache.
+        std::optional<size_t> num_rows_from_cache;
         [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
         [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
 
@@ -331,6 +336,8 @@ protected:
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
     /// Private to the source if none was given to it.
     const ReadersAheadPtr readers_ahead;
+    const RowsToReadTotalPtr rows_to_read_total;
+    RowsToReadCounter rows_to_read_counter;
     /// Whether the source is counted in `ReadersAhead::sources_reading`.
     bool is_counted_as_reading = false;
     /// A task of this source is creating a reader ahead. Set by the source, unset by the task.

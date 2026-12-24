@@ -18,21 +18,35 @@ class ISource;
 class RowsToReadTotal
 {
 public:
+    /// `num_files_`: unset if the files are still being listed while they are read, see `startFile`.
     /// `limit_`: the most rows the query reads (`SelectQueryInfo::trivial_limit`), 0 if not bounded.
-    explicit RowsToReadTotal(size_t num_files_, size_t limit_ = 0);
+    explicit RowsToReadTotal(std::optional<size_t> num_files_, size_t limit_ = 0);
+
+    /// Only without `num_files_`: `startFile` before asking for the next file, so that a file taken by another thread is
+    /// waited for, and `noMoreFiles` if there was none.
+    void startFile();
+    void noMoreFiles();
 
     /// Counts a file, or a bucket of a split file, with `rows` rows to read (`std::nullopt` if unknown).
-    /// Returns the total once every file is counted.
-    std::optional<size_t> addFile(std::optional<size_t> rows);
+    void addFile(std::optional<size_t> rows);
+
+    /// Sets the total if it is known before the files are counted.
+    void setTotal(size_t rows);
+
+    /// Returns the total once, when it is known.
+    std::optional<size_t> takeTotal();
 
 private:
-    const size_t num_files;
     const size_t limit;
 
     std::mutex mutex;
+    size_t files_started TSA_GUARDED_BY(mutex);
+    bool all_files_started TSA_GUARDED_BY(mutex);
     size_t files_counted TSA_GUARDED_BY(mutex) = 0;
     size_t rows_counted TSA_GUARDED_BY(mutex) = 0;
     bool unknown TSA_GUARDED_BY(mutex) = false;
+    std::optional<size_t> known_total TSA_GUARDED_BY(mutex);
+    bool taken TSA_GUARDED_BY(mutex) = false;
 };
 
 using RowsToReadTotalPtr = std::shared_ptr<RowsToReadTotal>;
@@ -49,6 +63,9 @@ public:
 
     /// Counts the current file if it is not counted yet. The source of the last file reports the total.
     void countFile(std::optional<size_t> rows);
+
+    /// Reports the total if it has become known otherwise than by `countFile`, e.g. because there are no more files.
+    void reportTotal();
 
 private:
     ISource & source;

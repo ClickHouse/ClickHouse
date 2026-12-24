@@ -886,7 +886,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_,
-    ReadersAheadPtr readers_ahead_)
+    ReadersAheadPtr readers_ahead_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -915,6 +916,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , schema_cache(StorageObjectStorage::getSchemaCache(context_, configuration->getTypeName()))
     , create_reader_scheduler(threadPoolCallbackRunnerUnsafe<ReaderHolder>(*create_reader_pool, ThreadName::READER_POOL))
     , readers_ahead(readers_ahead_ ? std::move(readers_ahead_) : std::make_shared<ReadersAhead>())
+    , rows_to_read_total(std::move(rows_to_read_total_))
+    , rows_to_read_counter(*this, rows_to_read_total)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     if (format_filter_info && format_filter_info->condition_hash)
@@ -1586,6 +1589,7 @@ void StorageObjectStorageSource::lazyInitialize()
         return;
 
     reader = takeNextReader(/*created_ahead_first=*/ false);
+    rows_to_read_counter.nextFile(static_cast<bool>(reader));
     if (reader)
     {
         startReading();
@@ -1754,6 +1758,7 @@ Chunk StorageObjectStorageSource::generate()
     while (true)
     {
         addScanTotalsFromIterator();
+        rows_to_read_counter.reportTotal();
 
         if (isCancelled() || !reader)
         {
@@ -1765,7 +1770,14 @@ Chunk StorageObjectStorageSource::generate()
         createReaderAhead();
 
         Chunk chunk;
-        if (reader.pull(chunk))
+        const bool has_chunk = reader.pull(chunk);
+        /// The format knows the rows of the object once it has read the object's metadata, so after the first pull.
+        if (const auto * input_format = reader.getInputFormat())
+            rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
+        else
+            rows_to_read_counter.countFile(reader.num_rows_from_cache);
+
+        if (has_chunk)
         {
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
@@ -2067,6 +2079,7 @@ Chunk StorageObjectStorageSource::generate()
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
             reader = takeNextReader(/*created_ahead_first=*/ true);
         }
+        rows_to_read_counter.nextFile(static_cast<bool>(reader));
         current_file_index.reset();
 
         if (!reader)
@@ -2080,6 +2093,7 @@ Chunk StorageObjectStorageSource::generate()
     stopReading();
     /// The iterator knows the totals at the latest when it has returned its last object.
     addScanTotalsFromIterator();
+    rows_to_read_counter.reportTotal();
     return {};
 }
 
@@ -2219,6 +2233,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 {
     /// One at a time: a task of the source may be creating a reader ahead, with the same members.
     std::lock_guard lock(create_reader_mutex);
+    if (rows_to_read_total)
+        rows_to_read_total->startFile();
     auto result = createReader(
         0,
         storage_id,
@@ -2240,7 +2256,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         prefetch_input_format);
 
     if (!result)
+    {
+        if (rows_to_read_total)
+            rows_to_read_total->noMoreFiles();
         readers_ahead->no_more_files.store(true, std::memory_order_relaxed);
+    }
     return result;
 }
 
@@ -3471,6 +3491,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     ReaderHolder result(object_info, std::move(read_buf), std::move(source), std::move(pipeline), std::move(current_reader));
     result.use_top_k_query_condition_cache_key = use_top_k_query_condition_cache_key;
     result.skipped_row_groups_by_top_k_entry = skipped_row_groups_by_top_k_entry;
+    result.num_rows_from_cache = num_rows_from_cache;
     return result;
 }
 
@@ -4438,6 +4459,7 @@ StorageObjectStorageSource::ReaderHolder::operator=(ReaderHolder && other) noexc
     columns_to_extract = std::move(other.columns_to_extract);
     use_top_k_query_condition_cache_key = other.use_top_k_query_condition_cache_key;
     skipped_row_groups_by_top_k_entry = other.skipped_row_groups_by_top_k_entry;
+    num_rows_from_cache = other.num_rows_from_cache;
     return *this;
 }
 

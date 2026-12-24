@@ -8,24 +8,48 @@
 namespace DB
 {
 
-RowsToReadTotal::RowsToReadTotal(size_t num_files_, size_t limit_)
-    : num_files(num_files_), limit(limit_)
+RowsToReadTotal::RowsToReadTotal(std::optional<size_t> num_files_, size_t limit_)
+    : limit(limit_), files_started(num_files_.value_or(0)), all_files_started(num_files_.has_value())
 {
 }
 
-std::optional<size_t> RowsToReadTotal::addFile(std::optional<size_t> rows)
+void RowsToReadTotal::startFile()
+{
+    std::lock_guard lock(mutex);
+    ++files_started;
+}
+
+void RowsToReadTotal::noMoreFiles()
+{
+    std::lock_guard lock(mutex);
+    --files_started;
+    all_files_started = true;
+}
+
+void RowsToReadTotal::addFile(std::optional<size_t> rows)
 {
     std::lock_guard lock(mutex);
     ++files_counted;
-    if (!rows)
+    if (rows)
+        rows_counted += *rows;
+    else
         unknown = true;
-    if (unknown)
-        return std::nullopt;
+}
 
-    rows_counted += *rows;
-    if (files_counted != num_files || rows_counted == 0)
+void RowsToReadTotal::setTotal(size_t rows)
+{
+    std::lock_guard lock(mutex);
+    known_total = rows;
+}
+
+std::optional<size_t> RowsToReadTotal::takeTotal()
+{
+    std::lock_guard lock(mutex);
+    if (!known_total && all_files_started && files_counted == files_started && !unknown)
+        known_total = rows_counted;
+    if (!known_total || *known_total == 0 || std::exchange(taken, true))
         return std::nullopt;
-    return limit ? std::min(rows_counted, limit) : rows_counted;
+    return limit ? std::min(*known_total, limit) : *known_total;
 }
 
 RowsToReadCounter::RowsToReadCounter(ISource & source_, RowsToReadTotalPtr total_)
@@ -43,7 +67,15 @@ void RowsToReadCounter::countFile(std::optional<size_t> rows)
 {
     if (!total || !std::exchange(pending, false))
         return;
-    if (auto total_rows = total->addFile(rows))
+    total->addFile(rows);
+    reportTotal();
+}
+
+void RowsToReadCounter::reportTotal()
+{
+    if (!total)
+        return;
+    if (auto total_rows = total->takeTotal())
         source.addTotalRowsApprox(*total_rows);
 }
 

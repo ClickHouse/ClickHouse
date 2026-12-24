@@ -104,6 +104,7 @@ struct DeferredObjectSplit : public IObjectIterator
     ContextPtr context;
     size_t num_sources = 0;
     FormatParserSharedResourcesPtr parser_shared_resources;
+    RowsToReadTotalPtr rows_to_read_total;
 
     ObjectInfoPtr next(size_t id) override
     {
@@ -152,6 +153,7 @@ private:
 
     void split();
     ObjectInfos splitObject(const ObjectInfoPtr & object_info);
+    void setTotalOfBuckets();
 };
 
 ReadFromObjectStorageStep::ReadFromObjectStorageStep(
@@ -519,6 +521,17 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     /// The sources take the files of one iterator.
     auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
 
+    /// Not if other replicas read a part of the objects. The totals of a data lake come from its metadata.
+    bool reads_all_objects = !distributed_processing;
+#if CLICKHOUSE_CLOUD
+    reads_all_objects = reads_all_objects && !distributed_read_bucket_count;
+#endif
+    RowsToReadTotalPtr rows_to_read_total;
+    if (reads_all_objects && !configuration->isDataLakeConfiguration())
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(/*num_files_=*/ std::nullopt, query_info.trivial_limit);
+    if (deferred_object_split)
+        deferred_object_split->rows_to_read_total = rows_to_read_total;
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
@@ -541,7 +554,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
-            readers_ahead);
+            readers_ahead,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }
@@ -657,6 +671,7 @@ void DeferredObjectSplit::split()
     try
     {
         buckets = splitObject(object_info);
+        setTotalOfBuckets();
     }
     catch (Exception & e)
     {
@@ -675,6 +690,24 @@ void DeferredObjectSplit::split()
     /// With at most one parsing thread per source, parse in the pipeline threads, as for a split local file.
     else if (std::min(buckets.size(), num_sources) >= parser_shared_resources->max_parsing_threads)
         parser_shared_resources->parseInReadingThreads();
+}
+
+void DeferredObjectSplit::setTotalOfBuckets()
+{
+    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    if (!rows_to_read_total || buckets.empty() || format_filter_info->hasFilter() || format_filter_info->join_runtime_filter_predicate)
+        return;
+
+    size_t rows = 0;
+    for (const auto & bucket : buckets)
+    {
+        const auto bucket_rows = bucket->file_bucket_info->getNumRows();
+        if (!bucket_rows)
+            return;
+        rows += *bucket_rows;
+    }
+    rows_to_read_total->setTotal(rows);
 }
 
 ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
