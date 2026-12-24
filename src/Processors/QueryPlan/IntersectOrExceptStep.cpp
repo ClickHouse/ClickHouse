@@ -29,10 +29,10 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-static SharedHeader checkHeaders(const SharedHeaders & input_headers)
+static SharedHeader checkHeaders(const SharedHeaders & input_headers, int error_code)
 {
     if (input_headers.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot perform intersect/except on empty set of query plan steps");
+        throw Exception(error_code, "Cannot perform intersect/except on empty set of query plan steps");
 
     /// Branches are optimized independently, so filter push-down may constant-fold a
     /// column in one branch but not its sibling. Tolerate exactly that: compare with the
@@ -54,7 +54,7 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers)
 
     Block reference = without_top_level_const(*input_headers.front());
     for (const auto & header : input_headers)
-        assertBlocksHaveEqualStructure(without_top_level_const(*header), reference, "IntersectOrExceptStep");
+        assertBlocksHaveEqualStructure(without_top_level_const(*header), reference, "IntersectOrExceptStep", error_code);
 
     /// Build the common header following the same rule as getLeastSuperColumn. The columns were
     /// just asserted to match one by one, so branches are looked up by position.
@@ -80,7 +80,7 @@ IntersectOrExceptStep::IntersectOrExceptStep(
 
 void IntersectOrExceptStep::updateOutputHeader()
 {
-    output_header = checkHeaders(input_headers);
+    output_header = checkHeaders(input_headers, ErrorCodes::LOGICAL_ERROR);
 }
 
 QueryPipelineBuilderPtr IntersectOrExceptStep::updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings)
@@ -179,6 +179,10 @@ QueryPlanStepPtr IntersectOrExceptStep::deserialize(Deserialization & ctx)
     /// `UNKNOWN` is a member of the enum but not a valid operator, reject it too.
     if (!current_operator || *current_operator == Operator::UNKNOWN)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected intersect/except operator value {}", static_cast<UInt32>(operator_value));
+
+    /// The constructor checks the same, but with `LOGICAL_ERROR`.
+    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
+
     return std::make_unique<IntersectOrExceptStep>(ctx.input_headers, *current_operator, /*max_threads_=*/0);
 }
 
