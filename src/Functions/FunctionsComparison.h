@@ -2379,8 +2379,7 @@ public:
 
             return executeGenericIdenticalTypes(left_column.get(), right_column.get());
         }
-        /// In the null-safe mode a `Dynamic` operand reaches here without the default implementation for `Dynamic`,
-        /// so compare it with `executeGeneric` like the other types instead of rejecting it as a non-decimal.
+        /// A `Dynamic` operand (only in the null-safe mode) is compared by `executeGeneric` below.
         if ((isColumnedAsDecimal(left_type) || isColumnedAsDecimal(right_type)) && !which_left.isDynamic() && !which_right.isDynamic())
         {
             /// Comparing different date/time types requires implicit conversion to a common type
