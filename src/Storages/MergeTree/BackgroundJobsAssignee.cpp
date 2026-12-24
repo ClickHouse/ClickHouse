@@ -3,6 +3,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
 #include <Common/LockGuardWithStopWatch.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/randomSeed.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
@@ -145,14 +146,6 @@ bool BackgroundJobsAssignee::createHolderIfNeeded(const StorageID & current_stor
 
 bool BackgroundJobsAssignee::start()
 {
-    /// Either the task is created and activated, or the assignee is left exactly as it was: a holder
-    /// created by this call is destroyed again if activating it throws, so that a caller which rolls
-    /// back on the exception does not have to know whether the failure came before or after the
-    /// allocation. Declared before the lock so that it is destroyed after the lock is released, for
-    /// the same reason `finish` releases `holder_mutex` before `deactivate`: the lock order with the
-    /// task's own mutexes. Destroying the holder deactivates the task, which waits for a run of
-    /// `threadFunc` that may already have started; that run does not touch the storage because the
-    /// workers are disabled while a `table_readonly` toggle is in flight.
     /// The jobs run in the global background executors, which `finish` also uses. The server creates them at startup,
     /// but `clickhouse-local` only for the first storage that needs them, like a `StorageObjectStorage` table with
     /// background jobs, which does not go through `MergeTreeData`.
@@ -161,27 +154,25 @@ bool BackgroundJobsAssignee::start()
     /// Read the cached id before taking holder_mutex so that the two locks are never nested.
     const auto current_storage_id = getStorageID();
 
-    BackgroundSchedulePoolTaskHolder failed_holder;
     bool created = false;
+    try
     {
         std::lock_guard lock(holder_mutex);
         created = createHolderIfNeeded(current_storage_id);
-        try
-        {
-            holder->activateAndSchedule();
+        holder->activateAndSchedule();
 
-            /// Models a scheduling failure after the task was allocated and is already live in the pool.
-            fiu_do_on(FailPoints::mt_background_jobs_assignee_throw_after_task_created,
-            {
-                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while activating a background jobs assignee task");
-            });
-        }
-        catch (...)
+        /// Models a scheduling failure after the task was allocated and is already live in the pool.
+        fiu_do_on(FailPoints::mt_background_jobs_assignee_throw_after_task_created,
         {
-            if (created)
-                failed_holder = std::move(holder);
-            throw;
-        }
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while activating a background jobs assignee task");
+        });
+    }
+    catch (...)
+    {
+        /// The task may have already run and queued jobs of this storage.
+        if (created)
+            finish();
+        throw;
     }
     return created;
 }
@@ -212,6 +203,8 @@ void BackgroundJobsAssignee::finish()
 
     if (local_holder)
     {
+        /// The holder is already gone, so another call would not repeat this cleanup: a memory limit must not interrupt it.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         local_holder->deactivate();
 
         const auto current_storage_id = getStorageID();
