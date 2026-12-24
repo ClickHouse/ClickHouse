@@ -27,6 +27,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdContext.h>
 #include <IO/copyData.h>
+#include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
 #include <base/unit.h>
@@ -398,6 +399,13 @@ namespace
     /// The hash table of level 1 (2^14 entries) is too small to index a wide window.
     constexpr unsigned SNAPSHOT_ZSTD_MIN_HASH_LOG = 16;
 
+    /// `ZSTD_CONTENTSIZE_UNKNOWN` is defined as `(0ULL - 1)`, which wraps around on purpose.
+    NO_SANITIZE_UNSIGNED_OVERFLOW
+    unsigned zstdLevelHashLog(int compression_level)
+    {
+        return ZSTD_getCParams(compression_level, ZSTD_CONTENTSIZE_UNKNOWN, /*dictSize=*/ 0).hashLog;
+    }
+
     /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
     /// data between two calls is an independent ZSTD frame. Does not own, finalize or sync `out`.
     class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
@@ -413,7 +421,7 @@ namespace
             setParameter(ZSTD_c_checksumFlag, 1);
             if (window_log != 0)
             {
-                const unsigned level_hash_log = ZSTD_getCParams(compression_level, ZSTD_CONTENTSIZE_UNKNOWN, /*dictSize=*/ 0).hashLog;
+                const unsigned level_hash_log = zstdLevelHashLog(compression_level);
                 setParameter(ZSTD_c_windowLog, window_log);
                 setParameter(ZSTD_c_hashLog, static_cast<int>(std::max(level_hash_log, SNAPSHOT_ZSTD_MIN_HASH_LOG)));
             }
