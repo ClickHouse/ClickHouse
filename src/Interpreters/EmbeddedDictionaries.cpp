@@ -71,6 +71,9 @@ bool EmbeddedDictionaries::reloadImpl(const bool throw_on_error, const bool forc
     {
         LOG_DEBUG(log, "Loading of embedded dictionaries is stopped.");
         reload_skipped_while_stopped = true;
+        /// A skipped `SYSTEM RELOAD EMBEDDED DICTIONARIES` must stay forced: in the fast start stage a load that is not forced
+        /// skips the dictionaries already loaded.
+        reload_forced_while_stopped |= force_reload;
         return false;
     }
 
@@ -167,13 +170,16 @@ void EmbeddedDictionaries::reload()
 
 void EmbeddedDictionaries::reloadSkippedWhileStopped()
 {
+    bool force_reload = false;
     {
         std::lock_guard lock(mutex);
         if (!reload_skipped_while_stopped)
             return;
         reload_skipped_while_stopped = false;
+        force_reload = reload_forced_while_stopped;
+        reload_forced_while_stopped = false;
     }
-    reloadImpl(false);
+    reloadImpl(false, force_reload);
 }
 
 }

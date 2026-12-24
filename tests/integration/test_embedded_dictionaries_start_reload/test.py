@@ -9,6 +9,9 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 cluster = ClickHouseCluster(__file__)
 # The geo files are missing at startup.
 instance = cluster.add_instance("instance", main_configs=["configs/geo.xml"])
+instance_fast_start = cluster.add_instance(
+    "instance_fast_start", main_configs=["configs/geo_fast_start.xml"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -53,3 +56,41 @@ def test_start_reload_loads_embedded_dictionaries_skipped_while_stopped(started_
     # `builtin_dictionaries_reload_interval` away.
     instance.query("SYSTEM START RELOAD DICTIONARIES")
     assert instance.query("SELECT regionToCountry(toUInt32(3))") == "2\n"
+
+
+def test_start_reload_keeps_forced_reload_of_embedded_dictionaries(started_cluster):
+    geo_dir = "/etc/clickhouse-server/geo_fast_start"
+    instance_fast_start.exec_in_container(["mkdir", "-p", geo_dir])
+    instance_fast_start.copy_file_to_container(
+        os.path.join(SCRIPT_DIR, "geo", "regions_hierarchy.txt"),
+        f"{geo_dir}/regions_hierarchy.txt",
+    )
+    # The region names fail to load on every attempt, so the embedded dictionaries stay in their fast start stage,
+    # in which a load that is not forced skips the regions hierarchy once it is loaded.
+    instance_fast_start.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"printf '15000001\\tToo large\\n' > {geo_dir}/regions_names_en.txt",
+        ]
+    )
+    assert instance_fast_start.query("SELECT regionToCountry(toUInt32(3))") == "2\n"
+
+    instance_fast_start.query("SYSTEM STOP RELOAD DICTIONARIES")
+    # Region 3 moves to the new country 4.
+    instance_fast_start.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"printf '1\\t0\\t0\\t7000000000\\n2\\t1\\t3\\t330000000\\n4\\t1\\t3\\t1000000\\n3\\t4\\t4\\t5700000\\n'"
+            f" > {geo_dir}/regions_hierarchy.txt",
+        ]
+    )
+    assert "UNFINISHED" in instance_fast_start.query_and_get_error(
+        "SYSTEM RELOAD EMBEDDED DICTIONARIES"
+    )
+    assert instance_fast_start.query("SELECT regionToCountry(toUInt32(3))") == "2\n"
+
+    # START replays the blocked reload as forced, so it reloads the regions hierarchy.
+    instance_fast_start.query("SYSTEM START RELOAD DICTIONARIES")
+    assert instance_fast_start.query("SELECT regionToCountry(toUInt32(3))") == "4\n"

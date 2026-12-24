@@ -45,6 +45,8 @@ private:
     mutable std::mutex mutex;
     /// A load was skipped because of `SYSTEM STOP RELOAD DICTIONARIES`. Guarded by `mutex`.
     bool reload_skipped_while_stopped = false;
+    /// One of the skipped loads was forced. Guarded by `mutex`.
+    bool reload_forced_while_stopped = false;
 
     ThreadFromGlobalPool reloading_thread;
     Poco::Event destroy;
