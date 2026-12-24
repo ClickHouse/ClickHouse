@@ -3436,7 +3436,8 @@ private:
                 continue;
             }
 
-            /// A tuple comparison is NULL where a `Nullable` element is NULL, while `in` gives 0 there, so `NOT` makes them differ.
+            /// A tuple comparison is NULL where a `Nullable` element is NULL, while `in` and `nullIn` give 0 there,
+            /// so `NOT` makes them differ.
             if (const auto nested_type = removeNullable(expression.node->getResultType());
                 isTuple(nested_type) && anyInTypeTree(*nested_type, [](const IDataType & type) { return type.isNullable(); }))
             {
