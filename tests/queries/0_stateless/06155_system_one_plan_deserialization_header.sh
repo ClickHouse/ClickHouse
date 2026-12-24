@@ -6,8 +6,9 @@
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
 # `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, a `Join`
 # step whose DAG does not match its inputs or has no outputs, and a plan, or the plan of a set, whose root step has no output.
-# A `Join` step is also refused when its outputs are not computed from its actions after the join, or when a `CROSS`,
-# comma or `PASTE` join has keys or is `ASOF`, also in a plan that the client declares a secondary query.
+# A `Join` step is also refused when its outputs are not computed from its actions after the join, when one of these
+# actions reads both sides, or when a `CROSS`, comma or `PASTE` join has keys or is `ASOF`, also in a plan that the client
+# declares a secondary query.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -165,13 +166,14 @@ def dag(nodes, inputs, outputs):
 
 CROSS, COMMA, PASTE, ALL, ASOF = b"\x04", b"\x05", b"\x06", b"\x03", b"\x04"   # JoinKind, JoinStrictness
 
-def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=b"\x00", keys=()):
+def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=b"\x00", keys=(), optimized=False):
     # A join whose actions after the join are `after`, by default the outputs. `sides` of the inputs is for the step version 2.
     payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
     payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
     payload += b"\x00" if sides is not None else b""   # no set operation
     after = outputs if after is None else after
-    return payload + vu(len(after)) + b"".join(map(vu, after)) + b"\x00"   # actions after the join, no optimizer flags
+    # The actions after the join, the optimizer flags: bit 0 tells that the join order is already chosen.
+    return payload + vu(len(after)) + b"".join(map(vu, after)) + bytes([optimized])
 
 # The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
 AB = [inp("a", U8), inp("b", U8)]
@@ -192,9 +194,9 @@ for label, nodes, outputs, left, right, sides in (
 
 # The outputs of a `Join` step must be computed from its actions after the join, and a join kind without a condition
 # must have no keys and must not be `ASOF`, also in a plan of a secondary query.
-def run_join(label, query_kind=1, sides=None, outputs=(0, 1), **kwargs):
-    run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(AB, [0, 1], list(outputs), sides, **kwargs),
-        [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])],
+def run_join(label, query_kind=1, sides=None, outputs=(0, 1), nodes=AB, columns=(("a", U8), ("b", U8)), **kwargs):
+    run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, [0, 1], list(outputs), sides, **kwargs),
+        columns if outputs else [], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])],
         0 if sides is None else 2, query_kind)
 run_join("well-formed", 2)
 run_join("no output columns", 2, outputs=())
@@ -207,6 +209,14 @@ for query_kind in (1, 2):
     for name, kind in (("Cross", CROSS), ("Comma", COMMA), ("Paste", PASTE)):
         run_join(f"{name} ASOF", query_kind, kind=kind, strictness=ASOF)
         run_join(f"{name} with keys", query_kind, kind=kind, keys=[0])
+
+# A join returns only what is computed from one side. An output of an optimized step may read both, an action after the join may not.
+EQUALS = b"\x04" + sb("equals(a, b)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")   # a `FUNCTION` node over `a` and `b`
+BOTH_SIDES = dict(nodes=AB + [EQUALS], outputs=[2], columns=[("equals(a, b)", U8)], strictness=ALL)
+run_join("output of both sides", after=[0, 1], optimized=True, **BOTH_SIDES)
+for query_kind in (1, 2):
+    run_join("actions after join of both sides", query_kind, after=[2], **BOTH_SIDES)
+    run_join("actions after join of both sides optimized", query_kind, after=[2], optimized=True, **BOTH_SIDES)
 
 # The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
 SET_HASH = bytes(range(16))

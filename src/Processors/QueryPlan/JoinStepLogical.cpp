@@ -3406,6 +3406,11 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     if (expression_actions.getActionsDAG()->getOutputs().empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized JoinStepLogical has no output columns");
 
+    for (const auto * action : actions_after_join)
+        if (JoinActionRef(action, expression_actions).getSourceRelations().count() > 1)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Action {} after a deserialized JOIN reads both sides of the join", action->result_name);
+
     if (auto missing = findOutputInputNotAfterJoin(*expression_actions.getActionsDAG(), actions_after_join))
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Output {} of a deserialized JoinStepLogical requires input {}, which is not in the actions after the join",
