@@ -1010,10 +1010,10 @@ void writeLayout(WriteBuffer & layout, const Granule & granule, const Choice & c
         pack(layout, selected, static_cast<UInt8>(std::bit_width(granule.stats.rows - 1)));
     else if (choice.selection == Selection::Bitmap)
     {
-        Codes bitmap(granule.stats.rows, 0);
+        PaddedPODArray<UInt8> bitmap(packedBytes(granule.stats.rows, 1), 0);
         for (auto row : selected)
-            bitmap[row] = 1;
-        pack(layout, bitmap, 1);
+            bitmap[row / 8] |= 1U << (row % 8);
+        layout.write(reinterpret_cast<const char *>(bitmap.data()), bitmap.size());
     }
 
     if (choice.usesDictionary())

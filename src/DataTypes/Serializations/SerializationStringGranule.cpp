@@ -13,7 +13,11 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/constexpr_helpers.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
+#include <algorithm>
+#include <bit>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <ranges>
@@ -345,7 +349,8 @@ UInt64 number(ReadBuffer & in)
 }
 
 /// Widen directly from the input buffer into offsets, dictionary lengths or `s.size`.
-void readLengths(ReadBuffer & in, UInt8 width, std::span<UInt64> dest)
+template <typename Transform = std::identity>
+void readLengths(ReadBuffer & in, UInt8 width, std::span<UInt64> dest, Transform transform = {})
 {
     withLengthType(width, [&]<typename T>
     {
@@ -356,13 +361,13 @@ void readLengths(ReadBuffer & in, UInt8 width, std::span<UInt64> dest)
             {
                 T length;
                 readBinaryLittleEndian(length, in);
-                dest.front() = length;
+                dest.front() = transform(length);
                 dest = dest.subspan(1);
                 continue;
             }
             const char * src = in.position();
             for (size_t i = 0; i < batch; ++i)
-                dest[i] = unalignedLoadLittleEndian<T>(src + i * sizeof(T));
+                dest[i] = transform(unalignedLoadLittleEndian<T>(src + i * sizeof(T)));
             in.position() += batch * sizeof(T);
             dest = dest.subspan(batch);
         }
@@ -378,52 +383,73 @@ UInt8 byte(ReadBuffer & in)
 
 using Codes = PaddedPODArray<UInt32>;
 
-/// Eight IDs occupy exactly `width` bytes. Each half fits in one word even when the second
-/// starts halfway through a byte. With 64 rows left both loads stay inside the packed data,
-/// including at width one. The tail and wider sparse positions use the regular unpacker.
+/// Eight IDs occupy exactly `bits` bytes. Start each 32-bit lane at the first byte of
+/// its ID, then shift away the preceding bits. For 13-bit IDs the first three lanes start
+/// at bytes [0, 1, 3] and discard [0, 5, 2] bits. Even at width 14 one load covers all lanes.
+template <size_t bits, size_t... i>
+ALWAYS_INLINE void unpackEight(const uint8_t * in, UInt32 * out, std::index_sequence<i...>)
+{
+    static_assert(bits <= 14);
+    UInt8x16 bytes;
+    SIMD::load(bytes, in);
+    const auto lanes = __builtin_shufflevector(bytes, bytes, ((i / 4) * bits / 8 + i % 4)...);
+    constexpr UInt32x8 shifts{
+        0, bits % 8, 2 * bits % 8, 3 * bits % 8, 4 * bits % 8, 5 * bits % 8, 6 * bits % 8, 7 * bits % 8};
+    SIMD::store(out, (__builtin_bit_cast(UInt32x8, lanes) >> shifts) & ((1U << bits) - 1));
+}
+
 void unpackCodes(const uint8_t * in, size_t count, UInt8 width, UInt32 * out)
 {
+    chassert(width <= 32);
+    if (width == 8)
+    {
+        std::copy_n(in, count, out);
+        return;
+    }
     static_for<size_t{1}, std::bit_width(max_keys - 1) + 1>([&](auto bits)
     {
         if (width != bits)
             return false;
-        constexpr UInt32 mask = (1U << bits) - 1;
-        constexpr size_t shift = (bits % 2) * 4;
-        static_assert(shift + 4 * bits <= 64);
-        while (count >= 64)
+        if constexpr (std::endian::native == std::endian::little)
         {
-            UInt64 first = unalignedLoadLittleEndian<UInt64>(in);
-            UInt64 second = unalignedLoadLittleEndian<UInt64>(in + bits / 2) >> shift;
-            for (size_t i = 0; i < 4; ++i)
+            /// The last load must stay inside the packed range, including for one-bit IDs.
+            while (count * bits >= 128)
             {
-                out[i] = (first >> (i * bits)) & mask;
-                out[4 + i] = (second >> (i * bits)) & mask;
+                unpackEight<bits>(in, out, std::make_index_sequence<32>{});
+                in += bits;
+                out += 8;
+                count -= 8;
             }
-            in += bits;
-            out += 8;
-            count -= 8;
         }
         return true;
     });
     PFor::detail::unpackBits(in, count, width, out);
 }
 
-void unpack(ReadBuffer & in, size_t count, UInt8 width, Codes & result)
+/// A packed range can straddle two compression blocks. Keep the input cursor valid until
+/// the consumer has finished with the bytes, including when it can use them in place.
+void readPacked(ReadBuffer & in, size_t bytes, auto consume)
 {
-    check(width <= 32, "code width");
-    size_t bytes = PFor::detail::packedBytes(count, width);
-    result.resize(count);
     if (bytes <= in.available())
     {
-        unpackCodes(reinterpret_cast<const uint8_t *>(in.position()), count, width, result.data());
+        consume(reinterpret_cast<const uint8_t *>(in.position()));
         in.position() += bytes;
     }
     else
     {
         PaddedPODArray<uint8_t> buffer(bytes);
         in.readStrict(reinterpret_cast<char *>(buffer.data()), bytes);
-        unpackCodes(buffer.data(), count, width, result.data());
+        consume(buffer.data());
     }
+}
+
+void unpack(ReadBuffer & in, size_t count, UInt8 width, Codes & result)
+{
+    result.resize(count);
+    readPacked(in, PFor::detail::packedBytes(count, width), [&](const uint8_t * packed)
+    {
+        unpackCodes(packed, count, width, result.data());
+    });
 }
 
 struct Header : Layout
@@ -601,9 +627,9 @@ struct Input
     ReadBuffer * lengths = nullptr;
     ReadBuffer * data = nullptr;
 
-    /// In a `Wide` part, consecutive plain granules occupy one range of the character stream.
+    /// In a `Wide` part, consecutive plain and fixed-width granules share a range of the character stream.
     /// The reader validates offsets per mark, then allocates and reads the characters once.
-    void deferPlain(ColumnString & strings, size_t first)
+    void deferCharacters(ColumnString & strings, size_t first)
     {
         if (!pending_strings)
         {
@@ -612,7 +638,7 @@ struct Input
         }
     }
 
-    void finishPlain()
+    void finishCharacters()
     {
         if (pending_strings)
         {
@@ -621,10 +647,10 @@ struct Input
         }
     }
 
-    /// A block can start with indexed rows and end with plain strings. If only the offsets
-    /// of the plain strings have been read, inserting the prefix now lets the reader write
-    /// the remaining bytes directly to their final positions.
-    bool tryFinishPlainWithPrefix(const ColumnString & prefix)
+    /// A block can start with indexed rows and end with plain or fixed-width strings.
+    /// If only the offsets of the suffix have been read, inserting the prefix now lets the
+    /// reader write the remaining bytes directly to their final positions.
+    bool tryFinishCharactersWithPrefix(const ColumnString & prefix)
     {
         if (!pending_strings || first_row)
             return false;
@@ -644,7 +670,7 @@ struct Input
         if (!settings.string_value_filter)
             chars.reserve_exact(offsets.back());
         chars.insert(prefix.getChars().begin(), prefix.getChars().end());
-        finishPlain();
+        finishCharacters();
         return true;
     }
 
@@ -704,44 +730,23 @@ struct SparseRange
 {
     size_t first = 0;
     size_t count = 0;
-    size_t nonempty = 0;
-    std::span<const UInt32> bitmap;
     std::span<const UInt32> selected;
 
-    /// Expands the last `nonempty` entries in place. Sorted positions never move an entry left,
+    /// Expands the last `selected.size()` entries in place. Sorted positions never move an entry left,
     /// so copying backwards preserves unread values. With positions [1, 4] and [A, B, _, _, _],
     /// moving B to row 4 first leaves row 1 free for A.
     template <typename T>
     void expand(PaddedPODArray<T> & data, T empty) const
     {
+        const size_t nonempty = selected.size();
         if (nonempty == count)
             return;
 
         const size_t start = data.size() - nonempty;
-        if (bitmap.empty())
-        {
-            data.resize_fill(start + count, empty);
-            auto * out = data.data() + start;
-            for (size_t i = nonempty; i; --i)
-                std::swap(out[i - 1], out[selected[i - 1] - first]);
-        }
-        else
-        {
-            data.resize(start + count);
-            auto * out = data.data() + start;
-
-            /// An empty last row can look one past the stored values. Initializing that slot
-            /// lets the loop load a value on every iteration, even for an unpredictable bitmap.
-            out[nonempty] = empty;
-            size_t end = nonempty;
-            for (size_t i = count; i; --i)
-            {
-                const auto present = bitmap[i - 1];
-                end -= present;
-                const T value = out[end];
-                out[i - 1] = present ? value : empty;
-            }
-        }
+        data.resize_fill(start + count, empty);
+        auto * out = data.data() + start;
+        for (size_t i = nonempty; i; --i)
+            std::swap(out[i - 1], out[selected[i - 1] - first]);
     }
 };
 
@@ -767,8 +772,12 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     std::optional<UInt32> empty_key;
     bool seek_payload = false;
     size_t remaining_bytes = 0;
-    Codes positions;
     Codes selected;
+
+    /// Each key caches the predicate result and a separate empty-key flag. This lets a
+    /// length-only read verify the empty count without looking up each length again.
+    static constexpr UInt8 comparison_mask = 1;
+    static constexpr UInt8 empty_key_flag = 2;
     PaddedPODArray<UInt8> classes;
     ColumnUInt32::MutablePtr codes = ColumnUInt32::create();
     PaddedPODArray<UInt64> lengths;
@@ -798,8 +807,24 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             return;
         if (header.selection == Selection::Bitmap)
         {
-            unpack(in, header.rows, 1, positions);
-            check(static_cast<size_t>(std::count(positions.begin(), positions.end(), 0)) == header.empty, "bitmap");
+            /// Both sparse layouts yield the same ordered list. For the bitmap 0b10010
+            /// visit just bits 1 and 4 instead of allocating a flag for every row.
+            selected.clear();
+            selected.reserve(header.encoded());
+            readPacked(in, PFor::detail::packedBytes(header.rows, 1), [&](const uint8_t * packed)
+            {
+                for (size_t row = 0; row < header.rows; row += 64)
+                {
+                    const auto * word = packed + row / 8;
+                    const auto bits = static_cast<unsigned>(std::min<size_t>(64, header.rows - row));
+                    UInt64 mask = bits == 64
+                        ? unalignedLoadLittleEndian<UInt64>(word)
+                        : unalignedLoadLittleEndian<UInt64>(word, (bits + 7) / 8) & PFor::detail::lowMask<UInt64>(bits);
+                    for (; mask; mask &= mask - 1)
+                        selected.push_back(static_cast<UInt32>(row + std::countr_zero(mask)));
+                }
+            });
+            check(selected.size() == header.encoded(), "bitmap");
         }
         else
         {
@@ -810,30 +835,16 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
                 check(pos >= next && pos < header.rows, "sparse position");
                 next = size_t(pos) + 1;
             }
-
-            /// Only a constant uses the dense presence mask as its actual row IDs.
-            if (header.form == Form::Constant)
-            {
-                positions.clear();
-                positions.resize_fill(header.rows, 0);
-                for (auto pos : selected)
-                    positions[pos] = 1;
-            }
         }
     }
 
     [[nodiscard]] SparseRange sparseRange(size_t first, size_t count) const
     {
-        if (header.selection == Selection::Positions)
-        {
-            const auto * begin = std::lower_bound(selected.begin(), selected.end(), first);
-            const auto * end = std::lower_bound(begin, selected.end(), first + count);
-            return {first, count, static_cast<size_t>(end - begin), {}, {begin, end}};
-        }
-
-        const std::span<const UInt32> bitmap(positions.data() + first, count);
-        const size_t present = count == header.rows ? header.encoded() : std::count(bitmap.begin(), bitmap.end(), 1);
-        return {first, count, present, bitmap, {}};
+        if (count == header.rows)
+            return {first, count, selected};
+        const auto * begin = std::lower_bound(selected.begin(), selected.end(), first);
+        const auto * end = std::lower_bound(begin, selected.end(), first + count);
+        return {first, count, {begin, end}};
     }
 
     void keepDirectEncoding(ColumnString & strings)
@@ -851,20 +862,14 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             .maximum = encoding->high,
             .minimum_truncated = header.low_prefix,
             .maximum_truncated = header.high_prefix};
-        if (header.selection == Selection::Positions)
+        if (header.sparse())
             encoding->selected.swap(selected);
-        else if (header.selection == Selection::Bitmap)
-        {
-            encoding->selected.reserve(header.encoded());
-            for (size_t i = 0; i < positions.size(); ++i)
-                if (positions[i])
-                    encoding->selected.push_back(static_cast<UInt32>(i));
-        }
         strings.setDirectEncoding(std::move(encoding));
     }
 
-    void readCodes(ReadBuffer & in)
+    void readCodes(Input & input, bool whole)
     {
+        auto & in = input.layout;
         auto & ids = codes->getData();
         Codes translation;
         if (header.form == Form::Translated)
@@ -875,7 +880,26 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             ids.resize_fill(header.encoded(), header.base_id);
             return;
         }
-        unpack(in, header.encoded(), header.rowIdWidth(), ids);
+        const UInt8 width = header.rowIdWidth();
+        const size_t count = header.encoded();
+        const size_t bytes = PFor::detail::packedBytes(count, width);
+        readPacked(in, bytes, [&](const uint8_t * packed)
+        {
+            /// Maps often repeat the same ordered keys. Compare whole bytes before unpacking
+            /// so a flat read can expand just one period. For three keys with two-bit IDs,
+            /// eight map rows form a six-byte period. Partial and indexed reads need all IDs.
+            size_t rows = count;
+            const bool flat_read = !needs_sizes && !input.options.encoded_result;
+            if (whole && flat_read && !header.empty && count >= 2 * header.key_count)
+            {
+                const size_t period = std::lcm(header.key_count, size_t{8});
+                const size_t period_bytes = period / 8 * width;
+                if (count >= 2 * period && !memcmp(packed, packed + period_bytes, bytes - period_bytes))
+                    rows = period;
+            }
+            ids.resize(rows);
+            unpackCodes(packed, ids.size(), width, ids.data());
+        });
         if (header.form == Form::Offset)
         {
             for (auto & id : ids)
@@ -891,18 +915,20 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         }
     }
 
+    void validateEmptyCount(size_t empty) const
+    {
+        /// Sparse granules omit every empty row, so none of the stored IDs can name the empty key.
+        check(empty == (header.sparse() ? 0 : header.empty), "dictionary empty count");
+    }
+
     void validateCodes(size_t available) const
     {
         const auto & ids = codes->getData();
-
-        /// Validate just the encoded IDs. In a sparse granule the omitted rows already account
-        /// for every empty string and `empty_id` was checked when loading the dictionary.
-        check(*std::max_element(ids.begin(), ids.end()) < available, "dictionary ID");
+        check(std::ranges::max(ids) < available, "dictionary ID");
 
         /// A dictionary has at most one empty key. Counting its ID avoids an indirect
         /// length lookup for every row, including when the dictionary spans many granules.
-        const size_t empty = empty_key ? std::count(ids.begin(), ids.end(), *empty_key) : 0;
-        check(empty == (header.sparse() ? 0 : header.empty), "dictionary empty count");
+        validateEmptyCount(empty_key ? std::count(ids.begin(), ids.end(), *empty_key) : 0);
     }
 
     [[nodiscard]] bool rejected(const ReadOptions & options) const
@@ -1010,7 +1036,13 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     {
         lengths.clear();
         if (header.sparse())
+        {
+            /// The presence bits are the row IDs into `["", value]`.
             lengths.push_back(0);
+            auto & ids = codes->getData();
+            ids.clear();
+            appendByPresence(ids, UInt32{0}, UInt32{1});
+        }
         lengths.push_back(header.fixed_length);
         if (input.data)
         {
@@ -1025,22 +1057,22 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         }
     }
 
-    /// Map local IDs directly to lengths. For shared lengths [4, 6, 9] and translation
-    /// [2, 0], the lookup for local IDs is [9, 4]. A batch of IDs can be discarded as soon
-    /// as its lengths have been written, so the scratch buffer never grows with the granule.
+    /// Maps local IDs to lengths or predicate results and returns the appended rows.
+    /// For shared lengths [4, 6, 9] and translation [2, 0], local IDs look up [9, 4].
+    /// Each batch reuses the same scratch space, regardless of the granule size.
     template <typename T>
-    void decodeLookup(ReadBuffer & in, PaddedPODArray<T> & data, const T * lookup, size_t available)
+    [[nodiscard]] std::span<T> decodeLookup(ReadBuffer & in, PaddedPODArray<T> & data, std::span<const T> lookup)
     {
         const size_t start = data.size();
-        data.resize(start + header.rows);
-        T * out = data.data() + start;
+        const size_t rows = header.encoded();
+        data.resize(start + rows);
+        auto * const first = data.data() + start;
         auto & scratch = codes->getData();
         PaddedPODArray<T> local;
         if (header.form == Form::Offset)
         {
-            check(header.base_id < available, "base ID");
-            lookup += header.base_id;
-            available -= header.base_id;
+            check(header.base_id < lookup.size(), "base ID");
+            lookup = lookup.subspan(header.base_id);
         }
         else if (header.form == Form::Translated)
         {
@@ -1048,27 +1080,37 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             local.resize(scratch.size());
             for (size_t i = 0; i < scratch.size(); ++i)
             {
-                check(scratch[i] < available, "translated ID");
+                check(scratch[i] < lookup.size(), "translated ID");
                 local[i] = lookup[scratch[i]];
             }
-            lookup = local.data();
-            available = local.size();
+            lookup = local;
         }
 
-        /// Eight rows always end at a byte boundary for every packed width.
-        constexpr size_t batch_size = 1024;
         const UInt8 width = header.rowIdWidth();
-        for (size_t i = 0; i < header.rows; i += batch_size)
+        auto gather = [&](T * out, const auto * ids, size_t count)
         {
-            size_t count = std::min(batch_size, header.rows - i);
-            unpack(in, count, width, scratch);
-            check(*std::max_element(scratch.begin(), scratch.end()) < available, "dictionary ID");
-            for (size_t j = 0; j < count; ++j)
-                out[i + j] = lookup[scratch[j]];
+            check(std::ranges::max(std::span(ids, count)) < lookup.size(), "dictionary ID");
+            #pragma clang loop unroll_count(4)
+            for (size_t i = 0; i < count; ++i)
+                out[i] = lookup[ids[i]];
+        };
+
+        /// Eight rows always end at a byte boundary for every packed width. Byte-wide IDs
+        /// already form an array suitable for direct lookups, even in a nested column.
+        constexpr size_t batch_size = 1024;
+        for (size_t i = 0; i < rows; i += batch_size)
+        {
+            const size_t count = std::min(batch_size, rows - i);
+            if (width == 8)
+                readPacked(in, count, [&](const uint8_t * ids) { gather(first + i, ids, count); });
+            else
+            {
+                unpack(in, count, width, scratch);
+                gather(first + i, scratch.data(), count);
+            }
         }
-        if constexpr (std::is_same_v<T, UInt64>)
-            if (header.empty || empty_key)
-                check(static_cast<size_t>(std::count(out, out + header.rows, 0)) == header.empty, "dictionary empty count");
+
+        return {first, rows};
     }
 
     /// Writes one value per row when only the distinction between empty and non-empty matters.
@@ -1079,17 +1121,11 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         size_t start = data.size();
         if (!header.sparse() || absent == present)
             data.resize_fill(start + header.rows, header.empty ? absent : present);
-        else if (header.selection == Selection::Positions)
+        else
         {
             data.resize_fill(start + header.rows, absent);
             for (auto pos : selected)
                 data[start + pos] = present;
-        }
-        else
-        {
-            data.resize(start + header.rows);
-            for (size_t i = 0; i < header.rows; ++i)
-                data[start + i] = positions[i] ? present : absent;
         }
     }
 
@@ -1122,6 +1158,9 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         classes.resize(lengths.size());
         for (size_t i = 0; i < lengths.size(); ++i)
             classes[i] = predicate.classify(lengths[i]);
+
+        if (empty_key)
+            classes[*empty_key] |= empty_key_flag;
     }
 
     void readHeader(Input & input, size_t remaining_rows)
@@ -1143,7 +1182,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
 
     void skipPayload(Input & input)
     {
-        input.finishPlain();
+        input.finishCharacters();
         header.skipCodes(input.layout);
         seek_payload = true;
         lengths.clear();
@@ -1189,7 +1228,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         {
             auto & translation = codes->getData();
             unpack(layout, keys, header.id_width, translation);
-            check(*std::max_element(translation.begin(), translation.end()) < available, "translated ID");
+            check(std::ranges::max(translation) < available, "translated ID");
             for (size_t i = 0; i < keys; ++i)
                 out[i] = lengths[translation[i]];
         }
@@ -1211,11 +1250,11 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
 
     /// A complete `Wide` granule can skip IDs or decode them straight into the result.
     /// In `Compact` parts the IDs precede the dictionary and still need to be validated.
-    bool tryReadDictionarySizes(Input & input, ColumnUInt64 & sizes, ColumnUInt8 * comparison, size_t available)
+    void readDictionarySizes(Input & input, ColumnUInt64 & sizes, ColumnUInt8 * comparison, size_t available)
     {
         if (input.options.size_aggregation == ReadOptions::SizeAggregation::MinMax
             && tryReadLengthExtremes(input.layout, sizes, available))
-            return true;
+            return;
 
         /// A fixed-width dictionary may also have one empty key. For ["", "Paris", "Tokyo"]
         /// and a sparse map [1, 0, 1], the lengths are [5, 0, 5] regardless of the two IDs.
@@ -1229,22 +1268,47 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             }
             else
                 appendByPresence(sizes.getData(), UInt64{0}, fixed_key_width);
-            return true;
+            return;
         }
 
-        /// Dense, complete granules can map IDs straight into the output. If a key can be
-        /// empty, validate the empty count before replacing lengths with comparison results.
-        if (header.sparse() || (comparison && (header.empty || empty_key)))
-            return false;
+        /// A sparse dictionary with one non-empty key stores no row IDs. A predicate on
+        /// this granule was already answered by `classifyFromLayout`.
+        if (header.key_count == 1)
+        {
+            chassert(!comparison && header.sparse());
+            check(header.base_id < available && lengths[header.base_id], "nonempty ID");
+            appendByPresence(sizes.getData(), UInt64{0}, lengths[header.base_id]);
+            return;
+        }
 
         if (comparison)
         {
-            classifyKeys(*input.options.size_predicate);
-            decodeLookup(input.layout, comparison->getData(), classes.data(), available);
+            const auto & predicate = *input.options.size_predicate;
+            classifyKeys(predicate);
+            auto & data = comparison->getData();
+            auto results = decodeLookup(input.layout, data, {classes.data(), available});
+            if (header.empty || empty_key)
+            {
+                size_t empty = 0;
+                for (auto & result : results)
+                {
+                    empty += (result & empty_key_flag) != 0;
+                    result &= comparison_mask;
+                }
+                validateEmptyCount(empty);
+            }
+            if (header.sparse())
+                sparseRange(0, header.rows).expand(data, UInt8(predicate.classify(0)));
         }
         else
-            decodeLookup(input.layout, sizes.getData(), lengths.data(), available);
-        return true;
+        {
+            auto & data = sizes.getData();
+            const auto decoded = decodeLookup(input.layout, data, {lengths.data(), available});
+            if (header.empty || empty_key)
+                validateEmptyCount(std::ranges::count(decoded, 0));
+            if (header.sparse())
+                sparseRange(0, header.rows).expand(data, UInt64{0});
+        }
     }
 
     size_t prepareDictionary(Input & input, bool whole, ColumnUInt64 * sizes, ColumnUInt8 * comparison)
@@ -1274,24 +1338,17 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             check(empty_key == header.empty_id, "empty key");
         const size_t available = header.form == Form::Fresh ? local_count : lengths.size();
 
-        if (!input.compact() && whole && !needs_values && tryReadDictionarySizes(input, *sizes, comparison, available))
+        if (!input.compact() && whole && !needs_values)
+        {
+            readDictionarySizes(input, *sizes, comparison, available);
             return header.rows;
+        }
 
         if (!input.compact())
-            readCodes(input.layout);
+            readCodes(input, whole);
         validateCodes(available);
         if (header.sparse())
-        {
-            const auto range = sparseRange(0, header.rows);
-            if (comparison && whole)
-            {
-                const auto & predicate = *input.options.size_predicate;
-                appendComparison(*comparison, predicate, 0, range.nonempty);
-                range.expand(comparison->getData(), UInt8(predicate.classify(0)));
-                return header.rows;
-            }
-            range.expand(codes->getData(), header.empty_id);
-        }
+            sparseRange(0, header.rows).expand(codes->getData(), header.empty_id);
         return 0;
     }
 
@@ -1322,8 +1379,8 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             return header.rows;
         }
 
-        if (header.form != Form::Plain || header.sparse())
-            input.finishPlain();
+        if (header.usesDictionary() || header.form == Form::Constant || header.sparse())
+            input.finishCharacters();
         if (comparison)
         {
             ProfileEvents::increment(ProfileEvents::StringGranulesReadForSizePredicate);
@@ -1335,7 +1392,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         /// A `Compact` dictionary follows the packed IDs in the same file. Decode them now,
         /// then validate them once the dictionary lengths are known.
         if (input.compact() && header.usesDictionary())
-            readCodes(input.layout);
+            readCodes(input, whole);
 
         /// The next mark may point to the same group or to the first payload after it.
         input.openPayload(needs_values);
@@ -1384,19 +1441,16 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         scratch.getData().clear();
     }
 
-    void appendComparison(ColumnUInt8 & result, const StringSizePredicate & predicate, size_t first, size_t count)
+    void appendComparison(ColumnUInt8 & result, const StringSizePredicate & predicate, size_t count)
     {
         classifyKeys(predicate);
         auto & data = result.getData();
         const size_t start = data.size();
         data.resize(start + count);
-        const auto & ids = rowIds();
+        const auto & ids = codes->getData();
         for (size_t i = 0; i < count; ++i)
-            data[start + i] = classes[ids[first + i]];
+            data[start + i] = classes[ids[offset + i]] & comparison_mask;
     }
-
-    /// For a sparse constant the presence bits are already IDs into `["", value]`.
-    [[nodiscard]] const Codes & rowIds() const { return header.usesDictionary() ? codes->getData() : positions; }
 
     void appendValues(ColumnString & strings, size_t count) const
     {
@@ -1410,22 +1464,28 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             strings.insertManyFrom(dictionary, header.base_id, count);
         else
         {
-            const std::span ids(rowIds().data() + offset, count);
-            const size_t keys = header.usesDictionary() ? header.key_count : 0;
+            const auto & ids = codes->getData();
 
-            /// Maps often repeat the same ordered keys in every row. For IDs [2, 0, 1, 2, 0, 1],
-            /// the reader gathers three strings once after verifying the pattern across the range.
-            const bool repeats = keys && count >= 2 * keys && std::equal(ids.begin() + keys, ids.end(), ids.begin());
-            appendIndexedStrings(strings, dictionary, ids, repeats ? keys : count);
+            /// Only a whole-granule read can hold just one repeated period (see `readCodes`).
+            chassert(ids.size() == header.rows || (offset == 0 && count == header.rows));
+            std::span<const UInt32> range(ids.data() + offset, std::min(count, ids.size()));
+
+            /// A partial read needs the full ID buffer for later blocks. The current range can
+            /// still repeat a shorter pattern, for example [2, 0, 1, 2, 0, 1, 2] starting mid-map.
+            const size_t keys = header.usesDictionary() ? header.key_count : 0;
+            if (range.size() == count && keys && count >= 2 * keys
+                && std::equal(range.begin() + keys, range.end(), range.begin()))
+                range = range.first(keys);
+            appendIndexedStrings(strings, dictionary, range, count);
         }
     }
 
     /// Sizes both buffers once per range. A filter can replace rejected keys with empty strings,
     /// so the decoded dictionary determines the actual number of bytes to append.
     static void appendIndexedStrings(
-        ColumnString & strings, const ColumnString & dictionary, std::span<const UInt32> ids, size_t period)
+        ColumnString & strings, const ColumnString & dictionary, std::span<const UInt32> ids, size_t count)
     {
-        const size_t count = ids.size();
+        const size_t period = ids.size();
         auto & chars = strings.getChars();
         auto & offsets = strings.getOffsets();
         const size_t start = offsets.size();
@@ -1475,32 +1535,31 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             std::fill_n(out, count, lengths[header.base_id]);
         else
         {
-            const auto & ids = rowIds();
+            const auto & ids = codes->getData();
             for (size_t i = 0; i < count; ++i)
                 out[i] = lengths[ids[offset + i]];
         }
     }
 
-    /// Widens plain lengths into the `ColumnString` offsets and converts them to cumulative sums
-    /// in place. The caller limits the batch so a sum of valid lengths fits in 64 bits.
+    /// Accumulates plain lengths as they are widened so each offset is written once.
+    /// The caller limits the batch so the sum of valid lengths fits in 64 bits.
     void readPlainOffsets(Input & input, ColumnString & strings, size_t count)
     {
         auto & offsets = strings.getOffsets();
         const size_t first = offsets.size();
         const UInt64 base = offsets.back();
         offsets.resize(first + count);
-        readLengths(*input.lengths, header.length_width, {offsets.data() + first, count});
         UInt64 end = base;
-        UInt64 longest = 0;
-        for (size_t i = first; i < offsets.size(); ++i)
+        readLengths(*input.lengths, header.length_width, {offsets.data() + first, count}, [&](auto length)
         {
-            longest = std::max(longest, offsets[i]);
-            end += offsets[i];
-            offsets[i] = end;
-        }
-        check(longest <= SerializationString::MAX_STRING_SIZE && end <= MAX_TOTAL_STRING_SIZE, "length");
+            if constexpr (sizeof(length) == sizeof(UInt64))
+                check(length <= SerializationString::MAX_STRING_SIZE, "length");
+            end += length;
+            return end;
+        });
+        check(end <= MAX_TOTAL_STRING_SIZE, "plain offsets");
         consumePlainBytes(end - base, offset + count == header.rows);
-        input.deferPlain(strings, first);
+        input.deferCharacters(strings, first);
     }
 
     void consumePlainBytes(unsigned __int128 bytes, bool final_range)
@@ -1522,22 +1581,26 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             readPlainOffsets(input, *strings, count);
             return;
         }
-        input.finishPlain();
-        bool dense = !header.sparse() || nonempty_only;
+        const bool dense = !header.sparse() || nonempty_only;
         if (header.form == Form::Fixed && dense && !sizes)
         {
             /// The offsets of fixed-width strings are an arithmetic progression. Once the
             /// last offset is checked, every intermediate multiply and addition fits as well.
             auto & offsets = strings->getOffsets();
             const size_t start = offsets.size();
-            const UInt64 base = strings->getChars().size();
+            const UInt64 base = offsets.back();
             check(count <= (MAX_TOTAL_STRING_SIZE - base) / header.fixed_length, "fixed offsets");
             offsets.resize(start + count);
             for (size_t i = 0; i < count; ++i)
                 offsets[start + i] = base + (i + 1) * header.fixed_length;
-            readStringBytes(*strings, *input.data, start, input.settings.string_value_filter.get());
+            if (!input.compact() && !nonempty_only)
+                input.deferCharacters(*strings, start);
+            else
+                readStringBytes(*strings, *input.data, start, input.settings.string_value_filter.get());
             return;
         }
+
+        input.finishCharacters();
 
         /// Length-only queries widen a dense payload directly into the result.
         auto & data = sizes ? sizes->getData() : lengths;
@@ -1549,7 +1612,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         std::optional<SparseRange> range;
         if (!dense)
             range = sparseRange(offset, count);
-        const size_t stored = range ? range->nonempty : count;
+        const size_t stored = range ? range->selected.size() : count;
         if (header.form == Form::Plain)
         {
             data.resize(start + stored);
@@ -1565,7 +1628,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         const std::span batch(data.data() + start, count);
         static_assert(SerializationString::MAX_STRING_SIZE >= std::numeric_limits<UInt32>::max());
         if (header.form == Form::Plain && header.length_width == sizeof(UInt64))
-            check(*std::max_element(batch.begin(), batch.end()) <= SerializationString::MAX_STRING_SIZE, "length");
+            check(std::ranges::max(batch) <= SerializationString::MAX_STRING_SIZE, "length");
         if (strings)
             appendStringSizesToColumnStringOffsets(*strings, batch);
 
@@ -1594,23 +1657,10 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         readDirect(input, header.encoded(), &dictionary, nullptr, true);
 
         auto & ids = codes->getData();
-        if (header.selection == Selection::Positions)
-        {
-            ids.clear();
-            ids.resize_fill(header.rows, 0);
-            for (size_t i = 0; i < selected.size(); ++i)
-                ids[selected[i]] = static_cast<UInt32>(i + 1);
-        }
-        else
-        {
-            UInt32 next_id = 0;
-            ids.resize(header.rows);
-            for (size_t row = 0; row < header.rows; ++row)
-            {
-                next_id += positions[row];
-                ids[row] = positions[row] ? next_id : 0;
-            }
-        }
+        ids.clear();
+        ids.resize_fill(header.rows, 0);
+        for (size_t i = 0; i < selected.size(); ++i)
+            ids[selected[i]] = static_cast<UInt32>(i + 1);
     }
 
 };
@@ -1696,13 +1746,8 @@ public:
         }
         else if (reader.header.constant())
             indexes->insertManyIndexes(reader.header.base_id, count);
-        else if (reader.header.form != Form::Constant)
-            indexes->insertIndexesRangeWithShift(*reader.codes, reader.offset, count, 0, last->size() - 1);
         else
-        {
-            for (size_t row = reader.offset; row < reader.offset + count; ++row)
-                indexes->insertIndex(reader.positions[row]);
-        }
+            indexes->insertIndexesRangeWithShift(*reader.codes, reader.offset, count, 0, last->size() - 1);
         return true;
     }
 
@@ -1721,7 +1766,7 @@ public:
             expandInto(*strings, input);
             return;
         }
-        input.finishPlain();
+        input.finishCharacters();
         if (!indexes)
             return;
         if (!strings->empty())
@@ -1847,10 +1892,10 @@ private:
     void expandInto(ColumnString & strings, Input & input) const
     {
         auto expanded = last->index(*indexes->getIndexes(), 0);
-        if (runs.empty() && input.tryFinishPlainWithPrefix(assert_cast<const ColumnString &>(*expanded)))
+        if (runs.empty() && input.tryFinishCharactersWithPrefix(assert_cast<const ColumnString &>(*expanded)))
             return;
 
-        input.finishPlain();
+        input.finishCharacters();
         if (runs.size() == 1 && !runs.front().indexed && runs.front().direct == strings.size())
         {
             strings.insertRangeFrom(*expanded, 0, indexed_rows);
@@ -2019,7 +2064,7 @@ void read(
         else if (reader.mode == ReadMode::Indexed || reader.mode == ReadMode::Bounds)
         {
             if (comparison && reader.header.usesDictionary() && !reader.header.constant())
-                reader.appendComparison(*comparison, *predicate, reader.offset, count);
+                reader.appendComparison(*comparison, *predicate, count);
             else if (sizes)
                 reader.appendLengths(*sizes, count);
             if (strings && !indexed.append(reader, count, strings->size(), count == limit - read_rows))
@@ -2042,7 +2087,7 @@ void read(
                 && count == limit && count == strings->size() && !settings.string_value_filter)
             {
                 /// Reading the deferred bytes takes mutable access, which invalidates the encoding.
-                input.finishPlain();
+                input.finishCharacters();
                 reader.keepDirectEncoding(*strings);
             }
         }
