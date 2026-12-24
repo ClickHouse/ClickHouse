@@ -314,18 +314,27 @@ def report(broken):
 def check_pr():
     """Check the links added by the PR. Returns "" on success or an error message.
 
-    Reads the diff the Config workflow published from the public bucket anonymously, so
+    Reads the diff the Config workflow published, from the public bucket anonymously, so
     this check needs no `gh`/token (nor AWS secrets) inside the container that runs fork
-    PR code."""
+    PR code. Every PR workflow that runs this job must publish the diff
+    (`ext={"enable_change_diff": True}`)."""
 
     from ci.praktika.info import Info
 
-    change_diff = Info().get_change_diff(anonymous=True)
-    if not change_diff or not change_diff.get("diff"):
-        # No published diff (e.g. a local run); the stdin entry point covers that.
-        print("No change diff available; skipping the added-links check")
-        return ""
-    urls = collect_urls(added_lines_from_unified_diff(change_diff["diff"]))
+    info = Info()
+    change_diff = info.get_change_diff(anonymous=True)
+    if change_diff is None:
+        if info.is_local_run:
+            # No published diff locally; `main()` (reads a diff from stdin) covers that.
+            print("No change diff available (local run); skipping the added-links check")
+            return ""
+        # The workflow must publish the diff; a missing object means the added links
+        # cannot be checked, so fail instead of silently passing.
+        return (
+            "The PR change diff was not published, so the added links were not checked. "
+            "The workflow must set ext={'enable_change_diff': True}."
+        )
+    urls = collect_urls(added_lines_from_unified_diff(change_diff.get("diff") or ""))
     print(f"Checking {len(urls)} added links")
     return report(check_urls(urls))
 

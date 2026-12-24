@@ -9,6 +9,10 @@ workflow = Workflow.Config(
     event=Workflow.Event.PULL_REQUEST,
     base_branches=["2[1-9].[1-9][0-9]", "2[1-9].[1-9]"],
     engine=Workflow.Engine.GH_ACTIONS,
+    # Publish the change diff for `Info.get_change_diff`, as the `PR` workflow does: the
+    # shared `style_check` reads it (in `check_broken_links_in_diff`) to validate the
+    # links added by a backport.
+    ext={"enable_change_diff": True},
     jobs=[
         # Runs the settings-history check (check_settings_changes_history) so that a backport
         # that changes a setting must record the change under the release branch's version,
