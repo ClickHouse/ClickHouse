@@ -22,7 +22,6 @@
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
-#include <Common/memcpySmall.h>
 #include <Interpreters/Context.h>
 
 #include <base/StringViewHash.h>
@@ -189,7 +188,12 @@ private:
 
                 /// Allocate first, it can move `res_data`.
                 auto * result = allocate_result(stem_size);
-                memcpySmallAllowReadWriteOverflow15(result, res_data.data() + stem_begin, stem_size);
+                const auto * last_stem = res_data.data() + stem_begin;
+
+                /// The last stem can be right before the result, then the blocks of 16 bytes overlap. That is why it is `memmove`.
+                /// The stem itself is not overwritten, because it ends before the result.
+                for (size_t offset = 0; offset < stem_size; offset += 16)
+                    memmove(result + offset, last_stem + offset, 16);
             }
             else
             {
