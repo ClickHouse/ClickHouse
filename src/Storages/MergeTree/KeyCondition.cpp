@@ -1433,19 +1433,13 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     return nullptr;
 }
 
-/// `Variant` and `Dynamic` constants do not keep the type of the stored value in their `Field`, and a
-/// folded constant of such a type may not even be re-parsed back to its type, so they are not named by type.
-static bool hasVariantOrDynamicType(const DataTypePtr & type)
+/// Whether `type` holds a `Dynamic`, a `Variant` or a `JSON` anywhere, i.e. whether a value of it carries
+/// a type of its own that hashing and comparison look at before the value. `hasDynamicSubcolumns` is not
+/// the question: a `Map` answers it to expose its `key_*` subcolumns, but its values carry no type of
+/// their own and are hashed and compared as the nested `Array`.
+static bool typeHasValueCarriers(const IDataType & type)
 {
-    if (isVariant(type) || isDynamic(type))
-        return true;
-    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return hasVariantOrDynamicType(array->getNestedType());
-    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return hasVariantOrDynamicType(map->getKeyType()) || hasVariantOrDynamicType(map->getValueType());
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
-        return std::ranges::any_of(tuple->getElements(), hasVariantOrDynamicType);
-    return false;
+    return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
 }
 
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
@@ -1488,7 +1482,8 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 name = ASTLiteral(node.column->getField()).getColumnName();
-                if (node.result_type->getTypeId() != TypeIndex::Set && !hasVariantOrDynamicType(node.result_type))
+                /// A `Field` of a `Dynamic`, `Variant` or `JSON` value loses its type, so such a constant is not named by type.
+                if (node.result_type->getTypeId() != TypeIndex::Set && !typeHasValueCarriers(*node.result_type))
                     /// A `Nullable` constant keeps the name of its nested type: the matching code reconciles the `Nullable`.
                     name = getConstantASTName(name, removeNullable(node.result_type));
             }
@@ -3033,15 +3028,6 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     }
 
     return result;
-}
-
-/// Whether `type` holds a `Dynamic`, a `Variant` or a `JSON` anywhere, i.e. whether a value of it carries
-/// a type of its own that hashing and comparison look at before the value. `hasDynamicSubcolumns` is not
-/// the question: a `Map` answers it to expose its `key_*` subcolumns, but its values carry no type of
-/// their own and are hashed and compared as the nested `Array`.
-static bool typeHasValueCarriers(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
 }
 
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns

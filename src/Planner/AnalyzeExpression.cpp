@@ -44,6 +44,7 @@
 #include <Planner/Utils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/TypeTree.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -621,6 +622,11 @@ static void sortNodesByAvailableColumnsOrder(
 
 String getConstantASTName(const String & spelling, const DataTypePtr & type)
 {
+    /// The spelling of a `Dynamic`, `Variant` or `JSON` value does not tell its type: `[1, 'a']` is spelled
+    /// the same for each `Array(Variant(...))`, so such a constant is always named with its type.
+    if (anyInTypeTree(*type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); }))
+        return "_CAST(" + spelling + ", " + quoteString(type->getName()) + ")";
+
     ParserExpression parser;
     const char * begin = spelling.data();
     String error_message;
@@ -629,9 +635,8 @@ String getConstantASTName(const String & spelling, const DataTypePtr & type)
         /*max_query_size=*/ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true);
     if (const auto * literal = ast ? ast->as<ASTLiteral>() : nullptr)
     {
-        /// A literal without a common element type (e.g. a folded `Array(Variant)`) has no type of its own.
-        const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Null>(), literal->value);
-        if (literal_type && literal_type->equals(*type))
+        /// Elements without a common type get a `Variant` type, as the analyzer types such a literal.
+        if (applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal->value)->equals(*type))
             return spelling;
     }
 
