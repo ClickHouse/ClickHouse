@@ -349,24 +349,15 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         commit_participant = info->participant;
     if (!commit_participant && (*storage.getSettings())[MergeTreeSetting::assign_kafka_offsets])
     {
-        /// Two equal records are two records.
         deduplication_info = deduplication_info->cloneSelf();
-        deduplication_info->ignoreDataHashes();
-        if (block.rows() > static_cast<size_t>(kafka_offsets_per_block) && deduplication_info->isDisabled())
+        if (auto pieces = splitKafkaInsert(block, *deduplication_info); !pieces.empty())
         {
-            /// One block would not have enough offsets. With a token it must stay whole: the parts would be duplicates of each other.
-            for (size_t begin = 0; begin < block.rows(); begin += kafka_offsets_per_block)
-            {
-                const auto rows = block.cloneWithCutColumns(begin, std::min<size_t>(kafka_offsets_per_block, block.rows() - begin));
-                Chunk piece(rows.getColumns(), rows.rows());
-                piece.getChunkInfos().add(deduplication_info->cloneSelf());
+            for (auto & piece : pieces)
                 consume(piece);
-            }
             return;
         }
-        commit_participant = startKafkaInsert(zookeeper);
-        deduplication_info->setPrepareRows([commit_participant](Block & rows) { commit_participant->beforeSplit(rows); });
-        commit_participant->beforeSplit(block);
+        commit_participant = startKafkaInsert(
+            storage.zookeeper_path, [&] { return storage.getZooKeeper(); }, zookeeper, context, block, *deduplication_info);
     }
 
     IColumn::Selector partition_selector;
@@ -507,27 +498,6 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         finishDelayed(zookeeper);
 
     ++num_blocks_processed;
-}
-
-std::shared_ptr<IInsertCommitParticipant> ReplicatedMergeTreeSink::startKafkaInsert(const ZooKeeperWithFaultInjectionPtr & zookeeper)
-{
-    const auto & settings = context->getSettingsRef();
-    std::shared_ptr<IInsertCommitParticipant> result;
-    ZooKeeperRetriesControl retries_ctl(
-        "startKafkaInsert",
-        log,
-        {settings[Setting::insert_keeper_max_retries],
-         settings[Setting::insert_keeper_retry_initial_backoff_ms],
-         settings[Setting::insert_keeper_retry_max_backoff_ms],
-         context->getProcessListElement()});
-    retries_ctl.retryLoop([&]
-    {
-        zookeeper->setKeeper(storage.getZooKeeper());
-        const Int64 unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        const auto & path = storage.getZooKeeperPath();
-        result = std::make_shared<KafkaInsert>(path, KafkaDay::get(zookeeper, path, unix_ms), unix_ms);
-    });
-    return result;
 }
 
 MergeTreeTemporaryPartPtr ReplicatedMergeTreeSink::writeNewTempPart(BlockWithPartition & block)

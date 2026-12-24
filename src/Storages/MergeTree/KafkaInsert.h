@@ -2,10 +2,19 @@
 
 #include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
+#include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/InsertCommitParticipant.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
+
+#include <functional>
 
 namespace DB
 {
+class DeduplicationInfo;
+class ZooKeeperWithFaultInjection;
+using ZooKeeperWithFaultInjectionPtr = std::shared_ptr<ZooKeeperWithFaultInjection>;
+
 /// How records in a `ReplicatedMergeTree` table get offsets for Kafka clients, see `KafkaPartitionId` of the Kafka protocol endpoint.
 
 /// Block numbers start again in every partition, so a position begins with the day.
@@ -37,7 +46,19 @@ struct KafkaDay
 /// Version 7: the time prefix lets the sorting key keep neighboring blocks together, so a replay can skip granules.
 UUID makeKafkaBatchId(Int64 unix_ms);
 
-/// An insert that does not come from the endpoint, into a table with `assign_kafka_offsets`.
+/// For an insert that does not come from the endpoint, into a table with `assign_kafka_offsets`.
+/// Equal rows are not duplicates there, only equal tokens are. If one block does not have enough offsets for all rows, returns the pieces
+/// to insert one after another.
+VectorWithMemoryTracking<Chunk> splitKafkaInsert(const Block & block, DeduplicationInfo & deduplication_info);
+/// Prepares the block, and `deduplication_info` for the case that some of the rows are duplicates.
+std::shared_ptr<IInsertCommitParticipant> startKafkaInsert(
+    const String & table_path,
+    const std::function<zkutil::ZooKeeperPtr()> & get_session,
+    const ZooKeeperWithFaultInjectionPtr & zookeeper,
+    const ContextPtr & context,
+    Block & block,
+    DeduplicationInfo & deduplication_info);
+
 class KafkaInsert final : public IInsertCommitParticipant
 {
 public:

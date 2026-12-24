@@ -55,15 +55,9 @@ class SelectPartitionTransform final : public ISimpleTransform
     std::string partition_id;
     StorageMetadataPtr metadata_snapshot;
     ContextPtr context;
-    std::function<void(Block &)> prepare_rows;
 
 public:
-    SelectPartitionTransform(
-        std::string partition_id_,
-        StorageMetadataPtr metadata_snapshot_,
-        ContextPtr contex_,
-        SharedHeader header_,
-        std::function<void(Block &)> prepare_rows_ = {});
+    SelectPartitionTransform(std::string partition_id_, StorageMetadataPtr metadata_snapshot_, ContextPtr contex_, SharedHeader header_);
 
     String getName() const override { return "SelectPartitionTransform"; }
 

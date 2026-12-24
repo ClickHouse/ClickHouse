@@ -348,6 +348,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool allow_nullable_key;
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
     extern const MergeTreeSettingsBool allow_suspicious_indices;
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsBool allow_minmax_index_for_json;
     extern const MergeTreeSettingsBool allow_summing_columns_in_partition_or_order_key;
     extern const MergeTreeSettingsBool allow_coalescing_columns_in_partition_or_order_key;
@@ -11622,6 +11623,9 @@ void MergeTreeData::checkAlterPartitionIsPossible(
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "Partition operation ALTER TABLE {} is not supported under `leader_election`", command.typeToString());
 
+        if (command.type == PartitionCommand::ATTACH_PARTITION)
+            checkPartsCanBeAdded();
+
         if (command.type == PartitionCommand::DROP_DETACHED_PARTITION && !settings[Setting::allow_drop_detached])
             throw DB::Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                                 "Cannot execute query: DROP DETACHED PART "
@@ -15858,6 +15862,14 @@ std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDiffere
     return source_data;
 }
 
+void MergeTreeData::checkPartsCanBeAdded() const
+{
+    if ((*getSettings())[MergeTreeSetting::assign_kafka_offsets])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Existing parts cannot be added to table {} with the setting `assign_kafka_offsets`: consumers would miss their rows. Use INSERT SELECT",
+            getStorageID().getNameForLogs());
+}
+
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
     bool allow_different_partition_key) const
@@ -15868,6 +15880,8 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "Table {} supports attachPartitionFrom only for MergeTree family of table engines. Got {}",
                         source_table.getStorageID().getNameForLogs(), source_table.getName());
+
+    checkPartsCanBeAdded();
 
     if (src_data->hasLeaderElection())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -17200,6 +17214,10 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
             "Lightweight updates are not supported for tables with {}MergeTree engine", merging_params.getModeName()));
 
     const auto data_settings = getSettings();
+    if ((*data_settings)[MergeTreeSetting::assign_kafka_offsets])
+        return std::unexpected(PreformattedMessage::create(
+            "Lightweight updates are not supported for tables with the setting `assign_kafka_offsets`: consumers may already have the rows"));
+
     if (!(*data_settings)[MergeTreeSetting::enable_block_number_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_number column. "

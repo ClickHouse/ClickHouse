@@ -2808,7 +2808,7 @@ An `INSERT` replaces the values of the columns `batch_id`, `ordinal` and `insert
 duplicates, only inserts with the same `insert_deduplication_token` are.
 
 The setting can be set only when the table is created.
-)", 0, \
+)", EXPERIMENTAL, \
         {"27.1", false, false, "New setting"}) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.

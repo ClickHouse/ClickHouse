@@ -123,6 +123,7 @@ public:
     /// of the other rows is calculated again, from the original rows, and needs the same change.
     using PrepareRows = std::function<void(Block &)>;
     void setPrepareRows(PrepareRows prepare_rows_) { prepare_rows = std::move(prepare_rows_); }
+    void prepareRows(Block & block) const { if (prepare_rows) prepare_rows(block); }
     void setSourceBlockNumber(size_t block_number);
     void setRootViewID(const StorageIDMaybeEmpty & id);
 

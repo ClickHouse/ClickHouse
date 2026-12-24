@@ -2471,7 +2471,7 @@ bool InsertDependenciesBuilder::isView(StorageIDMaybeEmpty id) const
 }
 
 
-Chain InsertDependenciesBuilder::createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition, std::function<void(Block &)> prepare_rows) const
+Chain InsertDependenciesBuilder::createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition) const
 {
     chassert(!path.empty());
 
@@ -2532,8 +2532,7 @@ Chain InsertDependenciesBuilder::createRetry(const std::vector<StorageIDMaybeEmp
         partition,
         metadata_snapshots.at(inner_tables.at(view_id)),
         insert_contexts.at(view_id),
-        output_headers.at(view_id),
-        std::move(prepare_rows)));
+        output_headers.at(view_id)));
 
     return result;
 }
@@ -2541,7 +2540,7 @@ Chain InsertDependenciesBuilder::createRetry(const std::vector<StorageIDMaybeEmp
 
 Chain InsertDependenciesBuilder::createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const
 {
-    return createRetry(info.visited_views, info.original_block_view_id, partition_id, info.prepare_rows);
+    return createRetry(info.visited_views, info.original_block_view_id, partition_id);
 }
 
 }
