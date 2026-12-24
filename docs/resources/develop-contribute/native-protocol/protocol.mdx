@@ -421,7 +421,8 @@ sequenceDiagram
 
     C->>S: Query packet (INSERT body)
     C->>S: External-table Data packets (0 or more)
-    Note over C,S: No empty Data marker here —<br/>it would end the row stream before it starts
+    C->>S: Data packet — empty block (0 rows), end of external tables
+    Note over C,S: Sent even with no external tables —<br/>the server sends the schema block only after it
     opt metadata before schema
         S->>C: TableColumns / Progress / ...
     end
@@ -444,7 +445,7 @@ sequenceDiagram
 ```
 
 1. The client sends [`Query`](#query) with `body` set to the INSERT SQL.
-2. The client sends any external tables (rare for INSERT). Unlike the [Query phase](#query-phase), it does **not** send an empty Data marker here. The `INSERT` `Query` packet is sent with pending data, so the empty end-of-data block is deferred to step 5; sending it before the schema block would make the server read it as the end of the row stream, finish the INSERT with no rows, and then parse the first real row packet as a stray top-level packet.
+2. The client sends any external tables (rare for INSERT), then the empty Data marker, as in the [Query phase](#query-phase). The marker is required even when there are no external tables: the server reads the external tables until this marker before it opens the target table, so it sends the schema block only after it. A client that waits for the schema block without sending the marker gets an `Exception` once `receive_timeout` expires. This marker ends the external tables, not the row stream, which has its own terminator in step 5.
 3. The client drains metadata packets (TableColumns, Progress, ProfileInfo, Log, ProfileEvents) until it reads the schema Data packet — a Block with 0 rows but full column structure (names and types). The schema block is the contract: the rows the client sends next must match these column shapes.
 4. The client sends data block(s). For each block it writes `VarUInt(ClientPacket::Data = 2)`, then `String("")` for the empty external-table name, then the Block. Column types must align with the schema block's columns by position.
 5. The client sends the end-of-input terminator: a Data packet with an empty Block (0 columns, 0 rows).
@@ -1181,7 +1182,7 @@ The `*_native_*` settings are the exception: they change the bytes inside native
 **End-of-client-data marker** — an empty Data packet (0 columns, 0 rows) the client sends to close an input stream. Its position differs by query kind:
 
 - **Normal query (`SELECT`, etc.):** sent after the Query packet and any external-table Data packets to signal "no more external data". The server then begins executing.
-- **`INSERT`:** the client does **not** send a pre-schema marker. The server sends the schema block first, the client streams its row Data blocks, and only then sends the empty Data packet to terminate the row stream. Sending an empty marker before the schema block would be read as an immediate end-of-rows and lose the data.
+- **`INSERT`:** sent twice. The first marker follows the Query packet and any external-table Data packets, as for a normal query, and is required even with no external tables: the server sends the schema block only after it. The client then streams its row Data blocks and sends a second empty Data packet to terminate the row stream.
 
 **Feature** — a wire-format change introduced in a specific protocol version. Active when the negotiated version is at or above the feature's version. See [versioning and feature gates](#versioning-and-feature-gates).
 
