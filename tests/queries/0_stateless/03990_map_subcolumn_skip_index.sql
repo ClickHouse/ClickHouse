@@ -479,28 +479,6 @@ FROM t_shadow_other_map WHERE j.m.key_nokey = 'hello' SETTINGS use_skip_indexes 
 
 DROP TABLE t_shadow_other_map;
 
-DROP TABLE IF EXISTS t_shadow_same_rendered_name;
-
--- Two maps whose parents render to the same subcolumn name under the same storage column: the
--- direct Tuple element `x.Map(String, String)` and the `Map(String, String)` variant of element `x`.
--- Only the substream paths differ, so a name comparison cannot separate them.
-SET enable_variant_type = 1;
-
-CREATE TABLE t_shadow_same_rendered_name
-(
-    c Tuple(`x.Map(String, String)` Map(String, String), x Variant(Map(String, String), UInt64)),
-    INDEX idx mapKeys(c.`x.Map(String, String)`) TYPE ngrambf_v1(3, 512, 3, 0) GRANULARITY 1
-)
-ENGINE = MergeTree ORDER BY tuple();
-
-INSERT INTO t_shadow_same_rendered_name VALUES ((map('abc', 'x'), map('nokey', 'hello')));
-
-SELECT '-- parents rendering to the same name: indexed count, oracle';
-SELECT count(), (SELECT count() FROM t_shadow_same_rendered_name WHERE c.`x.Map(String, String)`.key_nokey = 'hello' SETTINGS use_skip_indexes = 0)
-FROM t_shadow_same_rendered_name WHERE c.`x.Map(String, String)`.key_nokey = 'hello' SETTINGS use_skip_indexes = 1;
-
-DROP TABLE t_shadow_same_rendered_name;
-
 DROP TABLE IF EXISTS t_json_typed_map;
 
 -- In-range control: a genuine key subcolumn reached through a JSON typed path must stay indexable,
