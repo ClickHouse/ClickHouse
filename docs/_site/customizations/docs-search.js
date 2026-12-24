@@ -2,8 +2,9 @@
   'use strict';
 
   const entry = '#search-bar-entry, #search-bar-entry-mobile, #home-search-entry';
-  // The API accepts the production origin. Keep Mintlify's search on previews.
-  if (location.origin !== 'https://clickhouse.com') {
+  // Match the search API's origin allowlist for the experiment.
+  if (location.origin !== 'https://clickhouse.com' &&
+      location.origin !== 'https://private-7c7dfe99-docs-stream-search.mintlify.site') {
     document.addEventListener('click', event => {
       if (event.target.closest('#home-search-entry')) document.querySelector('#search-bar-entry')?.click();
     });
@@ -11,8 +12,23 @@
   }
   if (document.getElementById('ch-search')) return;
 
+  // Mintlify opens its own dialog before this script runs for `?search=`. Load the
+  // equivalent `?q=` URL so the two dialogs don't compete for focus.
+  const url = new URL(location.href);
+  const initial = url.searchParams.get('q') || url.searchParams.get('search');
+  if (url.searchParams.has('search')) {
+    url.searchParams.delete('search');
+    if (initial) url.searchParams.set('q', initial);
+    location.replace(url);
+    return;
+  }
+
   const api = 'https://docsearch.clickhouse.com/v1';
-  const locale = /^\/docs\/(ar|es|fr|ja|ko|pt-BR|ru|zh)(?:\/|$)/;
+  const preconnect = document.createElement('link');
+  preconnect.rel = 'preconnect';
+  preconnect.href = new URL(api).origin;
+  preconnect.crossOrigin = 'anonymous';
+  const locale = /^\/(?:docs\/)?(ar|es|fr|ja|ko|pt-BR|ru|zh)(?:\/|$)/;
   const dialog = document.createElement('dialog');
   dialog.id = 'ch-search';
   dialog.setAttribute('aria-label', 'Search ClickHouse documentation');
@@ -27,7 +43,7 @@
     </div>
     <div class="ch-search-body"></div>
     <div class="ch-search-footer">
-      <a href="/docs/search">Search all resources ↗</a>
+      <a href="https://clickhouse.com/docs/search">Search all resources ↗</a>
       <span role="status"></span>
       <span class="ch-search-keys"><kbd>↑</kbd> <kbd>↓</kbd> Navigate &nbsp; <kbd>↵</kbd> Open</span>
     </div>`;
@@ -181,13 +197,13 @@
     };
   }
 
-  function edit(delay = 250) {
+  function edit(delay = 100) {
     cancel();
     body.replaceChildren();
     body.scrollTop = 0;
     const q = input.value.trim();
     const lang = location.pathname.match(locale)?.[1] || 'en';
-    resources.href = '/docs/search' + (q ? '?' + new URLSearchParams({ term: q }) : '');
+    resources.search = q ? new URLSearchParams({ term: q }) : '';
     if (!q) {
       body.append(element('p', 'Try searching for', 'ch-search-note'));
       for (const example of ['MergeTree', 'How do I optimize my queries?', 'Query log', 'JSON functions']) {
@@ -207,6 +223,7 @@
 
   function open(q = '') {
     if (!dialog.open) {
+      document.head.append(preconnect);
       input.value = q.slice(0, input.maxLength);
       dialog.showModal();
       edit(0);
@@ -273,6 +290,5 @@
     event.stopImmediatePropagation();
     open();
   }, true);
-  const initial = new URLSearchParams(location.search).get('q');
   if (initial) open(initial);
 })();
