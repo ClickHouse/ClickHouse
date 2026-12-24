@@ -117,7 +117,7 @@ void DeferredPartsSync::sync(bool only_old)
         }
     }
 
-    LOG_TRACE(getLogger("DeferredPartsSync"), "Syncing {} files of {} inserted parts", paths.size(), parts_to_sync.size());
+    LOG_TRACE(getLogger("DeferredPartsSync"), "Syncing {} files of {} parts", paths.size(), parts_to_sync.size());
 
     std::vector<UInt8> failed;
     try

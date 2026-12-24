@@ -62,10 +62,13 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable` or `LowCardinality`.
+    /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
+    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions,
+    /// and the filter push down uses it to remove the `Nullable` casts of `join_use_nulls`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// Cancel current execution if possible
@@ -160,6 +163,9 @@ protected:
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     /// The same for these arguments, for a function that throws on the default value of only some argument types.
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
+
+    /// True if the result does not depend on the values of the non-constant arguments, e.g. `length` of a `FixedString(N)`.
+    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
 
     /** True if function might throw an exception during execution.
       */
@@ -397,6 +403,19 @@ public:
       */
     virtual bool isServerConstant() const { return false; }
 
+    /** The result depends on the names of the argument columns, not only on their values and types.
+      * Example: `formatRow('JSONEachRow', x)` writes the name of the column `x`.
+      * The names of the same expression can differ, e.g. between a query and a table key, so expressions
+      * with such a function must not be matched by name or by structure (index analysis, projections).
+      */
+    virtual bool dependsOnArgumentNames() const { return false; }
+
+    /** The names of the arguments that the result depends on, if the function knows them (see `dependsOnArgumentNames`).
+      * Two such functions with the same names give the same result for the same arguments, so their expressions
+      * can be matched by structure, e.g. a lambda body with `formatRow` in a projection and in a query.
+      */
+    virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
+
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
       * And allows to use the index not only when it is written, for example `date >= const`, but also, for example, `toMonth(date) >= 11`.
@@ -463,6 +482,16 @@ public:
     /// and toTypeName are counter examples. Default is conservative
     virtual bool isNameInsensitive() const { return false; }
 
+    /** Whether this function, called on `other_arguments` with the result type `other_result_type`, returns the same values as
+      * on `arguments`, the arguments it was built for, when the arguments have the same values. A value does not depend on
+      * `Nullable` and `LowCardinality`: `1` as `UInt8` and as `Nullable(UInt8)` is one value. The non-constant arguments have
+      * the same values; the constant arguments have their columns in both lists, and the function compares them. Index analysis
+      * uses it to match a key expression with a predicate that has another type, see `ActionsDAGStructuralClasses`.
+      * The default is true only for the same types and the same constants.
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const;
+
     /// The property of monotonicity for a certain range.
     struct Monotonicity
     {
@@ -503,6 +532,10 @@ private:
 };
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
+
+/// True if `lhs` and `rhs` give the same result for the same arguments as far as the names of the arguments are concerned:
+/// none of them depends on the names, or both use the same names. See `IFunctionBase::dependsOnArgumentNames`.
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs);
 
 
 /** Creates IFunctionBase from argument types list (chooses one function overload).
@@ -765,10 +798,10 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// See `IExecutableFunction::isResultIndependentOfNullability`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
@@ -838,6 +871,7 @@ public:
 
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
+    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
 
     /// Properties from IFunctionBase (see IFunction.h)
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
@@ -850,6 +884,10 @@ public:
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
+    /// See `IFunctionBase::dependsOnArgumentNames`.
+    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
+    /// See `IFunctionBase::getUsedArgumentNames`.
+    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
     [[nodiscard]] virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
@@ -909,6 +947,24 @@ public:
 
     /// See `IFunctionBase::isNameInsensitive`
     [[nodiscard]] virtual bool isNameInsensitive() const { return false; }
+
+    /** See `IFunctionBase::hasSameResultFor`. The default is also true if the types differ only in `Nullable` and
+      * `LowCardinality`, and the function has the default implementation for them (`isResultIndependentOfNullability`,
+      * `useDefaultImplementationForLowCardinalityColumns`).
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
+
+    /// Whether the differences in `Nullable` and `LowCardinality` between the types of two calls do not change the values, see
+    /// `hasSameResultFor`. The types must be equal without `Nullable` and `LowCardinality`, or differ in a way the caller checks.
+    [[nodiscard]] bool areWrappersTransparent(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
 
     [[nodiscard]] virtual bool hasInformationAboutMonotonicity() const { return false; }
     [[nodiscard]] virtual bool hasInformationAboutPreimage() const { return false; }
