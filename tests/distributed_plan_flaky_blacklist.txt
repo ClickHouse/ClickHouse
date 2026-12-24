@@ -127,7 +127,6 @@
 
     The state of `groupUniqArray` and `uniqExact` depends on the order in which the tasks' partial states are merged
 02751_ip_types_aggregate_functions_states
-05508_uniq_exact_batched_sip_hash
 05565_uniq_exact_variadic_chunked_keys
 
     A read in a distributed plan does not use a normal projection, by design (`canUseProjectionForReadingStep`, https://github.com/ClickHouse/ClickHouse/issues/138922), so the test passes only when the default `basic` statistics prune the part: it fails when `auto_statistics_types` is randomized without the minimum and maximum
