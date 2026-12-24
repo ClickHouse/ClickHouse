@@ -606,7 +606,6 @@
     M(ConcurrentQueryAcquired, "Total number of acquired query slots") \
     \
     M(MemoryReservationApproved, "Total number of currently allocated (approved) bytes for memory reservations") \
-    M(MemoryReservationActual, "Bytes last reported by the memory trackers of queries with a memory reservation, excluding unused reservations.") \
     M(MemoryReservationDemand, "Total number of outstanding increase request bytes for memory reservations") \
     M(MemoryReservationReclaimable, "Total number of reclaimable memory") \
     \

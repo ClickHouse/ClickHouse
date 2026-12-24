@@ -182,7 +182,7 @@ private:
         CostUnit getUnit() const { return unit; }
 
         /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
-        void markDropped() { dropped.store(true); }
+        void markDropped();
         [[nodiscard]] bool isDropped() const { return dropped.load(); }
 
         /// Hierarchy management
@@ -193,6 +193,7 @@ private:
         /// Updates resource entity
         void updateResource(const ASTPtr & new_resource_entity);
         void reportMemoryUsage(Int64 total_usage);
+        std::atomic<Int64> tracked_memory{0}; /// Actual query memory, excluding unused reservations.
 
         /// Updates a classifier to contain a reference for specified workload
         std::future<void> attachClassifier(Classifier & classifier, const String & workload_name);
@@ -206,6 +207,7 @@ private:
     private:
         void updateCurrentVersion();
         IAllocationQueue * systemMemoryQueue();
+        void updateMemoryConsumption(Int64 other, Int64 system_usage);
 
         /// The implicit anonymous root workload, stored in node_for_workload under the empty-string key.
         WorkloadNodePtr implicitRoot()

@@ -3071,6 +3071,42 @@ TEST(SchedulerWorkloadResourceManager, ServerMemoryOutsideReservations)
     tracker.adjustWithUntrackedMemory(-200);
 }
 
+TEST(SchedulerWorkloadResourceManager, ServerMemoryResourceReplacement)
+{
+    ResourceTest t;
+    t.query("CREATE WORKLOAD queries");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+    auto classifier = t.manager->acquire("queries");
+    auto link = classifier->get(memory);
+    MemoryReservation query(link, "running", 400, 1);
+    MemoryTracker tracker;
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+    t.manager->reportMemoryUsage(600);
+    TestAllocation pending(link, "pending", 200);
+    t.manager->forEachNode([](const String &, const String & path, ISchedulerNode * node)
+    {
+        if (path == "/limit")
+            EXPECT_EQ(dynamic_cast<AllocationLimit &>(*node).getUsage(), 900);
+    });
+    pending.assertIncreaseEnqueued();
+
+    /// The new resource has no reservations yet. The running query is now outside its budget.
+    t.query("CREATE RESOURCE replacement (MEMORY RESERVATION)");
+    t.manager->reportMemoryUsage(600);
+    Int64 unattributed = 0;
+    t.manager->forEachNode([&](const String & name, const String & path, ISchedulerNode * node)
+    {
+        if (name == "replacement" && path == "/limit")
+            unattributed = dynamic_cast<AllocationLimit &>(*node).getUnattributed();
+    });
+    EXPECT_EQ(unattributed, 600);
+    /// The old resource receives no more samples. Its last sample must not block admission forever.
+    pending.waitSync();
+    tracker.adjustWithUntrackedMemory(-100);
+}
+
 TEST(SchedulerWorkloadResourceManager, ServerMemoryCacheAttribution)
 {
     ResourceTest t;

@@ -2,6 +2,7 @@
 
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
+#include <atomic>
 
 namespace DB
 {
@@ -38,6 +39,21 @@ public:
 
     /// Scheduler thread only. Replace the total usage of consumers that do not request admission.
     virtual void setConsumed(ResourceCost bytes) = 0;
+
+    /// The scheduler binds the counter before handing out the first link to this queue.
+    /// The classifier keeps the resource and its counter alive for the lifetime of the link.
+    void bindTrackedMemory(std::atomic<Int64> & counter)
+    {
+        if (!tracked_memory)
+            tracked_memory = &counter;
+        chassert(tracked_memory == &counter);
+    }
+
+    void addTrackedMemory(Int64 delta) const
+    {
+        if (tracked_memory)
+            tracked_memory->fetch_add(delta, std::memory_order_relaxed);
+    }
 
     /// Reports the amount of this allocation's size that can be spilled or discarded on request.
     /// `reclaimable_total` is an absolute total (not a delta), including bytes already requested for spilling.
@@ -76,6 +92,9 @@ public:
     /// and marks the queue as unusable. Any further calls will throw an exception.
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
+
+private:
+    std::atomic<Int64> * tracked_memory = nullptr;
 };
 
 }

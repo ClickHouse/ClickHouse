@@ -172,7 +172,6 @@ private:
 
     /// Introspection
     CurrentMetrics::Increment approved_increment;
-    CurrentMetrics::Increment actual_increment;
     CurrentMetrics::Increment demand_increment;
     CurrentMetrics::Increment reclaimable_increment;
 };
