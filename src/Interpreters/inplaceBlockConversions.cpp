@@ -662,11 +662,16 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
+ResolvedExpressionList resolveExpressionList(
+    const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns, bool null_as_default)
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    /// A generated alias such as ifNull(p, 5) AS p must take precedence over the original
+    /// nullable input when another default refers to p. Keep the query context unchanged.
+    if (null_as_default)
+        execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
@@ -691,12 +696,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     ASTPtr expr_list,
     bool save_unneeded_columns,
     ContextPtr context,
-    const ColumnsDescription & columns)
+    const ColumnsDescription & columns,
+    bool null_as_default)
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context, columns);
+    auto resolved = resolveExpressionList(header, expr_list, context, columns, null_as_default);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -735,7 +741,7 @@ void performRequiredConversions(Block & block, const NamesAndTypesList & require
     if (conversion_expr_list->children.empty())
         return;
 
-    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns);
+    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns, /*null_as_default=*/false);
 
     if (dag)
     {
@@ -764,7 +770,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
     if (!expr_list)
         return nullptr;
-    return resolveExpressionList(header, expr_list, context, columns).expression;
+    return resolveExpressionList(header, expr_list, context, columns, null_as_default).expression;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -779,7 +785,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
         return {};
 
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
-    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, columns);
+    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, columns, null_as_default);
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
