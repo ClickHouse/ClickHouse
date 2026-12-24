@@ -17,7 +17,7 @@ class ASTSelectQuery;
 /** Scheme of operation:
   *
   * If "main" table in a query is distributed enough (thus, have at least two shards),
-  *  and there are non-GLOBAL subqueries in IN or JOIN,
+  *  and there are non-GLOBAL subqueries in IN,
   *  and in that subqueries, there is a table
   *   (in any nesting level in that subquery or in more deep subqueries),
   *   that exist on local server and (according to information on local server) is also distributed enough

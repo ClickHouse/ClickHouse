@@ -518,8 +518,8 @@ bool collectCoordinatedReads(const QueryPlan::Node & replicas_node_in, const Que
     /// This node is on the way to the read, so it is one of the steps the statistics have to survive.
     if (typeid_cast<const JoinLazyColumnsStep *>(single_node.step.get()))
     {
-        /// Which side is which is not a decision here: this is not a SQL join, the step has neither a kind
-        /// nor `swap_streams`, and its inputs are positional - input 0 is the main branch, input 1 the lazy
+        /// Which side is which is not a decision here: this is not a SQL join, the step has no kind,
+        /// and its inputs are positional - input 0 is the main branch, input 1 the lazy
         /// one. `updatePipeline` hands the two pipelines to `LazyMaterializingTransform` in exactly that
         /// order, so the order is what makes the step work at all, not a convention this function relies
         /// on. Both places that build it (`optimizeLazyMaterialization2` and `optimizeLazyFinal`) unite the

@@ -15,14 +15,6 @@ namespace ErrorCodes
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
 }
 
-static Block originalRightBlock(const Block & block, const TableJoin & table_join)
-{
-    Block original_right_block;
-    for (const auto & col : block)
-        original_right_block.insert({col.column, col.type, table_join.getOriginalName(col.name)});
-    return original_right_block;
-}
-
 /// Converts `columns` from `source_sample_block` structure to `result_sample_block`.
 /// Can select subset of columns and change types.
 static MutableColumns convertBlockStructure(
@@ -62,12 +54,15 @@ static MutableColumns convertBlockStructure(
     return result_columns;
 }
 
-DirectKeyValueJoin::DirectKeyValueJoin(std::shared_ptr<TableJoin> table_join_,
-                                       const Block & right_sample_block_,
-                                       std::shared_ptr<const IKeyValueEntity> storage_)
+DirectKeyValueJoin::DirectKeyValueJoin(
+    std::shared_ptr<TableJoin> table_join_,
+    const Block & right_sample_block_,
+    std::shared_ptr<const IKeyValueEntity> storage_,
+    const Block & right_sample_block_with_storage_column_names_)
     : table_join(table_join_)
     , storage(storage_)
     , right_sample_block(right_sample_block_)
+    , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
     , log(getLogger("DirectKeyValueJoin"))
 {
     if (!table_join->oneDisjunct() ||
@@ -97,16 +92,6 @@ DirectKeyValueJoin::DirectKeyValueJoin(std::shared_ptr<TableJoin> table_join_,
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
 
     LOG_TRACE(log, "Using direct join");
-}
-
-DirectKeyValueJoin::DirectKeyValueJoin(
-    std::shared_ptr<TableJoin> table_join_,
-    const Block & right_sample_block_,
-    std::shared_ptr<const IKeyValueEntity> storage_,
-    const Block & right_sample_block_with_storage_column_names_)
-    : DirectKeyValueJoin(table_join_, right_sample_block_, storage_)
-{
-    right_sample_block_with_storage_column_names = right_sample_block_with_storage_column_names_;
 }
 
 bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
@@ -151,9 +136,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
     if (!key_col.column)
         return {};
 
-    Block original_right_block = originalRightBlock(right_sample_block, *table_join);
-    Block right_block_to_use = !right_sample_block_with_storage_column_names.empty() ? right_sample_block_with_storage_column_names : original_right_block;
-    const Names & attribute_names = right_block_to_use.getNames();
+    const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
     bool is_all_join = table_join->strictness() == JoinStrictness::All;
     bool is_semi_join = table_join->strictness() == JoinStrictness::Semi;
@@ -177,7 +160,8 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 
     /// Expected right block may differ from structure in storage, because of `join_use_nulls` or we just select not all joined attributes
     Block sample_storage_block = storage->getSampleBlock(attribute_names);
-    MutableColumns result_columns = convertBlockStructure(sample_storage_block, right_block_to_use, joined_chunk.mutateColumns(), null_map);
+    MutableColumns result_columns = convertBlockStructure(
+        sample_storage_block, right_sample_block_with_storage_column_names, joined_chunk.mutateColumns(), null_map);
 
     if (!offsets.empty())
     {

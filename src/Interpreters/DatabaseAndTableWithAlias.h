@@ -39,12 +39,6 @@ struct DatabaseAndTableWithAlias
 
     /// Check if it satisfies another db_table name. @note opterion is not symmetric.
     [[nodiscard]] bool satisfies(const DatabaseAndTableWithAlias & table, bool table_may_be_an_alias) const;
-
-    /// Exactly the same table name
-    [[nodiscard]] bool same(const DatabaseAndTableWithAlias & db_table) const
-    {
-        return database == db_table.database && table == db_table.table && alias == db_table.alias && uuid == db_table.uuid;
-    }
 };
 
 struct TableWithColumnNamesAndTypes

@@ -24,11 +24,6 @@ public:
     DirectKeyValueJoin(
         std::shared_ptr<TableJoin> table_join_,
         const Block & right_sample_block_,
-        std::shared_ptr<const IKeyValueEntity> storage_);
-
-    DirectKeyValueJoin(
-        std::shared_ptr<TableJoin> table_join_,
-        const Block & right_sample_block_,
         std::shared_ptr<const IKeyValueEntity> storage_,
         const Block & right_sample_block_with_storage_column_names_);
 

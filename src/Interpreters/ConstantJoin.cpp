@@ -28,16 +28,13 @@ namespace ErrorCodes
 namespace
 {
 
-/// An explicit cartesian join or a join without any `ON`/`USING` clause matches unconditionally.
-/// The old analyzer encodes constant-false `JOIN ON` as a keyless join that still has its `ON` expression,
-/// so everything else defaults to false. The analyzer passes the value explicitly.
+/// The planner passes the value of a constant `JOIN ON` explicitly. An explicit cartesian join matches unconditionally.
 bool computeConstantPredicateValue(const TableJoin & table_join)
 {
     if (auto join_expression_value = table_join.getJoinExpressionValue())
         return *join_expression_value;
 
-    bool is_no_clause_join = table_join.getClauses().empty() && !table_join.hasOn() && !table_join.hasUsing();
-    return isCrossOrComma(table_join.kind()) || is_no_clause_join;
+    return isCrossOrComma(table_join.kind());
 }
 
 /// The captured selected right row must not stay replicated: a one-row replicated copy would pin the source
@@ -956,7 +953,7 @@ IBlocksStreamPtr ConstantJoin::getNonJoinedBlocks(const Block &, const Block & r
 
     auto filler = std::make_unique<ConstantJoinUnmatchedRightRowsFiller>(*this, max_block_size);
     size_t left_columns_count = result_sample_block.columns() - right_sample_block.columns();
-    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count, *table_join);
+    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count);
 }
 
 }

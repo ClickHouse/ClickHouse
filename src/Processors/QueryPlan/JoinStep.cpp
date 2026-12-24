@@ -138,7 +138,6 @@ JoinStep::JoinStep(
     size_t min_block_size_bytes_,
     size_t max_streams_,
     NameSet required_output_,
-    bool use_new_analyzer_,
     bool use_join_disjunctions_push_down_)
     : join(std::move(join_))
     , max_block_size(max_block_size_)
@@ -146,7 +145,6 @@ JoinStep::JoinStep(
     , min_block_size_bytes(min_block_size_bytes_)
     , max_streams(max_streams_)
     , required_output(std::move(required_output_))
-    , use_new_analyzer(use_new_analyzer_)
     , use_join_disjunctions_push_down(use_join_disjunctions_push_down_)
     , disjunctions_optimization_applied(false)
 {
@@ -160,9 +158,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     Block lhs_header = pipelines[0]->getHeader();
     Block rhs_header = pipelines[1]->getHeader();
-
-    if (swap_streams)
-        std::swap(pipelines[0], pipelines[1]);
 
     std::unique_ptr<QueryPipelineBuilder> joined_pipeline;
     /// Sharding requires both pipelines to have the same number of streams, because the shards of the two
@@ -234,9 +229,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 &processors);
         }
     }
-
-    if (!use_new_analyzer)
-        return joined_pipeline;
 
     const auto tail_stage = join->pipelineType() == JoinPipelineType::YShaped ? JoinStage::Default : JoinStage::Probe;
     auto tag_tail = [this, tail_stage](ProcessorPtr processor)
@@ -386,7 +378,6 @@ StepAnalyzer JoinStep::makeAnalyzer() const
 
     JoinAnalysisInputs join_inputs;
     join_inputs.join = join;
-    join_inputs.swapped = swap_streams;
     join_inputs.has_estimation = true;
     join_inputs.estimation = getEstimation();
     join_inputs.input_columns = QueryPlanFormat::collectJoinInputColumns(*this);
@@ -526,8 +517,6 @@ void JoinStep::describeActions(FormatSettings & settings) const
         const auto & [name, value] = description[i];
         settings.out << prefix << name << ": " << value << '\n';
     }
-    if (swap_streams)
-        settings.out << prefix << "Swapped: true\n";
     if (!primary_key_sharding.empty())
     {
         settings.out << prefix << "Sharding: [";
@@ -571,8 +560,6 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
 
     for (const auto & [name, value] : describeJoinActions(join, dummy_settings))
         map.add(name, value);
-    if (swap_streams)
-        map.add("Swapped", true);
     if (!primary_key_sharding.empty())
     {
         auto array = std::make_unique<JSONBuilder::JSONArray>();
@@ -595,7 +582,7 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
     }
 }
 
-void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
+void JoinStep::setJoin(JoinPtr join_)
 {
     if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
     {
@@ -609,7 +596,6 @@ void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
     }
 
     join_algorithm_header.reset();
-    swap_streams = swap_streams_;
     join = std::move(join_);
     updateOutputHeader();
 }
@@ -625,15 +611,14 @@ QueryPlanStepPtr JoinStep::clone() const
     /// fallback (consume `source` directly) instead of running on shared state.
     ///
     /// The contract is deliberately limited to the algorithms that already implement
-    /// `IJoin::clone`: `HashJoin`, `ConcurrentHashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
+    /// `IJoin::clone`: `HashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
     /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
     /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
     /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
     /// the behavior of every join shape before this change, not a regression introduced here.
     /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
-    /// also gates plan optimizations (`optimizeJoin`, `convertOuterJoinToInnerJoin`) and
-    /// `QueryPipelineBuilder`, so flipping it would silently enable join swapping and outer-to-inner
-    /// conversion for algorithms that were never validated for them. Those algorithms are also the
+    /// also gates `convertOuterJoinToInnerJoin`, so flipping it would silently enable the outer-to-inner
+    /// conversion for algorithms that were never validated for it. Those algorithms are also the
     /// stateful, spilling ones, for which a "fresh instance from the same `TableJoin`" clone is not
     /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
     /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
@@ -652,17 +637,10 @@ QueryPlanStepPtr JoinStep::clone() const
 
     auto cloned = std::make_unique<JoinStep>(*this);
 
-    /// When `swap_streams` is set (e.g. after `optimizeJoinLegacy`), the underlying `IJoin` was
-    /// built with reversed sample blocks: the optimizer calls `join->clone(table_join, right_header,
-    /// left_header)` and `updatePipeline` swaps the child pipelines before execution. Reproduce the
-    /// same post-swap header order here, otherwise the cloned join would be rebuilt with the original
-    /// (unswapped) header order and execute against metadata for the wrong build side.
-    const auto & left_sample_header = swap_streams ? input_headers[1] : input_headers[0];
-    const auto & right_sample_header = swap_streams ? input_headers[0] : input_headers[1];
     cloned->join = join->clone(
         std::make_shared<TableJoin>(join->getTableJoin()),
-        left_sample_header,
-        right_sample_header);
+        input_headers[0],
+        input_headers[1]);
     if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
         cloned->join->keepLeftPipelineInOrder();
     cloned->join_algorithm_header.reset();
@@ -684,17 +662,7 @@ void JoinStep::updateOutputHeader()
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 
-    const auto & header = swap_streams ? input_headers[1] : input_headers[0];
-
-    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*header, join));
-
-    if (!use_new_analyzer)
-    {
-        if (swap_streams)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot swap streams without the analyzer");
-        output_header = join_algorithm_header;
-        return;
-    }
+    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers[0], join));
 
     auto column_permutation = getPermutationForBlock(*join_algorithm_header, *input_headers[0], *input_headers[1], required_output);
     if (!column_permutation.empty())

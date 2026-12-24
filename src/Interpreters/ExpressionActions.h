@@ -21,9 +21,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-class TableJoin;
-class IJoin;
-using JoinPtr = std::shared_ptr<IJoin>;
 struct ColumnSize;
 
 class ExpressionActions;
@@ -293,22 +290,6 @@ struct ArrayJoinStep : public Step
     void finalize(const NameSet & required_output_) override;
     void prependProjectInput() override {} /// TODO: remove unused columns before ARRAY JOIN ?
     [[nodiscard]] std::string dump() const override { return "ARRAY JOIN"; }
-};
-
-struct JoinStep : public Step
-{
-    std::shared_ptr<TableJoin> analyzed_join;
-    JoinPtr join;
-
-    NamesAndTypesList required_columns;
-    ColumnsWithTypeAndName result_columns;
-
-    JoinStep(std::shared_ptr<TableJoin> analyzed_join_, JoinPtr join_, const ColumnsWithTypeAndName & required_columns_);
-    [[nodiscard]] NamesAndTypesList getRequiredColumns() const override { return required_columns; }
-    [[nodiscard]] ColumnsWithTypeAndName getResultColumns() const override { return result_columns; }
-    void finalize(const NameSet & required_output_) override;
-    void prependProjectInput() override {} /// TODO: remove unused columns before JOIN ?
-    [[nodiscard]] std::string dump() const override { return "JOIN"; }
 };
 
 }

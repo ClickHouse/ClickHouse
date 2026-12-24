@@ -17,15 +17,12 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/TableJoin.h>
 
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -40,7 +37,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/SelectQueryInfo.h>
-#include <Processors/Transforms/JoiningTransform.h>
 
 #include <algorithm>
 #include <memory>
@@ -214,82 +210,6 @@ struct RuntimeHashStatisticsContext
         return {getStatisticsKey(right_key), raw_new ? output_hash.get64() : 0};
     }
 };
-
-bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes*/, const QueryPlanOptimizationSettings & optimization_settings)
-{
-    auto * join_step = typeid_cast<JoinStep *>(node.step.get());
-    if (!join_step || node.children.size() != 2 || join_step->isOptimized())
-        return false;
-
-    const auto & join = join_step->getJoin();
-    if (join->pipelineType() != JoinPipelineType::FillRightFirst || !join->isCloneSupported())
-        return true;
-
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinOptimizeMicroseconds);
-
-    const auto & table_join = join->getTableJoin();
-
-    /// Algorithms other than HashJoin may not support all JOIN kinds, so changing from LEFT to RIGHT is not always possible
-    bool allow_outer_join = typeid_cast<const HashJoin *>(join.get());
-    if (table_join.kind() != JoinKind::Inner && !allow_outer_join)
-        return true;
-
-    /// fixme: USING clause handled specially in join algorithm, so swap breaks it
-    /// fixme: Swapping for SEMI and ANTI joins should be alright, need to try to enable it and test
-    if (table_join.hasUsing() || table_join.strictness() != JoinStrictness::All)
-        return true;
-
-    bool need_swap = false;
-    if (!join_step->swap_join_tables.has_value())
-    {
-        auto lhs_extimation = estimateReadRowsCount(
-            *node.children[0], RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read})
-            .estimated_rows;
-        auto rhs_extimation = estimateReadRowsCount(
-            *node.children[1], RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read})
-            .estimated_rows;
-        LOG_TRACE(getLogger("optimizeJoinLegacy"), "Left table estimation: {}, right table estimation: {}",
-            lhs_extimation ? toString(lhs_extimation.value()) : "unknown",
-            rhs_extimation ? toString(rhs_extimation.value()) : "unknown");
-
-        if (lhs_extimation && rhs_extimation && lhs_extimation < rhs_extimation)
-            need_swap = true;
-    }
-    else if (join_step->swap_join_tables.value())
-    {
-        need_swap = true;
-    }
-
-    if (!need_swap)
-        return true;
-
-    const auto & headers = join_step->getInputHeaders();
-    if (headers.size() != 2)
-        return true;
-
-    auto left_stream_input_header = headers.front();
-    auto right_stream_input_header = headers.back();
-
-    auto updated_table_join = std::make_shared<TableJoin>(table_join);
-    updated_table_join->swapSides();
-    auto updated_join = join->clone(updated_table_join, right_stream_input_header, left_stream_input_header);
-
-    /// After swapping, the join output may lose columns because TableJoin::swapSides
-    /// swaps result_columns_from_left_table with columns_added_by_join, and the join
-    /// algorithm may filter different columns from the (now swapped) left input.
-    /// If any column required by downstream steps would be missing, skip the swap.
-    auto original_output = join_step->getOutputHeader();
-    auto swapped_algorithm_header = JoiningTransform::transformHeader(*right_stream_input_header, updated_join);
-    for (const auto & col : *original_output)
-    {
-        if (!swapped_algorithm_header.has(col.name))
-            return true;
-    }
-
-    join_step->setJoin(std::move(updated_join), /* swap_streams= */ true);
-
-    return true;
-}
 
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,
@@ -1454,7 +1374,6 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             if (entry->join_method == JoinMethod::Merge)
                 flip_join = false;
 
-            /// fixme: USING clause handled specially in join algorithm, so swap breaks it
             /// At the time of writing, we're not able to swap inputs for ANY or SEMI partial merge join, because it only supports inner or left joins, but not right
             /// ANTI partial merge join is not supported for any join kind
             const bool partial_merge_join_can_be_selected = std::ranges::any_of(

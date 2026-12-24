@@ -26,8 +26,7 @@ struct JoinAnalysisInputs
     JoinKind block_nested_loop_kind = JoinKind::Inner;
     JoinStrictness block_nested_loop_strictness = JoinStrictness::Unspecified;
 
-    /// Set by `JoinStep` only: it is the only join step that swaps its inputs or has an estimation.
-    bool swapped = false;
+    /// Set by `JoinStep` only: it is the only join step that has an estimation.
     bool has_estimation = false;
     JoinEstimation estimation;
 
