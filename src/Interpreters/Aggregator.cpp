@@ -31,6 +31,7 @@
 #include <Columns/replaceNegativeZeros.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionInfo.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -166,8 +167,12 @@ size_t convertedBlockSize(size_t table_size, size_t max_block_size, size_t max_r
     return std::min(max_block_size, table_size) + 1;
 }
 
+/// `may_freeze` tells that the table belongs to an adaptive producer that has not thawed.
 void initDataVariantsWithSizeHint(
-    DB::AggregatedDataVariants & result, DB::AggregatedDataVariants::Type method_chosen, const DB::Aggregator::Params & params)
+    DB::AggregatedDataVariants & result,
+    DB::AggregatedDataVariants::Type method_chosen,
+    const DB::Aggregator::Params & params,
+    bool may_freeze)
 {
     if (params.top_k)
     {
@@ -180,16 +185,16 @@ void initDataVariantsWithSizeHint(
     const auto max_threads = params.group_by_two_level_threshold != 0 ? std::max(params.max_threads, 1uz) : 1;
     if (auto hint = getSizeHint(stats_collecting_params, /*tables_cnt=*/max_threads))
     {
-        /// An engaged run starts single-level at the default size, ignoring the hint. Two-level
+        /// A table that may freeze starts single-level at the default size, ignoring the hint. Two-level
         /// is ruled out because a two-level table cannot freeze: the generic initialization
         /// below goes two-level once the sizes reach `group_by_two_level_threshold`, and sizes
         /// recorded by a run that ended large would make the next run unfreezable. The hint's
-        /// size is ignored because the freeze bounds make it worthless or harmful: an engaged
+        /// size is ignored because the freeze bounds make it worthless or harmful: such a
         /// table stays small enough that the rehash chain from the default size is trivial,
         /// while a pre-allocation at or above the byte bound would count as the table's
         /// footprint and freeze it at its first between-blocks check, after one block of keys.
         /// Ignoring the size keeps a warm run's freeze point identical to a cold run's.
-        if (params.enable_adaptive_aggregator)
+        if (may_freeze)
         {
             result.init(method_chosen);
         }
@@ -214,40 +219,43 @@ void initDataVariantsWithSizeHint(
     ProfileEvents::increment(ProfileEvents::AggregationHashTablesInitializedAsTwoLevel, result.isTwoLevel());
 }
 
-/// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one.
+/// Stores what a run measured: the sizes of its tables `data_variants`, unless they are null, and its adaptive
+/// `verdict` (see `Aggregator::adaptiveStagingVerdict`), if it has one.
 void updateStatistics(
-    const DB::ManyAggregatedDataVariants & data_variants,
+    const DB::ManyAggregatedDataVariants * data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
     const DB::StatsCollectingParams & params)
 {
-    if (!params.isCollectionAndUseEnabled())
+    if (!params.isCollectionAndUseEnabled() || (!data_variants && !verdict))
         return;
 
-    for (const auto & variants : data_variants)
-        if (variants->topKHeapEverRejected())
-            return;
+    if (data_variants)
+        for (const auto & variants : *data_variants)
+            if (variants->topKHeapEverRejected())
+                return;
 
-    std::vector<size_t> sizes(data_variants.size());
-    for (size_t i = 0; i < data_variants.size(); ++i)
-        sizes[i] = data_variants[i]->size();
-    const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
-    ::nth_element(sizes.begin(), median_size, sizes.end());
-    const auto sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
-    size_t sum_of_sizes_with_empty_string = 0;
-    for (const auto & variants : data_variants)
-        sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
-
-    /// A run carries the stored verdicts over and replaces only the one it measured itself, which is the
-    /// verdict of its own kind of run. So the runs that a verdict keeps off the adaptive path do not erase
-    /// it: runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
+    /// A run carries the stored sizes and verdicts over and replaces only what it measured itself, of the verdicts
+    /// only that of its own kind of run. So the runs that start thawed because of a verdict do not erase it:
+    /// runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
     auto & stats = DB::getHashTablesStatistics<DB::AggregationEntry>();
     DB::AggregationEntry entry;
     if (const auto prev = stats.getSizeHint(params))
         entry = *prev;
-    entry.sum_of_sizes = sum_of_sizes;
-    entry.median_size = *median_size;
-    entry.sum_of_sizes_with_empty_string = sum_of_sizes_with_empty_string;
+
+    if (data_variants)
+    {
+        std::vector<size_t> sizes(data_variants->size());
+        for (size_t i = 0; i < data_variants->size(); ++i)
+            sizes[i] = (*data_variants)[i]->size();
+        const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
+        ::nth_element(sizes.begin(), median_size, sizes.end());
+        entry.sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
+        entry.median_size = *median_size;
+        entry.sum_of_sizes_with_empty_string = 0;
+        for (const auto & variants : *data_variants)
+            entry.sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
+    }
+
     if (verdict)
         entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
     stats.update(entry, params);
@@ -1072,20 +1080,22 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
         size_t growing_aggregates = 0;
+        group_record_state_versions.reserve(aggregate_functions.size());
         for (size_t i = 0; i < params.aggregates_size; ++i)
         {
-            if (const size_t bytes = aggregate_functions[i]->getStateBytesPerDistinctInput())
+            const auto * function = aggregate_functions[i];
+            if (const size_t bytes = function->getStateBytesPerDistinctInput())
             {
                 ++growing_aggregates;
                 adaptive_state_bytes_per_distinct_input = bytes;
                 adaptive_distinct_input_aggregate = i;
             }
+            if (function->isAbleToParallelizeMerge() && function->isParallelizeMergePrepareNeeded())
+                adaptive_parallel_merge_indices.push_back(i);
+            group_record_state_versions.push_back(function->getVersionFromRevision(DBMS_TCP_PROTOCOL_VERSION));
         }
         if (growing_aggregates != 1)
             adaptive_state_bytes_per_distinct_input = 0;
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
-                adaptive_parallel_merge_indices.push_back(i);
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -1227,6 +1237,12 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data, bool u
     createAggregateStates(aggregate_data);
 }
 
+void Aggregator::destroyAggregateStates(AggregateDataPtr aggregate_data) const
+{
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        aggregate_functions[i]->destroy(aggregate_data + offsets_of_aggregate_states[i]);
+}
+
 bool Aggregator::hasSparseArguments(const AggregateFunctionInstruction * aggregate_instructions)
 {
     for (const auto * inst = aggregate_instructions; inst->that; ++inst)
@@ -1249,7 +1265,7 @@ void Aggregator::executeOnBlockSmall(
     if (result.empty())
     {
         if (method_chosen_for_in_order != AggregatedDataVariants::Type::without_key)
-            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         else
             result.init(method_chosen_for_in_order);
 
@@ -1274,7 +1290,7 @@ void Aggregator::mergeOnBlockSmall(
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
     }
@@ -3253,15 +3269,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Only an adaptive producer reads the table's tracker on its own. The other decisions read the aggregator's
     /// tracker, which adds up the table's, so without an adaptive producer the scope stays closed and spares every block
     /// two tracker switches, which a stream of small blocks feels. A thread reports its allocations to its tracker in
-    /// batches, and the switch holds the unreported ones back until the scope ends. A scope in which the table may
-    /// freeze reports them to the table's tracker first: the write of a learning table reads the table's tracked
-    /// memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
+    /// batches, and the switch holds the unreported ones back until the scope ends. The scope before the decisions on
+    /// the table reports them to the table's tracker first: the write of a learning or thawed table reads the table's
+    /// tracked memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
     /// `freezeAdaptive`).
-    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool table_may_freeze)
+    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool reports_table_memory)
     {
         if (aggregator_tracker && adaptive)
         {
-            if (table_may_freeze)
+            if (reports_table_memory)
                 CurrentThread::flushUntrackedMemory();
             scope.emplace(aggregator_tracker);
         }
@@ -3273,7 +3289,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen, params);
+        initDataVariantsWithSizeHint(result, method_chosen, params, /*may_freeze=*/adaptive && !adaptive->isBaseline());
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
         LOG_TRACE(log, "Aggregation method: {}", result.getMethodName());
@@ -3296,7 +3312,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// time.
     SCOPE_EXIT({
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         Columns().swap(materialized_columns);
         NestedColumnsHolder().swap(nested_columns_holder);
         AggregateFunctionInstructions().swap(aggregate_functions_instructions);
@@ -3310,7 +3326,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         }
     });
     std::optional<MemoryTrackerSwitcher> block_columns_scope;
-    aggregator_scope(block_columns_scope, /*table_may_freeze=*/false);
+    aggregator_scope(block_columns_scope, /*reports_table_memory=*/false);
 
     /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
     /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
@@ -3437,7 +3453,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// The frozen adaptive path updates hits in the local table and stages misses as delayed records
         /// in the producer's partition buffers for the merge.
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         if (key_groups)
         {
             /// A lone `count` (see above): the key columns hold a row per group of rows.
@@ -3469,7 +3485,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         if (split < row_end)
         {
             std::optional<MemoryTrackerSwitcher> scope;
-            aggregator_scope(scope, /*table_may_freeze=*/true);
+            aggregator_scope(scope, /*reports_table_memory=*/true);
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,
@@ -3515,22 +3531,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     if (adaptive)
     {
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/adaptive->isLearning());
+        aggregator_scope(scope, /*reports_table_memory=*/!adaptive->isFrozen());
         stays_adaptive = advanceAdaptiveProducer(result, *adaptive, row_end - row_begin, over_external_threshold);
-    }
-    if (stays_adaptive)
-    {
-        /// Checking the constraints.
-        if (!checkLimits(result_size, no_more_keys))
-            return false;
-
-        /// Unlike the baseline's table below, the table does not convert to two-level: a learning table stays within
-        /// its freeze bounds, and its producer indexes its cells for the merges when it finishes. Over the
-        /// external-aggregation threshold the table is written to disk once the write frees enough memory, whether it
-        /// is learning or frozen, and its producer learns again.
-        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
-            spillAdaptiveTable(result, *adaptive, getTemporaryFileReserveSize(result.memoryUsage(), params.min_free_disk_space));
-        return true;
     }
 
     /// Here all the results in the sum are taken into account, from different threads.
@@ -3538,8 +3540,12 @@ bool Aggregator::executeOnBlock(Columns columns,
         ? aggregator_tracker->get()
         : current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = worthConvertToTwoLevel(
-        params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+    /// The table of a producer that stays on the adaptive path does not convert: a learning table stays within its
+    /// freeze bounds, a frozen one takes no new keys, and the producer indexes the cells of its table for the merges
+    /// when it finishes.
+    bool worth_convert_to_two_level = !stays_adaptive
+        && worthConvertToTwoLevel(
+            params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -3550,6 +3556,16 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Checking the constraints.
     if (!checkLimits(result_size, no_more_keys))
         return false;
+
+    /// Over the external-aggregation threshold the table of an adaptive producer is written to disk once the write
+    /// frees enough memory, whatever the phase of the producer. It goes to the partitions of the staged records, so the
+    /// merge stays the adaptive one.
+    if (adaptive)
+    {
+        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
+            spillAdaptiveTable(result, *adaptive, aggregator_tracker);
+        return true;
+    }
 
     bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
 
@@ -3570,16 +3586,6 @@ bool Aggregator::executeOnBlock(Columns columns,
     }
 
     return true;
-}
-
-Block Aggregator::getSpilledStatesHeader() const
-{
-    Block header;
-    for (size_t i = 0; i < params.keys_size; ++i)
-        header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
-    for (size_t i = 0; i < params.aggregates_size; ++i)
-        header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
-    return header;
 }
 
 MemoryTracker * Aggregator::aggregatorTracker() const
@@ -3618,7 +3624,12 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     auto & out_stream = [this, max_temp_file_size]() -> TemporaryBlockStreamHolder &
     {
         std::lock_guard lk(tmp_files_mutex);
-        return tmp_files.emplace_back(std::make_shared<const Block>(getSpilledStatesHeader()), tmp_data, max_temp_file_size);
+        Block header;
+        for (size_t i = 0; i < params.keys_size; ++i)
+            header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
+        for (size_t i = 0; i < params.aggregates_size; ++i)
+            header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
+        return tmp_files.emplace_back(std::make_shared<const Block>(std::move(header)), tmp_data, max_temp_file_size);
     }();
 
     LOG_DEBUG(log, "Writing part of aggregation data into temporary file {}", out_stream.getHolder()->describeFilePath());
@@ -3636,9 +3647,7 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant");
 
     /// NOTE Instead of freeing up memory and creating new hash tables and arenas, you can re-use the old ones.
-    data_variants.init(data_variants.type);
-    data_variants.aggregates_pools = Arenas(1, std::make_shared<Arena>());
-    data_variants.aggregates_pool = data_variants.aggregates_pools.back().get();
+    data_variants.replaceWithEmpty();
     if (params.overflow_row || data_variants.type == AggregatedDataVariants::Type::without_key)
     {
         AggregateDataPtr place = data_variants.aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
@@ -4008,7 +4017,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
+    if (bucketTopKRankNeedsFinalization())
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
@@ -7007,8 +7016,13 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
+    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
+    /// there are any.
+    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
     updateStatistics(
-        data_variants, adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt, params.stats_collecting_params);
+        has_all_tables ? &data_variants : nullptr,
+        adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
+        params.stats_collecting_params);
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());
@@ -7034,7 +7048,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     /// The adaptive bucket merge reads every source by bucket: a two-level table through its buckets, a
     /// single-level one through its cell index. So it converts the single-level tables without an index, also
     /// when no table is two-level.
-    const bool bucket_merge = adaptive_session && adaptive_session->mergesByBuckets();
+    const bool bucket_merge = adaptive_session && adaptive_session->merge_by_buckets;
 
     bool has_at_least_one_two_level = false;
     for (const auto & variant : non_empty_data)
