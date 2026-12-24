@@ -288,6 +288,23 @@ def rewrite_spec_links(text: str, slugs: dict) -> str:
     return SPEC_LINK_RE.sub(replace, text)
 
 
+def rewrite_description_links(node: object, slugs: dict) -> None:
+    """Rewrite Swagger anchors in every `description` of a spec subtree in place.
+
+    Mintlify renders parameter and component schema descriptions as-is, so
+    their anchors are broken on the per-endpoint pages too.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "description" and isinstance(value, str):
+                node[key] = rewrite_spec_links(value, slugs)
+            else:
+                rewrite_description_links(value, slugs)
+    elif isinstance(node, list):
+        for item in node:
+            rewrite_description_links(item, slugs)
+
+
 def mdx_escape(text: str) -> str:
     """Escape spec description text for use as MDX body content.
 
@@ -686,7 +703,8 @@ def main() -> int:
     # injected as `x-mint.content` — Mintlify appends it as page body content,
     # which is the only visible place for it given that the page-header
     # description is hidden site-wide by `_site/styles.css`. Swagger-only
-    # anchors are rewritten to the per-endpoint pages here as well.
+    # anchors are rewritten to the per-endpoint pages here as well, in every
+    # description of the spec (parameters and component schemas included).
     for path, path_item in spec.get("paths", {}).items():
         for method, operation in path_item.items():
             if method not in HTTP_METHODS or not isinstance(operation, dict):
@@ -708,6 +726,7 @@ def main() -> int:
                 blocks.append(permissions)
             if blocks:
                 operation.setdefault("x-mint", {})["content"] = "\n\n".join(blocks)
+    rewrite_description_links(spec, op_slugs)
     # Defuse secret-shaped example values: the spec illustrates Slack webhook
     # fields with placeholder URLs (`T00000000/B00000000/XXXX...`) that still
     # match GitHub's secret-scanning pattern and block every push containing
