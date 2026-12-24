@@ -167,8 +167,8 @@
       status.textContent = update.done ? `${count} result${count === 1 ? '' : 's'}` : 'Searching…';
       // The stream sends full snapshots. Keep only the latest while the
       // reader is pointing at a link or navigating it with the keyboard.
-      if (body.querySelector('a:hover, a:focus')) pending = update;
-      else render(update);
+      pending = update;
+      release();
     };
     stream.onerror = () => {
       if (active !== stream) return;
@@ -233,7 +233,7 @@
   });
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
   function release() {
-    if (pending && !body.contains(document.activeElement)) render(pending);
+    if (pending && !body.querySelector('a:hover, a:focus')) render(pending);
   }
   body.addEventListener('pointermove', release);
   body.addEventListener('pointerleave', release);
