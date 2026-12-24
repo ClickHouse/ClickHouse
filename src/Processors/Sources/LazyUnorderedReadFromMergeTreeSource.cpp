@@ -33,7 +33,7 @@ LazyUnorderedReadFromMergeTreeSource::LazyUnorderedReadFromMergeTreeSource(
     : IProcessor({}, {std::move(header)})
     , max_block_size(max_block_size_)
     , max_threads(max_threads_)
-    , reader_settings(std::move(reader_settings_))
+    , reader_settings(reader_settings_)
     , mutations_snapshot(std::move(mutations_snapshot_))
     , storage_snapshot(std::move(storage_snapshot_))
     , data(data_)
@@ -84,7 +84,7 @@ IProcessor::Status LazyUnorderedReadFromMergeTreeSource::prepare()
     return Status::NeedData;
 }
 
-void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyUnorderedReadFromMergeTreeSource::updatePipeline()
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyUnorderedReadFromMergeTreeSource: No lazy materializing rows");
@@ -103,7 +103,7 @@ void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & updat
     for (size_t i = 0; i < pipe.numOutputPorts(); ++i)
         pipe_outputs.push_back(pipe.getOutputPort(i));
 
-    update.to_add = Pipe::detachProcessors(std::move(pipe));
+    auto processors = Pipe::detachProcessors(std::move(pipe));
 
     for (auto * proc_output : pipe_outputs)
     {
@@ -111,6 +111,8 @@ void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & updat
         connect(*proc_output, inputs.back());
         inputs.back().setNeeded();
     }
+
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 Pipe LazyUnorderedReadFromMergeTreeSource::buildPipe()

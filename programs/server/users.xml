@@ -6,17 +6,6 @@
         <!-- Default settings. -->
         <default>
             <!-- <async_insert>1</async_insert> -->
-
-            <!-- Uncomment to keep users from enabling `s3_allow_server_credentials_in_user_queries`,
-                 which lets their queries use server-managed credentials (see its description).
-                 The settings of every user start from this profile, including the `default` user below.
-            <s3_allow_server_credentials_in_user_queries>0</s3_allow_server_credentials_in_user_queries>
-            <constraints>
-                <s3_allow_server_credentials_in_user_queries>
-                    <readonly/>
-                </s3_allow_server_credentials_in_user_queries>
-            </constraints>
-            -->
         </default>
 
         <!-- Settings for background operations (e.g. Merge, Mutate) -->
@@ -87,11 +76,6 @@
                  Execute: PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
                  In first line will be password and in second - corresponding double SHA1.
             -->
-            <!-- With an empty password, anyone from the networks below can connect as 'default' on every
-                 interface the server listens on, also without specifying a user name (see <default_session_user>
-                 in config.xml).
-                 Set a password before the server listens beyond localhost (<listen_host> in config.xml);
-                 otherwise, the server reports this in system.warnings. -->
             <password></password>
 
             <!-- List of networks with open access.

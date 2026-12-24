@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Access/Common/AccessType.h>
-#include <base/unaligned.h>
 #include <bitset>
 #include <cstring>
 #include <vector>
@@ -54,11 +53,11 @@ public:
 
     AccessFlags operator ~() const { AccessFlags res; res.flags = ~flags; return res; }
 
-    [[nodiscard]] bool isEmpty() const { return flags.none(); }
-    [[nodiscard]] bool isAll() const { return flags.all(); }
+    bool isEmpty() const { return flags.none(); }
+    bool isAll() const { return flags.all(); }
     explicit operator bool() const { return !isEmpty(); }
-    [[nodiscard]] bool contains(const AccessFlags & other) const { return (flags & other.flags) == other.flags; }
-    [[nodiscard]] bool isGlobalWithParameter() const;
+    bool contains(const AccessFlags & other) const { return (flags & other.flags) == other.flags; }
+    bool isGlobalWithParameter() const;
     bool validateParameter(String & parameter, std::function<void(const char *)> add_to_expected) const;
     enum ParameterType
     {
@@ -69,33 +68,12 @@ public:
         USER_NAME,
         DEFINER,
     };
-    [[nodiscard]] ParameterType getParameterType() const;
-    [[nodiscard]] std::unordered_map<ParameterType, AccessFlags> splitIntoParameterTypes() const;
+    ParameterType getParameterType() const;
+    std::unordered_map<ParameterType, AccessFlags> splitIntoParameterTypes() const;
 
     friend bool operator ==(const AccessFlags & left, const AccessFlags & right) { return left.flags == right.flags; }
     friend bool operator !=(const AccessFlags & left, const AccessFlags & right) { return !(left == right); }
-    friend bool operator <(const AccessFlags & left, const AccessFlags & right) noexcept
-    {
-        if constexpr (std::endian::native == std::endian::big)
-        {
-            static_assert(sizeof(Flags) % sizeof(uint64_t) == 0);
-            constexpr size_t chunks = sizeof(Flags) / sizeof(uint64_t);
-
-            const auto * left_bytes = reinterpret_cast<const char *>(&left.flags);
-            const auto * right_bytes = reinterpret_cast<const char *>(&right.flags);
-
-            for (size_t i = 0; i < chunks; ++i)
-            {
-                const uint64_t left_word = unalignedLoadLittleEndian<uint64_t>(left_bytes + i * sizeof(uint64_t));
-                const uint64_t right_word = unalignedLoadLittleEndian<uint64_t>(right_bytes + i * sizeof(uint64_t));
-                if (left_word != right_word)
-                    return left_word < right_word;
-            }
-            return false;
-        }
-        else
-            return std::memcmp(&left.flags, &right.flags, sizeof(Flags)) < 0;
-    }
+    friend bool operator <(const AccessFlags & left, const AccessFlags & right) { return memcmp(&left.flags, &right.flags, sizeof(Flags)) < 0; }
     friend bool operator >(const AccessFlags & left, const AccessFlags & right) { return right < left; }
     friend bool operator <=(const AccessFlags & left, const AccessFlags & right) { return !(right < left); }
     friend bool operator >=(const AccessFlags & left, const AccessFlags & right) { return !(left < right); }
@@ -103,13 +81,13 @@ public:
     void clear() { flags.reset(); }
 
     /// Returns a comma-separated list of keywords, like "SELECT, CREATE USER, UPDATE".
-    [[nodiscard]] String toString() const;
+    String toString() const;
 
     /// Returns a list of access types.
-    [[nodiscard]] std::vector<AccessType> toAccessTypes() const;
+    std::vector<AccessType> toAccessTypes() const;
 
     /// Returns a list of keywords.
-    [[nodiscard]] std::vector<std::string_view> toKeywords() const;
+    std::vector<std::string_view> toKeywords() const;
 
     /// Returns all the flags.
     /// These are the same as (allGlobalFlags() | allDatabaseFlags() | allTableFlags() | allColumnsFlags() | allDictionaryFlags()).

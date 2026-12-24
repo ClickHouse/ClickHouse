@@ -8,7 +8,6 @@
 
 #include <Columns/ColumnVector.h>
 
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Columns/ColumnTuple.h>
@@ -26,9 +25,6 @@
 #include <Interpreters/WebAssembly/WasmMemory.h>
 
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTNameTypePair.h>
 
 #include <Interpreters/castColumn.h>
 #include <IO/NullWriteBuffer.h>
@@ -117,9 +113,9 @@ public:
 
     /// Arguments and the result cross the boundary as WebAssembly values, so guest memory is
     /// never touched.
-    [[nodiscard]] bool requiresGuestLinearMemory() const override { return false; }
+    bool requiresGuestLinearMemory() const override { return false; }
 
-    [[nodiscard]] bool serializesInputBlockToGuestMemory() const override { return false; }
+    bool serializesInputBlockToGuestMemory() const override { return false; }
 
     void checkSignature() const
     {
@@ -234,14 +230,14 @@ public:
 
     explicit WasmMemoryManagerV01(WasmCompartment * compartment_, StopToken stop_token_)
         : compartment(compartment_)
-        , stop_token(std::move(stop_token_))
+        , stop_token(stop_token_)
     {
     }
 
-    [[nodiscard]] WasmPtr createBuffer(WasmSizeT size) const override { return compartment->invoke<WasmPtr>(allocate_function_name, {size}, stop_token); }
+    WasmPtr createBuffer(WasmSizeT size) const override { return compartment->invoke<WasmPtr>(allocate_function_name, {size}, stop_token); }
     void destroyBuffer(WasmPtr handle) const override { compartment->invoke<void>(deallocate_function_name, {handle}, stop_token); }
 
-    [[nodiscard]] std::span<uint8_t> getMemoryView(WasmPtr handle) const override
+    std::span<uint8_t> getMemoryView(WasmPtr handle) const override
     {
         if (handle == 0)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wasm buffer is nullptr");
@@ -274,9 +270,9 @@ public:
 
     /// The input block is serialized into a buffer the guest allocates, and the result read
     /// back from guest memory.
-    [[nodiscard]] bool requiresGuestLinearMemory() const override { return true; }
+    bool requiresGuestLinearMemory() const override { return true; }
 
-    [[nodiscard]] bool serializesInputBlockToGuestMemory() const override { return true; }
+    bool serializesInputBlockToGuestMemory() const override { return true; }
 
     void checkFunction(const WasmFunctionDeclaration & expected) const
     {
@@ -520,13 +516,6 @@ public:
     /// as query-deterministic. `IFunction` answers `true` by default, which would let query plan
     /// optimizations duplicate or reorder such a call. `Executable` UDFs answer `false` here as well.
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
-    /// An argument without a declared name is passed with the name of its column (see `getArgumentsBlock`),
-    /// and a format such as `JSONEachRow` writes it.
-    bool dependsOnArgumentNames() const override
-    {
-        return argument_names.size() < user_defined_function->getArguments().size()
-            || std::ranges::any_of(argument_names, [](const String & argument_name) { return argument_name.empty(); });
-    }
     bool isSpatialPredicate() const override
     {
         auto val = user_defined_function->getSettings().getValue("is_spatial_predicate");
@@ -940,79 +929,6 @@ private:
     mutable WasmCompartmentPool compartment_pool;
 };
 
-namespace
-{
-
-/// What a `CREATE FUNCTION ... LANGUAGE WASM` query defines, with its data types resolved.
-struct WasmFunctionDefinition
-{
-    String function_name;
-    Strings argument_names;
-    DataTypes argument_types;
-    DataTypePtr result_type;
-    String module_name;
-    String module_hash;
-    String source_function_name;
-    WasmAbiVersion abi_version = WasmAbiVersion::RowDirect;
-    bool is_deterministic = false;
-
-    WebAssemblyFunctionSettings settings;
-};
-
-String getAstAsStringLiteral(const ASTPtr & ast)
-{
-    if (const auto * literal = typeid_cast<const ASTLiteral *>(ast.get()))
-        return literal->value.safeGet<String>();
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected ASTLiteral, got '{}'", ast->formatForErrorMessage());
-}
-
-WasmFunctionDefinition validateAndGetDefinition(const ASTCreateWasmFunctionQuery & query)
-{
-    WasmFunctionDefinition info;
-
-    info.function_name = query.getFunctionName();
-
-    const auto & data_type_factory = DataTypeFactory::instance();
-    for (const auto & argument_type : query.getArguments()->children)
-    {
-        const auto * name_type_pair = argument_type->as<ASTNameTypePair>();
-        if (name_type_pair)
-        {
-            info.argument_names.push_back(name_type_pair->name);
-            info.argument_types.push_back(data_type_factory.get(name_type_pair->type));
-        }
-        else
-        {
-            info.argument_names.push_back("");
-            info.argument_types.push_back(data_type_factory.get(argument_type));
-        }
-    }
-
-    info.result_type = data_type_factory.get(query.getReturnType());
-
-    info.module_name = getAstAsStringLiteral(query.getModuleName());
-    if (query.getModuleHash())
-        info.module_hash = getAstAsStringLiteral(query.getModuleHash());
-
-    if (query.getSourceFunctionName())
-        info.source_function_name = getAstAsStringLiteral(query.getSourceFunctionName());
-
-    if (query.getAbi())
-    {
-        String abi_name = getIdentifierName(query.getAbi());
-        info.abi_version = getWasmAbiFromString(abi_name);
-    }
-
-    info.is_deterministic = query.is_deterministic;
-
-    for (const auto & setting : query.getSettings())
-        info.settings.trySet(setting.name, setting.value);
-
-    return info;
-}
-
-}
-
 UserDefinedWebAssemblyFunctionFactory::RegisteredFunction
 UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_query, WasmModuleManager & module_manager) const
 {
@@ -1023,7 +939,7 @@ UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_qu
             "Expected definition of WebAssembly function, got {}",
             create_function_query ? create_function_query->formatForErrorMessage() : "nullptr");
 
-    auto function_def = validateAndGetDefinition(*create_query);
+    auto function_def = create_query->validateAndGetDefinition();
     auto fuel_mode = function_def.settings.getFuelMode();
     auto [wasm_module, module_hash] = module_manager.getModule(function_def.module_name, fuel_mode);
     transformEndianness<std::endian::big>(module_hash);
@@ -1171,7 +1087,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingStringFromSet
     {
-        [[nodiscard]] SettingDefinition withDefault(const String & default_value) const
+        SettingDefinition withDefault(String default_value) const
         {
             return SettingDefinition(
                 [values_ = this->values](std::string_view name, Field & value) // NOLINT
@@ -1193,7 +1109,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingBool
     {
-        [[nodiscard]] SettingDefinition withDefault(bool default_value) const
+        SettingDefinition withDefault(bool default_value) const
         {
             return SettingDefinition(
                 [](std::string_view name, Field & value)
@@ -1232,7 +1148,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
         {"is_spatial_predicate", SettingBool{}.withDefault(false)},
     };
 
-    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
+    VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         VectorWithMemoryTracking<String> result;
         result.reserve(settings_def.size());
@@ -1249,7 +1165,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
         it->second.normalize_and_check(name, value);
     }
 
-    [[nodiscard]] Field getDefault(const String & name) const
+    Field getDefault(const String & name) const
     {
         auto it = settings_def.find(name);
         if (it == settings_def.end())

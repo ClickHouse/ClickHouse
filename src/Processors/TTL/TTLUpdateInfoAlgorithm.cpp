@@ -13,7 +13,7 @@ TTLUpdateInfoAlgorithm::TTLUpdateInfoAlgorithm(
     bool force_)
     : ITTLAlgorithm(ttl_expressions_, description_, old_ttl_info_, current_time_, force_)
     , ttl_update_field(ttl_update_field_)
-    , ttl_update_key(std::move(ttl_update_key_))
+    , ttl_update_key(ttl_update_key_)
 {
 }
 
@@ -28,16 +28,8 @@ void TTLUpdateInfoAlgorithm::execute(Block & block)
     PaddedPODArray<Int64> timestamps;
     extractTimestamps(ttl_column.get(), timestamps);
 
-    if (ttl_update_field == TTLUpdateField::TABLE_TTL || ttl_update_field == TTLUpdateField::COLUMNS_TTL)
-    {
-        for (size_t i = 0; i < rows; ++i)
-            new_ttl_info.updateZeroAsNever(timestamps[i]);
-    }
-    else
-    {
-        for (size_t i = 0; i < rows; ++i)
-            new_ttl_info.update(timestamps[i]);
-    }
+    for (size_t i = 0; i < rows; ++i)
+        new_ttl_info.update(timestamps[i]);
 }
 
 void TTLUpdateInfoAlgorithm::finalize(const MutableDataPartPtr & data_part) const
@@ -68,7 +60,7 @@ void TTLUpdateInfoAlgorithm::finalize(const MutableDataPartPtr & data_part) cons
     else if (ttl_update_field == TTLUpdateField::COLUMNS_TTL)
     {
         data_part->ttl_infos.columns_ttl[ttl_update_key] = new_ttl_info;
-        data_part->ttl_infos.updatePartMinMaxColumnTTL(new_ttl_info);
+        data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
     }
 
 }

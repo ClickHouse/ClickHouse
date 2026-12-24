@@ -1,26 +1,17 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
-#include <Core/Defines.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/NestedUtils.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Functions/CastOverloadResolver.h>
-#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTNameTypePair.h>
-#include <Parsers/ASTObjectTypeArgument.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ParserDataType.h>
-#include <Parsers/parseQuery.h>
 
 #include <boost/algorithm/string/join.hpp>
 
@@ -211,195 +202,6 @@ DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & funct
     return DataTypeFactory::instance().getCustom(std::move(custom_desc));
 }
 
-DataTypePtr getSimpleAggregateFunctionStorageType(const DataTypePtr & type)
-{
-    DataTypePtr result = type;
-    while (const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(result->getCustomName()))
-        result = simple->getArgumentsDataTypes()[0];
-    return result;
-}
-
-DataTypePtr removeSimpleAggregateFunction(const DataTypePtr & type, const DataTypePtr & from_type)
-{
-    DataTypePtr result = getSimpleAggregateFunctionStorageType(type);
-    if (result != type && isBool(result) && !isSimpleAggregateFunctionOfBool(*type)
-        && !(from_type && isStringOrFixedString(removeLowCardinalityAndNullable(from_type))))
-        return make_intrusive<DataTypeUInt8>();
-    return result;
-}
-
-bool isSimpleAggregateFunctionOfBool(const IDataType & type)
-{
-    const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
-    return simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
-}
-
-namespace
-{
-
-bool isSimpleAggregateFunctionAST(const IAST & ast)
-{
-    const auto * type = ast.as<ASTDataType>();
-    return type && type->name == "SimpleAggregateFunction" && type->getArguments() && type->getArguments()->children.size() == 2;
-}
-
-/// The `SimpleAggregateFunction(f, T)` node of `Nullable(SimpleAggregateFunction(f, T))` or `LowCardinality(...)`.
-ASTDataType * getWrappedSimpleAggregateFunction(const IAST & ast)
-{
-    const auto * wrapper = ast.as<ASTDataType>();
-    if (!wrapper || (wrapper->name != "Nullable" && wrapper->name != "LowCardinality"))
-        return nullptr;
-    const auto arguments = wrapper->getArguments();
-    if (!arguments || arguments->children.size() != 1)
-        return nullptr;
-    if (!isSimpleAggregateFunctionAST(*arguments->children[0]))
-        return nullptr;
-    return arguments->children[0]->as<ASTDataType>();
-}
-
-/// The name of a `Variant` alternative names its streams and orders its discriminators.
-bool isVariantAST(const IAST & ast)
-{
-    const auto * type = ast.as<ASTDataType>();
-    return type && type->name == "Variant";
-}
-
-bool hasWrappedSimpleAggregateFunction(const IAST & ast)
-{
-    if (getWrappedSimpleAggregateFunction(ast))
-        return true;
-    if (isVariantAST(ast))
-        return false;
-    for (const auto & child : ast.children)
-        if (hasWrappedSimpleAggregateFunction(*child))
-            return true;
-    return false;
-}
-
-void moveWrappersIntoSimpleAggregateFunction(ASTPtr & ast)
-{
-    if (isVariantAST(*ast))
-        return;
-
-    for (auto & child : ast->children)
-    {
-        const ASTPtr old_child = child;
-        moveWrappersIntoSimpleAggregateFunction(child);
-        if (child == old_child)
-            continue;
-
-        /// These nodes also keep the type in a named member, which is what the type creators read
-        /// (a typed path of `JSON`, an element of `Nested` or of a named `Tuple`).
-        if (auto * typed_path = ast->as<ASTObjectTypedPathArgument>(); typed_path && typed_path->type == old_child)
-            typed_path->type = child;
-        else if (auto * name_type_pair = ast->as<ASTNameTypePair>(); name_type_pair && name_type_pair->type == old_child)
-            name_type_pair->type = child;
-    }
-
-    if (auto * simple = getWrappedSimpleAggregateFunction(*ast))
-    {
-        ASTPtr * argument = &simple->getArguments()->children[1];
-        while (isSimpleAggregateFunctionAST(**argument))
-            argument = &(*argument)->as<ASTDataType &>().getArguments()->children[1];
-        *argument = makeASTDataType(ast->as<ASTDataType &>().name, *argument);
-        ASTPtr inner = ast->as<ASTDataType &>().getArguments()->children[0];
-        ast = std::move(inner);
-    }
-}
-
-}
-
-bool isRewrittenStoredDataType(const String & name)
-{
-    if (!name.contains("SimpleAggregateFunction"))
-        return false;
-
-    ParserDataType parser;
-    return hasWrappedSimpleAggregateFunction(
-        *parseQuery(parser, name, 0, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
-}
-
-ASTPtr getStoredDataTypeAST(const ASTPtr & ast)
-{
-    if (!hasWrappedSimpleAggregateFunction(*ast))
-        return ast;
-
-    ASTPtr rewritten = ast->clone();
-    moveWrappersIntoSimpleAggregateFunction(rewritten);
-    return rewritten;
-}
-
-DataTypePtr getStoredDataType(const ASTPtr & ast)
-{
-    return DataTypeFactory::instance().get(getStoredDataTypeAST(ast));
-}
-
-DataTypePtr getStoredDataType(const String & name)
-{
-    if (!name.contains("SimpleAggregateFunction"))
-        return DataTypeFactory::instance().get(name);
-
-    ParserDataType parser;
-    return getStoredDataType(parseQuery(parser, name, 0, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
-}
-
-DataTypePtr tryGetStoredDataType(const String & name)
-{
-    if (!name.contains("SimpleAggregateFunction"))
-        return DataTypeFactory::instance().tryGet(name);
-
-    ParserDataType parser;
-    String error;
-    const char * begin = name.data();
-    ASTPtr ast = tryParseQuery(parser, begin, begin + name.size(), error, false, "data type", false,
-        DBMS_DEFAULT_MAX_QUERY_SIZE, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
-    return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
-}
-
-static bool hasSimpleAggregateFunction(const DataTypePtr & type)
-{
-    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
-        return true;
-
-    const auto * tuple = Nested::tryGetFlattenableTuple(type);
-    if (!tuple)
-        return false;
-
-    for (const auto & element : tuple->getElements())
-        if (hasSimpleAggregateFunction(element))
-            return true;
-    return false;
-}
-
-bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to)
-{
-    const auto * from_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
-    const auto * to_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
-    if (from_simple && to_simple)
-        return from_simple->getFunctionName() == to_simple->getFunctionName() && from_simple->getParameters() == to_simple->getParameters();
-
-    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
-    if (from_simple || to_simple)
-        return !hasSimpleAggregateFunction(from_simple ? to : from);
-
-    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
-    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
-    if (!from_tuple || !to_tuple)
-        return true;
-
-    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
-    if (!positions)
-        return true;
-
-    for (size_t i = 0; i < positions->size(); ++i)
-    {
-        const auto & position = (*positions)[i];
-        if (position && !haveSameSimpleAggregateFunctions(from_tuple->getElements()[*position], to_tuple->getElements()[i]))
-            return false;
-    }
-    return true;
-}
-
 void registerDataTypeDomainSimpleAggregateFunction(DataTypeFactory & factory)
 {
     factory.registerDataTypeCustom("SimpleAggregateFunction", create, DataTypeFactory::Case::Sensitive, Documentation{
@@ -459,7 +261,7 @@ The following aggregate functions are supported:
 - [`sumMap` (`sumMappedArrays`)](/reference/functions/aggregate-functions/sumMap)
 - [`minMap` (`minMappedArrays`)](/reference/functions/aggregate-functions/minMap)
 - [`maxMap` (`maxMappedArrays`)](/reference/functions/aggregate-functions/maxMap)
-- [`timeSeriesGroupArray`](/reference/functions/aggregate-functions/timeSeriesGroupArray) (with a single argument of type `Array(Tuple(timestamp, value))` or of the type of the `histograms` column of a `TimeSeries` table)
+- [`timeSeriesGroupArray`](/reference/functions/aggregate-functions/timeSeriesGroupArray) (with a single argument of type `Array(Tuple(timestamp, value))`)
 
 <Note>
 Values of the `SimpleAggregateFunction(func, Type)` have the same `Type`,
@@ -468,9 +270,6 @@ so unlike with the `AggregateFunction` type there is no need to apply
 
 The `SimpleAggregateFunction` type has better performance than the `AggregateFunction`
 for the same aggregate functions.
-
-Like `AggregateFunction`, a `SimpleAggregateFunction` cannot be inside `Nullable` or `LowCardinality`. To store `NULL`
-values, use a `Nullable` argument type, for example `SimpleAggregateFunction(sum, Nullable(UInt64))`.
 </Note>
 
 ## Example {#example}
@@ -478,25 +277,6 @@ values, use a `Nullable` argument type, for example `SimpleAggregateFunction(sum
 ```sql
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
-
-## Changing the type with `ALTER` {#changing-the-type-with-alter}
-
-Since version 27.1, `ALTER TABLE ... MODIFY COLUMN` refuses to change the aggregate function of a `SimpleAggregateFunction` column or its parameters.
-It also refuses a change between a `SimpleAggregateFunction` of a whole `Tuple` and a `Tuple` with `SimpleAggregateFunction` elements.
-It fails with the `CANNOT_CONVERT_TYPE` error.
-The stored values are results of the old function, so merges with the new function would return wrong results.
-
-The following changes are allowed:
-
-- A change of only the argument types, for example from `SimpleAggregateFunction(max, UInt32)` to `SimpleAggregateFunction(max, UInt64)`. The values are converted as for the plain type.
-- A change to the plain type, for example from `SimpleAggregateFunction(sum, UInt64)` to `UInt64`, and back.
-
-A change to the plain type and then to another function is accepted too, in two `ALTER` queries or in two `MODIFY COLUMN` commands of one query.
-It does not recompute the stored values: they keep the results of the old function, and merges apply the new function to them.
-
-`MODIFY COLUMN ... ADD ENUM VALUES` is refused for a `SimpleAggregateFunction` column, since the new type would be a plain `Enum`.
-Use `MODIFY COLUMN` with the full new type instead, for example `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
-
 ## Related Content {#related-content}
 
 - Blog: [Using Aggregate Combinators in ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

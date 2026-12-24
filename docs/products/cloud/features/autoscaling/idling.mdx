@@ -1,5 +1,6 @@
 ---
 sidebarTitle: 'Automatic idling'
+slug: /cloud/features/autoscaling/idling
 description: 'Understand automatic idling costs, connection delays, and adaptive idling in ClickHouse Cloud'
 keywords: ['idling', 'automatic idling', 'adaptive idling', 'cost savings', 'pause']
 title: 'Automatic idling'
@@ -9,10 +10,6 @@ doc_type: 'guide'
 ## Automatic idling {#automatic-idling}
 
 Automatic idling pauses a ClickHouse Cloud service after a period without user-submitted queries, subject to the [adaptive idling conditions](#adaptive-idling). You can enable automatic idling and configure the inactivity duration on the service's **Settings** page.
-
-<Note>
-[Gen 2 compute](/products/cloud/features/compute-generations) does not support automatic idling during Private Preview.
-</Note>
 
 ## What is billed while the service is paused? {#billing-while-paused}
 

@@ -29,7 +29,7 @@ public:
     /// So a call that is non-deterministic but constant within a query (`now`, `now64`, `randConstant`, ...) is folded
     /// by every analysis to what the first one folded it to: `value`, unless another analysis got here before.
     /// `expression_key` is the key the analyzer deduplicates such calls by within one analysis (see `functions_cache`).
-    ColumnConstPtr shareValue(const std::pair<IQueryTreeNode::Hash, bool> & expression_key, ColumnConstPtr value)
+    ColumnConstPtr shareValue(const IQueryTreeNode::Hash & expression_key, ColumnConstPtr value)
     {
         if (!value->getDataColumn().valuesHaveFixedSize())
             return value;
@@ -62,8 +62,7 @@ public:
             stack.pop_back();
             if (const auto * constant = node->as<ConstantNode>())
             {
-                /// A long tuple of literals keeps a `Field` until its column is needed, and is never folded.
-                const UInt64 constant_source = constant->tryGetDeferredField() ? 0 : tryGetSource(*constant->getColumn());
+                const UInt64 constant_source = tryGetSource(*constant->getColumn());
                 hash.update(constant_source ? constant_source : constant->getTreeHash().low64);
                 continue;
             }
@@ -101,7 +100,7 @@ private:
     }
 
     mutable std::mutex mutex;
-    MapWithMemoryTracking<std::pair<IQueryTreeNode::Hash, bool>, ColumnConstPtr> values;
+    MapWithMemoryTracking<IQueryTreeNode::Hash, ColumnConstPtr> values;
     UnorderedMapWithMemoryTracking<UInt128, UInt64> sources;
 };
 

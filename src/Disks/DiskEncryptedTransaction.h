@@ -9,24 +9,31 @@
 #include <Disks/DiskCommitTransactionOptions.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
-#include <IO/FileEncryptionKeys.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
 
-/// The keys of the disk (see FileEncryption::Keys) plus the disk they wrap.
-struct DiskEncryptedSettings : FileEncryption::Keys
+namespace FileEncryption { enum class Algorithm : uint8_t; }
+
+struct DiskEncryptedSettings
 {
     DiskPtr wrapped_disk;
     String disk_path;
+    String current_key;
+    UInt128 current_key_fingerprint{};
+    FileEncryption::Algorithm current_algorithm{};
+    std::unordered_map<UInt128 /* fingerprint */, String /* key */> all_keys;
+
+    /// Returns an encryption key found by its fingerprint.
+    String findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const;
 };
 
 
 class DiskEncryptedTransaction : public IDiskTransaction
 {
 public:
-    static String wrappedPath(const String & disk_path, const String & path)
+    static String wrappedPath(const String disk_path, const String & path)
     {
         // if path starts_with disk_path -> got already wrapped path
         if (!disk_path.empty() && path.starts_with(disk_path))
@@ -37,7 +44,7 @@ public:
     DiskEncryptedTransaction(DiskTransactionPtr delegate_transaction_, const std::string & disk_path_, DiskEncryptedSettings current_settings_, IDisk * delegate_disk_)
         : delegate_transaction(delegate_transaction_)
         , disk_path(disk_path_)
-        , current_settings(std::move(current_settings_))
+        , current_settings(current_settings_)
         , delegate_disk(delegate_disk_)
     {
         LOG_DEBUG(getLogger("DiskEncryptedTransaction"),
@@ -204,6 +211,13 @@ public:
         delegate_transaction->setLastModified(wrapped_path, timestamp);
     }
 
+    /// Just chmod.
+    void chmod(const String & path, mode_t mode) override
+    {
+        auto wrapped_path = wrappedPath(path);
+        delegate_transaction->chmod(wrapped_path, mode);
+    }
+
     /// Set file at `path` as read-only.
     void setReadOnly(const std::string & path) override
     {
@@ -225,7 +239,7 @@ public:
         delegate_transaction->writeFileUsingBlobWritingFunction(wrapped_path, mode, std::move(write_blob_function));
     }
 
-    [[nodiscard]] std::unique_ptr<WriteBufferFromFileBase> writeEncryptedFile(
+    std::unique_ptr<WriteBufferFromFileBase> writeEncryptedFile(
         const String & path,
         size_t buf_size,
         WriteMode mode,
@@ -250,7 +264,7 @@ private:
         WriteMode mode,
         const WriteSettings & settings);
 
-    [[nodiscard]] String wrappedPath(const String & path) const
+    String wrappedPath(const String & path) const
     {
         return wrappedPath(disk_path, path);
     }

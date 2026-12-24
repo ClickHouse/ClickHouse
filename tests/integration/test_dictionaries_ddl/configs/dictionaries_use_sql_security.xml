@@ -1,5 +1,0 @@
-<clickhouse>
-    <access_control_improvements>
-        <dictionaries_without_credentials_use_sql_security>true</dictionaries_without_credentials_use_sql_security>
-    </access_control_improvements>
-</clickhouse>

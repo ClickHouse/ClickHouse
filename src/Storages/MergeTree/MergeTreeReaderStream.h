@@ -113,15 +113,6 @@ using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;
 class MergeTreeReaderStream
 {
 public:
-    /// A stream living in the byte range [begin, end) of a file shared with other streams, read through a file view.
-    struct FileView
-    {
-        size_t begin = 0;
-        size_t end = 0;
-        /// Tells the stream apart from the other streams of the file, the same in every part.
-        String key;
-    };
-
     MergeTreeReaderStream(
         DataPartStoragePtr data_part_storage_,
         const String & path_prefix_,
@@ -133,8 +124,7 @@ public:
         size_t file_size_,
         MergeTreeMarksLoaderPtr marks_loader_,
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-        clockid_t clock_type_,
-        std::optional<FileView> file_view_ = std::nullopt);
+        clockid_t clock_type_);
 
     virtual ~MergeTreeReaderStream();
 
@@ -162,19 +152,7 @@ public:
     void adjustRightMark(size_t right_mark);
     ReadBuffer * getDataBuffer();
 
-    /// Where granule `row_index` of column `column_position` starts: in the file, the compressed block it starts in, and
-    /// in that block, its first row.
-    MarkInCompressedFile getMark(size_t row_index, size_t column_position = 0);
-
-    /// The next compressed block of the stream as it is stored, without decompressing it, for a reader that decompresses
-    /// the blocks elsewhere, such as a GPU; nothing at the end of what is read, see `adjustRightMark`. After a seek to a
-    /// mark, it is the block the mark is in, of which the rows of the granule start at `offset_in_decompressed_block`.
-    /// Only of a stream that is compressed and read without the uncompressed cache, and not to be mixed with reads
-    /// through `getDataBuffer`.
-    std::optional<CompressedReadBufferBase::CompressedBlock> readCompressedBlock();
-
     size_t getFileSize() const { return file_size; }
-    bool isInitialized() const { return initialized; }
 
     /// See `CompressedReadBufferBase::setRangesReadSink`. Must not be called for a stream of uncompressed data.
     void setRangesReadSink(CompressedBlockRanges * ranges_read_);
@@ -212,20 +190,14 @@ private:
 
     bool initialized = false;
     std::optional<size_t> last_right_offset;
-    /// (row_index, column_position) of a seek requested before the buffer exists, performed at the first data access.
-    std::optional<std::pair<size_t, size_t>> deferred_seek;
 
 protected:
     void init();
-    /// Initializes the stream and performs the seek deferred until then.
-    void initAndSeek();
     void loadMarks();
 
     const MergeTreeReaderSettings settings;
     const size_t marks_count;
     const size_t file_size;
-
-    const std::optional<FileView> file_view;
 
     const MergeTreeMarksLoaderPtr marks_loader;
     MergeTreeMarksGetterPtr marks_getter;

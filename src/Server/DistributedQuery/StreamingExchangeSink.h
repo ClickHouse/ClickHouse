@@ -10,7 +10,6 @@
 #include <optional>
 #include <Common/Logger.h>
 #include <Common/WakeupFd.h>
-#include <Core/DistributedExecutionFormats.h>
 #include <Core/Types.h>
 #include <Processors/ISink.h>
 #include <Processors/Port.h>
@@ -24,21 +23,17 @@ namespace DB
 class StreamingExchangeSink final : public ISink
 {
 public:
-    /// The input chunks are packets made by `StreamingExchangeSerializingTransform`, one for each row,
-    /// and are sent as they are: all the packets of a chunk with one call when the socket takes them.
-    /// The sink adds the end-of-stream packet when the input ends.
+    /// The input chunks are packets made by `StreamingExchangeSerializingTransform`, one per chunk,
+    /// and are sent as they are. The sink adds the end-of-stream packet when the input ends.
     ///
     /// `advisory`: the receiver may do without the data (a runtime filter). A disconnect, reset or
     /// unexpected bytes from the receiver end the delivery without an error. The sink also takes its
     /// input before the receiver connects, so the transforms before it can finish; the sink itself
     /// still waits for the receiver.
-    StreamingExchangeSink(
-        SharedHeader header_, FutureConnectionPtr future_connection_, String stream_name_, const DistributedExecutionFormatsVersion & formats_,
-        bool advisory_)
+    StreamingExchangeSink(SharedHeader header_, FutureConnectionPtr future_connection_, String stream_name_, bool advisory_)
         : ISink(std::move(header_))
         , future_connection(std::move(future_connection_))
         , stream_name(std::move(stream_name_))
-        , formats(formats_)
         , advisory(advisory_)
     {
         wait_events_epoll.add(port_update_wakeup.fd());
@@ -83,15 +78,15 @@ private:
     /// Writes the end-of-stream packet and sends it; nothing follows it on the stream.
     void sendEndOfStream();
 
-    /// A buffer waiting to be sent: a column of packets, shared with the sinks of the other
-    /// destinations of a broadcast, or the end-of-stream packet.
+    /// A buffer waiting to be sent: a packet column, shared with the sinks of the other destinations
+    /// of a broadcast, or the end-of-stream packet.
     struct SendBuffer
     {
         std::variant<ColumnPtr, String> data;
-        /// Packets in `data`; counted as sent once the whole buffer is written to the socket.
+        /// Packets in `data`, one; counted as sent once the whole buffer is written to the socket.
         size_t packets = 0;
 
-        [[nodiscard]] std::string_view bytes() const;
+        std::string_view bytes() const;
     };
 
     /// Append a ready buffer to `send_queue`.
@@ -110,8 +105,6 @@ private:
     FutureConnectionPtr future_connection;
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     const String stream_name;
-    /// The formats its task writes.
-    const DistributedExecutionFormatsVersion formats;
     const bool advisory;
 
     /// Buffers in send order. The front buffer is being written to the socket, `send_position`
