@@ -47,9 +47,9 @@ create table tab (key UInt64, str String, index text_idx(str) type text(tokenize
 
 insert into tab values (1, 'hello错误502需要处理kitty');
 
-explain estimate select * from tab where str like '%错误502需要%';
+SELECT database, table, parts, rows, marks FROM (explain estimate select * from tab where str like '%错误502需要%');
 
-explain estimate select * from tab where str like '%错误503需要%';
+SELECT database, table, parts, rows, marks FROM (explain estimate select * from tab where str like '%错误503需要%');
 
 drop table tab;
 
@@ -60,5 +60,5 @@ select tokens('taichi张三丰in the house', 'unicode_word');
 drop table if exists tab2;
 create table tab2 (key UInt64, str String, index text_idx(str) type text(tokenizer = unicodeWord)) engine MergeTree order by key;
 insert into tab2 values (1, 'hello错误502需要处理kitty');
-explain estimate select * from tab2 where str like '%错误502需要%';
+SELECT database, table, parts, rows, marks FROM (explain estimate select * from tab2 where str like '%错误502需要%');
 drop table tab2;
