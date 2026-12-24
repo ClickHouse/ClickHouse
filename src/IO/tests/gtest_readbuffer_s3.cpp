@@ -1155,6 +1155,25 @@ TEST_F(ReadBufferFromS3Test, PositionedReadOfEmptyResponsesIsAnError)
     EXPECT_EQ(capped_offsets, (std::vector<size_t>{40, 48}));
 }
 
+/// `ParallelReadBuffer` stops its workers through the progress callback: a cancellation after a response
+/// that ends before the requested size must stop the read instead of requesting the rest.
+TEST_F(ReadBufferFromS3Test, PositionedReadOfCappedResponseStopsOnCancellation)
+{
+    const auto data = makeObject(100);
+    const auto client = std::make_shared<ClientFake>();
+    client->setGetObjectRanges(data, /*max_response_size=*/8);
+    DB::ReadBufferFromS3 buf(client, "test_bucket", "test_key", "", DB::S3::S3RequestSettings(), DB::ReadSettings{});
+
+    std::string result(16, '\0');
+    size_t callbacks = 0;
+    const size_t read = buf.readBigAt(result.data(), result.size(), /*range_begin=*/40, [&](size_t) { ++callbacks; return true; });
+
+    EXPECT_EQ(read, 8);
+    EXPECT_EQ(result.substr(0, read), data.substr(40, 8));
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(client->getObjectOffsets(), (std::vector<size_t>{40}));
+}
+
 TEST_F(ReadBufferFromS3Test, CappedResponsesAreReassembledThroughFilesystemCache)
 {
     auto query_context = createQueryContext();

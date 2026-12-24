@@ -119,16 +119,17 @@ void copyFromReadBufferWithProgressCallback(ReadBuffer & in, char * to, size_t n
             cancelled = progress_callback(copied);
         *out_bytes_copied = copied;
 
-        /// A short read means the body ended; anything else throws from `read` itself.
-        if (gcount != to_copy)
-            break;
-
+        /// Report a cancellation even if this read was short, so that the caller does not request the rest.
         if (cancelled)
         {
             if (out_cancelled != nullptr)
                 *out_cancelled = true;
             break;
         }
+
+        /// A short read means the body ended; anything else throws from `read` itself.
+        if (gcount != to_copy)
+            break;
     }
 
     *out_bytes_copied = copied;
@@ -154,24 +155,23 @@ void copyFromIStreamWithProgressCallback(std::istream & istr, char * to, size_t 
             cancelled = progress_callback(copied);
         *out_bytes_copied = copied;
 
-        if (gcount != to_copy)
-        {
-            if (!istr.eof())
-                throw Exception(
-                    ErrorCodes::CANNOT_READ_FROM_ISTREAM,
-                    "{} at offset {}",
-                    istr.fail() ? "Cannot read from istream" : "Unexpected state of istream",
-                    copied);
+        if (gcount != to_copy && !istr.eof())
+            throw Exception(
+                ErrorCodes::CANNOT_READ_FROM_ISTREAM,
+                "{} at offset {}",
+                istr.fail() ? "Cannot read from istream" : "Unexpected state of istream",
+                copied);
 
-            break;
-        }
-
+        /// Report a cancellation even if this read was short, so that the caller does not request the rest.
         if (cancelled)
         {
             if (out_cancelled != nullptr)
                 *out_cancelled = true;
             break;
         }
+
+        if (gcount != to_copy)
+            break;
     }
 
     *out_bytes_copied = copied;
