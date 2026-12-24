@@ -13,7 +13,7 @@ namespace DB
 
 static DataTypePtr getIPFamilyEnumType()
 {
-    return std::make_shared<DataTypeEnum8>(
+    return make_intrusive<DataTypeEnum8>(
     DataTypeEnum8::Values
         {
             {"IPv4",           static_cast<Int8>(Poco::Net::AddressFamily::IPv4)},
@@ -29,10 +29,10 @@ ColumnsDescription StorageSystemDNSCache::getColumnsDescription()
 {
     return ColumnsDescription
         {
-            {"hostname",           std::make_shared<DataTypeString>(), "Hostname."},
-            {"ip_address",         std::make_shared<DataTypeString>(), "IP address."},
+            {"hostname",           make_intrusive<DataTypeString>(), "Hostname."},
+            {"ip_address",         make_intrusive<DataTypeString>(), "IP address."},
             {"ip_family",          getIPFamilyEnumType(), "IP address family."},
-            {"cached_at",          std::make_shared<DataTypeDateTime>(), "Record cached timestamp."},
+            {"cached_at",          make_intrusive<DataTypeDateTime>(), "Record cached timestamp."},
         };
 }
 

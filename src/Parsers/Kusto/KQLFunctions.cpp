@@ -161,8 +161,9 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
             Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("notEquals", asString(a[0]), litS("")); }});
 
         /// ---- Strings ----------------------------------------------------------------
+        /// `strlen` is the length in characters and `string_size` is the size in bytes.
         result.emplace("strlen", rename("lengthUTF8", 1, 1));
-        result.emplace("string_size", rename("lengthUTF8", 1, 1));
+        result.emplace("string_size", rename("length", 1, 1));
         /// Case mapping in Kusto is Unicode, so these are the UTF-8 functions rather than the
         /// ASCII ones - which means they are only available in a build with ICU.
         result.emplace("toupper", rename("upperUTF8", 1, 1));
@@ -1318,8 +1319,12 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("make_set", rename("groupUniqArray", 1, 1));
         result.emplace("take_any", rename("any", 1, 1));
         result.emplace("dcount", rename("uniq", 1, 1));
-        result.emplace("arg_max", rename("argMax", 2, 2));
-        result.emplace("arg_min", rename("argMin", 2, 2));
+        result.emplace("count_distinct", rename("uniqExact", 1, 1));
+        /// Kusto selects by the first argument, but ClickHouse argMax/argMin select by the second.
+        result.emplace(
+            "arg_max", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMax", a[1], a[0]); }});
+        result.emplace(
+            "arg_min", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMin", a[1], a[0]); }});
 
         /// The `*if` family: `sumif(value, predicate)` maps onto ClickHouse's `-If` combinator.
         const auto conditional = [](std::string_view base)
@@ -1337,6 +1342,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("stdevif", conditional("stddevSamp"));
         result.emplace("varianceif", conditional("varSamp"));
         result.emplace("dcountif", conditional("uniq"));
+        result.emplace("count_distinctif", conditional("uniqExact"));
         result.emplace("take_anyif", conditional("any"));
         result.emplace(
             "countif", Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("countIf", a[0]); }});
