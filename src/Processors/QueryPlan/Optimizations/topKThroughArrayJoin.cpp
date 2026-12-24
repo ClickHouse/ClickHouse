@@ -19,35 +19,6 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-/// with parallel replicas each replica keeps only its own top-n, and with read in order the second pass of
-/// `optimizeReadInOrder` reads only the rows the limit keeps anyway
-bool shouldSkipTopKAboveMergeTreeInput(
-    QueryPlan::Node & input_node,
-    const SortingStep & sort_step,
-    const SortDescription & description,
-    size_t limit,
-    const Optimization::ExtraSettings & settings)
-{
-    const auto * reading = findMergeTreeRead(&input_node);
-    if (!reading)
-        return false;
-
-    if (reading->isParallelReadingFromReplicas())
-        return true;
-
-    if (!settings.read_in_order)
-        return false;
-
-    /// the second pass does not see every read, e.g. not one below a final `DISTINCT`
-    if (!findReadingStepForReadInOrder(input_node, settings.read_in_order_through_join))
-        return false;
-
-    /// a reverse read may be impossible (`FINAL`)
-    SortingStep probe_sort_step(input_node.step->getOutputHeader(), description, limit, sort_step.getSettings());
-    const auto order_info = getInputOrderIfReadInOrderIsUseful(probe_sort_step, reading->getStorageMetadata()->getSortingKey(), input_node);
-    return order_info && (order_info->direction == 1 || reading->canReadInReverseOrder());
-}
-
 /// an inner `ARRAY JOIN` drops a row only when all its arrays are empty, a constant condition needs no filter
 void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
 {

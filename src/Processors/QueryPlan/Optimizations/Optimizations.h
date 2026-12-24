@@ -299,7 +299,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 /// move `ORDER BY ... LIMIT n` below an `ARRAY JOIN` whose joined columns are not sort keys, so fewer rows are expanded
 size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
-/// push `ORDER BY ... LIMIT n` into every branch of `UNION ALL`, so each branch can read in order and lazily
+/// push `ORDER BY ... LIMIT n` into every branch of `UNION ALL` which is not read in order, so each branch reads lazily
 size_t tryTopKThroughUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
 /// Let a format source answer key-less, unfiltered `min` / `max` of its columns from format statistics.

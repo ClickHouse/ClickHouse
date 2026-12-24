@@ -13,9 +13,9 @@
 namespace DB::QueryPlanOptimizations
 {
 
-/// The top-n of a union is among the top-n of its branches. A branch sorted by itself can read in order and read the
-/// columns which are not sort keys lazily, for its top-n rows only.
-size_t tryTopKThroughUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &)
+/// The top-n of a union is among the top-n of its branches. A branch which keeps its top-n reads the columns which are
+/// not sort keys lazily, for these rows only. A union read in order is left to `optimizeReadInOrder`.
+size_t tryTopKThroughUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     auto * limit_step = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit_step)
@@ -52,10 +52,14 @@ size_t tryTopKThroughUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nod
     if (n == 0)
         return 0;
 
-    for (const auto * branch : union_node->children)
+    for (auto * branch : union_node->children)
     {
         const auto & branch_header = branch->step->getOutputHeader();
         if (!std::ranges::all_of(description, [&](const auto & column) { return branch_header->has(column.column_name); }))
+            return 0;
+
+        /// the merge of the branches read in order skips the rows of a branch which are past the top-n of the others
+        if (shouldSkipTopKAboveMergeTreeInput(*branch, *sort_step, description, n, settings))
             return 0;
     }
 

@@ -73,7 +73,7 @@ SELECT 'finish', sum(x), count() FROM
 SETTINGS max_threads = 1, log_comment = '05497_t6';
 
 -- T5: 17 copies of the 8 parts of tab_desc make 136 inputs. With more than 128 inputs nothing pauses, so every input
--- reads to its own LIMIT. The pushdown of the top-N into the branches would make one merge of 8 inputs per branch.
+-- reads to its own LIMIT.
 SELECT 'many', sum(x), count() FROM
 (
     SELECT x FROM
@@ -90,7 +90,7 @@ SELECT 'many', sum(x), count() FROM
     )
     ORDER BY x DESC LIMIT 4
 )
-SETTINGS max_threads = 1, query_plan_top_k_through_union = 0, log_comment = '05497_t5';
+SETTINGS max_threads = 1, log_comment = '05497_t5';
 
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SET max_block_size = DEFAULT;

@@ -8737,7 +8737,7 @@ Possible values:
 )", 0, \
         {"26.11", false, true, "New setting to move bounded sorting below `ARRAY JOIN` when its keys do not depend on expanded columns."}) \
     DECLARE(Bool, query_plan_top_k_through_union, true, R"(
-Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` into every branch of `UNION ALL`. Each branch then returns at most n rows, can read in order, and can read the columns which are not sort keys only for these rows (see [query_plan_optimize_lazy_materialization](#query_plan_optimize_lazy_materialization)).
+Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` into every branch of `UNION ALL`. Each branch then returns at most n rows and can read the columns which are not sort keys only for these rows (see [query_plan_optimize_lazy_materialization](#query_plan_optimize_lazy_materialization)). A union whose branches are read in the order of the sorting key is not changed: the merge of the branches already stops reading a branch past the top-n rows of the others.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:

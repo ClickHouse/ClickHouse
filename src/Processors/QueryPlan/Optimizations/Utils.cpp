@@ -24,6 +24,7 @@
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -590,6 +591,35 @@ const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node)
         node = node->children.front();
     }
     return nullptr;
+}
+
+/// with parallel replicas each replica keeps only its own top-n, and with read in order the second pass of
+/// `optimizeReadInOrder` reads only the rows the limit keeps anyway
+bool shouldSkipTopKAboveMergeTreeInput(
+    QueryPlan::Node & input_node,
+    const SortingStep & sort_step,
+    const SortDescription & description,
+    size_t limit,
+    const Optimization::ExtraSettings & settings)
+{
+    const auto * reading = findMergeTreeRead(&input_node);
+    if (!reading)
+        return false;
+
+    if (reading->isParallelReadingFromReplicas())
+        return true;
+
+    if (!settings.read_in_order)
+        return false;
+
+    /// the second pass does not see every read, e.g. not one below a final `DISTINCT`
+    if (!findReadingStepForReadInOrder(input_node, settings.read_in_order_through_join))
+        return false;
+
+    /// a reverse read may be impossible (`FINAL`)
+    SortingStep probe_sort_step(input_node.step->getOutputHeader(), description, limit, sort_step.getSettings());
+    const auto order_info = getInputOrderIfReadInOrderIsUseful(probe_sort_step, reading->getStorageMetadata()->getSortingKey(), input_node);
+    return order_info && (order_info->direction == 1 || reading->canReadInReverseOrder());
 }
 
 bool isPreparedJoinStorage(const QueryPlan::Node & side_node)
