@@ -29,6 +29,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
@@ -552,8 +553,10 @@ bool variantElementMatchesType(
     /// Another scale or time zone is what the flat column path returns for the same request.
     if (from.isDateTime())
         return which.isDateTime() || which.isDateTime64();
+    /// Only whole seconds narrow to `DateTime`, so no fraction is dropped.
     if (from.isDateTime64())
-        return which.isDateTime64();
+        return which.isDateTime64()
+            || (which.isDateTime() && assert_cast<const DataTypeDateTime64 &>(*decoded).getScale() == 0);
     if (from.isTime64())
         return which.isTime64();
     return false;

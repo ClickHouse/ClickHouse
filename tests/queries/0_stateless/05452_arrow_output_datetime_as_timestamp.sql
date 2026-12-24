@@ -32,6 +32,16 @@ SELECT toDateTime('2026-01-02 03:04:05', 'UTC') AS dt, toDateTime('2100-01-01 00
 DESCRIBE file(currentDatabase() || '_datetime_on.arrowstream', 'ArrowStream');
 SELECT * FROM file(currentDatabase() || '_datetime_on.arrowstream', 'ArrowStream');
 
+-- A `Variant` with a `DateTime` alternative is read back into its declared type.
+INSERT INTO FUNCTION file(currentDatabase() || '_datetime_variant_declared.arrow', 'Arrow')
+SELECT toDateTime(1, 'UTC')::Variant(DateTime('UTC'), String) AS v, [toDateTime(2, 'UTC')]::Variant(Array(DateTime('UTC')), String) AS a;
+SELECT v, variantType(v), a, variantType(a)
+FROM file(currentDatabase() || '_datetime_variant_declared.arrow', 'Arrow', 'v Variant(DateTime(\'UTC\'), String), a Variant(Array(DateTime(\'UTC\')), String)');
+INSERT INTO FUNCTION file(currentDatabase() || '_datetime_variant_declared.arrowstream', 'ArrowStream')
+SELECT toDateTime(1, 'UTC')::Variant(DateTime('UTC'), String) AS v, [toDateTime(2, 'UTC')]::Variant(Array(DateTime('UTC')), String) AS a;
+SELECT v, variantType(v), a, variantType(a)
+FROM file(currentDatabase() || '_datetime_variant_declared.arrowstream', 'ArrowStream', 'v Variant(DateTime(\'UTC\'), String), a Variant(Array(DateTime(\'UTC\')), String)');
+
 -- A `DateTime` alternative of a `Variant` is told apart from a `DateTime64(0)` alternative with the same time zone.
 SET allow_suspicious_variant_types = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_datetime_variant.arrow', 'Arrow')
