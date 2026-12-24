@@ -69,3 +69,38 @@ ALTER TABLE t_projection_default_lambda MODIFY COLUMN x UInt64 DEFAULT 2;
 ALTER TABLE t_projection_default_lambda MODIFY COLUMN k UInt64 DEFAULT 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_lambda' AND name IN ('x', 'k') ORDER BY name;
 DROP TABLE t_projection_default_lambda;
+
+SELECT '--- an alias inside a lambda is not the column with its name';
+DROP TABLE IF EXISTS t_projection_default_lambda_alias;
+CREATE TABLE t_projection_default_lambda_alias
+(
+    id UInt64,
+    x UInt64 DEFAULT 41,
+    a Array(UInt64) DEFAULT arrayMap(y -> (1 AS x) + x, [1, 2]),
+    PROJECTION p (SELECT id, a ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_lambda_alias (id) VALUES (1);
+ALTER TABLE t_projection_default_lambda_alias MODIFY COLUMN x UInt64 DEFAULT 42;
+SELECT a FROM t_projection_default_lambda_alias;
+DROP TABLE t_projection_default_lambda_alias;
+
+SELECT '--- a Nested table read by its name reads its members';
+DROP TABLE IF EXISTS t_projection_default_nested;
+CREATE TABLE t_projection_default_nested (id UInt64, `n.b` Array(UInt64))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_projection_default_nested VALUES (1, [10]);
+ALTER TABLE t_projection_default_nested ADD COLUMN `n.a` Array(UInt64);
+ALTER TABLE t_projection_default_nested ADD COLUMN y String DEFAULT toString(n);
+ALTER TABLE t_projection_default_nested ADD PROJECTION p (SELECT y, count() GROUP BY y);
+ALTER TABLE t_projection_default_nested MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_projection_default_nested MODIFY COLUMN `n.a` Array(UInt64) DEFAULT [20]; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_projection_default_nested;
+
+SELECT '--- an ALIAS column that the default of such a column reads';
+DROP TABLE IF EXISTS t_projection_default_alias;
+CREATE TABLE t_projection_default_alias (id UInt64, v UInt64, al UInt64 ALIAS v + 1, y UInt64 DEFAULT al * 10, PROJECTION p (SELECT id, y ORDER BY id))
+ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_projection_default_alias MODIFY COLUMN al UInt64 ALIAS v + 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_projection_default_alias;

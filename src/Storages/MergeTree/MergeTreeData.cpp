@@ -7036,8 +7036,9 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
 }
 
 /// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. keep_alias_columns=false expands ALIAS chains to their base columns.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+/// table. ALIAS chains are expanded to their base columns; with `with_alias_columns`, the ALIAS columns
+/// of the chains are returned too.
+Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, bool with_alias_columns = false)
 {
     if (!ast)
         return {};
@@ -7056,12 +7057,17 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
-    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
+    /// An ALIAS column that is kept is registered with its name, and the physical columns its expression reads as read columns.
+    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ with_alias_columns);
 
-    /// ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
-    if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node))
-        return table_expression_data->getColumnNames();
-    return {};
+    /// Without `with_alias_columns`, ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
+    const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node);
+    if (!table_expression_data)
+        return {};
+    Names result = table_expression_data->getColumnNames();
+    for (const auto & [alias_column, _] : table_expression_data->getAliasColumnExpressions())
+        result.push_back(alias_column);
+    return result;
 }
 
 /// A part that does not store a column, as a part written before `ADD COLUMN`, reads the column computed from its `DEFAULT` or
@@ -7070,7 +7076,10 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 /// while a query that reads the parent part computes the new one. Reject such a change for the columns that a projection
 /// computes from, and for the columns that their expressions read in turn, as a change of an `ALIAS` column is rejected.
 void checkAlterKeepsDefaultsOfProjectionColumns(
-    const AlterCommands & commands, const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata)
+    const AlterCommands & commands,
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    const ContextPtr & context)
 {
     /// `RENAME COLUMN` renames the column and the identifiers of the expressions that read it, which keeps the values:
     /// compare the new expression with the old one renamed so. The ALTER cannot rename a column twice or transitively.
@@ -7135,11 +7144,10 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
 
             if (old_default.expression)
             {
-                /// Without the parameters of lambdas, which may have the names of columns.
-                RequiredSourceColumnsVisitor::Data required_columns;
-                auto expression = old_default.expression->clone();
-                RequiredSourceColumnsVisitor(required_columns).visit(expression);
-                const auto names = required_columns.requiredColumns();
+                /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression,
+                /// which may have the names of columns, and with the members of a `Nested` table that the expression reads by
+                /// its name, such as `n` of `toString(n)`.
+                const auto names = expressionSourceColumns(old_default.expression, old_columns, context, /*with_alias_columns=*/ true);
                 to_visit.insert(to_visit.end(), names.begin(), names.end());
             }
         }
@@ -7547,7 +7555,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 #endif
 
     if (is_initial_alter)
-        checkAlterKeepsDefaultsOfProjectionColumns(commands, old_metadata, new_metadata);
+        checkAlterKeepsDefaultsOfProjectionColumns(commands, old_metadata, new_metadata, local_context);
     /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
     /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
     if (share_nested_offsets && is_initial_alter)

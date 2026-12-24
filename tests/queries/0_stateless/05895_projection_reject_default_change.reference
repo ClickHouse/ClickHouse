@@ -13,3 +13,7 @@ h	toHour(d2)
 --- a parameter of a lambda is not the column with its name
 k	1
 x	2
+--- an alias inside a lambda is not the column with its name
+[2,2]
+--- a Nested table read by its name reads its members
+--- an ALIAS column that the default of such a column reads
