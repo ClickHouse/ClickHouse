@@ -2930,15 +2930,24 @@ static void addInnerTableIds(
         {
             if (!time_series->isInnerTable(kind))
                 continue;
-            auto inner_table_id = time_series->tryGetTargetTableID(kind, context);
-            inner_ids.push_back(inner_table_id ? std::move(inner_table_id) : time_series->getInnerTableID(kind));
+            if (auto inner_table_id = time_series->tryGetTargetTableID(kind, context))
+                inner_ids.push_back(std::move(inner_table_id));
+            else
+                std::ranges::move(time_series->getInnerTableIDs(kind), std::back_inserter(inner_ids));
         }
     }
 
     for (auto & inner_id : inner_ids)
     {
-        if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_id, context->getGlobalContext()))
+        auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_id, context->getGlobalContext());
+        /// A table that `SYSTEM RESTART REPLICA` is restarting will be attached back, so its node is kept.
+        if (inner_table && inner_table->is_being_restarted)
+            continue;
+        if (inner_table)
         {
+            /// The candidate names of a samples table that has no attached table resolve to the same table by UUID.
+            if (std::ranges::contains(ids, inner_table->getStorageID()))
+                continue;
             ids.push_back(inner_table->getStorageID());
             /// It is dropped after the commit, so a drop that its dependents would refuse must fail the query here.
             const auto & settings = context->getSettingsRef();
@@ -3027,8 +3036,15 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
 
         /// The node is missing for inner tables created by `CREATE OR REPLACE` before 26.5, and may belong to another
         /// table, unless the id has no UUID: a refreshable view without `APPEND` identifies its target by name.
+        /// Re-checked here because `SYSTEM RESTART REPLICA` of an inner table may have started after the collection.
+        /// The restart takes a different DDL guard, so a restart that starts after this check is not excluded.
         for (const auto & inner_id : replaced_inner_tables)
         {
+            if (tables_being_restarted.load() > 0)
+                break;
+            if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_id, local_context->getGlobalContext());
+                inner_table && inner_table->is_being_restarted)
+                continue;
             String inner_metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(inner_id.table_name);
             String inner_statement;
             Coordination::Stat inner_stat;

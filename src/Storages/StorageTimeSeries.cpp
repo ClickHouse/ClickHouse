@@ -489,13 +489,18 @@ bool StorageTimeSeries::isInnerTable(ViewTarget::Kind target_kind) const
     return target->is_inner_table;
 }
 
-StorageID StorageTimeSeries::getInnerTableID(ViewTarget::Kind target_kind) const
+std::vector<StorageID> StorageTimeSeries::getInnerTableIDs(ViewTarget::Kind target_kind) const
 {
     const auto * target = tryGetTarget(target_kind);
     if (!target || !target->is_inner_table)
-        return StorageID::createEmpty();
+        return {};
     auto table_id = getStorageID();
-    return {table_id.database_name, getTimeSeriesInnerTableName(target_kind, table_id, getVersion()), target->table_id.uuid};
+    std::vector<StorageID> res;
+    res.emplace_back(table_id.database_name, getTimeSeriesInnerTableName(target_kind, table_id, getVersion()), target->table_id.uuid);
+    /// The legacy name of the samples inner table, as in `getTargetTableImpl`.
+    if (target_kind == ViewTarget::Samples)
+        res.emplace_back(table_id.database_name, getTimeSeriesInnerTableName("data", table_id), target->table_id.uuid);
+    return res;
 }
 
 

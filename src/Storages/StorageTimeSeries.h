@@ -59,8 +59,9 @@ public:
     bool isInnerTable(ViewTarget::Kind target_kind) const;
     bool hasInnerTables() const { return has_inner_tables; }
 
-    /// The id of an inner target table from the definition (with the generated name), known while the table is detached.
-    StorageID getInnerTableID(ViewTarget::Kind target_kind) const;
+    /// The candidate ids of an inner target table from the definition (with the generated names, the current one
+    /// and for the samples target the legacy one), known while the table is detached.
+    std::vector<StorageID> getInnerTableIDs(ViewTarget::Kind target_kind) const;
 
     /// Whether this table has a target of the given kind (the recent samples and time ranges targets are optional).
     bool hasTarget(ViewTarget::Kind target_kind) const;
