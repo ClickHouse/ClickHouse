@@ -662,34 +662,14 @@
             return text.replace(/\n$/, '');
         }
 
-        /// Strip a trailing `FORMAT <name>` clause and any trailing semicolon/whitespace from a query
-        /// before wrapping it in EXPLAIN. The inner SELECT parser doesn't consume FORMAT, so leaving it
-        /// in place causes `ParserQueryWithOutput` to attach it to the EXPLAIN itself instead of to
-        /// the original query, which is at best confusing and at worst causes a syntax error.
-        function stripTrailingFormatAndSemicolons(queryText) {
-            let q = queryText.replace(/\s+$/, '');
-            q = q.replace(/;+\s*$/, '');
-            q = q.replace(/\s+FORMAT\s+[A-Za-z0-9_]+\s*$/i, '');
-            return q;
-        }
-
-        /// Fetch the DOT graph for a query via `EXPLAIN PIPELINE compact=0, graph=1`. Both settings
-        /// matter: `compact=0` gives a flat DOT (one node per processor) whose labels are exactly the
-        /// `processor_uniq_id` strings stored in `system.processors_profile_log`. With `compact=1`
-        /// (the default) the labels are grouped names like `ExpressionTransform × 32`, which can't
-        /// be joined against the profile log.
-        async function fetchDotGraph(queryText) {
-            const cleaned = stripTrailingFormatAndSemicolons(queryText);
-            const q = `EXPLAIN PIPELINE compact=0, graph=1 ${cleaned}`;
-            return await runQuery(q, 'TabSeparatedRaw');
-        }
-
         /// Pull processor-level profiling data for the given query_id.
         async function fetchProfileData(queryId) {
             const q = `
                 SELECT
                     toString(step_uniq_id)            AS step_id,
                     toString(processor_uniq_id)       AS processor_id,
+                    id,
+                    arrayStringConcat(arrayMap(x -> toString(x), any(parent_ids)), ',') AS parents,
                     any(name)                         AS name,
                     sum(elapsed_us)                   AS elapsed_us,
                     sum(input_wait_elapsed_us)        AS input_wait_us,
@@ -700,7 +680,8 @@
                     sum(output_bytes)                 AS output_bytes
                 FROM ${processorsProfileTable()}
                 WHERE query_id = {qid:String}
-                GROUP BY step_uniq_id, processor_uniq_id
+                GROUP BY step_uniq_id, processor_uniq_id, id
+                ORDER BY id
                 FORMAT TabSeparatedWithNames`;
             const text = await runQuery(q, 'TabSeparatedWithNames', { qid: queryId });
             const parsed = parseTSVWithNames(text);
@@ -712,7 +693,7 @@
             for (const row of parsed.rows) {
                 const procId = row[idx.processor_id];
                 if (!procId) continue;
-                const data = { step_id: row[idx.step_id], name: row[idx.name] };
+                const data = { step_id: row[idx.step_id], name: row[idx.name], id: row[idx.id], parents: row[idx.parents] ? row[idx.parents].split(',') : [] };
                 for (const col of numCols) {
                     const n = parseInt(row[idx[col]], 10);
                     data[col] = isFinite(n) ? n : 0;
@@ -723,6 +704,25 @@
             }
             if (minUs === Infinity) minUs = 0;
             return { map, minUs, maxUs };
+        }
+
+        /// The pipeline graph is built from the rows of the query in `system.processors_profile_log`, in the
+        /// shape of `EXPLAIN PIPELINE compact=0, graph=1`: a node per processor labelled with its
+        /// `processor_uniq_id`, and an edge to each processor of `parent_ids` (where its outputs go).
+        /// The SQL text of a logged query is never sent back: planning it would expand its views with the
+        /// privileges of whoever opened this page.
+        function buildDotGraph(profile) {
+            const quote = s => s.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+            const nodes = Object.entries(profile.map);
+            const ids = new Set(nodes.map(([, data]) => data.id));
+            let dot = 'digraph\n{\n  rankdir="LR";\n  { node [shape = rect]\n';
+            for (const [procId, data] of nodes)
+                dot += `    n${data.id}[label="${quote(procId)}"];\n`;
+            dot += '  }\n';
+            for (const [, data] of nodes)
+                for (const parent of data.parents)
+                    if (ids.has(parent)) dot += `  n${data.id} -> n${parent};\n`;
+            return dot + '}\n';
         }
 
         /// Generate a color ranging from white (#FFFFFF) for fastest operations
@@ -905,19 +905,6 @@
             }
             if (isStale()) return;
 
-            let dot;
-            try {
-                dot = await fetchDotGraph(queryText);
-                if (isStale()) return;
-                if (!dot || !dot.includes('digraph')) {
-                    throw new Error('EXPLAIN PIPELINE returned no DOT graph. Output:\n' + dot.slice(0, 500));
-                }
-            } catch (e) {
-                if (isStale()) return;
-                renderStepError('EXPLAIN PIPELINE graph=1', e);
-                return;
-            }
-
             let profile;
             try {
                 profile = await fetchProfileData(queryId);
@@ -928,8 +915,14 @@
                 return;
             }
 
+            if (!Object.keys(profile.map).length) {
+                graphEl.innerHTML = '<div class="empty">No rows in <code>system.processors_profile_log</code> for this query, so there is no pipeline to show. ' +
+                    'The query may have run with <code>log_processors_profiles = 0</code>, or its logs may have aged out.</div>';
+                return;
+            }
+
             try {
-                const enriched = enrichDot(dot, profile);
+                const enriched = enrichDot(buildDotGraph(profile), profile);
                 await renderDot(enriched, profile, isStale);
             } catch (e) {
                 if (isStale()) return;
@@ -962,25 +955,15 @@
             graphEl.appendChild(svg);
             attachNodeTooltips(svg, profile);
 
-            /// Show "no profile data" hint if the profile map is empty.
-            if (!Object.keys(profile.map).length) {
-                const hint = document.createElement('div');
-                hint.className = 'empty';
-                hint.style.marginTop = '0.5rem';
-                hint.innerHTML = 'No rows in <code>system.processors_profile_log</code> for this query — the heatmap is empty. ' +
-                    'The query may have run with <code>log_processors_profiles = 0</code>, or its logs may have aged out.';
-                graphEl.appendChild(hint);
-            } else {
-                const min_ms = (profile.minUs / 1000).toFixed(2);
-                const max_ms = (profile.maxUs / 1000).toFixed(2);
-                const info = document.createElement('div');
-                info.style.marginTop = '0.5rem';
-                info.style.fontSize = '0.8rem';
-                info.style.opacity = '0.7';
-                info.style.color = 'var(--color)';
-                info.textContent = `Heatmap range: ${min_ms} ms (min) – ${max_ms} ms (max)`;
-                graphEl.appendChild(info);
-            }
+            const min_ms = (profile.minUs / 1000).toFixed(2);
+            const max_ms = (profile.maxUs / 1000).toFixed(2);
+            const info = document.createElement('div');
+            info.style.marginTop = '0.5rem';
+            info.style.fontSize = '0.8rem';
+            info.style.opacity = '0.7';
+            info.style.color = 'var(--color)';
+            info.textContent = `Heatmap range: ${min_ms} ms (min) – ${max_ms} ms (max)`;
+            graphEl.appendChild(info);
         }
 
         /// Initial state.

@@ -77,7 +77,7 @@ public:
     ~IcebergWriteSession() override;
 
     SinkToStoragePtr createSink() override;
-    void commit() override;
+    void commit(const QuerySnapshotPtr & snapshot) override;
 
     struct PartitionWriter
     {
@@ -126,7 +126,7 @@ private:
     bool write_column_sketches = false;
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
-    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
     IcebergColumnSketches::Finished finishColumnSketches(IcebergColumnSketches & sketches) const;
     /// Best-effort removal of the data files of a writer, at most once; never throws.
     void removeDataFiles(PartitionWriter & partition_writer);
@@ -143,7 +143,7 @@ private:
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
     /// One commit attempt. Returns false if the attempt lost to a concurrent commit.
-    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
     /// Waits `delay_ms` before the next commit attempt. Throws if the insert is cancelled or runs out of time meanwhile.
     void waitBeforeCommitRetry(UInt64 delay_ms);
 

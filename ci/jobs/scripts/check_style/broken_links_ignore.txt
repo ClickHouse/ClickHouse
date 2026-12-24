@@ -42,3 +42,6 @@ https://github.com/facebook/zstd/releases/download/v
 
 # The private repository: unreachable without credentials.
 https://github.com/ClickHouse/clickhouse-private
+
+# Not a page: the name of a git configuration key, `http.<URL>.extraheader`, in the commands of CI jobs.
+https://github.com/.extraheader
