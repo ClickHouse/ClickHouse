@@ -722,7 +722,7 @@ QueryLogElement logQueryStart(
         if (elem.type >= settings[Setting::log_queries_min_type] && !settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
         {
             if (settings[Setting::log_query_settings])
-                elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                elem.query_settings = settings.changedToPackedString();
             else if (settings[Setting::log_query_settings].changed)
                 LOG_TRACE(
                     getLogger("executeQuery"),
@@ -1203,7 +1203,7 @@ static void logQueryFinishImpl(
             /// Unset unless the QUERY_START row was logged and built them already. Settings cannot change
             /// while the query runs, so building them here gives the same values.
             if (settings[Setting::log_query_settings] && !elem.query_settings)
-                elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                elem.query_settings = settings.changedToPackedString();
 
             if (auto query_log = context->getQueryLog())
             {
@@ -1389,7 +1389,7 @@ void logQueryException(
     if (query_log)
     {
         if (settings[Setting::log_query_settings] && !elem.query_settings)
-            elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+            elem.query_settings = settings.changedToPackedString();
 
         attachQueryPlan(context, elem);
         query_log->add([&](QueryLogElement & e) { e = elem; });
@@ -1474,7 +1474,7 @@ void logExceptionBeforeStart(
         elem.tid = txn->tid;
 
     if (settings[Setting::log_query_settings])
-        elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+        elem.query_settings = settings.changedToPackedString();
 
     bool log_error = elem.exception_code != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT && elem.exception_code !=  ErrorCodes::QUERY_WAS_CANCELLED;
 
@@ -3736,7 +3736,7 @@ static BlockIO executeQueryImpl(
 
         QueryResultCachePtr query_result_cache = context->getQueryResultCache();
         const bool can_use_query_result_cache = query_result_cache != nullptr && settings[Setting::use_query_cache] && !internal
-            && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY
+            && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY && stage == QueryProcessingStage::Complete
             && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>());
         context->setCanUseQueryResultCache(can_use_query_result_cache);
         QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;
@@ -4303,8 +4303,7 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 struct FuzzedCopy
 {
     UUID uuid;
-    /// The database to look for a table copy by its name. Empty for a database, and for an `ATTACH TABLE ... FROM`: when it fails,
-    /// its table can still point to the source files, which the drop would remove.
+    /// The database to look for a table copy by its name. Empty for a database.
     String table_database;
 };
 
@@ -4319,8 +4318,9 @@ static String getNameOfFuzzedCopy(const UUID & uuid)
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
-/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
-/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition, which is not run:
+/// with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it. And with `FROM`
+/// the seed has already moved the source files, so a copy that fails can still point to them, and its drop would remove them.
 static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
@@ -4339,7 +4339,7 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
-            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+            if (create->attach && create->table && has_definition)
                 return std::nullopt;
             if (!create->attach || has_definition)
             {
@@ -4354,8 +4354,7 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 else
                 {
                     create->setTable(getNameOfFuzzedCopy(create->uuid));
-                    if (!create->attach)
-                        table_database = create->database ? create->getDatabase() : context->getCurrentDatabase();
+                    table_database = create->database ? create->getDatabase() : context->getCurrentDatabase();
                 }
                 copies.push_back({.uuid = create->uuid, .table_database = std::move(table_database)});
             }
