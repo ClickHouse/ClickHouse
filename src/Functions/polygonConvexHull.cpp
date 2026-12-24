@@ -307,7 +307,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0]), getName());
+        checkGeometryArgumentIsNotPoint(getGeometryKindAtAnalysis(arguments[0]), getName());
         return DataTypeFactory::instance().get("Polygon");
     }
 

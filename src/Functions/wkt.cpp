@@ -41,8 +41,10 @@ public:
         return "(Any) -> String";
     }
 
-    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    /// The two overloads the base declares: the `ColumnsWithTypeAndName` one forwards to the check below,
+    /// and the `Dynamic` one runs it. Declaring the one-argument `Dynamic` hook here would hide the other.
     using FunctionGeometryDomainChecked::getReturnTypeImpl;
+    using FunctionGeometryDomainChecked::getReturnTypeForDefaultImplementationForDynamic;
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {

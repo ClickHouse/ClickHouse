@@ -52,13 +52,24 @@ GeometryKind getGeometryKind(const DataTypePtr & type)
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unknown geometry type {}", type->getName());
 }
 
-void checkGeometryArgumentIsGeometry(const DataTypePtr & type)
+std::optional<GeometryKind> getGeometryKindAtAnalysis(const DataTypePtr & type)
 {
-    getGeometryKind(type);
+    if (type->getTypeId() == TypeIndex::Dynamic)
+        return std::nullopt;
+
+    return getGeometryKind(type);
 }
 
-void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name)
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type)
 {
+    getGeometryKindAtAnalysis(type);
+}
+
+void checkGeometryArgumentIsAreal(std::optional<GeometryKind> kind, const String & function_name)
+{
+    if (!kind)
+        return;
+
     for (const auto & [rejected, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
              std::pair{GeometryKind::MultiLineString, "MultiLineString"}, std::pair{GeometryKind::MultiPoint, "MultiPoint"}})
     {
@@ -67,19 +78,19 @@ void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_nam
     }
 }
 
-void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+void checkGeometryArgumentsAreAreal(std::optional<GeometryKind> left, std::optional<GeometryKind> right, const String & function_name)
 {
     checkGeometryArgumentIsAreal(left, function_name);
     checkGeometryArgumentIsAreal(right, function_name);
 }
 
-void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name)
+void checkGeometryArgumentIsNotPoint(std::optional<GeometryKind> kind, const String & function_name)
 {
-    if (kind == GeometryKind::Point)
+    if (kind && *kind == GeometryKind::Point)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
 }
 
-void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name)
+void checkGeometryArgumentsAreNotPoints(std::optional<GeometryKind> left, std::optional<GeometryKind> right, const String & function_name)
 {
     checkGeometryArgumentIsNotPoint(left, function_name);
     checkGeometryArgumentIsNotPoint(right, function_name);
