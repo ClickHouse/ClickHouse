@@ -8742,7 +8742,7 @@ Possible values:
 )", 0) \
     DECLARE(Bool, query_plan_top_k_through_join, true, R"(
 Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key only references columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows the preserved-side input must produce before joining.
-It also pushes `ORDER BY <prefix> LIMIT n` when only a leading part of the sort key references the preserved side and the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery. Through a chain of such joins, the sort goes to the first input where the prefix is unique.
+It also pushes the sort when only a leading part of the sort key references the preserved side. If the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery, it pushes `ORDER BY <prefix> LIMIT n`. Through a chain of such joins, the sort goes to the first input where the prefix is unique. If the planner cannot prove it, it pushes `ORDER BY <prefix> LIMIT n WITH TIES` below the join.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
