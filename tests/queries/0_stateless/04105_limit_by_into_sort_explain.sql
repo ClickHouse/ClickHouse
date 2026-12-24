@@ -2,6 +2,11 @@
 -- EXPLAIN output may differ
 
 SET explain_query_plan_default = 'legacy';
+-- This test inspects the pipeline shape of the LIMIT BY into sort optimization; the primary-key-range
+-- sharding of the `full_sorting_merge` join below would split it into per-range merge joins.
+SET query_plan_join_shard_by_pk_ranges = 0;
+-- The pipeline width must stay `max_threads`; the free-memory limiter lowers it under load.
+SET max_threads_min_free_memory_per_thread = 0;
 
 -- { echo }
 
@@ -12,7 +17,7 @@ SET max_threads = 12;
 SET read_in_order_use_virtual_row = 0;
 
 -- `LIMIT BY` keys are not a prefix of the sort keys, so the optimization is not applied.
--- The pipeline keeps only the final `LimitByTransform` above the sort.
+-- The pipeline keeps only the final `ExternalLimitByTransform` above the sort.
 EXPLAIN PIPELINE
 SELECT number % 100 AS k, number AS v
 FROM numbers_mt(1000000)

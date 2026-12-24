@@ -6,6 +6,19 @@
 #include <cpuid.h>
 #endif
 
+#if defined(__aarch64__) && (defined(__linux__) || defined(__FreeBSD__))
+#include <sys/auxv.h>
+/// FreeBSD's <sys/auxv.h> pulls in <machine/elf.h>, which already defines HWCAP_SVE
+/// with the same bit value as Linux, so <asm/hwcap.h> is Linux-only.
+#if defined(__linux__) && !defined(HWCAP_SVE)
+#include <asm/hwcap.h>
+#endif
+#endif
+
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
 #include <cstring>
 
 #ifdef OS_LINUX
@@ -176,12 +189,13 @@ inline bool haveAVX2() noexcept
 
 inline bool haveBMI1() noexcept
 {
-    return (CPUInfo(0x7, 0).registers.ebx >> 3) & 1u;
+    /// An Intel CPU without the leaf 7 answers with the data of its highest leaf, so the presence of the leaf is checked.
+    return CPUInfo(0x0).registers.eax >= 0x7 && ((CPUInfo(0x7, 0).registers.ebx >> 3) & 1u);
 }
 
 inline bool haveBMI2() noexcept
 {
-    return (CPUInfo(0x7, 0).registers.ebx >> 8) & 1u;
+    return CPUInfo(0x0).registers.eax >= 0x7 && ((CPUInfo(0x7, 0).registers.ebx >> 8) & 1u);
 }
 
 inline bool haveLZCNT() noexcept
@@ -389,6 +403,44 @@ inline bool haveGenuineIntel() noexcept
 #endif
 }
 
+inline bool haveSVE() noexcept
+{
+#if defined(__aarch64__) && defined(__linux__)
+    /** "Support for the execution of SVE instructions in userspace can also be detected by reading the CPU ID register ID_AA64PFR0_EL1
+      *  using an MRS instruction, and checking that the value of the SVE field is nonzero. It does not guarantee the presence of the system
+      *  interfaces described in the following sections: software that needs to verify that those interfaces are present must check for
+      *  HWCAP_SVE instead." (c) https://www.kernel.org/doc/Documentation/arm64/sve.txt
+      */
+    const UInt64 hwcap = getauxval(AT_HWCAP);
+    return (hwcap & HWCAP_SVE) != 0;
+#elif defined(__aarch64__) && defined(__FreeBSD__)
+    /// FreeBSD has no getauxval(); elf_aux_info() is the portable equivalent (see elf_aux_info(3)).
+    /// AT_HWCAP / HWCAP_SVE share the same values as Linux.
+    unsigned long hwcap = 0;
+    return elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap)) == 0 && (hwcap & HWCAP_SVE) != 0;
+#else
+    return false;
+#endif
+}
+
+/// The SHA3 extension of AArch64. Apart from the SHA-3 instructions, it has `EOR3`: the XOR of three vectors.
+inline bool haveSHA3() noexcept
+{
+#if defined(__aarch64__) && defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_SHA3) != 0;
+#elif defined(__aarch64__) && defined(__FreeBSD__)
+    /// See `haveSVE` about `elf_aux_info`.
+    unsigned long hwcap = 0;
+    return elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap)) == 0 && (hwcap & HWCAP_SHA3) != 0;
+#elif defined(__aarch64__) && defined(__APPLE__)
+    int value = 0;
+    size_t size = sizeof(value);
+    return sysctlbyname("hw.optional.arm.FEAT_SHA3", &value, &size, nullptr, 0) == 0 && value != 0;
+#else
+    return false;
+#endif
+}
+
 #define CPU_ID_ENUMERATE(OP) \
     OP(SSE) \
     OP(SSE2) \
@@ -440,14 +492,9 @@ inline bool haveGenuineIntel() noexcept
     OP(AMXBF16) \
     OP(AMXTILE) \
     OP(AMXINT8) \
-    OP(GenuineIntel)
-
-struct CPUFlagsCache
-{
-#define DEF_NAME(X) static inline const bool have_##X = have##X();
-    CPU_ID_ENUMERATE(DEF_NAME)
-#undef DEF_NAME
-};
+    OP(GenuineIntel) \
+    OP(SVE) \
+    OP(SHA3)
 
 }
 }
