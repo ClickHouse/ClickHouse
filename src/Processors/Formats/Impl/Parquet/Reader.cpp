@@ -4482,15 +4482,18 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid repetition/definition levels for arrays in column {}", column_info.name);
     }
 
-    if (subchunk.null_map && !column_info.output_nullable && !column_info.group_nullable && !column_info.output_holds_null
-        && !options.format.null_as_default)
+    if (subchunk.null_map && !column_info.output_nullable && !column_info.group_nullable && !options.format.null_as_default)
     {
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
         /// null_map uses standard ClickHouse convention: 1 = NULL, 0 = NOT NULL.
         /// Check if any values are null — those can't be inserted into a non-Nullable column.
         if (memchr(null_map.data(), 1, null_map.size()) != nullptr)
-            throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
-        subchunk.null_map = nullptr;
+        {
+            if (!column_info.output_holds_null)
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
+        }
+        else
+            subchunk.null_map = nullptr;
     }
 
     if (subchunk.null_map && !coalesced_runs)
@@ -5262,9 +5265,10 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
     if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty())
     {
         const UInt8 leaf_null_def = column_info.levels.back().def - 1;
-        for (size_t i = prev_value_idx; i < page.value_idx; ++i)
-            if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
-                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
+        if (leaf_null_def > column_info.max_array_def)
+            for (size_t i = prev_value_idx; i < page.value_idx; ++i)
+                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
     }
 
     /// Populate null map and find how many encoded values to read.
