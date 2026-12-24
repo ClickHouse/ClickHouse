@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel
+# no-parallel: the test uses `SYSTEM DROP REPLICA`, which the style check requires to run without parallel tests.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,9 +21,9 @@ cleanup
 zk_path="/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}"
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE TABLE restoration_source (x UInt64)
-    ENGINE = ReplicatedMergeTree('${zk_path}', 'source') ORDER BY x;
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}', 'source') ORDER BY x;
     CREATE TABLE restoration_destination (x UInt64)
-    ENGINE = ReplicatedMergeTree('${zk_path}', 'destination') ORDER BY x
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}', 'destination') ORDER BY x
     SETTINGS max_postpone_time_for_failed_replicated_tasks_ms = 0;
     SYSTEM STOP MERGES restoration_source;
     INSERT INTO restoration_source VALUES (111);

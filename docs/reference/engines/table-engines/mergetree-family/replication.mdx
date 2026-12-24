@@ -284,6 +284,10 @@ An alternative recovery option is to delete information about the lost replica f
 
 There is no restriction on network bandwidth during recovery. Keep this in mind if you are restoring many replicas at once.
 
+### Seeding a new replica from local copies of parts {#seeding-a-new-replica-from-local-copies-of-parts}
+
+When a new replica is created for a table that already has data on other replicas, it does not have to download every part from its peers. When a new replica clones the part list of an existing replica, it queues `ATTACH_PART` tasks with the original part names and checksums. If copies of the parts with their original names (for example, downloaded from object storage) are present in the `detached` subdirectory of the new replica's table when these tasks run, each task attaches a matching part from `detached` under its original name, without allocating new block numbers or writing to the shared replication log. A part whose checksum does not match is fetched from a peer replica instead, and parts in `detached` that are not needed are left there.
+
 ## Converting from MergeTree to ReplicatedMergeTree {#converting-from-mergetree-to-replicatedmergetree}
 
 We use the term `MergeTree` to refer to all table engines in the `MergeTree family`, the same as for `ReplicatedMergeTree`.
