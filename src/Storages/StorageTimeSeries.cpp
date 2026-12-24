@@ -714,6 +714,12 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
         }
     }
 
+    /// The same goes for `max_table_size_to_drop`. The check removes the `force_drop_table` flag when the flag allows an inner
+    /// table over the limit, so the inner tables are truncated without checking the limit again.
+    checkTableSizeBelowDropLimit(local_context);
+    auto truncate_context = Context::createCopy(local_context);
+    truncate_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+
     /// The caches are cleared before the truncation: if it fails in the middle, the next insert writes its rows again instead of skipping them.
     clearCaches();
 
@@ -727,7 +733,7 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
             /// commits it after all the inner tables are truncated. If the server dies in between, the entry is executed
             /// again, which is safe: TRUNCATE is idempotent.
             InterpreterDropQuery::executeDropQuery(
-                ASTDropQuery::Kind::Truncate, local_context, inner_table_id, /* sync= */ true,
+                ASTDropQuery::Kind::Truncate, truncate_context, inner_table_id, /* sync= */ true,
                 /* ignore_sync_setting= */ false, /* need_ddl_guard= */ false, /* propagate_metadata_transaction= */ false);
         }
     }
