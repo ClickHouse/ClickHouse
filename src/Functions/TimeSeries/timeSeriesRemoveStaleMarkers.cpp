@@ -149,7 +149,7 @@ SELECT timeSeriesRemoveStaleMarkers([(100, 1.), (110, reinterpretAsFloat64(toUIn
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
