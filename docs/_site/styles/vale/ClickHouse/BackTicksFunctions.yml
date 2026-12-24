@@ -970,7 +970,6 @@ tokens:
   -'equals'
   -'simpleJSONExtractInt'
   -'toLastDayOfWeek'
-  -'synonyms'
   -'ULIDStringToDateTime'
   -'addNanoseconds'
   -'timestamp'

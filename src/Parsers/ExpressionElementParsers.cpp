@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <span>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,12 +52,15 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserExplainQuery.h>
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
-#include <boost/range/algorithm.hpp>
-#include <boost/range/algorithm_ext.hpp>
+#include <algorithm>
 #include <Core/UUID.h>
 #include <base/sanitizer_defs.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -220,7 +224,7 @@ static ASTPtr buildSelectFromTableFunction(const boost::intrusive_ptr<ASTFunctio
 struct FailedSubqueryReadings
 {
     /// The value of `starts_with_valid_select_or_explain` of each failed reading.
-    std::unordered_map<const char *, bool> starts_with_valid_select_or_explain;
+    UnorderedMapWithMemoryTracking<const char *, bool> starts_with_valid_select_or_explain;
 };
 
 bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -516,7 +520,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
         last_array_level = 0;
-        ParserTokenSequence brackets_parser(std::vector<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
+        ParserTokenSequence brackets_parser(TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket);
         if (!brackets_parser.check(pos, expected))
             return false;
         ++last_array_level;
@@ -533,19 +537,23 @@ private:
 
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    auto element_parser = std::make_unique<ParserIdentifier>(options.allow_query_parameter, options.highlight);
-    std::vector<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
+    ParserIdentifier element_parser(options.allow_query_parameter, options.highlight);
+    ParserTokenSequence json_dynamic_type_delimiter(TokenType::Dot, TokenType::Colon);
+    ParserTokenSequence json_prefix_delimiter(TokenType::Dot, TokenType::Caret);
+    ParserTokenSequence json_combined_delimiter(TokenType::Dot, TokenType::At);
+    ParserToken dot_delimiter(TokenType::Dot);
+    const std::array<std::pair<IParser *, SpecialDelimiter>, 4> all_delimiter_parsers{{
+        {&json_dynamic_type_delimiter, SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE},
+        {&json_prefix_delimiter, SpecialDelimiter::JSON_PATH_PREFIX},
+        {&json_combined_delimiter, SpecialDelimiter::JSON_PATH_COMBINED},
+        {&dot_delimiter, SpecialDelimiter::NONE},
+    }};
     /// `allow_json_subcolumns` enables the `.:Type`, `.^path` and `.@path` delimiters; otherwise they stay unconsumed
-    if (options.allow_json_subcolumns)
-    {
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
-    }
-    delimiter_parsers.emplace_back(std::make_unique<ParserToken>(TokenType::Dot), SpecialDelimiter::NONE);
+    const std::span<const std::pair<IParser *, SpecialDelimiter>> delimiter_parsers
+        = options.allow_json_subcolumns ? std::span(all_delimiter_parsers) : std::span(all_delimiter_parsers).last(1);
     ParserArrayOfJSONIdentifierAddition array_of_json_identifier_addition;
 
-    std::vector<String> parts;
+    Strings parts;
     SpecialDelimiter last_special_delimiter = SpecialDelimiter::NONE;
     ASTs params;
 
@@ -554,7 +562,7 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     while (true)
     {
         ASTPtr element;
-        if (!element_parser->parse(pos, element, expected)
+        if (!element_parser.parse(pos, element, expected)
             || (last_special_delimiter != SpecialDelimiter::NONE && element->as<ASTIdentifier>()->isParam()))
         {
             if (is_first)
@@ -712,10 +720,11 @@ bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     {
         /// Remove child from function.arguments if it's '*' because countIf(*) is not supported.
         /// See https://github.com/ClickHouse/ClickHouse/issues/61004
-        boost::range::remove_erase_if(function.arguments->children, [] (const ASTPtr & child)
+        auto & children = function.arguments->children;
+        children.erase(std::remove_if(children.begin(), children.end(), [] (const ASTPtr & child)
         {
             return typeid_cast<const ASTAsterisk *>(child.get()) || typeid_cast<const ASTQualifiedAsterisk *>(child.get());
-        });
+        }), children.end());
     }
 
     function.name += "If";
@@ -762,15 +771,15 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
     node->frame_is_default = false;
     if (keyword_rows.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::ROWS;
+        node->frame_type = WindowFrameType::ROWS;
     }
     else if (keyword_groups.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::GROUPS;
+        node->frame_type = WindowFrameType::GROUPS;
     }
     else if (keyword_range.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::RANGE;
+        node->frame_type = WindowFrameType::RANGE;
     }
     else
     {
@@ -794,20 +803,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
     if (keyword_current_row.ignore(pos, expected))
     {
-        node->frame_begin_type = WindowFrame::BoundaryType::Current;
+        node->frame_begin_type = WindowFrameBoundaryType::Current;
     }
     else
     {
         ParserExpression parser_expression;
         if (keyword_unbounded.ignore(pos, expected))
         {
-            node->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+            node->frame_begin_type = WindowFrameBoundaryType::Unbounded;
         }
         else if (parser_expression.parse(pos, node->frame_begin_offset, expected))
         {
             node->children.push_back(node->frame_begin_offset);
             // We will evaluate the expression for offset expression later.
-            node->frame_begin_type = WindowFrame::BoundaryType::Offset;
+            node->frame_begin_type = WindowFrameBoundaryType::Offset;
         }
         else
         {
@@ -821,7 +830,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
         else if (keyword_following.ignore(pos, expected))
         {
             node->frame_begin_preceding = false;
-            if (node->frame_begin_type == WindowFrame::BoundaryType::Unbounded)
+            if (node->frame_begin_type == WindowFrameBoundaryType::Unbounded)
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Frame start cannot be UNBOUNDED FOLLOWING");
@@ -842,20 +851,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
         if (keyword_current_row.ignore(pos, expected))
         {
-            node->frame_end_type = WindowFrame::BoundaryType::Current;
+            node->frame_end_type = WindowFrameBoundaryType::Current;
         }
         else
         {
             ParserExpression parser_expression;
             if (keyword_unbounded.ignore(pos, expected))
             {
-                node->frame_end_type = WindowFrame::BoundaryType::Unbounded;
+                node->frame_end_type = WindowFrameBoundaryType::Unbounded;
             }
             else if (parser_expression.parse(pos, node->frame_end_offset, expected))
             {
                 node->children.push_back(node->frame_end_offset);
                 // We will evaluate the expression for offset expression later.
-                node->frame_end_type = WindowFrame::BoundaryType::Offset;
+                node->frame_end_type = WindowFrameBoundaryType::Offset;
             }
             else
             {
@@ -865,7 +874,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
             if (keyword_preceding.ignore(pos, expected))
             {
                 node->frame_end_preceding = true;
-                if (node->frame_end_type == WindowFrame::BoundaryType::Unbounded)
+                if (node->frame_end_type == WindowFrameBoundaryType::Unbounded)
                 {
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Frame end cannot be UNBOUNDED PRECEDING");
@@ -1198,10 +1207,10 @@ struct FailedLiteralReadings
 {
     /// Opening brackets from which `parseLiteralAsText` reads nothing, mapped to nothing, and those from which it reads a
     /// literal not followed by `::`, mapped to the token after the literal.
-    std::unordered_map<const char *, std::optional<TokenIterator>> cast_operands;
+    UnorderedMapWithMemoryTracking<const char *, std::optional<TokenIterator>> cast_operands;
 
     /// Opening brackets where `ParserCollectionOfLiterals` failed.
-    std::unordered_set<const char *> collections;
+    UnorderedSetWithMemoryTracking<const char *> collections;
 };
 
 /// A reading that ended this close to its bracket costs less to repeat than to remember.
@@ -1249,7 +1258,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
 
     TokenType last_token = OpeningSquareBracket;
     [[maybe_unused]] const char * last_token_end = pos->begin;
-    std::vector<Bracket> stack;
+    VectorWithMemoryTracking<Bracket> stack;
 
     /// What a scan from the bracket at `begin` finds, when it stops at the current token.
     auto remember = [&](const char * begin, std::optional<TokenIterator> after_literal)
@@ -1515,18 +1524,18 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
         return numeralReaderOf(*arguments->children[0], nullable);
     }
 
-    static const std::unordered_set<std::string_view> decimal_names
+    static const UnorderedSetWithMemoryTracking<std::string_view> decimal_names
     {
-        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256",
+        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256", "DECIMAL512",
         /// Aliases registered by `DataTypesDecimal`.
         "DEC", "NUMERIC", "FIXED",
     };
 
     if (decimal_names.contains(name))
         return NumeralReader::Decimal;
-    if (name == "INT128" || name == "INT256")
+    if (name == "INT128" || name == "INT256" || name == "INT512")
         return NumeralReader::SignedInteger;
-    if (name == "UINT128" || name == "UINT256")
+    if (name == "UINT128" || name == "UINT256" || name == "UINT512")
         return NumeralReader::UnsignedInteger;
 
     return NumeralReader::None;
@@ -1586,6 +1595,7 @@ ASTPtr exactCastArgument(
     /// literal token map - it is not a literal of the query on its own.
     auto result = make_intrusive<ASTLiteral>(std::move(literal->text));
     result->setAlias(argument->tryGetAlias());
+    result->parametrised_alias = literal_ast->parametrised_alias;
     return result;
 }
 
@@ -1672,6 +1682,11 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     return true;
 }
 
+
+const char * ParserNull::getName() const
+{
+    return toStringView(Keyword::NULL_KEYWORD).data();
+}
 
 bool ParserNull::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
@@ -1777,19 +1792,25 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return true;
         }
 
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     };
 
     /// NaN and Inf
     if (pos->type == TokenType::BareWord)
     {
+        /// `strtod` reads no other word than `inf`, `infinity` and `nan`.
+        if (const char c = *pos->begin; c != 'i' && c != 'I' && c != 'n' && c != 'N')
+        {
+            expected.add(pos, name);
+            return false;
+        }
         return try_read_float(pos->begin, pos->end);
     }
 
     if (pos->type != TokenType::Number)
     {
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     }
 
@@ -1810,7 +1831,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
         if (unlikely(buf_size > MAX_LENGTH_OF_NUMBER))
         {
-            expected.add(pos, "number");
+            expected.add(pos, name);
             return false;
         }
     }
@@ -1913,7 +1934,7 @@ bool ParserUnsignedInteger::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-inline static bool makeStringLiteral(IParser::Pos & pos, ASTPtr & node, String str, Expected & expected)
+inline static bool makeStringLiteral(IParser::Pos & pos, ASTPtr & node, const String & str, Expected & expected)
 {
     auto literal_begin = pos;
     auto literal = make_intrusive<ASTLiteral>(str);
@@ -2026,7 +2047,7 @@ bool ParserCollectionOfLiterals<Collection>::parseImpl(Pos & pos, ASTPtr & node,
     if (expected.failed_literal_readings && expected.failed_literal_readings->collections.contains(pos->begin))
         return false;
 
-    std::vector<CollectionOfLiteralsLayer<Collection>> layers;
+    VectorWithMemoryTracking<CollectionOfLiteralsLayer<Collection>> layers;
     layers.emplace_back(pos);
     pos.increaseDepth();
 
@@ -2114,7 +2135,7 @@ namespace
 {
 
 class ICollection;
-using Collections = std::vector<std::unique_ptr<ICollection>>;
+using Collections = VectorWithMemoryTracking<std::unique_ptr<ICollection>>;
 
 class ICollection
 {
@@ -2280,7 +2301,23 @@ bool ParserLiteral::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserBool bool_p;
     ParserStringLiteral str_p;
 
-    if (null_p.parse(pos, node, expected))
+    /// A string or a number is not `NULL` nor a `Bool`: the parsers of those would only add what they expect, which
+    /// is added here in the same order, for the message of a syntax error.
+    const bool is_string = pos->type == TokenType::StringLiteral || pos->type == TokenType::HereDoc;
+    if (is_string || pos->type == TokenType::Number)
+    {
+        expected.add(pos, ParserKeyword(Keyword::NULL_KEYWORD).getName());
+    }
+    if (is_string)
+    {
+        expected.add(pos, ParserNumber::name);
+        expected.add(pos, ParserBool::name);
+        expected.add(pos, ParserKeyword(Keyword::TRUE_KEYWORD).getName());
+        expected.add(pos, ParserKeyword(Keyword::FALSE_KEYWORD).getName());
+        return str_p.parse(pos, node, expected);
+    }
+
+    if (pos->type != TokenType::Number && null_p.parse(pos, node, expected))
         return true;
 
     if (num_p.parse(pos, node, expected))
@@ -2424,6 +2461,14 @@ bool ParserAlias::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
+void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias)
+{
+    tryGetIdentifierNameInto(alias, node.alias);
+    node.parametrised_alias.reset();
+    if (!alias->children.empty())
+        node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias->children.front());
+}
+
 bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword apply(Keyword::APPLY);
@@ -2443,7 +2488,6 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         }
 
         ASTPtr lambda;
-        String lambda_arg;
         ASTPtr func_name;
         ASTPtr expr_list_args;
         auto opos = pos;
@@ -2479,9 +2523,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
                 if (lambda_arg_asts.size() != 1)
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "APPLY column transformer can only accept lambda with one argument");
 
-                if (auto opt_arg_name = tryGetIdentifierName(lambda_arg_asts[0]); opt_arg_name)
-                    lambda_arg = *opt_arg_name;
-                else
+                if (!tryGetIdentifierName(lambda_arg_asts[0]))
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "lambda argument declarations must be identifiers");
 
                 func->setIsLambdaFunction(true);
@@ -2533,13 +2575,12 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         auto res = make_intrusive<ASTColumnsApplyTransformer>();
         if (lambda)
         {
-            res->lambda = lambda;
-            res->lambda_arg = lambda_arg;
+            res->set(res->lambda, lambda);
         }
         else
         {
             res->func_name = getIdentifierName(func_name);
-            res->parameters = expr_list_args;
+            res->set(res->parameters, expr_list_args);
         }
         res->column_name_prefix = column_name_prefix;
         node = std::move(res);
@@ -2973,11 +3014,7 @@ bool ParserWithOptionalAlias::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
         /// FIXME: try to prettify this cast using `as<>()`
         if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(node.get()))
         {
-            tryGetIdentifierNameInto(alias_node, ast_with_alias->alias);
-
-            // the alias is parametrised and will be resolved later when the query context is known
-            if (!alias_node->children.empty() && alias_node->children.front()->as<ASTQueryParameter>())
-                ast_with_alias->parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias_node->children.front());
+            setParsedAlias(*ast_with_alias, alias_node);
         }
         else
         {
@@ -3010,7 +3047,7 @@ bool ParserStorageOrderByElement::parseImpl(Pos & pos, ASTPtr & node, Expected &
     /// but it can parse
     /// (1 AS x)
     /// which we should not allow as well.
-    if (!expr_elem->tryGetAlias().empty())
+    if (expr_elem->hasAlias())
         return false;
 
     if (!allow_order)
@@ -3315,14 +3352,10 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         ttl_element->setWhere(std::move(where_expr));
 
     if (mode == TTLMode::GROUP_BY)
-    {
-        ttl_element->group_by_key = std::move(group_by_key->children);
-        if (group_by_assignments)
-            ttl_element->group_by_assignments = std::move(group_by_assignments->children);
-    }
+        ttl_element->setGroupBy(std::move(group_by_key->children), group_by_assignments ? std::move(group_by_assignments->children) : ASTs{});
 
     if (mode == TTLMode::RECOMPRESS)
-        ttl_element->recompression_codec = recompression_codec;
+        ttl_element->setRecompressionCodec(recompression_codec);
 
     node = ttl_element;
     return true;
@@ -3380,9 +3413,9 @@ bool ParserAssignment::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserColumnsTransformers::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserColumnsTransformers::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["APPLY modifier"] =
     {

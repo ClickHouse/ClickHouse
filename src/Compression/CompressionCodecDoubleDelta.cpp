@@ -455,6 +455,8 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
 
         static_assert(sizeof(WRITE_SPEC_LUT)/sizeof(WRITE_SPEC_LUT[0]) == 32); // 5-bit prefix lookup table
         const auto write_spec = WRITE_SPEC_LUT[reader.peekByte() >> (8 - 5)]; // only 5 high bits of peeked byte value
+        if (write_spec.prefix_bits > reader.remaining())
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
 
         reader.skipBufferedBits(write_spec.prefix_bits); // discard the prefix value, since we've already used it
         if (write_spec.data_bits != 0)

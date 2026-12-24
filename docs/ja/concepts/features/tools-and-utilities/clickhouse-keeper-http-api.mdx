@@ -88,6 +88,8 @@ HTTP API を有効にするには、`keeper_server` 設定に `http_control` セ
 * `command` - 実行するコマンド
 * `cwd` - パスベースのコマンドのカレントワーキングディレクトリ。絶対パスで指定する必要があります (デフォルト: `/`)
 
+Four-Letter Word コマンドは、`four_letter_word_allow_list` に含まれている場合にのみ実行されます。含まれていない場合、リクエストは `403` を返します。
+
 例:
 
 ```bash

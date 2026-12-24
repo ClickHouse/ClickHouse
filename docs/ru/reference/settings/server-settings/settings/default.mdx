@@ -12,15 +12,11 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 Эти настройки относятся к серверу ClickHouse и автоматически генерируются из исходного кода ClickHouse.
 
-<div id="default_database">
-  ## default_database
-</div>
+## default_database {#default_database}
 
 <SettingsInfoBlock type="String" default_value="default" changeable_without_restart="Нет" />Имя базы данных по умолчанию.
 
-<div id="default_password_type">
-  ## default_password_type
-</div>
+## default_password_type {#default_password_type}
 
 Задаёт тип пароля, который будет автоматически устанавливаться в запросах вида `CREATE USER u IDENTIFIED BY 'p'`.
 
@@ -40,9 +36,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 <default_password_type>sha256_password</default_password_type>
 ```
 
-<div id="default_profile">
-  ## default_profile
-</div>
+## default_profile {#default_profile}
 
 Профиль настроек, используемый по умолчанию. Профили настроек находятся в файле, указанном в параметре `user_config`.
 
@@ -54,9 +48,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 <default_profile>default</default_profile>
 ```
 
-<div id="default_session_timeout">
-  ## default_session_timeout
-</div>
+## default_session_timeout {#default_session_timeout}
 
 Тайм-аут сеанса по умолчанию в секундах.
 
@@ -66,15 +58,13 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 <default_session_timeout>60</default_session_timeout>
 ```
 
-<div id="default_session_user">
-  ## default_session_user
-</div>
+## default_session_user {#default_session_user}
 
 <SettingsInfoBlock type="String" default_value="default" changeable_without_restart="No" />
 
 Имя пользователя, используемое для аутентификации, если клиент подключается без указания имени пользователя: HTTP-запрос без параметра `user` и заголовка `X-ClickHouse-User`, пакет `Hello` собственного протокола с пустым именем пользователя, рукопожатие MySQL или PostgreSQL с пустым именем пользователя, gRPC-запрос без `user_name`, вызов Arrow Flight без заголовка `authorization` (или с учётными данными Basic и пустым именем пользователя), либо сообщение WebSocket `auth` [веб-терминала](/ru/concepts/features/interfaces/web-terminal) с отсутствующим или пустым полем `user`.
 
-Перед аутентификацией пустое имя пользователя заменяется этим значением, поэтому к подключению по-прежнему применяются механизмы аутентификации подставленного пользователя: пароль, проверка сети и другие проверки доступа выполняются как обычно. Пустое имя пользователя — лишь псевдоним настроенного имени пользователя, и его принятие не предоставляет доступ сверх того, который уже даёт явное указание того же имени пользователя. До появления этой настройки подстановка `default` для пустого имени пользователя существовала только при передаче параметров HTTP-запроса, для gRPC-запросов, вызовов Arrow Flight и веб-терминала, тогда как собственный протокол, MySQL и PostgreSQL отклоняли пустое имя пользователя; теперь его принимают все они. До появления этой настройки HTTP Basic-аутентификация с пустым именем пользователя и запросы с `X-ClickHouse-Key`, но без `X-ClickHouse-User`, также отклоняли пустое имя пользователя.
+Перед аутентификацией пустое имя пользователя заменяется этим значением, поэтому к подключению по-прежнему применяются механизмы аутентификации подставленного пользователя: пароль, проверка сети и другие проверки доступа выполняются как обычно. Пустое имя пользователя — лишь псевдоним настроенного имени пользователя, и его принятие не предоставляет доступ сверх того, который уже даёт явное указание того же имени пользователя. Пока у этого пользователя (или у `default_session_user` конечной точки в разделе `protocols`) нет пароля и он принимает подключения с любого хоста (как `default` в поставляемом `users.xml`), любой, у кого есть доступ к прослушиваемому порту, получает его права доступа без каких-либо секретных данных. Сервер, аутентифицирующий пользователей на адресе, отличном от loopback (слушатель, который только отдаёт метрики Prometheus, не учитывается), сообщает о таких пользователях в [`system.warnings`](/ru/reference/system-tables/warnings), а также о пользователе `default` в той же ситуации; `TRUNCATE TABLE system.warnings` скрывает это предупреждение, пока не изменятся адреса прослушивания или перечисленные пользователи. До появления этой настройки подстановка `default` для пустого имени пользователя существовала только при передаче параметров HTTP-запроса, для gRPC-запросов, вызовов Arrow Flight и веб-терминала, тогда как собственный протокол, MySQL и PostgreSQL отклоняли пустое имя пользователя; теперь его принимают все они. До появления этой настройки HTTP Basic-аутентификация с пустым именем пользователя и запросы с `X-ClickHouse-Key`, но без `X-ClickHouse-User`, также отклоняли пустое имя пользователя.
 
 Если задана пустая строка, подключения без имени пользователя отклоняются. HTTP-обработчики с фиксированным пользователем (ключ `user` внутри `handler` правила `http_handlers` или ключ `user` внутри `handler` правила `prometheus.handlers`) аутентифицируются как настроенный пользователь и не затрагиваются.
 

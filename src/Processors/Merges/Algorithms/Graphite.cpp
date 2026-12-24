@@ -389,7 +389,7 @@ static const Pattern & appendGraphitePattern(
             auto action = NullsAction::EMPTY;
             AggregateFunctionProperties properties;
             pattern.function = AggregateFunctionFactory::instance().get(
-                aggregate_function_name, action, {std::make_shared<DataTypeFloat64>()}, params_row, properties);
+                aggregate_function_name, action, {make_intrusive<DataTypeFloat64>()}, params_row, properties);
         }
         else if (key == "rule_type")
         {
@@ -455,7 +455,7 @@ static const Pattern & appendGraphitePattern(
 
 void setGraphitePatternsFromConfig(ContextPtr context, const String & config_element, Graphite::Params & params)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     if (!config.has(config_element))
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No '{}' element in configuration file", config_element);
