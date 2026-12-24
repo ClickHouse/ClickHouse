@@ -237,6 +237,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());

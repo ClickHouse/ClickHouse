@@ -674,9 +674,15 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         }
     }
 
+    return admitToConcurrentQueries(context_, data_, data_settings_, selected_marks);
+}
+
+std::shared_ptr<QueryIdHolder> ReadFromMergeTree::admitToConcurrentQueries(
+    const Context & context_, const MergeTreeData & data_, const MergeTreeSettings & data_settings_, UInt64 marks)
+{
     if (data_settings_[MergeTreeSetting::max_concurrent_queries] > 0
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
-        && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
+        && marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
         /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
         /// query of one client query, and is empty only when the client itself sent a secondary query.
@@ -3550,7 +3556,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
         allow_query_condition_cache,
         allow_top_k_prewhere_query_condition_cache,
         supportsSkipIndexesOnDataRead(),
-        /*check_row_limits=*/true,
+        /// the row limit bounds what the estimates of EXPLAIN WHATIF read, it does not fail the analysis
+        /*check_row_limits=*/!context->isExplainWhatIf(),
         skip_ranges_analysis,
         /*report_index_usage=*/true,
         /*stop_at_first_match=*/false,

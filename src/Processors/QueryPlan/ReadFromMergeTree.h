@@ -271,6 +271,10 @@ public:
 
     using AnalysisResultPtr = std::shared_ptr<AnalysisResult>;
 
+    /// Admits a read of `marks` marks to `max_concurrent_queries` of the table. If not null, keep the holder until the query finishes.
+    static std::shared_ptr<QueryIdHolder>
+    admitToConcurrentQueries(const Context & context_, const MergeTreeData & data_, const MergeTreeSettings & data_settings_, UInt64 marks);
+
     ReadFromMergeTree(
         RangesInDataPartsPtr parts_,
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot_,
@@ -578,6 +582,7 @@ public:
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
+    const MergeTreeSettingsPtr & getDataSettings() const { return data_settings; }
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }

@@ -447,8 +447,7 @@ WhatIfCandidateResult evaluateIndex(
                 saved_parts,
                 surviving_marks,
                 settings.index_scan_budget_rows,
-                budget,
-                context)
+                budget)
             || budget.count_only)
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
@@ -491,8 +490,14 @@ WhatIfResult estimateHypotheticalObjects(
     std::vector<String> forced_strings;
     stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
 
-    /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
-    local_context->setSkipForcedProjectionCheck();
+    /// the validation runs the scalar subqueries of the objects as `ADD PROJECTION` does: a read limit fails them,
+    /// a forced projection does not, as they cannot see the hypothetical projections
+    auto validation_context = Context::createCopy(local_context);
+    validation_context->resetSettingsToDefaultValue({"force_optimize_projection"});
+
+    /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them,
+    /// and the row limit bounds what the estimates read, so it must not fail the analysis of their reads
+    local_context->setExplainWhatIf();
 
     if (forced_strings.empty() && context->getSettingsRef()[Setting::force_data_skipping_indexes].changed)
         forced_strings.push_back(context->getSettingsRef()[Setting::force_data_skipping_indexes]);
@@ -530,7 +535,7 @@ WhatIfResult estimateHypotheticalObjects(
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
             const auto objects = validateHypotheticalObjects(
-                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), local_context);
+                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), validation_context);
 
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
@@ -601,13 +606,16 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
+    /// the scans of the estimates are the reads of the statement, so the statement accounts them
+    WhatIfScanBudget scan_budget(*read_step, plan_context);
+    scan_budget.query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
 
     /// the candidates scan with the read step's metadata; a read served from a projection carries the projection's and scans nothing
     const auto objects = validateHypotheticalObjects(
         context->getHypotheticalObjectStore(),
         data,
         analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
-        local_context);
+        validation_context);
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
@@ -652,7 +660,6 @@ WhatIfResult estimateHypotheticalObjects(
 
     const auto & hypo_indexes = objects.indexes;
     const auto & hypo_projections = objects.projections;
-    WhatIfScanBudget scan_budget;
     /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
     auto count_reads_since = [&](const ProgressValues & before)
     {
