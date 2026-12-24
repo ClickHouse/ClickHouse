@@ -67,3 +67,16 @@ SELECT id FROM t_bf_arr_affix WHERE startsWith(f, [2.5, 3.5]) ORDER BY id SETTIN
 SELECT id FROM t_bf_arr_affix WHERE endsWith(f, [2.5, 3.5]) ORDER BY id SETTINGS force_data_skipping_indices = 'idx_f';
 
 DROP TABLE t_bf_arr_affix;
+
+SELECT '-- A date or time needle of a different type than the elements declines the index';
+CREATE TABLE t_bf_arr_dates
+(
+    a Array(DateTime('UTC')),
+    INDEX idx_a a TYPE bloom_filter(0.001) GRANULARITY 1
+) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_bf_arr_dates SELECT [toDateTime('2024-01-01 21:00:00', 'UTC')];
+SELECT count() FROM t_bf_arr_dates WHERE startsWith(a, [toDate32('2024-01-02')]) SETTINGS session_timezone = 'Europe/Moscow';
+SELECT count() FROM t_bf_arr_dates WHERE endsWith(a, [toDate32('2024-01-02')]) SETTINGS session_timezone = 'Europe/Moscow';
+SELECT count() FROM t_bf_arr_dates WHERE hasSubstr(a, [toDate32('2024-01-02')]) SETTINGS session_timezone = 'Europe/Moscow';
+SELECT count() FROM t_bf_arr_dates WHERE startsWith(a, [toDateTime('2024-01-01 21:00:00', 'UTC')]) SETTINGS force_data_skipping_indices = 'idx_a';
+DROP TABLE t_bf_arr_dates;

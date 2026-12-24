@@ -1559,6 +1559,27 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return false;
 
             const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
+
+            /// `hasSubstr`, `startsWith` and `endsWith` compare a date or time needle with differently typed
+            /// elements in their common type, which can be interpreted in the session time zone (a `Date32`
+            /// needle against `DateTime('UTC')` elements is compared as `DateTime64(0)`), while
+            /// `convertFieldToType` converts it in the time zone of the elements. The hashed value would differ
+            /// from the compared one, so decline the index unless the types are the same.
+            if (function_name != "hasAny" && function_name != "hasAll")
+            {
+                const auto * value_array_type = value_type
+                    ? typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get())
+                    : nullptr;
+                if (!value_array_type)
+                    return false;
+
+                const DataTypePtr value_element_type = removeLowCardinalityAndNullable(value_array_type->getNestedType());
+                if ((isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(value_element_type)
+                        || isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(actual_type))
+                    && !value_element_type->equals(*actual_type))
+                    return false;
+            }
+
             ColumnPtr column = createColumnFromConstantArray(value_field, value_type, actual_type, /*coerce_like_search_function=*/ true);
 
             if (!column)
