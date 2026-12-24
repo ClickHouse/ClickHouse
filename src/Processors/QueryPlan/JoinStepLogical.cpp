@@ -617,12 +617,13 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     auto & actions_dag = *expression_actions.getActionsDAG();
     auto & dag_outputs = actions_dag.getOutputs();
 
-    /// A dropped output goes away, and is erased from `actions_after_join` as well. The dropped positions are sorted,
-    /// so one walk over the outputs finds them.
+    /// A dropped output goes away, and is erased from `actions_after_join` as well, unless another output is the same
+    /// node. The dropped positions are sorted, so one walk over the outputs finds them.
     const auto & dropped_positions = plan.dropped_output_positions;
     ActionsDAG::NodeRawConstPtrs new_actions_after_join = actions_after_join;
     ActionsDAG::NodeRawConstPtrs new_outputs;
     new_outputs.reserve(dag_outputs.size() - dropped_positions.size() + (plan.adds_dummy_output ? 1 : 0));
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> dropped_nodes;
 
     size_t next_dropped = 0;
     for (size_t position = 0; position < dag_outputs.size(); ++position)
@@ -631,13 +632,17 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         if (next_dropped < dropped_positions.size() && dropped_positions[next_dropped] == position)
         {
             ++next_dropped;
-            new_actions_after_join.erase(
-                std::remove(new_actions_after_join.begin(), new_actions_after_join.end(), output_node), new_actions_after_join.end());
+            dropped_nodes.insert(output_node);
             continue;
         }
 
         new_outputs.push_back(output_node);
     }
+
+    /// Outputs can share a node: a column selected twice whose type `USING` changes.
+    for (const auto * output_node : new_outputs)
+        dropped_nodes.erase(output_node);
+    std::erase_if(new_actions_after_join, [&](const auto * action) { return dropped_nodes.contains(action); });
 
     if (plan.adds_dummy_output)
     {
