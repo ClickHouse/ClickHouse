@@ -74,3 +74,14 @@ SELECT like([1, 2, 3], '1%');  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}
 -- String/FixedString still work (no regression)
 SELECT like('hello', 'hell%');
 SELECT like(toFixedString('world', 5), 'wor%');
+
+-- A non-string primary key or skip index column must not be used to prune granules by the pattern
+DROP TABLE IF EXISTS t_like_key;
+CREATE TABLE t_like_key (k UInt64, d Date, INDEX i k TYPE minmax) ENGINE = MergeTree ORDER BY (k, d) SETTINGS index_granularity = 10;
+INSERT INTO t_like_key SELECT number, toDate('2024-01-01') + number % 30 FROM numbers(1000);
+SELECT count() FROM t_like_key WHERE k LIKE '5%';
+SELECT count() FROM t_like_key WHERE k NOT LIKE '5%';
+SELECT count() FROM t_like_key WHERE k ILIKE '5%';
+SELECT count() FROM t_like_key WHERE k LIKE '5\%' ESCAPE '\\';
+SELECT count() FROM t_like_key WHERE d LIKE '2024-01-0%';
+DROP TABLE t_like_key;
