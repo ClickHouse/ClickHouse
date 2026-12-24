@@ -30,6 +30,15 @@ INSERT INTO replicated_block_sizes SELECT blockSize() FROM (
 SETTINGS max_threads = 1, enable_lazy_columns_replication = 1, query_plan_remove_redundant_sorting = 0,
     prefer_external_sort_block_bytes = 1048576, max_bytes_before_external_sort = 50000, log_comment = '05835_replicated';
 
+-- One sorted run of 8 MB spilled into one file. With a large block byte target, the file is still written in
+-- at least 8 blocks, so the final merge holds an eighth of the run per file; each block adds a `Native` header.
+SELECT number FROM numbers(1000000) ORDER BY number DESC FORMAT Null
+SETTINGS max_threads = 1, max_block_size = 1000000, max_bytes_before_external_sort = 1000000,
+    prefer_external_sort_block_bytes = 104857600, log_comment = '05835_run_capped';
+SELECT number FROM numbers(1000000) ORDER BY number DESC FORMAT Null
+SETTINGS max_threads = 1, max_block_size = 1000000, max_bytes_before_external_sort = 1000000,
+    prefer_external_sort_block_bytes = 0, log_comment = '05835_run_single_block';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'tiny threshold spills', min(ProfileEvents['ExternalSortWritePart']) > 0
@@ -48,5 +57,17 @@ SELECT 'replicated sort key merge block size',
     min(ProfileEvents['ExternalSortWritePart']) > 0 AND (SELECT max(bs) FROM replicated_block_sizes) <= 2048
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05835_replicated';
+
+-- The overhead beyond the 8000000 bytes of data is one block header per block.
+SELECT 'spilled run split into blocks',
+    (SELECT min(ProfileEvents['ExternalSortWritePart']) = 1 AND max(ProfileEvents['ExternalSortWritePart']) = 1
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05835_run_capped', '05835_run_single_block'))
+    AND (SELECT any(ProfileEvents['ExternalSortUncompressedBytes']) - 8000000
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05835_run_capped')
+    >= 4 * (SELECT any(ProfileEvents['ExternalSortUncompressedBytes']) - 8000000
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05835_run_single_block');
 
 DROP TABLE replicated_block_sizes;
