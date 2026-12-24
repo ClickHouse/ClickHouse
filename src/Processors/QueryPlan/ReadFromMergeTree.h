@@ -185,8 +185,9 @@ public:
     using ReadType = MergeTreeReadType;
 
     /// Automatic parallel replicas hand the analysis of a read to the matching read of another plan
-    /// (`transplantAnalysisToAllReads`), if `differenceInAnalysisInputs` finds no difference between the reads. When a
-    /// field here starts to depend on something of the read that is not compared there yet, compare it there.
+    /// (`transplantAnalysisToAllReads`), if `differenceInAnalysisInputs` finds no difference between the reads. Every field
+    /// here that determines what the read will actually read must be accounted for in `differenceInAnalysisInputs`, unless
+    /// the transplant replaces it with the read's own value, as it does for `column_names_to_read`.
     struct AnalysisResult
     {
         RangesInDataParts parts_with_ranges;
