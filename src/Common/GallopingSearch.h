@@ -1,13 +1,15 @@
 #pragma once
 #include <algorithm>
-#include <base/types.h>
+#include <cstddef>
 
 namespace DB
 {
 
-/// Lower bound by galloping search: cheap when the answer is close to `first`, which is the common
-/// case for a cursor advancing over dense posting lists, and O(log n) otherwise.
-inline const UInt32 * gallopingLowerBound(const UInt32 * first, const UInt32 * last, UInt32 target)
+/// Returns the first position in the sorted range `[first, last)` with a value not less than `target`, or `last`.
+/// Galloping search: cheap when the answer is close to `first`, which is the common case for a cursor
+/// advancing over dense posting lists, and O(log n) otherwise.
+template <typename T>
+const T * gallopingLowerBound(const T * first, const T * last, const T & target)
 {
     const size_t size = static_cast<size_t>(last - first);
     if (size == 0 || *first >= target)
