@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_CAPNP
-
 #include <Formats/CapnProtoSerializer.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/CapnProtoSchema.h>
@@ -24,6 +20,9 @@
 #include <base/find_symbols.h>
 
 #include <boost/algorithm/string.hpp>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -35,6 +34,7 @@ namespace ErrorCodes
     extern const int CAPN_PROTO_BAD_CAST;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 namespace
@@ -49,19 +49,15 @@ namespace
         return {first, second};
     }
 
-    std::optional<capnp::StructSchema::Field> findFieldByName(const capnp::StructSchema & struct_schema, const String & name)
+    const CapnProto::Field * findFieldByName(const CapnProto::StructSchema & struct_schema, const String & name)
     {
-        const auto & fields = struct_schema.getFields();
-        for (auto field : fields)
-        {
-            auto field_name = String(field.getProto().getName());
-            if (boost::to_lower_copy(name) == boost::to_lower_copy(field_name))
-                return field;
-        }
-        return std::nullopt;
+        for (const auto & field : struct_schema.getFields())
+            if (boost::to_lower_copy(name) == boost::to_lower_copy(field.name))
+                return &field;
+        return nullptr;
     }
 
-    [[noreturn]] void throwCannotConvert(const DataTypePtr & type, const String & name, const capnp::Type & capnp_type)
+    [[noreturn]] void throwCannotConvert(const DataTypePtr & type, const String & name, const CapnProto::Type & capnp_type)
     {
         throw Exception(
             ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -78,33 +74,41 @@ namespace
 
     struct ListBuilder : public FieldBuilder
     {
-        explicit ListBuilder(capnp::DynamicValue::Builder builder, UInt32 elements_size) : impl(builder.as<capnp::DynamicList>()), nested_builders(elements_size)
+        ListBuilder(CapnProto::ListBuilder builder, UInt32 elements_size) : impl(builder), nested_builders(elements_size)
         {
         }
 
-        capnp::DynamicList::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> nested_builders;
+        CapnProto::ListBuilder impl;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> nested_builders;
     };
 
     struct StructBuilder : public FieldBuilder
     {
-        explicit StructBuilder(capnp::DynamicStruct::Builder struct_builder, size_t fields_size) : impl(std::move(struct_builder)), field_builders(fields_size)
+        StructBuilder(CapnProto::StructBuilder struct_builder, size_t fields_size) : impl(struct_builder), field_builders(fields_size)
         {
         }
 
-        capnp::DynamicStruct::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> field_builders;
+        CapnProto::StructBuilder impl;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> field_builders;
     };
 
+    /// A group (or a named union) is stored inline in its parent struct: it has no slot and shares the parent's storage.
     template <typename ParentBuilder>
-    std::unique_ptr<StructBuilder> initStructBuilder(ParentBuilder & parent_builder, UInt32 offset_or_index, const capnp::_::StructSize & struct_size, size_t elements, const capnp::StructSchema & schema)
+    std::unique_ptr<StructBuilder> initStructBuilder(ParentBuilder & parent_builder, UInt32 offset_or_index, size_t elements, const CapnProto::StructSchema & schema)
     {
-        capnp::DynamicStruct::Builder builder_impl;
-        if constexpr (std::is_same_v<ParentBuilder, capnp::DynamicStruct::Builder>)
-            builder_impl = capnp::DynamicStruct::Builder(schema, parent_builder.getBuilderImpl().getPointerField(offset_or_index).initStruct(struct_size));
+        if constexpr (std::is_same_v<ParentBuilder, CapnProto::StructBuilder>)
+        {
+            if (schema.is_group)
+                return std::make_unique<StructBuilder>(parent_builder, elements);
+            return std::make_unique<StructBuilder>(parent_builder.getPointerField(offset_or_index).initStruct(schema.size), elements);
+        }
         else
-            builder_impl = capnp::DynamicStruct::Builder(schema, parent_builder.getBuilderImpl().getStructElement(offset_or_index));
-        return std::make_unique<StructBuilder>(std::move(builder_impl), elements);
+            return std::make_unique<StructBuilder>(parent_builder.getStructElement(offset_or_index), elements);
+    }
+
+    CapnProto::StructReader getStructReader(const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset, const CapnProto::StructSchema & schema)
+    {
+        return schema.is_group ? parent_struct_reader : parent_struct_reader.getPointerField(slot_offset).getStruct();
     }
 
     class ICapnProtoSerializer
@@ -114,7 +118,7 @@ namespace
         virtual void writeRow(
             const ColumnPtr & column,
             std::unique_ptr<FieldBuilder> & builder, /// Maybe unused for simple types, needed to initialize structs and lists.
-            capnp::DynamicStruct::Builder & parent_struct_builder,
+            CapnProto::StructBuilder & parent_struct_builder,
             UInt32 slot_offset,
             size_t row_num) = 0;
 
@@ -122,15 +126,15 @@ namespace
         virtual void writeRow(
             const ColumnPtr & column,
             std::unique_ptr<FieldBuilder> & builder, /// Maybe unused for simple types, needed to initialize structs and lists.
-            capnp::DynamicList::Builder & parent_list_builder,
+            CapnProto::ListBuilder & parent_list_builder,
             UInt32 array_index,
             size_t row_num) = 0;
 
         /// Read row from struct field at slot_offset.
-        virtual void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) = 0;
+        virtual void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) = 0;
 
         /// Read row from list element at array_index.
-        virtual void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) = 0;
+        virtual void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) = 0;
 
         virtual ~ICapnProtoSerializer() = default;
     };
@@ -139,24 +143,24 @@ namespace
     class CapnProtoIntegerSerializer : public ICapnProtoSerializer
     {
     public:
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<CapnProtoNumericType>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<CapnProtoNumericType>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<CapnProtoNumericType>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<CapnProtoNumericType>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<CapnProtoNumericType>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<CapnProtoNumericType>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<CapnProtoNumericType>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<CapnProtoNumericType>(array_index));
         }
 
     private:
@@ -175,27 +179,27 @@ namespace
     };
 
     template <typename NumericType, bool convert_to_bool_on_read = false>
-    std::unique_ptr<ICapnProtoSerializer> createIntegerSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+    std::unique_ptr<ICapnProtoSerializer> createIntegerSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
     {
-        switch (capnp_type.which())
+        switch (capnp_type.kind)
         {
-            case capnp::schema::Type::INT8:
+            case CapnProto::TypeKind::Int8:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, Int8, convert_to_bool_on_read>>();
-            case capnp::schema::Type::INT16:
+            case CapnProto::TypeKind::Int16:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, Int16, convert_to_bool_on_read>>();
-            case capnp::schema::Type::INT32:
+            case CapnProto::TypeKind::Int32:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, Int32, convert_to_bool_on_read>>();
-            case capnp::schema::Type::INT64:
+            case CapnProto::TypeKind::Int64:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, Int64, convert_to_bool_on_read>>();
-            case capnp::schema::Type::UINT8:
+            case CapnProto::TypeKind::UInt8:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, UInt8, convert_to_bool_on_read>>();
-            case capnp::schema::Type::UINT16:
+            case CapnProto::TypeKind::UInt16:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, UInt16, convert_to_bool_on_read>>();
-            case capnp::schema::Type::UINT32:
+            case CapnProto::TypeKind::UInt32:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, UInt32, convert_to_bool_on_read>>();
-            case capnp::schema::Type::UINT64:
+            case CapnProto::TypeKind::UInt64:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, UInt64, convert_to_bool_on_read>>();
-            case capnp::schema::Type::BOOL:
+            case CapnProto::TypeKind::Bool:
                 return std::make_unique<CapnProtoIntegerSerializer<NumericType, bool, convert_to_bool_on_read>>();
             default:
                 throwCannotConvert(data_type, column_name, capnp_type);
@@ -206,24 +210,24 @@ namespace
     class CapnProtoFloatSerializer : public ICapnProtoSerializer
     {
     public:
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<CapnProtoFloatType>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<CapnProtoFloatType>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<CapnProtoFloatType>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<CapnProtoFloatType>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<CapnProtoFloatType>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<CapnProtoFloatType>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<CapnProtoFloatType>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<CapnProtoFloatType>(array_index));
         }
 
     private:
@@ -239,13 +243,13 @@ namespace
     };
 
     template <typename FloatType>
-    std::unique_ptr<ICapnProtoSerializer> createFloatSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+    std::unique_ptr<ICapnProtoSerializer> createFloatSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
     {
-        switch (capnp_type.which())
+        switch (capnp_type.kind)
         {
-            case capnp::schema::Type::FLOAT32:
+            case CapnProto::TypeKind::Float32:
                 return std::make_unique<CapnProtoFloatSerializer<FloatType, Float32>>();
-            case capnp::schema::Type::FLOAT64:
+            case CapnProto::TypeKind::Float64:
                 return std::make_unique<CapnProtoFloatSerializer<FloatType, Float64>>();
             default:
                 throwCannotConvert(data_type, column_name, capnp_type);
@@ -259,30 +263,30 @@ namespace
         CapnProtoEnumSerializer(
             const DataTypePtr & data_type_,
             const String & column_name,
-            const capnp::Type & capnp_type,
+            const CapnProto::Type & capnp_type,
             const FormatSettings::CapnProtoEnumComparingMode enum_comparing_mode_) : data_type(data_type_), enum_comparing_mode(enum_comparing_mode_)
         {
-            if (!capnp_type.isEnum())
+            if (capnp_type.kind != CapnProto::TypeKind::Enum)
                 throwCannotConvert(data_type, column_name, capnp_type);
 
             const auto * enum_type = assert_cast<const DataTypeEnum<EnumType> *>(data_type.get());
             const auto & enum_values = dynamic_cast<const EnumValues<EnumType> &>(*enum_type);
 
-            enum_schema = capnp_type.asEnum();
-            auto enumerants = enum_schema.getEnumerants();
+            /// The value of an enumerant is its position in the list.
+            const auto & enumerants = capnp_type.enum_schema->enumerants;
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
                 auto ch_enum_values = enum_values.getSetOfAllValues();
-                std::unordered_set<UInt16> capn_enum_values;
-                for (auto enumerant : enumerants)
-                    capn_enum_values.insert(enumerant.getOrdinal());
+                UnorderedSetWithMemoryTracking<UInt16> capn_enum_values;
+                for (size_t i = 0; i != enumerants.size(); ++i)
+                    capn_enum_values.insert(static_cast<UInt16>(i));
 
                 /// Check if ClickHouse values is a superset of CapnProto values.
                 ch_enum_is_superset = true;
                 /// In CapnProto Enum fields are numbered sequentially starting from zero.
                 /// Check if max CapnProto value exceeds max ClickHouse value.
                 constexpr auto max_value = std::is_same_v<EnumType, Int8> ? INT8_MAX : INT16_MAX;
-                if (enumerants.size() > max_value)
+                if (enumerants.size() > static_cast<size_t>(max_value) + 1)
                 {
                     ch_enum_is_superset = false;
                 }
@@ -315,15 +319,15 @@ namespace
                 bool to_lower = enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_NAMES_CASE_INSENSITIVE;
 
                 auto all_values = enum_values.getValues();
-                std::unordered_map<String, EnumType> ch_name_to_value;
+                UnorderedMapWithMemoryTracking<String, EnumType> ch_name_to_value;
                 for (auto & [name, value] : all_values)
                     ch_name_to_value[to_lower ? boost::algorithm::to_lower_copy(name) : name] = value;
 
-                std::unordered_map<String, UInt16> capnp_name_to_value;
-                for (auto enumerant : enumerants)
+                UnorderedMapWithMemoryTracking<String, UInt16> capnp_name_to_value;
+                for (size_t i = 0; i != enumerants.size(); ++i)
                 {
-                    String capnp_name = enumerant.getProto().getName();
-                    capnp_name_to_value[to_lower ? boost::algorithm::to_lower_copy(capnp_name) : capnp_name] = enumerant.getOrdinal();
+                    const String & capnp_name = enumerants[i];
+                    capnp_name_to_value[to_lower ? boost::algorithm::to_lower_copy(capnp_name) : capnp_name] = static_cast<UInt16>(i);
                 }
 
                 /// Check if ClickHouse names is a superset of CapnProto names.
@@ -355,24 +359,24 @@ namespace
             }
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<UInt16>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<UInt16>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<UInt16>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<UInt16>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<UInt16>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<UInt16>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<UInt16>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<UInt16>(array_index));
         }
 
     private:
@@ -398,6 +402,10 @@ namespace
 
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
+                const auto & enum_type = assert_cast<const DataTypeEnum<EnumType> &>(*data_type);
+                if (capnp_enum_value > std::numeric_limits<EnumType>::max() || !enum_type.hasValue(static_cast<EnumType>(capnp_enum_value)))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected value {} in CapnProto enum", capnp_enum_value);
+
                 assert_cast<ColumnVector<EnumType> &>(column).insertValue(static_cast<EnumType>(capnp_enum_value));
             }
             else
@@ -411,41 +419,40 @@ namespace
         }
 
         DataTypePtr data_type;
-        capnp::EnumSchema enum_schema;
         const FormatSettings::CapnProtoEnumComparingMode enum_comparing_mode;
         bool ch_enum_is_superset;
         bool capnp_enum_is_superset;
-        std::unordered_map<EnumType, UInt16> ch_to_capnp_values;
-        std::unordered_map<UInt16, EnumType> capnp_to_ch_values;
+        UnorderedMapWithMemoryTracking<EnumType, UInt16> ch_to_capnp_values;
+        UnorderedMapWithMemoryTracking<UInt16, EnumType> capnp_to_ch_values;
     };
 
     class CapnProtoDateSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoDateSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoDateSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isUInt16())
+            if (capnp_type.kind != CapnProto::TypeKind::UInt16)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<UInt16>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<UInt16>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<UInt16>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<UInt16>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<UInt16>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<UInt16>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<UInt16>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<UInt16>(array_index));
         }
 
     private:
@@ -463,30 +470,30 @@ namespace
     class CapnProtoDate32Serializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoDate32Serializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoDate32Serializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isInt32())
+            if (capnp_type.kind != CapnProto::TypeKind::Int32)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<Int32>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<Int32>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<Int32>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<Int32>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<Int32>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<Int32>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<Int32>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<Int32>(array_index));
         }
 
     private:
@@ -504,30 +511,30 @@ namespace
     class CapnProtoDateTimeSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoDateTimeSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoDateTimeSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isUInt32())
+            if (capnp_type.kind != CapnProto::TypeKind::UInt32)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<UInt32>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<UInt32>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<UInt32>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<UInt32>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<UInt32>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<UInt32>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<UInt32>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<UInt32>(array_index));
         }
 
     private:
@@ -545,30 +552,30 @@ namespace
     class CapnProtoDateTime64Serializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoDateTime64Serializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoDateTime64Serializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isInt64())
+            if (capnp_type.kind != CapnProto::TypeKind::Int64)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<Int64>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<Int64>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<Int64>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<Int64>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<Int64>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<Int64>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<Int64>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<Int64>(array_index));
         }
 
     private:
@@ -589,31 +596,31 @@ namespace
     public:
         using NativeType = typename DecimalType::NativeType;
 
-        CapnProtoDecimalSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoDecimalSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
             auto which = WhichDataType(data_type);
-            if ((!capnp_type.isInt32() && which.isDecimal32()) || (!capnp_type.isInt64() && which.isDecimal64()))
+            if ((capnp_type.kind != CapnProto::TypeKind::Int32 && which.isDecimal32()) || (capnp_type.kind != CapnProto::TypeKind::Int64 && which.isDecimal64()))
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<NativeType>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<NativeType>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<NativeType>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<NativeType>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<NativeType>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<NativeType>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<NativeType>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<NativeType>(array_index));
         }
 
     private:
@@ -632,30 +639,30 @@ namespace
     class CapnProtoIPv4Serializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoIPv4Serializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoIPv4Serializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isUInt32())
+            if (capnp_type.kind != CapnProto::TypeKind::UInt32)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<UInt32>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<UInt32>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<UInt32>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<UInt32>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<UInt32>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<UInt32>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<UInt32>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<UInt32>(array_index));
         }
 
     private:
@@ -677,193 +684,177 @@ namespace
         static constexpr size_t expected_value_size = sizeof(T);
 
     public:
-        CapnProtoFixedSizeRawDataSerializer(const DataTypePtr & data_type_, const String & column_name, const capnp::Type & capnp_type) : data_type(data_type_)
+        CapnProtoFixedSizeRawDataSerializer(const DataTypePtr & data_type_, const String & column_name, const CapnProto::Type & capnp_type) : data_type(data_type_)
         {
-            if (!capnp_type.isData())
+            if (capnp_type.kind != CapnProto::TypeKind::Data)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerField(slot_offset).setBlob<capnp::Data>(getData(column, row_num));
+            parent_struct_builder.getPointerField(slot_offset).setData(getData(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_struct_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_struct_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerElement(array_index).setBlob<capnp::Data>(getData(column, row_num));
+            parent_struct_builder.getPointerElement(array_index).setData(getData(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertData(column, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getBlob<capnp::Data>(nullptr, 0));
+            insertData(column, parent_struct_reader.getPointerField(slot_offset).getData());
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertData(column, parent_list_reader.getReaderImpl().getPointerElement(array_index).getBlob<capnp::Data>(nullptr, 0));
+            insertData(column, parent_list_reader.getPointerElement(array_index).getData());
         }
 
     private:
-        capnp::Data::Reader getData(const ColumnPtr & column, size_t row_num)
+        std::string_view getData(const ColumnPtr & column, size_t row_num)
         {
-            auto data = column->getDataAt(row_num);
-            return capnp::Data::Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
+            return column->getDataAt(row_num);
         }
 
-        void insertData(IColumn & column, capnp::Data::Reader data)
+        void insertData(IColumn & column, std::string_view data)
         {
             if (data.size() != expected_value_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", data_type->getName(), data.size());
 
-            column.insertData(reinterpret_cast<const char *>(data.begin()), data.size());
+            column.insertData(data.data(), data.size());
         }
 
         DataTypePtr data_type;
     };
 
-    template <typename CapnpType>
+    void setBlob(CapnProto::PointerBuilder pointer, std::string_view data, bool is_text)
+    {
+        if (is_text)
+            pointer.setText(data);
+        else
+            pointer.setData(data);
+    }
+
+    std::string_view getBlob(const CapnProto::PointerReader & pointer, bool is_text)
+    {
+        return is_text ? pointer.getText() : pointer.getData();
+    }
+
+    /// `Text` is a string with a zero byte after it, which is not a part of the value. `Data` is an array of bytes.
+    template <bool is_text>
     class CapnProtoStringSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoStringSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoStringSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isData() && !capnp_type.isText())
+            if (capnp_type.kind != CapnProto::TypeKind::Data && capnp_type.kind != CapnProto::TypeKind::Text)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerField(slot_offset).setBlob<CapnpType>(getData(column, row_num));
+            setBlob(parent_struct_builder.getPointerField(slot_offset), getData(column, row_num), is_text);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_struct_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_struct_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerElement(array_index).setBlob<CapnpType>(getData(column, row_num));
+            setBlob(parent_struct_builder.getPointerElement(array_index), getData(column, row_num), is_text);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertData(column, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getBlob<CapnpType>(nullptr, 0));
+            insertData(column, getBlob(parent_struct_reader.getPointerField(slot_offset), is_text));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertData(column, parent_list_reader.getReaderImpl().getPointerElement(array_index).getBlob<CapnpType>(nullptr, 0));
+            insertData(column, getBlob(parent_list_reader.getPointerElement(array_index), is_text));
         }
 
     private:
-        using Reader = typename CapnpType::Reader;
-
-        Reader getData(const ColumnPtr & column, size_t row_num)
+        std::string_view getData(const ColumnPtr & column, size_t row_num)
         {
-            auto data = column->getDataAt(row_num);
-            if constexpr (std::is_same_v<CapnpType, capnp::Data>)
-                return Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
-            else
-                return Reader(data.data(), data.size());
+            return column->getDataAt(row_num);
         }
 
-        void insertData(IColumn & column, Reader data)
+        void insertData(IColumn & column, std::string_view data)
         {
-            column.insertData(reinterpret_cast<const char *>(data.begin()), data.size());
+            column.insertData(data.data(), data.size());
         }
     };
 
-    template <typename CapnpType>
+    template <bool is_text>
     class CapnProtoFixedStringSerializer : public ICapnProtoSerializer
     {
-    private:
-
     public:
-        CapnProtoFixedStringSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type_) : capnp_type(capnp_type_)
+        CapnProtoFixedStringSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isData() && !capnp_type.isText())
+            if (capnp_type.kind != CapnProto::TypeKind::Data && capnp_type.kind != CapnProto::TypeKind::Text)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerField(slot_offset).setBlob<CapnpType>(getData(column, row_num));
+            setBlob(parent_struct_builder.getPointerField(slot_offset), getData(column, row_num), is_text);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_struct_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_struct_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().getPointerElement(array_index).setBlob<CapnpType>(getData(column, row_num));
+            setBlob(parent_struct_builder.getPointerElement(array_index), getData(column, row_num), is_text);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertData(column, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getBlob<CapnpType>(nullptr, 0));
+            insertData(column, getBlob(parent_struct_reader.getPointerField(slot_offset), is_text));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertData(column, parent_list_reader.getReaderImpl().getPointerElement(array_index).getBlob<CapnpType>(nullptr, 0));
+            insertData(column, getBlob(parent_list_reader.getPointerElement(array_index), is_text));
         }
 
     private:
-        using Reader = typename CapnpType::Reader;
-
-        Reader getData(const ColumnPtr & column, size_t row_num)
+        std::string_view getData(const ColumnPtr & column, size_t row_num)
         {
-            auto data = column->getDataAt(row_num);
-            if constexpr (std::is_same_v<CapnpType, capnp::Data>)
-            {
-                return Reader(reinterpret_cast<const kj::byte *>(data.data()), data.size());
-            }
-            else
-            {
-                if (data.back() == 0)
-                    return Reader(data.data(), data.size());
-
-                /// In TEXT type data should be null-terminated, but ClickHouse FixedString data could not be.
-                /// To make data null-terminated we should copy it to temporary String object and use it in capnp::Text::Reader.
-                /// Note that capnp::Text::Reader works only with pointer to the data and it's size, so we should
-                /// guarantee that new String object life time is longer than capnp::Text::Reader life time.
-                tmp_string = data;
-                return Reader(tmp_string.data(), tmp_string.size());
-            }
+            return column->getDataAt(row_num);
         }
 
-        void insertData(IColumn & column, Reader data)
+        void insertData(IColumn & column, std::string_view data)
         {
             auto & fixed_string_column = assert_cast<ColumnFixedString &>(column);
             if (data.size() > fixed_string_column.getN())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read data with size {} to FixedString with size {}", data.size(), fixed_string_column.getN());
 
-            fixed_string_column.insertData(reinterpret_cast<const char *>(data.begin()), data.size());
+            fixed_string_column.insertData(data.data(), data.size());
         }
-
-        String tmp_string;
-        capnp::Type capnp_type;
     };
 
-    std::unique_ptr<ICapnProtoSerializer> createSerializer(const DataTypePtr & type, const String & name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings);
+    std::unique_ptr<ICapnProtoSerializer> createSerializer(const DataTypePtr & type, const String & name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings);
 
     class CapnProtoLowCardinalitySerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoLowCardinalitySerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+        CapnProtoLowCardinalitySerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
         {
             nested_serializer = createSerializer(assert_cast<const DataTypeLowCardinality &>(*data_type).getDictionaryType(), column_name, capnp_type, settings);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_struct_builder, slot_offset, row_num);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_list_builder, array_index, row_num);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
             readRowImpl(column, parent_struct_reader, slot_offset);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
             readRowImpl(column, parent_list_reader, array_index);
         }
@@ -893,7 +884,7 @@ namespace
     class CapnProtoNullableSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoNullableSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+        CapnProtoNullableSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
         {
             if (!capnp_type.isStruct())
                 throw Exception(
@@ -903,71 +894,72 @@ namespace
                     getCapnProtoFullTypeName(capnp_type));
 
             /// Check that struct is a named union of type VOID and one arbitrary type.
-            struct_schema = capnp_type.asStruct();
-            auto node = struct_schema.getProto().getStruct();
-            struct_size = capnp::_::StructSize(node.getDataWordCount(), node.getPointerCount());
-            discriminant_offset = node.getDiscriminantOffset();
-            if (!checkIfStructIsNamedUnion(struct_schema))
+            struct_schema = capnp_type.struct_schema;
+            discriminant_offset = struct_schema->discriminant_offset;
+            if (!checkIfStructIsNamedUnion(*struct_schema))
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto struct is not a named union: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
 
-            auto union_fields = struct_schema.getUnionFields();
+            const auto & union_fields = struct_schema->getUnionFields();
             if (union_fields.size() != 2)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto union have more than 2 fields: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
 
-            auto first = union_fields[0];
-            auto second = union_fields[1];
+            const auto & first = *union_fields[0];
+            const auto & second = *union_fields[1];
             auto nested_type = assert_cast<const DataTypeNullable *>(data_type.get())->getNestedType();
-            nested_slot_offset = first.getProto().getSlot().getOffset(); /// Both fields have the same offset.
-            if (first.getType().isVoid())
+            /// The offset of the value is taken from the non-`Void` member: `Void` always has offset 0,
+            /// while the value of a union declared inline in a struct can be in any slot of that struct.
+            if (first.type.isVoid())
             {
-                nested_serializer = createSerializer(nested_type, column_name, second.getType(), settings);
-                null_discriminant = 0;
-                nested_discriminant = 1;
+                nested_slot_offset = second.offset;
+                nested_serializer = createSerializer(nested_type, column_name, second.type, settings);
+                null_discriminant = *first.discriminant;
+                nested_discriminant = *second.discriminant;
             }
-            else if (second.getType().isVoid())
+            else if (second.type.isVoid())
             {
-                nested_serializer = createSerializer(nested_type, column_name, first.getType(), settings);
-                null_discriminant = 1;
-                nested_discriminant = 0;
+                nested_slot_offset = first.offset;
+                nested_serializer = createSerializer(nested_type, column_name, first.type, settings);
+                null_discriminant = *second.discriminant;
+                nested_discriminant = *first.discriminant;
             }
             else
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
-                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type."
+                    "Cannot convert column \"{}\": Nullable can be represented only as a named union of type Void and nested type. "
                     "Given CapnProto union doesn't have field with type Void: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_struct_builder, slot_offset, row_num);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_list_builder, array_index, row_num);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, *struct_schema);
             readRowImpl(column, struct_reader);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_list_reader.getReaderImpl().getStructElement(array_index));
+            auto struct_reader = parent_list_reader.getStructElement(array_index);
             readRowImpl(column, struct_reader);
         }
 
@@ -976,29 +968,28 @@ namespace
         void writeRowImpl(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, ParentBuilder & parent_builder, UInt32 offset_or_index, size_t row_num)
         {
             if (!field_builder)
-                field_builder = initStructBuilder(parent_builder, offset_or_index, struct_size, 1, struct_schema);
+                field_builder = initStructBuilder(parent_builder, offset_or_index, 1, *struct_schema);
 
             auto & struct_builder = assert_cast<StructBuilder &>(*field_builder);
 
             const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
             if (nullable_column.isNullAt(row_num))
             {
-                auto struct_builder_impl = struct_builder.impl.getBuilderImpl();
-                struct_builder_impl.setDataField<uint16_t>(discriminant_offset, null_discriminant);
-                struct_builder_impl.setDataField<capnp::Void>(nested_slot_offset, capnp::Void());
+                /// `Void` occupies no space, so only the discriminant is written.
+                struct_builder.impl.setDataField<UInt16>(discriminant_offset, null_discriminant);
             }
             else
             {
                 const auto & nested_column = nullable_column.getNestedColumnPtr();
-                struct_builder.impl.getBuilderImpl().setDataField<uint16_t>(discriminant_offset, nested_discriminant);
+                struct_builder.impl.setDataField<UInt16>(discriminant_offset, nested_discriminant);
                 nested_serializer->writeRow(nested_column, struct_builder.field_builders[0], struct_builder.impl, nested_slot_offset, row_num);
             }
         }
 
-        void readRowImpl(IColumn & column, capnp::DynamicStruct::Reader & struct_reader)
+        void readRowImpl(IColumn & column, const CapnProto::StructReader & struct_reader)
         {
             auto & nullable_column = assert_cast<ColumnNullable &>(column);
-            auto discriminant = struct_reader.getReaderImpl().getDataField<uint16_t>(discriminant_offset);
+            auto discriminant = struct_reader.getDataField<UInt16>(discriminant_offset);
 
             if (discriminant == null_discriminant)
                 nullable_column.insertDefault();
@@ -1012,8 +1003,7 @@ namespace
 
 
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
-        capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size{};
+        const CapnProto::StructSchema * struct_schema = nullptr;
         UInt32 discriminant_offset;
         UInt16 null_discriminant;
         UInt16 nested_discriminant;
@@ -1023,44 +1013,42 @@ namespace
     class CapnProtoArraySerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoArraySerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+        CapnProtoArraySerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
         {
             if (!capnp_type.isList())
                 throwCannotConvert(data_type, column_name, capnp_type);
 
             auto nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
-            list_schema = capnp_type.asList();
-            auto element_type = list_schema.getElementType();
-            element_size = capnp::elementSizeFor(element_type.which());
+            const auto & element_type = *capnp_type.element_type;
+            element_size = element_type.getElementSize();
             if (element_type.isStruct())
             {
                 element_is_struct = true;
-                auto node = element_type.asStruct().getProto().getStruct();
-                element_struct_size = capnp::_::StructSize(node.getDataWordCount(), node.getPointerCount());
+                element_struct_size = element_type.struct_schema->size;
             }
 
-            nested_serializer = createSerializer(nested_type, column_name, capnp_type.asList().getElementType(), settings);
+            nested_serializer = createSerializer(nested_type, column_name, element_type, settings);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_struct_builder, slot_offset, row_num);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_list_builder, array_index, row_num);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto list_reader = capnp::DynamicList::Reader(list_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getList(element_size, nullptr));
+            auto list_reader = parent_struct_reader.getPointerField(slot_offset).getList(element_size);
             readRowImpl(column, list_reader);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            auto list_reader = capnp::DynamicList::Reader(list_schema, parent_list_reader.getReaderImpl().getPointerElement(array_index).getList(element_size, nullptr));
+            auto list_reader = parent_list_reader.getPointerElement(array_index).getList(element_size);
             readRowImpl(column, list_reader);
         }
 
@@ -1071,35 +1059,43 @@ namespace
             const auto * array_column = assert_cast<const ColumnArray *>(column.get());
             const auto & nested_column = array_column->getDataPtr();
             const auto & offsets = array_column->getOffsets();
-            auto offset = offsets[row_num - 1];
+            auto offset = offsets[static_cast<ssize_t>(row_num) - 1];
             UInt32 size = static_cast<UInt32>(offsets[row_num] - offset);
 
             if (!field_builder)
-                field_builder = std::make_unique<ListBuilder>(capnp::DynamicList::Builder(list_schema, initListBuilder(parent_builder, offset_or_index, size)), size);
+                field_builder = std::make_unique<ListBuilder>(initListBuilder(parent_builder, offset_or_index, size), size);
 
             auto & list_builder = assert_cast<ListBuilder &>(*field_builder);
+            /// Several columns with flattened names (like `l.x` and `l.y`) write to the same list.
+            if (list_builder.nested_builders.size() != size)
+                throw Exception(
+                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                    "Arrays that are written to the same CapnProto list have different sizes: {} and {}",
+                    list_builder.nested_builders.size(),
+                    size);
+
             for (UInt32 i = 0; i != size; ++i)
                 nested_serializer->writeRow(nested_column, list_builder.nested_builders[i], list_builder.impl, i, offset + i);
         }
 
         template <typename ParentBuilder>
-        capnp::_::ListBuilder initListBuilder(ParentBuilder & parent_builder, UInt32 offset_or_index, UInt32 size)
+        CapnProto::ListBuilder initListBuilder(ParentBuilder & parent_builder, UInt32 offset_or_index, UInt32 size)
         {
             if (element_is_struct)
             {
-                if constexpr (std::is_same_v<ParentBuilder, capnp::DynamicStruct::Builder>)
-                    return parent_builder.getBuilderImpl().getPointerField(offset_or_index).initStructList(size, element_struct_size);
+                if constexpr (std::is_same_v<ParentBuilder, CapnProto::StructBuilder>)
+                    return parent_builder.getPointerField(offset_or_index).initStructList(size, element_struct_size);
                 else
-                    return parent_builder.getBuilderImpl().getPointerElement(offset_or_index).initStructList(size, element_struct_size);
+                    return parent_builder.getPointerElement(offset_or_index).initStructList(size, element_struct_size);
             }
 
-            if constexpr (std::is_same_v<ParentBuilder, capnp::DynamicStruct::Builder>)
-                return parent_builder.getBuilderImpl().getPointerField(offset_or_index).initList(element_size, size);
+            if constexpr (std::is_same_v<ParentBuilder, CapnProto::StructBuilder>)
+                return parent_builder.getPointerField(offset_or_index).initList(element_size, size);
             else
-                return parent_builder.getBuilderImpl().getPointerElement(offset_or_index).initList(element_size, size);
+                return parent_builder.getPointerElement(offset_or_index).initList(element_size, size);
         }
 
-        void readRowImpl(IColumn & column, const capnp::DynamicList::Reader & list_reader)
+        void readRowImpl(IColumn & column, const CapnProto::ListReader & list_reader)
         {
             UInt32 size = list_reader.size();
             auto & column_array = assert_cast<ColumnArray &>(column);
@@ -1117,10 +1113,9 @@ namespace
             SerializationArray::readArraySafe(column, read_array);
         }
 
-        capnp::ListSchema list_schema;
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
-        capnp::ElementSize element_size;
-        capnp::_::StructSize element_struct_size{};
+        CapnProto::ElementSize element_size;
+        CapnProto::StructSize element_struct_size{};
         bool element_is_struct = false;
 
     };
@@ -1128,7 +1123,7 @@ namespace
     class CapnProtoMapSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoMapSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+        CapnProtoMapSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
         {
             /// We output/input Map type as follow CapnProto schema
             ///
@@ -1143,11 +1138,9 @@ namespace
             if (!capnp_type.isStruct())
                 throwCannotConvert(data_type, column_name, capnp_type);
 
-            struct_schema = capnp_type.asStruct();
-            auto node = struct_schema.getProto().getStruct();
-            struct_size = capnp::_::StructSize(node.getDataWordCount(), node.getPointerCount());
+            struct_schema = capnp_type.struct_schema;
 
-            if (checkIfStructContainsUnnamedUnion(struct_schema))
+            if (checkIfStructContainsUnnamedUnion(*struct_schema))
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
                     "Cannot convert ClickHouse column \"{}\" with type {} to CapnProto Struct with unnamed union {}",
@@ -1155,14 +1148,14 @@ namespace
                     data_type->getName(),
                     getCapnProtoFullTypeName(capnp_type));
 
-            if (struct_schema.getFields().size() != 1)
+            if (struct_schema->getFields().size() != 1)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
                     "Cannot convert ClickHouse column \"{}\": Map type can be represented as a Struct with one list field, got struct: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
 
-            const auto & field_type = struct_schema.getFields()[0].getType();
+            const auto & field_type = struct_schema->getFields()[0].type;
             if (!field_type.isList())
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -1170,7 +1163,7 @@ namespace
                     column_name,
                     getCapnProtoFullTypeName(field_type));
 
-            auto list_element_type = field_type.asList().getElementType();
+            const auto & list_element_type = *field_type.element_type;
             if (!list_element_type.isStruct())
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -1178,7 +1171,7 @@ namespace
                     column_name,
                     getCapnProtoFullTypeName(list_element_type));
 
-            auto key_value_struct = list_element_type.asStruct();
+            const auto & key_value_struct = *list_element_type.struct_schema;
             if (checkIfStructContainsUnnamedUnion(key_value_struct))
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -1196,30 +1189,30 @@ namespace
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
             DataTypes types = {map_type.getKeyType(), map_type.getValueType()};
             Names names = {"key", "value"};
-            auto entries_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+            auto entries_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
             nested_serializer = createSerializer(entries_type, column_name, field_type, settings);
-            entries_slot_offset = struct_schema.getFields()[0].getProto().getSlot().getOffset();
+            entries_slot_offset = struct_schema->getFields()[0].offset;
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_struct_builder, slot_offset, row_num);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_list_builder, array_index, row_num);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, *struct_schema);
             readRowImpl(column, struct_reader);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_list_reader.getReaderImpl().getStructElement(array_index));
+            auto struct_reader = parent_list_reader.getStructElement(array_index);
             readRowImpl(column, struct_reader);
         }
 
@@ -1228,29 +1221,28 @@ namespace
         void writeRowImpl(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, ParentBuilder & parent_builder, UInt32 offset_or_index, size_t row_num)
         {
             if (!field_builder)
-                field_builder = initStructBuilder(parent_builder, offset_or_index, struct_size, 1, struct_schema);
+                field_builder = initStructBuilder(parent_builder, offset_or_index, 1, *struct_schema);
 
             auto & struct_builder = assert_cast<StructBuilder &>(*field_builder);
             const auto & entries_column = assert_cast<const ColumnMap *>(column.get())->getNestedColumnPtr();
             nested_serializer->writeRow(entries_column, struct_builder.field_builders[0], struct_builder.impl, entries_slot_offset, row_num);
         }
 
-        void readRowImpl(IColumn & column, const capnp::DynamicStruct::Reader & struct_reader)
+        void readRowImpl(IColumn & column, const CapnProto::StructReader & struct_reader)
         {
             auto & entries_column = assert_cast<ColumnMap &>(column).getNestedColumn();
             nested_serializer->readRow(entries_column, struct_reader, entries_slot_offset);
         }
 
         std::unique_ptr<ICapnProtoSerializer> nested_serializer;
-        capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size{};
+        const CapnProto::StructSchema * struct_schema = nullptr;
         UInt32 entries_slot_offset;
     };
 
     class CapnProtoStructureSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoStructureSerializer(const DataTypes & data_types, const Names & names, const capnp::StructSchema & schema, const FormatSettings::CapnProto & settings) : struct_schema(schema)
+        CapnProtoStructureSerializer(const DataTypes & data_types, const Names & names, const CapnProto::StructSchema & schema, const FormatSettings::CapnProto & settings) : struct_schema(&schema)
         {
             if (checkIfStructIsNamedUnion(schema) || checkIfStructContainsUnnamedUnion(schema))
                 throw Exception(ErrorCodes::CAPN_PROTO_BAD_CAST, "Root CapnProto Struct cannot be named union/struct with unnamed union");
@@ -1258,14 +1250,14 @@ namespace
             initialize(data_types, names, settings);
         }
 
-        CapnProtoStructureSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+        CapnProtoStructureSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
         {
             if (!capnp_type.isStruct())
                 throwCannotConvert(data_type, column_name, capnp_type);
 
-            struct_schema = capnp_type.asStruct();
+            struct_schema = capnp_type.struct_schema;
 
-            if (checkIfStructIsNamedUnion(struct_schema) || checkIfStructContainsUnnamedUnion(struct_schema))
+            if (checkIfStructIsNamedUnion(*struct_schema) || checkIfStructContainsUnnamedUnion(*struct_schema))
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
                     "Cannot convert ClickHouse column \"{}\" with type {} to CapnProto named union/struct with unnamed union {}",
@@ -1273,11 +1265,12 @@ namespace
                     data_type->getName(),
                     getCapnProtoFullTypeName(capnp_type));
 
+            is_tuple = true;
             const auto * tuple_data_type = assert_cast<const DataTypeTuple *>(data_type.get());
             auto nested_types = tuple_data_type->getElements();
             Names nested_names;
             bool has_explicit_names = tuple_data_type->hasExplicitNames();
-            auto structure_fields = struct_schema.getFields();
+            const auto & structure_fields = struct_schema->getFields();
             if (!has_explicit_names)
             {
                 if (nested_types.size() != structure_fields.size())
@@ -1290,8 +1283,8 @@ namespace
                         nested_types.size(),
                         structure_fields.size());
                 nested_names.reserve(structure_fields.size());
-                for (auto field : structure_fields)
-                    nested_names.push_back(field.getProto().getName());
+                for (const auto & field : structure_fields)
+                    nested_names.push_back(field.name);
             }
             else
             {
@@ -1309,12 +1302,12 @@ namespace
             }
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_struct_builder, slot_offset, row_num);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
             writeRowImpl(column, field_builder, parent_list_builder, array_index, row_num);
         }
@@ -1326,20 +1319,20 @@ namespace
                 fields_serializers[i]->writeRow(columns[i], struct_builder.field_builders[fields_indexes[i]], struct_builder.impl, fields_offsets[i], row_num);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_struct_reader.getReaderImpl().getPointerField(slot_offset).getStruct(nullptr));
+            auto struct_reader = getStructReader(parent_struct_reader, slot_offset, *struct_schema);
             readRowImpl(column, struct_reader);
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            auto struct_reader = capnp::DynamicStruct::Reader(struct_schema, parent_list_reader.getReaderImpl().getStructElement(array_index));
+            auto struct_reader = parent_list_reader.getStructElement(array_index);
             readRowImpl(column, struct_reader);
         }
 
         /// Method for reading from root struct.
-        void readRow(MutableColumns & columns, const capnp::DynamicStruct::Reader & reader)
+        void readRow(MutableColumns & columns, const CapnProto::StructReader & reader)
         {
             for (size_t i = 0; i != columns.size(); ++i)
                 fields_serializers[i]->readRow(*columns[i], reader, fields_offsets[i]);
@@ -1348,23 +1341,20 @@ namespace
     private:
         void initialize(const DataTypes & data_types, const Names & names, const FormatSettings::CapnProto & settings)
         {
-            auto node = struct_schema.getProto().getStruct();
-            struct_size = capnp::_::StructSize(node.getDataWordCount(), node.getPointerCount());
-            fields_count = struct_schema.getFields().size();
+            fields_count = struct_schema->getFields().size();
             fields_serializers.reserve(data_types.size());
             fields_offsets.reserve(data_types.size());
             fields_indexes.reserve(data_types.size());
             for (size_t i = 0; i != data_types.size(); ++i)
             {
                 auto [field_name, _] = splitFieldName(names[i]);
-                auto field = findFieldByName(struct_schema, field_name);
+                const auto * field = findFieldByName(*struct_schema, field_name);
                 if (!field)
                     throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Capnproto schema doesn't contain field with name {}", field_name);
 
-                auto capnp_type = field->getType();
-                fields_serializers.push_back(createSerializer(data_types[i], names[i], capnp_type, settings));
-                fields_offsets.push_back(field->getProto().getSlot().getOffset());
-                fields_indexes.push_back(field->getIndex());
+                fields_serializers.push_back(createSerializer(data_types[i], names[i], field->type, settings));
+                fields_offsets.push_back(field->offset);
+                fields_indexes.push_back(field->index);
             }
         }
 
@@ -1372,12 +1362,12 @@ namespace
         void writeRowImpl(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, ParentBuilder & parent_builder, UInt32 offset_or_index, size_t row_num)
         {
             if (!field_builder)
-                field_builder = initStructBuilder(parent_builder, offset_or_index, struct_size, fields_count, struct_schema);
+                field_builder = initStructBuilder(parent_builder, offset_or_index, fields_count, *struct_schema);
 
             auto & struct_builder = assert_cast<StructBuilder &>(*field_builder);
-            if (const auto * tuple_column = typeid_cast<const ColumnTuple *>(column.get()))
+            if (is_tuple)
             {
-                const auto & columns = tuple_column->getColumns();
+                const auto & columns = assert_cast<const ColumnTuple &>(*column).getColumns();
                 for (size_t i = 0; i != columns.size(); ++i)
                     fields_serializers[i]->writeRow(columns[i], struct_builder.field_builders[fields_indexes[i]], struct_builder.impl, fields_offsets[i], row_num);
             }
@@ -1387,10 +1377,11 @@ namespace
             }
         }
 
-        void readRowImpl(IColumn & column, const capnp::DynamicStruct::Reader & struct_reader)
+        void readRowImpl(IColumn & column, const CapnProto::StructReader & struct_reader)
         {
-            if (auto * tuple_column = typeid_cast<ColumnTuple *>(&column))
+            if (is_tuple)
             {
+                auto * tuple_column = assert_cast<ColumnTuple *>(&column);
                 auto read_tuple = [&]()
                 {
                     for (size_t i = 0; i != tuple_column->tupleSize(); ++i)
@@ -1403,16 +1394,19 @@ namespace
                 fields_serializers[0]->readRow(column, struct_reader, fields_offsets[0]);
         }
 
-        capnp::StructSchema struct_schema;
-        capnp::_::StructSize struct_size{};
+        const CapnProto::StructSchema * struct_schema = nullptr;
         size_t fields_count{};
-        std::vector<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
-        std::vector<UInt32> fields_offsets;
-        std::vector<size_t> fields_indexes;
+        /// True if the struct is mapped to a `Tuple` column, one field per tuple element.
+        /// Otherwise the serializer is the root one or an adapter for a flattened column name (`a.b`)
+        /// with a single field, which gets the whole column, even if the column itself is a `Tuple`.
+        bool is_tuple = false;
+        VectorWithMemoryTracking<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
+        VectorWithMemoryTracking<UInt32> fields_offsets;
+        VectorWithMemoryTracking<size_t> fields_indexes;
 
     };
 
-    std::unique_ptr<ICapnProtoSerializer> createSerializer(const DataTypePtr & type, const String & name, const capnp::Type & capnp_type, const FormatSettings::CapnProto & settings)
+    std::unique_ptr<ICapnProtoSerializer> createSerializer(const DataTypePtr & type, const String & name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
     {
         auto [field_name, nested_name] = splitFieldName(name);
         if (!nested_name.empty() && !capnp_type.isList())
@@ -1420,7 +1414,7 @@ namespace
             if (!capnp_type.isStruct())
                 throw Exception(ErrorCodes::CAPN_PROTO_BAD_CAST, "Field {} is not a struct", field_name);
 
-            return std::make_unique<CapnProtoStructureSerializer>(DataTypes{type}, Names{nested_name}, capnp_type.asStruct(), settings);
+            return std::make_unique<CapnProtoStructureSerializer>(DataTypes{type}, Names{nested_name}, *capnp_type.struct_schema, settings);
         }
 
         switch (type->getTypeId())
@@ -1451,6 +1445,10 @@ namespace
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Int256>>(type, name, capnp_type);
             case TypeIndex::UInt256:
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<UInt256>>(type, name, capnp_type);
+            case TypeIndex::Int512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Int512>>(type, name, capnp_type);
+            case TypeIndex::UInt512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<UInt512>>(type, name, capnp_type);
             case TypeIndex::Float32:
                 return createFloatSerializer<Float32>(type, name, capnp_type);
             case TypeIndex::Float64:
@@ -1471,6 +1469,8 @@ namespace
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal128>>(type, name, capnp_type);
             case TypeIndex::Decimal256:
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal256>>(type, name, capnp_type);
+            case TypeIndex::Decimal512:
+                return std::make_unique<CapnProtoFixedSizeRawDataSerializer<Decimal512>>(type, name, capnp_type);
             case TypeIndex::IPv4:
                 return std::make_unique<CapnProtoIPv4Serializer>(type, name, capnp_type);
             case TypeIndex::IPv6:
@@ -1482,13 +1482,13 @@ namespace
             case TypeIndex::Enum16:
                 return std::make_unique<CapnProtoEnumSerializer<Int16>>(type, name, capnp_type, settings.enum_comparing_mode);
             case TypeIndex::String:
-                if (capnp_type.isData())
-                    return std::make_unique<CapnProtoStringSerializer<capnp::Data>>(type, name, capnp_type);
-                return std::make_unique<CapnProtoStringSerializer<capnp::Text>>(type, name, capnp_type);
+                if (capnp_type.kind == CapnProto::TypeKind::Data)
+                    return std::make_unique<CapnProtoStringSerializer<false>>(type, name, capnp_type);
+                return std::make_unique<CapnProtoStringSerializer<true>>(type, name, capnp_type);
             case TypeIndex::FixedString:
-                if (capnp_type.isData())
-                    return std::make_unique<CapnProtoFixedStringSerializer<capnp::Data>>(type, name, capnp_type);
-                return std::make_unique<CapnProtoFixedStringSerializer<capnp::Text>>(type, name, capnp_type);
+                if (capnp_type.kind == CapnProto::TypeKind::Data)
+                    return std::make_unique<CapnProtoFixedStringSerializer<false>>(type, name, capnp_type);
+                return std::make_unique<CapnProtoFixedStringSerializer<true>>(type, name, capnp_type);
             case TypeIndex::LowCardinality:
                 return std::make_unique<CapnProtoLowCardinalitySerializer>(type, name, capnp_type, settings);
             case TypeIndex::Nullable:
@@ -1508,19 +1508,19 @@ namespace
 class CapnProtoSerializer::Impl
 {
 public:
-    Impl(const DataTypes & data_types, const Names & names, const capnp::StructSchema & schema, const FormatSettings::CapnProto & settings)
+    Impl(const DataTypes & data_types, const Names & names, const CapnProto::StructSchema & schema, const FormatSettings::CapnProto & settings)
         : struct_serializer(std::make_unique<CapnProtoStructureSerializer>(data_types, names, schema, settings))
         , fields_size(schema.getFields().size())
     {
     }
 
-    void writeRow(const Columns & columns, capnp::DynamicStruct::Builder builder, size_t row_num)
+    void writeRow(const Columns & columns, CapnProto::StructBuilder builder, size_t row_num)
     {
-        StructBuilder struct_builder(std::move(builder), fields_size);
+        StructBuilder struct_builder(builder, fields_size);
         struct_serializer->writeRow(columns, struct_builder, row_num);
     }
 
-    void readRow(MutableColumns & columns, capnp::DynamicStruct::Reader & reader)
+    void readRow(MutableColumns & columns, const CapnProto::StructReader & reader)
     {
         struct_serializer->readRow(columns, reader);
     }
@@ -1530,17 +1530,17 @@ private:
     size_t fields_size;
 };
 
-CapnProtoSerializer::CapnProtoSerializer(const DataTypes & data_types, const Names & names, const capnp::StructSchema & schema, const FormatSettings::CapnProto & settings)
+CapnProtoSerializer::CapnProtoSerializer(const DataTypes & data_types, const Names & names, const CapnProto::StructSchema & schema, const FormatSettings::CapnProto & settings)
     : serializer_impl(std::make_unique<Impl>(data_types, names, schema, settings))
 {
 }
 
-void CapnProtoSerializer::writeRow(const Columns & columns, capnp::DynamicStruct::Builder builder, size_t row_num)
+void CapnProtoSerializer::writeRow(const Columns & columns, CapnProto::StructBuilder builder, size_t row_num)
 {
-    serializer_impl->writeRow(columns, std::move(builder), row_num);
+    serializer_impl->writeRow(columns, builder, row_num);
 }
 
-void CapnProtoSerializer::readRow(MutableColumns & columns, capnp::DynamicStruct::Reader & reader)
+void CapnProtoSerializer::readRow(MutableColumns & columns, const CapnProto::StructReader & reader)
 {
     serializer_impl->readRow(columns, reader);
 }
@@ -1549,4 +1549,3 @@ CapnProtoSerializer::~CapnProtoSerializer() = default;
 
 }
 
-#endif

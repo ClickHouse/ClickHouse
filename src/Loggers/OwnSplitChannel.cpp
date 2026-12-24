@@ -9,9 +9,14 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/setThreadName.h>
 
 #include <Poco/Message.h>
+#include <fmt/format.h>
+
+#include <base/sleep.h>
+#include <base/scope_guard.h>
 
 #if defined(MEMORY_SANITIZER)
 #include <sanitizer/msan_interface.h>
@@ -33,6 +38,136 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+std::atomic<size_t> max_log_message_size = 0;
+
+/// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
+/// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
+/// Returns the masked text, or nothing if there is nothing to mask. It does not copy or allocate if there is nothing to mask.
+std::optional<String> maskLogText(std::string_view text)
+{
+    std::optional<String> wiped;
+    if (const auto & masker = SensitiveDataMasker::getInstance())
+        wiped = masker->tryWipeSensitiveDataThrow(text);
+    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : text);
+    if (masked)
+        return masked;
+    return wiped;
+}
+
+/// The longest marker: " ... [truncated 18446744073709551615 bytes] ... ". It is part of the size limit of a message.
+constexpr size_t max_cut_marker_size = 48;
+
+/// The end of the kept head and the begin of the kept tail are moved so that a UTF-8 code point is not split.
+size_t alignCutHeadEnd(std::string_view text, size_t end)
+{
+    end = std::min(end, text.size());
+    while (end > 0 && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+        --end;
+    return end;
+}
+
+size_t alignCutTailBegin(std::string_view text, size_t begin)
+{
+    while (begin < text.size() && (static_cast<unsigned char>(text[begin]) & 0xC0) == 0x80)
+        ++begin;
+    return begin;
+}
+
+/// The head, the marker with the number of the removed bytes and the tail.
+String joinCutLogText(std::string_view head, std::string_view tail, size_t removed_bytes)
+{
+    const String marker = fmt::format(" ... [truncated {} bytes] ... ", removed_bytes);
+
+    String result;
+    result.reserve(head.size() + marker.size() + tail.size());
+    result.append(head);
+    result.append(marker);
+    result.append(tail);
+    return result;
+}
+
+/// Cuts a text that is already masked and is longer than `head_size + tail_size`.
+String cutMaskedLogText(std::string_view masked, size_t head_size, size_t tail_size)
+{
+    const size_t head_end = alignCutHeadEnd(masked, head_size);
+    const size_t tail_begin = alignCutTailBegin(masked, masked.size() - tail_size);
+    return joinCutLogText(masked.substr(0, head_end), masked.substr(tail_begin), tail_begin - head_end);
+}
+
+/// Masks `text` and, if the result is longer than `max_size`, cuts it: the head and the tail are kept, the middle is
+/// replaced with a marker, and the result is not longer than `max_size` (but for a `max_size` smaller than the marker).
+/// Returns the new text, or nothing if the text is unchanged. All the text is masked before the cut, even if most of it
+/// is dropped: masking only the parts that are kept loses their context (e.g. the scheme of a URL with a secret in its
+/// query), so a secret could be kept unmasked. The masking does not copy the text if there is nothing to mask.
+/// Cutting masked text is safe: it can only show less than the masked text does.
+std::optional<String> maskAndCutLogText(std::string_view text, size_t max_size)
+{
+    std::optional<String> masked = maskLogText(text);
+    const std::string_view masked_text = masked ? std::string_view(*masked) : text;
+    if (!max_size || masked_text.size() <= max_size)
+        return masked;
+
+    const size_t kept_size = max_size > max_cut_marker_size ? max_size - max_cut_marker_size : 0;
+    const size_t tail_size = kept_size / 4;
+    const size_t head_size = kept_size - tail_size;
+    return cutMaskedLogText(masked_text, head_size, tail_size);
+}
+
+/// Masks and cuts the arguments of the format string, they go to `text_log`. Returns the new arguments, or nothing if
+/// they are unchanged. Nothing is copied if there is nothing to mask or cut.
+std::optional<Strings> maskAndCutLogArgs(const Strings & args, size_t max_size)
+{
+    std::optional<Strings> new_args;
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+        std::optional<String> result = maskAndCutLogText(args[i], max_size);
+        if (result && !new_args)
+            new_args.emplace(args.begin(), args.begin() + i);
+        if (!new_args)
+            continue;
+
+        /// Not `result ? std::move(*result) : args[i]`: that makes a copy of the result.
+        if (result)
+            new_args->push_back(std::move(*result));
+        else
+            new_args->push_back(args[i]);
+    }
+    return new_args;
+}
+}
+
+void setMaxLogMessageSize(size_t max_size)
+{
+    max_log_message_size.store(max_size, std::memory_order_relaxed);
+}
+
+/// Masks the secrets in the message and cuts the text and the arguments that are longer than `logger.max_message_size`.
+static void maskAndCutLogMessage(Poco::Message & msg)
+{
+    const size_t max_size = max_log_message_size.load(std::memory_order_relaxed);
+
+    if (std::optional<Strings> args = maskAndCutLogArgs(msg.getFormatStringArgs(), max_size))
+        msg.setFormatStringArgs(std::move(*args));
+
+    if (std::optional<String> text = maskAndCutLogText(msg.getText(), max_size))
+        msg.setText(std::move(*text));
+}
+
+/// The copy of a message with the masked and cut text and arguments, so the long ones are never copied.
+static Poco::Message copyMaskedAndCutLogMessage(const Poco::Message & msg)
+{
+    const size_t max_size = max_log_message_size.load(std::memory_order_relaxed);
+    std::optional<Strings> args = maskAndCutLogArgs(msg.getFormatStringArgs(), max_size);
+    std::optional<String> text = maskAndCutLogText(msg.getText(), max_size);
+    if (!args && !text)
+        return Poco::Message(msg);
+
+    return Poco::Message(msg, text ? std::move(*text) : String(msg.getText()), args ? std::move(*args) : Strings(msg.getFormatStringArgs()));
+}
+
 void OwnSplitChannel::open()
 {
     stop_logging = false;
@@ -45,10 +180,15 @@ void OwnSplitChannel::close()
 
 void OwnSplitChannel::log(const Poco::Message & msg)
 {
-    log(Poco::Message(msg));
+    logImpl(copyMaskedAndCutLogMessage(msg), true);
 }
 
 void OwnSplitChannel::log(Poco::Message && msg)
+{
+    logImpl(std::move(msg), false);
+}
+
+void OwnSplitChannel::logImpl(Poco::Message && msg, bool is_masked_and_cut)
 {
 #if defined(MEMORY_SANITIZER)
     {
@@ -62,26 +202,33 @@ void OwnSplitChannel::log(Poco::Message && msg)
         return;
 
     const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
-    if (channels.empty() && (logs_queue == nullptr && !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
+    if (channels.empty() && !text_log_max_priority.load(std::memory_order_relaxed)
+        && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
         return;
 
-    if (const auto & masker = SensitiveDataMasker::getInstance())
-    {
-        auto message_text = msg.getText();
-        auto matches = masker->wipeSensitiveDataThrow(message_text);
-        if (matches > 0)
-        {
-            msg.setText(message_text);
-            logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
-            return;
-        }
-    }
-
+    if (!is_masked_and_cut)
+        maskAndCutLogMessage(msg);
     logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
 }
 
 namespace
 {
+
+/// Sleep between polls of an empty queue (consumers poll instead of futex-waiting, keeping pushes cheap).
+constexpr size_t sleep_on_empty_queue_ms = 10;
+
+/// Pops one message for a flush (null if empty), waiting out a head slot still being written so it isn't skipped.
+AsyncLogMessagePtr dequeueMessageForFlush(NonblockingBoundedQueue<AsyncLogMessagePtr> & messages)
+{
+    AsyncLogMessagePtr message;
+    while (!messages.tryPop(message))
+    {
+        if (messages.size() == 0)
+            return nullptr;
+        sleepForMilliseconds(10);
+    }
+    return message;
+}
 
 void pushExtendedMessageToInternalTCPTextLogQueue(
     const ExtendedLogMessage & msg_ext, const std::shared_ptr<InternalTextLogsQueue> & logs_queue)
@@ -99,7 +246,7 @@ void pushExtendedMessageToInternalTCPTextLogQueue(
     columns[i++]->insert(msg.getSource());
     columns[i++]->insert(msg.getText());
 
-    [[maybe_unused]] bool push_result = logs_queue->emplace(std::move(columns));
+    logs_queue->pushOrDrop(std::move(columns));
 }
 
 void logToSystemTextLogQueue(
@@ -108,8 +255,8 @@ void logToSystemTextLogQueue(
     ThreadName msg_thread_name)
 {
     const Poco::Message & msg = *msg_ext.base;
-    TextLogElement elem;
-
+    text_log_locked->add([&](TextLogElement & elem)
+    {
     elem.event_time = msg_ext.time_seconds;
     elem.event_time_microseconds = msg_ext.time_in_microseconds;
 
@@ -122,6 +269,11 @@ void logToSystemTextLogQueue(
     elem.logger_name = msg.getSource();
     elem.level = msg.getPriority();
     elem.source_file = msg.getSourceFile();
+    if (*msg.getSourceFunction() != '\0')
+    {
+        elem.source_file += "; ";
+        elem.source_file += msg.getSourceFunction();
+    }
 
     elem.source_line = msg.getSourceLine();
     elem.message_format_string = msg.getFormatString();
@@ -142,8 +294,7 @@ void logToSystemTextLogQueue(
     SET_VALUE_IF_EXISTS(10);
 
 #undef SET_VALUE_IF_EXISTS
-
-    text_log_locked->push(std::move(elem));
+    });
 }
 }
 
@@ -215,6 +366,11 @@ void OwnSplitChannel::addTextLog(std::shared_ptr<SystemLogQueue<TextLogElement>>
     text_log_max_priority.store(max_priority, std::memory_order_relaxed);
 }
 
+void OwnSplitChannel::setTextLogLevel(int max_priority)
+{
+    text_log_max_priority.store(max_priority, std::memory_order_relaxed);
+}
+
 void OwnSplitChannel::setLevel(const std::string & name, int level)
 {
      auto it = channels.find(name);
@@ -244,48 +400,52 @@ OwnAsyncSplitChannel::~OwnAsyncSplitChannel()
 
 void OwnAsyncSplitChannel::open()
 {
-    is_open = true;
-    if (text_log_max_priority && !text_log_thread)
+    /// If a thread fails to start, reset its pointer before tearing down: close() joins every thread it
+    /// sees, and joining a never-started Poco::Thread waits forever on a completion event nobody sets.
+    auto start_thread = [](std::unique_ptr<Poco::Thread> & thread, const std::string & name, Poco::Runnable & runnable)
     {
-        text_log_thread = std::make_unique<Poco::Thread>("AsyncTextLog");
-        text_log_thread->start(*text_log_runnable);
-    }
-
-    for (size_t i = 0; i < channels.size(); i++)
-    {
-        if (!threads[i])
+        thread = std::make_unique<Poco::Thread>(name);
+        try
         {
-            threads[i] = std::make_unique<Poco::Thread>("AsyncLog");
-            threads[i]->start(*runnables[i]);
+            thread->start(runnable);
         }
+        catch (...)
+        {
+            thread.reset();
+            throw;
+        }
+    };
+
+    is_open = true;
+    try
+    {
+        if (text_log_runnable && (text_log_max_priority || text_log_has_consumer) && !text_log_thread)
+        {
+            start_thread(text_log_thread, "AsyncTextLog", *text_log_runnable);
+            text_log_has_consumer = true;
+        }
+
+        for (size_t i = 0; i < channels.size(); i++)
+        {
+            if (!threads[i])
+                start_thread(threads[i], "AsyncLog", *runnables[i]);
+        }
+    }
+    catch (...)
+    {
+        /// Fail closed: a partially opened channel would keep accepting messages into queues that no
+        /// consumer drains, silently losing diagnostics. A failed join must also propagate: unwinding
+        /// with a live async logger could overlap static destruction.
+        closeAndJoinThreads();
+        throw;
     }
 }
 
 void OwnAsyncSplitChannel::close()
 {
-    is_open = false;
     try
     {
-        if (text_log_thread)
-        {
-            do
-            {
-                text_log_queue.wakeUp();
-            } while (!text_log_thread->tryJoin(100));
-            text_log_thread.reset();
-        }
-
-        for (size_t i = 0; i < channels.size(); i++)
-        {
-            if (threads[i])
-            {
-                do
-                {
-                    queues[i]->wakeUp();
-                } while (!threads[i]->tryJoin(100));
-            }
-            threads[i].reset();
-        }
+        closeAndJoinThreads();
     }
     catch (...)
     {
@@ -293,24 +453,68 @@ void OwnAsyncSplitChannel::close()
         writeRetry(STDERR_FILENO, "Cannot close OwnAsyncSplitChannel: ");
         writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
         writeRetry(STDERR_FILENO, "\n");
+
+        /// A thread whose join failed would never serve a waiting flusher, so release them here too.
+        releaseWaitingFlushers();
     }
+}
+
+void OwnAsyncSplitChannel::closeAndJoinThreads()
+{
+    is_open = false;
+
+    waitForActiveAsyncLoggers();
+
+    /// The polling consumers see is_open == false on their own, wait for the same barrier before
+    /// their final drain, and exit.
+    if (text_log_thread)
+    {
+        text_log_thread->join();
+        text_log_thread.reset();
+    }
+
+    for (size_t i = 0; i < channels.size(); i++)
+    {
+        if (threads[i])
+            threads[i]->join();
+        threads[i].reset();
+    }
+
+    releaseWaitingFlushers();
+}
+
+void OwnAsyncSplitChannel::waitForActiveAsyncLoggers()
+{
+    /// A producer that already saw `is_open` needs to recheck it after registering here. Wait for
+    /// every producer which passed that recheck before the consumers take their final drain.
+    /// Producers arriving after `is_open` became false deliver synchronously instead.
+    size_t active = active_async_loggers.load(std::memory_order_seq_cst);
+    while (active != 0)
+    {
+        active_async_loggers.wait(active, std::memory_order_seq_cst);
+        active = active_async_loggers.load(std::memory_order_seq_cst);
+    }
+}
+
+void OwnAsyncSplitChannel::releaseWaitingFlushers()
+{
+    /// Release any flusher still waiting: the thread that would serve it has exited. Records the final
+    /// drain did not take stay queued and are drained when the channel reopens (e.g. after remapExecutable),
+    /// the same as for a flush that arrives while the channel is closed.
+    text_log_flush_completed.store(text_log_flush_requested.load(std::memory_order_seq_cst), std::memory_order_release);
+    text_log_flush_completed.notify_all();
 }
 
 class AsyncLogMessage
 {
 public:
-    ALWAYS_INLINE explicit AsyncLogMessage(Message && msg_)
+    ALWAYS_INLINE AsyncLogMessage(Message && msg_, bool is_masked_and_cut)
         : msg(std::move(msg_))
         , msg_ext(ExtendedLogMessage::getFrom(msg))
         , msg_thread_name(getThreadName())
     {
-        if (const auto & masker = SensitiveDataMasker::getInstance())
-        {
-            auto message_text = msg.getText();
-            auto matches = masker->wipeSensitiveDataThrow(message_text);
-            if (matches > 0)
-                msg.setText(message_text);
-        }
+        if (!is_masked_and_cut)
+            maskAndCutLogMessage(msg);
     }
 
     Message msg; /// Need to keep a copy until we finish logging
@@ -319,100 +523,73 @@ public:
 };
 
 
-AsyncLogMessageQueue::AsyncLogMessageQueue(
-    size_t max_size_, const ProfileEvents::Event & event_on_passed_message_, const ProfileEvents::Event & event_on_drop_message_)
-    : event_on_passed_message(event_on_passed_message_)
-    , event_on_drop_message(event_on_drop_message_)
-    , max_size(max_size_)
+namespace
 {
-    if (max_size == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Asynchronous log message queue cannot have zero size");
+
+/// Builds the "dropped N messages" warning, reported in the channel that dropped them.
+AsyncLogMessagePtr makeDroppedMessagesWarning(size_t dropped)
+{
+    auto warning = std::make_shared<AsyncLogMessage>(Poco::Message(
+        "AsyncLogger",
+        fmt::format("We've dropped {} log messages in this channel due to queue overflow", dropped),
+        Poco::Message::PRIO_WARNING), false);
+    warning->msg_ext.query_id.clear();
+    return warning;
 }
 
-void AsyncLogMessageQueue::enqueueMessage(AsyncLogMessagePtr message)
+}
+
+void OwnAsyncSplitChannel::enqueueMessage(LogQueue & queue, AsyncLogMessagePtr message)
 {
-    ProfileEvents::incrementNoTrace(event_on_passed_message);
-    std::unique_lock lock(mutex);
-    size_t current_size = message_queue.size();
-    if (unlikely(current_size >= max_size))
+    ProfileEvents::incrementNoTrace(queue.event_on_passed_message);
+
+    if (unlikely(!queue.messages.tryPush(message)))
     {
-        /// If the queue is full we start dropping messages until it's less than half of the max size
-        /// in order to give the thread a change to recover and to reduce the amount of warning messages (about dropped messages)
-        /// which would contribute to fill the queue even more
-        dropped_messages++;
-        lock.unlock();
-        ProfileEvents::incrementNoTrace(event_on_drop_message);
-        return;
+        /// Queue full: drop the message and count it; the consumer warns about drops once it catches up.
+        queue.dropped_messages.fetch_add(1, std::memory_order_relaxed);
+        ProfileEvents::incrementNoTrace(queue.event_on_dropped_message);
     }
-
-    if (unlikely(dropped_messages))
-    {
-        String log = fmt::format("We've dropped {} log messages in this channel due to queue overflow", dropped_messages);
-        auto async_message = std::make_shared<AsyncLogMessage>(Poco::Message("AsyncLogMessageQueue", log, Poco::Message::PRIO_WARNING));
-        async_message->msg_ext.query_id.clear();
-        message_queue.push_back(async_message);
-        dropped_messages = 0;
-    }
-
-    message_queue.push_back(std::move(message));
-    /// Request the thread to flush as fast as possible (without acquiring the mutex every time)
-    if (current_size > max_size / 2)
-        request_flush = true;
-    if (unlikely(current_size == 0))
-        condition.notify_all();
 }
 
-AsyncLogMessagePtr AsyncLogMessageQueue::waitDequeueMessage()
+namespace
 {
-    std::unique_lock lock(mutex);
-    if (!message_queue.empty())
-    {
-        auto notification = std::move(message_queue.front());
-        message_queue.pop_front();
-        return notification;
-    }
 
-    condition.wait(lock);
-    if (message_queue.empty())
-        return nullptr;
+/// NOTE: errors are ignored, since nothing can be done.
+void reportFailedToAddToLogQueue()
+{
+    const std::string & exception_message = getCurrentExceptionMessage(true);
 
-    auto notification = std::move(message_queue.front());
-    message_queue.pop_front();
-    return notification;
+    writeRetry(STDERR_FILENO, "Failed to add message to the log queue: ");
+    writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
+    writeRetry(STDERR_FILENO, "\n");
 }
 
-AsyncLogMessageQueue::Queue AsyncLogMessageQueue::getCurrentQueueAndClear()
-{
-    std::unique_lock lock(mutex);
-    Queue new_queue;
-    std::swap(message_queue, new_queue);
-    return new_queue;
-}
-
-void AsyncLogMessageQueue::wakeUp()
-{
-    std::unique_lock lock(mutex);
-    condition.notify_one();
-}
-
-size_t AsyncLogMessageQueue::getCurrentMessageSize()
-{
-    std::unique_lock lock(mutex);
-    return message_queue.size();
 }
 
 void OwnAsyncSplitChannel::log(const Poco::Message & msg)
 {
-    log(Poco::Message(msg));
+    try
+    {
+        logImpl(copyMaskedAndCutLogMessage(msg), true);
+    }
+    catch (...)
+    {
+        /// Ok: the error is reported to stderr.
+        reportFailedToAddToLogQueue();
+    }
 }
 
 void OwnAsyncSplitChannel::log(Poco::Message && msg)
 {
+    logImpl(std::move(msg), false);
+}
+
+void OwnAsyncSplitChannel::logImpl(Poco::Message && msg, bool is_masked_and_cut)
+{
     try
     {
 #if defined(MEMORY_SANITIZER)
-        /// Catch which LOG call produces a message with uninitialized format string bytes.
-        /// STID 1478-2063: arm_msan stress test reports use-of-uninitialized-value in TextLog
+        /// Catch which LOG call produces uninitialized format string bytes (STID 1478-2063: arm_msan use-of-uninitialized-value in TextLog).
         {
             auto fmt = msg.getFormatString();
             __msan_check_mem_is_initialized(&fmt, sizeof(fmt));
@@ -420,10 +597,9 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
                 __msan_check_mem_is_initialized(fmt.data(), fmt.size());
         }
 #endif
-        /// Based on logger_useful.h this won't be called if the message is not needed
-        /// so we can create the AsyncLogMessage as it won't penalize performance by being unused
+        /// logger_useful.h skips this when the message isn't needed, so creating the AsyncLogMessage here is free.
         auto msg_priority = msg.getPriority();
-        auto notification = std::make_shared<AsyncLogMessage>(std::move(msg));
+        auto notification = std::make_shared<AsyncLogMessage>(std::move(msg), is_masked_and_cut);
         if (const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
             logs_queue && logs_queue->isNeeded(msg_priority, notification->msg.getSource()))
         {
@@ -435,23 +611,63 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
         if (channels.empty() && !text_log_max_priority_loaded)
             return;
 
+        auto log_synchronously = [&]
+        {
+            for (const auto & channel : channels)
+            {
+                if (channel->getPriority() >= msg_priority)
+                    channel->logExtended(notification->msg_ext);
+            }
+
+            if (text_log_max_priority_loaded >= msg_priority)
+            {
+                if (const auto text_log_locked = text_log.lock())
+                    logToSystemTextLogQueue(text_log_locked, notification->msg_ext, notification->msg_thread_name);
+            }
+        };
+
+        /// While the channel is stopped (before open, during the quiesce window around `remapExecutable`,
+        /// after close) there is no consumer thread, so deliver synchronously, as `OwnSplitChannel` does.
+        /// An enqueued message could otherwise be lost forever: if the server never reopens the channel -
+        /// e.g. startup fails because restarting the logging threads after the remap threw - the exception
+        /// unwinding out of `Server::main` is logged into queues that nobody will ever drain.
+        ///
+        /// Register before the second load so `closeAndJoinThreads` cannot drain and join between that load
+        /// and an async enqueue. If closing wins the race, the second load redirects this message to the
+        /// synchronous path; if this producer wins, closing waits for it before the final drain.
+        if (!is_open)
+        {
+            log_synchronously();
+            return;
+        }
+
+        active_async_loggers.fetch_add(1, std::memory_order_seq_cst);
+        if (!is_open)
+        {
+            if (active_async_loggers.fetch_sub(1, std::memory_order_seq_cst) == 1)
+                active_async_loggers.notify_all();
+            log_synchronously();
+            return;
+        }
+
+        SCOPE_EXIT({
+            if (active_async_loggers.fetch_sub(1, std::memory_order_seq_cst) == 1)
+                active_async_loggers.notify_all();
+        });
+
         for (size_t i = 0; i < queues.size(); i++)
         {
             if (channels[i]->getPriority() >= msg_priority)
-                queues[i]->enqueueMessage(notification);
+                enqueueMessage(*queues[i], notification);
         }
 
         if (text_log_max_priority_loaded >= msg_priority)
-            text_log_queue.enqueueMessage(std::move(notification));
+            enqueueMessage(text_log_queue, std::move(notification));
     }
     catch (...)
     {
-        const std::string & exception_message = getCurrentExceptionMessage(true);
-
-        /// NOTE: errors are ignored, since nothing can be done.
-        writeRetry(STDERR_FILENO, "Failed to add message to the log queue: ");
-        writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
-        writeRetry(STDERR_FILENO, "\n");
+        /// Ok: the error is reported to stderr.
+        reportFailedToAddToLogQueue();
     }
 }
 
@@ -461,37 +677,52 @@ void OwnAsyncSplitChannel::flushTextLogs()
     if (!text_log_locked)
         return;
 
-    /// If there is a query flushing already we must wait until it's done. Otherwise we will receive the notification to wake up
-    /// once the previous flush is finished, which is not what we need
-    /// This is not ideal and we could use some kind of flush id to wait only until the point when you entered this function
-    /// But notice that even if you call in many threads, they will all wait and be processed together in the same block once this is unlocked
-    text_log_queue.request_flush.wait(true, std::memory_order_seq_cst);
+    /// The async text-log thread services this handshake. It is not started when text_log.level is none at
+    /// startup (a later reload to none keeps it running, so messages accepted before still get flushed), and is
+    /// not running while logging is stopped around
+    /// remapExecutable (where the only caller is the fatal signal handler; the server accepts no connections
+    /// yet) nor after shutdown, so return instead of waiting forever for a flag nobody will clear. Anything
+    /// queued meanwhile is drained when the thread (re)starts.
+    if (!text_log_has_consumer || !is_open)
+        return;
 
-    /// We need to send an empty notification to wake up the thread if necessary
-    text_log_queue.request_flush = true;
-    text_log_queue.wakeUp();
+    /// Take a request number and wait until the async thread reports it as served. The thread checks the
+    /// request counter between messages and after each empty-queue sleep. A flush already in progress does
+    /// not release this caller: it has an older request number, and its drain boundary was sampled before
+    /// this increment, so it may not cover this caller's records.
+    const UInt64 my_request = text_log_flush_requested.fetch_add(1, std::memory_order_seq_cst) + 1;
 
-    /// Now we simply wait for the async thread to notify it has finished flushing
-    text_log_queue.request_flush.wait(true, std::memory_order_seq_cst);
+    UInt64 completed = text_log_flush_completed.load(std::memory_order_acquire);
+    while (completed < my_request)
+    {
+        /// The consumer thread may have exited (shutdown or remapExecutable) after the is_open check above.
+        /// Its final drain flushes everything queued and publishes the requests it observed; bail out
+        /// instead of waiting forever for a request nobody will serve.
+        if (!is_open)
+            return;
+        text_log_flush_completed.wait(completed, std::memory_order_acquire);
+        completed = text_log_flush_completed.load(std::memory_order_acquire);
+    }
 }
 
 AsyncLogQueueSizes OwnAsyncSplitChannel::getAsynchronousMetrics()
 {
     AsyncLogQueueSizes metrics;
+    std::lock_guard lock(registration_mutex);
     for (const auto & [name, channel] : name_to_channels)
     {
         for (size_t i = 0; i < channels.size(); i++)
         {
             if (channels[i] == channel.get())
             {
-                metrics.push_back({name, queues[i]->getCurrentMessageSize()});
+                metrics.push_back({name, queues[i]->messages.size()});
                 break;
             }
         }
     }
 
     if (text_log.lock())
-        metrics.push_back({"TextLog", text_log_queue.getCurrentMessageSize()});
+        metrics.push_back({"TextLog", text_log_queue.messages.size()});
 
     return metrics;
 }
@@ -500,26 +731,39 @@ void OwnAsyncSplitChannel::runChannel(size_t i)
 {
     DB::setThreadName(ThreadName::ASYNC_LOGGER);
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-    auto notification = queues[i]->waitDequeueMessage();
+    LogQueue & queue = *queues[i];
     const auto & extended_channel = channels[i];
 
-    auto log_notification = [&](auto & async_message)
+    auto report_dropped_messages = [&]()
     {
-        if (!async_message)
+        if (likely(queue.dropped_messages.load(std::memory_order_relaxed) == 0))
             return;
-        if (const auto * own_notification = dynamic_cast<const AsyncLogMessage *>(async_message.get()))
-            extended_channel->logExtended(own_notification->msg_ext);
+
+        size_t dropped = queue.dropped_messages.exchange(0, std::memory_order_relaxed);
+        try
+        {
+            extended_channel->logExtended(makeDroppedMessagesWarning(dropped)->msg_ext);
+        }
+        catch (...)
+        {
+            /// Don't lose the count if we failed to report it
+            queue.dropped_messages.fetch_add(dropped, std::memory_order_relaxed);
+            throw;
+        }
     };
 
     auto flush_queue = [&]()
     {
-        /// We want to process only what's currently in the queue and not block other logging
-        auto queue = queues[i]->getCurrentQueueAndClear();
-        while (!queue.empty())
+        /// Exact, bounded flush boundary: drain every message enqueued before close() flipped is_open
+        /// (pushes happen-before this thread's read of is_open == false) and no later arrival, so producers
+        /// can't prolong the flush; dequeueMessageForFlush waits out any slot still being published.
+        const size_t target = queue.messages.enqueuePosition();
+        while (queue.messages.dequeuePosition() < target)
         {
-            auto notif = std::move(queue.front());
-            queue.pop_front();
-            log_notification(notif);
+            auto notif = dequeueMessageForFlush(queue.messages);
+            if (!notif)
+                break;
+            extended_channel->logExtended(notif->msg_ext);
         }
     };
 
@@ -527,14 +771,20 @@ void OwnAsyncSplitChannel::runChannel(size_t i)
     {
         try
         {
-            log_notification(notification);
-            if (queues[i]->request_flush)
+            AsyncLogMessagePtr message;
+            if (queue.messages.tryPop(message))
             {
-                flush_queue();
-                queues[i]->request_flush = false;
+                extended_channel->logExtended(message->msg_ext);
             }
-
-            notification = queues[i]->waitDequeueMessage();
+            else
+            {
+                /// Empty queue: sleep, then report overflow drops here. tryPop can also fail while a producer
+                /// holds an unpublished slot, so only warn once the queue is truly drained (size()==0), else
+                /// the warning could overtake real messages still being enqueued.
+                sleepForMilliseconds(sleep_on_empty_queue_ms);
+                if (queue.messages.size() == 0)
+                    report_dropped_messages();
+            }
         }
         catch (...)
         {
@@ -547,9 +797,14 @@ void OwnAsyncSplitChannel::runChannel(size_t i)
 
     try
     {
-        /// Flush everything before closing
-        log_notification(notification);
+        /// A producer can have passed the second `is_open` check before close flipped the flag.
+        /// Do not sample the final queue boundary until all such producers have published, or its
+        /// message could be enqueued after this consumer exits.
+        waitForActiveAsyncLoggers();
+
+        /// Flush everything before closing and report the drops which were not reported yet.
         flush_queue();
+        report_dropped_messages();
     }
     catch (...)
     {
@@ -564,53 +819,80 @@ void OwnAsyncSplitChannel::runTextLog()
 {
     DB::setThreadName(ThreadName::ASYNC_TEXT_LOG);
 
-    auto log_notification = [](auto & message, const std::shared_ptr<SystemLogQueue<TextLogElement>> & text_log_locked)
+    auto report_dropped_messages = [&](const std::shared_ptr<SystemLogQueue<TextLogElement>> & text_log_locked)
     {
-        if (const auto * own_notification = dynamic_cast<const AsyncLogMessage *>(message.get()))
-            logToSystemTextLogQueue(text_log_locked, own_notification->msg_ext, own_notification->msg_thread_name);
+        if (likely(text_log_queue.dropped_messages.load(std::memory_order_relaxed) == 0))
+            return;
+
+        size_t dropped = text_log_queue.dropped_messages.exchange(0, std::memory_order_relaxed);
+        try
+        {
+            const auto warning = makeDroppedMessagesWarning(dropped);
+            logToSystemTextLogQueue(text_log_locked, warning->msg_ext, warning->msg_thread_name);
+        }
+        catch (...)
+        {
+            /// Don't lose the count if we failed to report it
+            text_log_queue.dropped_messages.fetch_add(dropped, std::memory_order_relaxed);
+            throw;
+        }
     };
 
     auto flush_queue = [&](const std::shared_ptr<SystemLogQueue<TextLogElement>> & text_log_locked)
     {
-        /// We want to process only what's currently in the queue and not block other logging
-        auto queue = text_log_queue.getCurrentQueueAndClear();
-        while (!queue.empty())
+        /// Exact, bounded flush boundary: SYSTEM FLUSH LOGS relies on every record accepted before the
+        /// request reaching text_log before flushImpl samples the last index. This position is sampled
+        /// after the request counter is loaded, so it covers every record enqueued before a served request
+        /// (see the handshake comment in the header); size() would be imprecise while producers run.
+        /// Drain up to it, waiting out any slot still being published. Later arrivals aren't included,
+        /// so producers can't prolong the flush.
+        const size_t target = text_log_queue.messages.enqueuePosition();
+        while (text_log_queue.messages.dequeuePosition() < target)
         {
-            auto notif = std::move(queue.front());
-            queue.pop_front();
-            if (notif)
-                log_notification(notif, text_log_locked);
+            auto notif = dequeueMessageForFlush(text_log_queue.messages);
+            if (!notif)
+                break;
+            logToSystemTextLogQueue(text_log_locked, notif->msg_ext, notif->msg_thread_name);
         }
     };
 
-    auto notification = text_log_queue.waitDequeueMessage();
     while (is_open)
     {
         try
         {
-            if (text_log_queue.request_flush)
+            auto text_log_locked = text_log.lock();
+            if (!text_log_locked)
+                return;
+
+            /// Load the request counter before sampling the queue position in flush_queue, so the drain
+            /// boundary covers every record enqueued before the requests served here (see the header).
+            /// text_log_flush_completed is only written by this thread, so a relaxed read is exact.
+            const UInt64 flush_requested = text_log_flush_requested.load(std::memory_order_seq_cst);
+            if (text_log_flush_completed.load(std::memory_order_relaxed) < flush_requested)
             {
-                auto text_log_locked = text_log.lock();
-                if (!text_log_locked)
-                    return;
-
-                if (notification)
-                    log_notification(notification, text_log_locked);
-
                 flush_queue(text_log_locked);
-
-                text_log_queue.request_flush = false;
-                text_log_queue.request_flush.notify_all();
+                /// Emit the drop warning as part of the flush, before releasing the waiters, so SYSTEM FLUSH
+                /// LOGS / shutdown can't miss the only record that tells users messages were dropped.
+                report_dropped_messages(text_log_locked);
+                text_log_flush_completed.store(flush_requested, std::memory_order_release);
+                text_log_flush_completed.notify_all();
+                continue;
             }
-            else if (notification)
+
+            AsyncLogMessagePtr message;
+            if (text_log_queue.messages.tryPop(message))
             {
-                auto text_log_locked = text_log.lock();
-                if (!text_log_locked)
-                    return;
-                log_notification(notification, text_log_locked);
+                logToSystemTextLogQueue(text_log_locked, message->msg_ext, message->msg_thread_name);
             }
-
-            notification = text_log_queue.waitDequeueMessage();
+            else
+            {
+                /// Empty queue: sleep, then report overflow drops here. tryPop can also fail while a producer
+                /// holds an unpublished slot, so only warn once the queue is truly drained (size()==0), else
+                /// the warning could overtake real messages still being enqueued.
+                sleepForMilliseconds(sleep_on_empty_queue_ms);
+                if (text_log_queue.messages.size() == 0)
+                    report_dropped_messages(text_log_locked);
+            }
         }
         catch (...)
         {
@@ -623,14 +905,22 @@ void OwnAsyncSplitChannel::runTextLog()
 
     try
     {
-        /// We want to flush everything already in the queue before closing so all messages are logged
+        /// Flush everything still queued before closing, and report any drops not yet reported.
         auto text_log_locked = text_log.lock();
         if (!text_log_locked)
             return;
 
-        if (notification)
-            log_notification(notification, text_log_locked);
+        /// See `runChannel`: the final queue boundary must be sampled only after every producer
+        /// which entered the asynchronous path before close has finished publishing.
+        waitForActiveAsyncLoggers();
+
+        const UInt64 flush_requested = text_log_flush_requested.load(std::memory_order_seq_cst);
         flush_queue(text_log_locked);
+        report_dropped_messages(text_log_locked);
+        /// Release flushers racing with shutdown: this drain took everything they enqueued (their remaining
+        /// recourse is the is_open check, close() publishes once more after the join for the late ones).
+        text_log_flush_completed.store(flush_requested, std::memory_order_release);
+        text_log_flush_completed.notify_all();
     }
     catch (...)
     {
@@ -657,26 +947,47 @@ void OwnAsyncSplitChannel::addChannel(
     if (is_open)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempted to register channel '{}' while the split channel is open", name);
 
-    auto element = name_to_channels.try_emplace(name, channel);
-    if (!element.second)
+    std::lock_guard lock(registration_mutex);
+    if (name_to_channels.contains(name))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Channel {} is already registered", name);
-    channel->setLevel(level);
 
+    /// Do everything that can throw before changing any state, so a failure leaves the object as it was and
+    /// `channels`, `queues`, `threads` and `runnables` keep the same size for getAsynchronousMetrics.
+    auto queue = std::make_unique<LogQueue>(async_queue_size, event_on_passed_message_, event_on_dropped_message_);
+    const size_t i = channels.size();
+    auto runnable = std::make_unique<OwnRunnableForChannel>(*this, i);
+    channels.reserve(i + 1);
+    queues.reserve(i + 1);
+    threads.reserve(i + 1);
+    runnables.reserve(i + 1);
+    auto element = name_to_channels.try_emplace(name, channel);
+
+    /// Nothing below can throw.
+    channel->setLevel(level);
     channels.emplace_back(element.first->second.get());
-    queues.emplace_back(std::make_unique<AsyncLogMessageQueue>(async_queue_size, event_on_passed_message_, event_on_dropped_message_));
+    queues.emplace_back(std::move(queue));
     threads.emplace_back(nullptr);
-    const size_t i = threads.size() - 1;
-    runnables.emplace_back(new OwnRunnableForChannel(*this, i));
+    runnables.emplace_back(std::move(runnable));
 }
 
 void OwnAsyncSplitChannel::addTextLog(std::shared_ptr<DB::TextLogQueue> log_queue, int max_priority)
 {
     if (is_open)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempted to register channel for text_log while the split channel is open");
+    std::lock_guard lock(registration_mutex);
     text_log = log_queue;
     text_log_max_priority.store(max_priority, std::memory_order_relaxed);
     text_log_thread = nullptr;
     text_log_runnable = std::make_unique<OwnRunnableForTextLog>(*this);
+}
+
+void OwnAsyncSplitChannel::setTextLogLevel(int max_priority)
+{
+    /// The consumer thread is started in `open` only when the initial level is not 0. Without it,
+    /// raising the level would enqueue messages nobody drains, so keep text_log off in that case.
+    if (!text_log_runnable || (is_open && !text_log_has_consumer))
+        return;
+    text_log_max_priority.store(max_priority, std::memory_order_relaxed);
 }
 
 void OwnAsyncSplitChannel::setLevel(const std::string & name, int level)

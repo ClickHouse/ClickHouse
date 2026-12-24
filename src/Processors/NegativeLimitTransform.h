@@ -1,6 +1,7 @@
 #pragma once
 
-#include <deque>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
@@ -46,7 +47,8 @@ private:
 
     bool with_ties;
     const SortDescription description;
-    std::vector<size_t> sort_column_positions;
+    bool is_shard_limit = false;
+    VectorWithMemoryTracking<size_t> sort_column_positions;
 
     /// Total rows currently queued across all inputs.
     UInt64 queued_row_count = 0;
@@ -68,7 +70,10 @@ private:
 
     UInt64 num_input_ports_finished = 0;
 
-    std::vector<PortsData> ports_data;
+    VectorWithMemoryTracking<PortsData> ports_data;
+
+    /// Inputs are not requested before an output asks for data.
+    bool was_output_needed = false;
 
     /// `Pull` stage: it ends when all input ports are closed.
     /// `Push` stage: it starts immediately after the `Pull` stage and it ends
@@ -86,7 +91,7 @@ private:
 
     /// Stores the pending chunks. With ties, chunks before the tie-run start are
     /// discarded during Pull. A deque is used for indexed access during boundary tracking.
-    std::deque<Chunk> chunks;
+    DequeWithMemoryTracking<Chunk> chunks;
 
     /// WITH TIES boundary tracking state.
     /// The boundary is the first row of the limit window.
@@ -117,6 +122,9 @@ public:
 
     InputPort & getInputPort() { return inputs.front(); }
     OutputPort & getOutputPort() { return outputs.front(); }
+
+    void markAsShardLimit() { is_shard_limit = true; }
+    bool isShardLimit() const { return is_shard_limit; }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
     void setInputPortHasCounter(size_t pos) { ports_data[pos].input_port_has_counter = true; }

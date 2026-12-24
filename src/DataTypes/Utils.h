@@ -7,13 +7,58 @@ namespace DB
 
 /** Returns true if from_type can be safely cast to to_type.
   *
+  * "Safely" means every value of from_type is representable in to_type, including NULL: a target that
+  * cannot hold a NULL is not a safe destination for a source that can produce one.
+  *
   * Examples:
   * From type UInt8 to type UInt16 returns true.
   * From type UInt16 to type UInt8 returns false.
   * From type String to type LowCardinality(String) returns true.
   * From type LowCardinality(String) to type String returns true.
   * From type String to type UInt8 returns false.
+  * From type Decimal(38, 0) to type Decimal(38, 30) returns false: 10^9 does not fit at scale 30.
   */
 bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type);
+
+/** Returns true if converting a column from `from` to `to` keeps the order of its values AND maps distinct
+  * values to distinct ones. A stream sorted by the `from` column is still sorted after the conversion, and
+  * so are the runs of equal values that DISTINCT and LIMIT BY over a sorted stream rely on.
+  *
+  * Injectivity is required because the `Array` branch composes the check elementwise, and a collapsing
+  * element conversion would reorder arrays. Unrecognised pairs are refused: a false "safe" gives wrong
+  * results, a false "unsafe" costs a pushdown.
+  *
+  * Examples:
+  * From type Int32 to type Int64 returns true.
+  * From type UInt64 to type Int64 returns false (equal width, the sign bit flips the order).
+  * From type String to type Int8 returns false ('10' sorts before '2' as a string and after it as a number).
+  * From type Int64 to type Nullable(Int64) returns true.
+  * From type LowCardinality(Int32) to type Int64 returns true.
+  * From type Float32 to type Float64 returns true.
+  * From type Decimal(9, 2) to type Decimal(18, 4) returns true; to type Decimal(18, 1) returns false (it rounds).
+  * From type FixedString(3) to type String returns true.
+  */
+bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
+
+/** Returns true if row `n` of `lhs` (of type `lhs_type`) and row `m` of `rhs` (of type `rhs_type`) are the same value.
+  *
+  * Unlike `Field::operator==` and `IColumn::compareAt`, it is exact: a function of the same value gives the same result.
+  * - `Const`, `Sparse`, `LowCardinality` and `Nullable` do not change a value. A NULL is the same value only as another NULL.
+  * - The integers of all types are compared by their values: `toUInt8(1)` and `toInt32(1)` are the same value.
+  * - The floating point values are compared by their bits: `0.` and `-0.` are other values, and so are NaNs with other
+  *   payloads. Values of other floating point types are the same if the conversion to `Float64` gives the same bits.
+  * - `Array`, `Tuple` and `Map` are compared by their elements. `Variant` needs the same type, and `Dynamic` needs the same
+  *   types of the values: `CAST(toDateTime(0), 'Dynamic')` and `CAST(toUInt32(0), 'Dynamic')` are other values.
+  * - The other types without floating point values (strings, dates, decimals, enums, ...) need equal types (`IDataType::equals`)
+  *   and are compared with `compareAt`.
+  * In all other cases, e.g. for `JSON` or an aggregate function state, the result is false.
+  *
+  * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
+  * and the caller checks the types if a function depends on them.
+  *
+  * A false result for the same value is allowed, mostly for values of other types, and must not give wrong results: the caller
+  * only loses a match, e.g. the index analysis does not use the key. A true result for other values gives wrong results.
+  */
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
 
 }
