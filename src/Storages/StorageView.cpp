@@ -73,6 +73,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Planner/findQueryForParallelReplicas.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Databases/IDatabase.h>
 
 namespace DB
@@ -87,6 +88,7 @@ namespace Setting
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
+    extern const SettingsBool parallel_replicas_for_queries_with_multiple_tables;
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
@@ -857,6 +859,13 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                         || query_node.hasLimit() || query_node.hasOffset()
                         || query_node.hasLimitAfter() || query_node.hasLimitUntil()
                         || hasWindowFunctionNodes(query_node.getProjectionNode()))
+                        return nullptr;
+
+                    /// An `IN` that a step may evaluate with a join turns parallel replicas off for this (sub)query
+                    /// when its own context disables them for multiple tables (see `disableParallelReplicasForMultipleTablesQueryIfNeeded`).
+                    if (context->canUseParallelReplicasOnInitiator()
+                        && !query_node.getContext()->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                        && mayEvaluateInWithJoin(query_node))
                         return nullptr;
 
                     current_context = query_node.getContext();

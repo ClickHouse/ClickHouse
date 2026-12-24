@@ -224,8 +224,10 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
-                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
-                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join. The planner of this (sub)query
+                /// decides it with its own context (see `disableParallelReplicasForMultipleTablesQueryIfNeeded`).
+                if ((!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                     || !query_node_to_process.getContext()->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables])
                     && mayEvaluateInWithJoin(query_node_to_process))
                     return {};
 
@@ -703,8 +705,10 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
-                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
-                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join. The planner of this (sub)query
+                /// decides it with its own context (see `disableParallelReplicasForMultipleTablesQueryIfNeeded`).
+                if ((!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                     || !query_node_to_process.getContext()->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables])
                     && mayEvaluateInWithJoin(query_node_to_process))
                     return nullptr;
 

@@ -1,6 +1,7 @@
 -- A subquery or a view body whose own SETTINGS turn parallel replicas off is read once, not once per replica.
 -- index_granularity = 1 gives every replica marks; the EXPLAIN section checks that nothing is shipped to the replicas.
 
+DROP VIEW IF EXISTS v_in_join_off;
 DROP VIEW IF EXISTS v_off_nested;
 DROP VIEW IF EXISTS v_off_over_leaf;
 DROP VIEW IF EXISTS v_off_sub;
@@ -25,6 +26,7 @@ CREATE VIEW v_ck AS SELECT a FROM t_pr SETTINGS parallel_replicas_mode = 'custom
 CREATE VIEW v_off_sub AS SELECT a FROM (SELECT a FROM t_pr SETTINGS enable_parallel_replicas = 0);
 CREATE VIEW v_off_nested AS SELECT a FROM v_off;
 CREATE VIEW v_off_over_leaf AS SELECT a FROM v_leaf SETTINGS enable_parallel_replicas = 0;
+CREATE VIEW v_in_join_off AS SELECT a FROM t_pr WHERE a IN (SELECT number FROM numbers(10)) SETTINGS parallel_replicas_for_queries_with_multiple_tables = 0, rewrite_in_to_join = 1;
 
 SET automatic_parallel_replicas_mode = 0;
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
@@ -38,6 +40,8 @@ SELECT count(), sum(a) FROM (SELECT a FROM t_pr SETTINGS max_parallel_replicas =
 SELECT count(), sum(a) FROM (SELECT a FROM t_pr SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'a') SETTINGS serialize_query_plan = 0;
 SELECT count(), sum(a) FROM (SELECT l.a AS a FROM t_pr AS l INNER JOIN t_pr_r AS r USING a SETTINGS parallel_replicas_for_queries_with_multiple_tables = 0);
 SELECT count(), sum(a) FROM (SELECT l.a AS a FROM t_pr AS l INNER JOIN t_pr_r AS r USING a SETTINGS parallel_replicas_for_queries_with_multiple_tables = 1) SETTINGS parallel_replicas_for_queries_with_multiple_tables = 0;
+-- An `IN` that may be evaluated with a join counts as multiple tables.
+SELECT count(), sum(a) FROM (SELECT a FROM t_pr WHERE a IN (SELECT number FROM numbers(10)) SETTINGS parallel_replicas_for_queries_with_multiple_tables = 0, rewrite_in_to_join = 1);
 
 SELECT '-- views';
 SELECT count(), sum(a) FROM v_on;
@@ -47,6 +51,7 @@ SELECT count(), sum(a) FROM v_ck SETTINGS serialize_query_plan = 0;
 SELECT count(), sum(a) FROM v_off_sub;
 SELECT count(), sum(a) FROM v_off_nested;
 SELECT count(), sum(a) FROM v_off_over_leaf;
+SELECT count(), sum(a) FROM v_in_join_off;
 
 -- Shipped SQL only exists with query-based parallel replicas.
 SET parallel_replicas_plan_based = 0;
@@ -64,6 +69,7 @@ SELECT 'v_off_sub', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_off_sub) WHER
 SELECT 'v_off_nested', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_off_nested) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
 SELECT 'v_off_over_leaf', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_off_over_leaf) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
 
+DROP VIEW v_in_join_off;
 DROP VIEW v_off_nested;
 DROP VIEW v_off_over_leaf;
 DROP VIEW v_off_sub;
