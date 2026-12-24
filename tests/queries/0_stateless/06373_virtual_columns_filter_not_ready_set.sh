@@ -72,9 +72,9 @@ check merge_tree_text_index $CLICKHOUSE_CLIENT --query "
     SELECT * FROM mergeTreeTextIndex(currentDatabase(), p_text, idx) WHERE part_name IN ${SET} ${BREAK}"
 
 # System tables filter their rows by such sets before the read too.
-check system_databases $CLICKHOUSE_CLIENT --query "SELECT * FROM system.databases WHERE name IN ${SET} ${BREAK}"
+check system_databases $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.databases WHERE name IN ${SET} ${BREAK}"
 for table in tables columns parts mutations; do
-    check "system_${table}" $CLICKHOUSE_CLIENT --query "SELECT * FROM system.${table} WHERE database IN ${SET} ${BREAK}"
+    check "system_${table}" $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.${table} WHERE database IN ${SET} ${BREAK}"
 done
 $CLICKHOUSE_CLIENT --query "SELECT uniqExact(table) FROM system.parts WHERE active AND database IN (SELECT currentDatabase()) AND table IN (SELECT 'p_mt')"
 
