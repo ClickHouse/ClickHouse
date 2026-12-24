@@ -463,6 +463,7 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
 
+/// `narrow_relation_statistics`: load the statistics only of the columns in the join conditions, not of all columns of the relations.
 void optimizeJoinLogicalImpl(
     JoinStepLogical * join_step,
     QueryPlan::Node & node,
