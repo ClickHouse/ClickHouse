@@ -82,9 +82,12 @@ public:
         ContextPtr context_,
         std::unique_ptr<MaterializedPostgreSQLSettings> replication_settings);
 
+    ~StorageMaterializedPostgreSQL() override;
+
     String getName() const override { return "MaterializedPostgreSQL"; }
     bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
+    void startup() override;
     void shutdown(bool is_drop) override;
 
     /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
