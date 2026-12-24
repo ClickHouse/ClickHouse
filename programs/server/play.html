@@ -1683,6 +1683,28 @@
             flex: 1;
         }
 
+        /* A phone: the buttons take the whole row, so the progress line goes below them. */
+        @media (max-width: 700px)
+        {
+            #run_div
+            {
+                flex-wrap: wrap;
+                row-gap: 0.25rem;
+            }
+
+            #hint
+            {
+                margin-right: auto;
+            }
+
+            query-progress
+            {
+                order: 1;
+                flex: 1 0 100%;
+                min-width: 0;
+            }
+        }
+
         #run, #run-all
         {
             grid-area: run;
@@ -2742,10 +2764,12 @@ class QueryProgressElement extends HTMLElement
                        on the left and the read stats on the right - so the progress-bar gradient
                        renders behind all of them. A flex row (not grid) so the Logs toggle, hidden
                        until a framing query has logs, leaves no gap when absent (a display:none flex
-                       item is skipped, along with its gap). */
+                       item is skipped, along with its gap). The progress area wraps below the
+                       toggles when they leave it less than its flex-basis. */
                     display: flex;
+                    flex-wrap: wrap;
                     align-items: center;
-                    gap: 1rem;
+                    column-gap: 1rem;
                 }
 
                 /* The view toggles sit at the front of the line (just before the progress area) and
@@ -2793,35 +2817,37 @@ class QueryProgressElement extends HTMLElement
 
                 /* The progress area: the --progress gradient fills left-to-right as the query runs,
                    behind everything on this line - the rows-in-result/elapsed text and realtime
-                   resource usage (left) and the read stats (right). Two columns: the left column
-                   fits the elapsed/metrics text (never clipped), the read stats take all the
-                   remaining width in the right column and wrap there when long.
+                   resource usage (left) and the read stats (right). When the two do not fit side by
+                   side (a phone), the read stats go to a line of their own, starting from the left,
+                   and each part has the full width to wrap in.
 
-                   Two background layers, both keyed to the same --progress stop over the full width
-                   so they correspond exactly:
-                     1) the text mask - gray -> peak color -> black -> gray - clipped to text, so
-                        every glyph (left metrics and right read stats alike) is tinted by where it
-                        sits over the fill: readable on the bright bar, the usual gray off it;
-                     2) the visible bar - the colored fill - clipped to the box, drawn only one text
-                        line tall (background-size height 1lh, not repeated), so when the read stats
-                        wrap and grow the area the fill stays a single-line strip on the first line
+                   Three background layers, the first and the last keyed to the same --progress stop
+                   over the full width so they correspond exactly:
+                     1) the text mask of the first line - gray -> peak color -> black -> gray -
+                        clipped to text, so every glyph (left metrics and right read stats alike) is
+                        tinted by where it sits over the fill: readable on the bright bar, the usual
+                        gray off it;
+                     2) the text mask of the lines below it, which have no bar behind them: gray;
+                     3) the visible bar - the colored fill - clipped to the box, drawn only one text
+                        line tall (background-size height 1lh, not repeated), so when the text wraps
+                        and grows the area the fill stays a single-line strip on the first line
                         rather than a tall block.
                    The gradients are declared here (not in a custom property) so that var(--progress)
                    is substituted against this element's live value, not baked at the theme's :root.
                    The peak color/fraction vary by theme: light uses black at fraction 1 (a plain
                    gray -> black), dark uses white at fraction 0.25 (gray -> white over the first
                    quarter, then a jump to black). The children inherit the transparent text fill, so
-                   their glyphs reveal the masked gradient. Shown as grid from JS. */
+                   their glyphs reveal the masked gradient. Shown as flex from JS. */
                 #progress
                 {
                     display: none;
-                    flex: 1;
+                    flex: 1 1 15rem;
                     min-width: 0;
-                    grid-template-columns: auto minmax(0, 1fr);
+                    flex-wrap: wrap;
+                    justify-content: space-between;
                     column-gap: 0.75rem;
                     align-items: baseline;
                     overflow: hidden;
-                    white-space: nowrap;
                     font-size: 10pt;
                     background:
                         linear-gradient(to right,
@@ -2830,14 +2856,16 @@ class QueryProgressElement extends HTMLElement
                             #000 calc(var(--progress, 0%) * var(--progress-text-peak-fraction)),
                             #000 var(--progress, 0%),
                             var(--misc-text-color) var(--progress, 0%)),
+                        linear-gradient(var(--misc-text-color), var(--misc-text-color)),
                         linear-gradient(to right,
                             transparent 0%,
                             var(--progress-color) var(--progress, 0%),
                             transparent var(--progress, 0%));
-                    -webkit-background-clip: text, border-box;
-                    background-clip: text, border-box;
+                    -webkit-background-clip: text, text, border-box;
+                    background-clip: text, text, border-box;
                     background-repeat: no-repeat;
-                    background-size: 100% 100%, 100% 1lh;
+                    background-position: 0 0, 0 1lh, 0 0;
+                    background-size: 100% 1lh, 100% calc(100% - 1lh), 100% 1lh;
                     color: transparent;
                     -webkit-text-fill-color: transparent;
                     /* Equal-width digits so numbers do not shift as their digits change; combined
@@ -2846,28 +2874,9 @@ class QueryProgressElement extends HTMLElement
                     font-variant-numeric: tabular-nums;
                 }
 
-                #stats
-                {
-                    /* The right column of the progress area, right-aligned, so the read stats sit at
-                       the right end over the bar. Takes all the remaining width and is allowed to wrap
-                       (overriding the area's nowrap), so a long read-stats string wraps within that
-                       width - growing the area's height - instead of crowding the elapsed/metrics
-                       text. Its glyphs are tinted by the container's text mask (see #progress). */
-                    grid-row: 1;
-                    grid-column: 2;
-                    white-space: normal;
-                    text-align: right;
-                }
-
-                /* The elapsed time and the realtime metrics (CPU, memory, disk - shown like
-                   clickhouse-client does) share this one element in the left column of the progress
-                   area, over the bar. Its glyphs are tinted by the container's text mask (see
-                   #progress) just like the read stats. */
-                #progress-text
-                {
-                    grid-row: 1;
-                    grid-column: 1;
-                }
+                /* #progress-text holds the elapsed time and the realtime metrics (CPU, memory, disk -
+                   shown like clickhouse-client does), #stats the read stats. The glyphs of both are
+                   tinted by the container's text masks (see #progress). */
 
                 /* The view toggles, elapsed time, realtime metrics, and rows/bytes progress use a
                    monospace font, so the numbers line up and stay steady as they change. */
@@ -3114,7 +3123,7 @@ class QueryProgressElement extends HTMLElement
         const separator = (elapsed && metrics) ? '\u2007' : ''; /// a single figure space (does not collapse); metric padding adds any extra
         this._progressText.textContent = elapsed + separator + metrics;
         if (elapsed || metrics)
-            this._progress.style.display = 'grid';
+            this._progress.style.display = 'flex';
     }
 
     /// Left-pad a metric string with non-breaking spaces so its width never shrinks below the widest
