@@ -12670,16 +12670,16 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
             /// The partition key gives other partitions: `toYYYYMM(time)` puts the last hours of a month into the next
             /// month there. The data parts get the partitions of this table, as they do for a different partition key,
             /// and a part with rows of two partitions cannot be attached.
-            const auto function = findFunctionDependentOnServerTimeZone(my_metadata->getPartitionKeyAST(), my_metadata->getColumns());
-            if (!another_partition_key && function)
+            const auto dependence = findDependenceOnServerTimeZone(my_metadata->getPartitionKeyAST(), my_metadata->getColumns());
+            if (!another_partition_key && dependence)
             {
                 another_partition_key = true;
                 note_about_another_partition_key = fmt::format(
-                    "The data parts need a partition of table {}, because its partition key has the function {}, which can "
+                    "The data parts need a partition of table {}, because its partition key has {}, which can "
                     "depend on the time zone of the server, and the time zone is {} here and {} for the source table. "
                     "To attach the data with the partitions of the source table, name the time zone in the partition key "
                     "of this table, like `toYYYYMM(time, '{}')`",
-                    getStorageID().getNameForLogs(), backQuote(*function), my_time_zone.getTimeZone(), other_time_zone, other_time_zone);
+                    getStorageID().getNameForLogs(), *dependence, my_time_zone.getTimeZone(), other_time_zone, other_time_zone);
             }
         }
 
@@ -12833,10 +12833,10 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
             const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
             if (const auto missing = findMissingColumnDependentOnServerTimeZone(my_metadata->getColumns(), part->getColumns()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Data part {} of the source table does not have the column {}, and the expression that its values "
-                    "are calculated by has the function {}, which can depend on the time zone of the server, "
+                    "Data part {} of the source table does not have the column {}, and its values are calculated with {}, "
+                    "which can depend on the time zone of the server, "
                     "and the time zone is {} for the source table and {} for table {}",
-                    part->name, backQuote(missing->column), backQuote(missing->function),
+                    part->name, backQuote(missing->column), missing->dependence,
                     another_time_zone, DateLUT::serverTimezoneInstance().getTimeZone(), getStorageID().getNameForLogs());
         }
 

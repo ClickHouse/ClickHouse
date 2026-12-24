@@ -5,6 +5,12 @@
 #include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TimezoneMixin.h>
 #include <Functions/FunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -14,6 +20,7 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 
 #include <string_view>
 #include <unordered_set>
@@ -114,6 +121,111 @@ String getCanonicalName(const ASTFunction & function)
     return functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name));
 }
 
+/// What a type has of dates and times, also inside a composite type.
+struct DatesAndTimesInType
+{
+    bool date = false;
+    /// A `DateTime` or a `DateTime64` that does not name its time zone.
+    bool moment_without_time_zone = false;
+};
+
+void findDatesAndTimesInType(const DataTypePtr & type, DatesAndTimesInType & res)
+{
+    if (const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(type.get()))
+    {
+        res.moment_without_time_zone |= !with_time_zone->hasExplicitTimeZone();
+    }
+    else if (isDateOrDate32(type))
+    {
+        res.date = true;
+    }
+    else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        findDatesAndTimesInType(nullable->getNestedType(), res);
+    }
+    else if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+    {
+        findDatesAndTimesInType(low_cardinality->getDictionaryType(), res);
+    }
+    else if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        findDatesAndTimesInType(array->getNestedType(), res);
+    }
+    else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        for (const auto & element : tuple->getElements())
+            findDatesAndTimesInType(element, res);
+    }
+    else if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        findDatesAndTimesInType(map->getKeyType(), res);
+        findDatesAndTimesInType(map->getValueType(), res);
+    }
+}
+
+bool mentionsColumnWithMomentWithoutTimeZone(const ASTPtr & ast, const ColumnsDescription & columns)
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (const auto * column = columns.tryGet(identifier->name()))
+        {
+            DatesAndTimesInType in_type;
+            findDatesAndTimesInType(column->type, in_type);
+            if (in_type.moment_without_time_zone)
+                return true;
+        }
+    }
+
+    return std::ranges::any_of(
+        ast->children, [&](const ASTPtr & child) { return child && mentionsColumnWithMomentWithoutTimeZone(child, columns); });
+}
+
+/** The values of a column with a `DEFAULT`, `MATERIALIZED` or `ALIAS` expression are the values of the expression
+  * converted to the type of the column, and this conversion is written nowhere:
+  * `ts DateTime DEFAULT '2026-11-15 12:00:00'` reads the string in the time zone of the server.
+  * The type of the expression is not known here, so the answer goes by what is known and is conservative.
+  */
+bool conversionToTypeOfColumnCanDependOnServerTimeZone(const ColumnDescription & column, const ColumnsDescription & columns)
+{
+    const auto & expression = column.default_desc.expression;
+
+    /// Another column of the same type: nothing is converted.
+    if (const auto * identifier = expression->as<ASTIdentifier>())
+    {
+        const auto * source = columns.tryGet(identifier->name());
+        if (source && source->type->equals(*column.type))
+            return false;
+    }
+
+    DatesAndTimesInType in_type;
+    findDatesAndTimesInType(column.type, in_type);
+
+    /// Something becomes a moment in the time zone of the server.
+    if (in_type.moment_without_time_zone)
+        return true;
+
+    /// A string is read as a date in no time zone. A number can be a number of seconds since the epoch,
+    /// and a moment has its date in a time zone.
+    if (in_type.date)
+    {
+        const auto * literal = expression->as<ASTLiteral>();
+        return !literal || literal->value.getType() != Field::Types::String;
+    }
+
+    /// A moment in the time zone of the server becomes a text.
+    return mentionsColumnWithMomentWithoutTimeZone(expression, columns);
+}
+
+String describeFunction(const ASTFunction & function)
+{
+    return fmt::format("the function {}", backQuote(function.name));
+}
+
+String describeConversionToTypeOfColumn(const ColumnDescription & column)
+{
+    return fmt::format("the conversion of the expression of the column {} to its type {}", backQuote(column.name), column.type->getName());
+}
+
 class Finder
 {
 public:
@@ -139,7 +251,7 @@ public:
             }
 
             if (!functions_without_calendar.contains(name) && !isAggregateFunctionWithoutCalendar(function->name))
-                return function->name;
+                return describeFunction(*function);
         }
         else if (const auto * identifier = ast->as<ASTIdentifier>())
         {
@@ -150,6 +262,8 @@ public:
             {
                 if (auto res = find(column->default_desc.expression))
                     return res;
+                if (conversionToTypeOfColumnCanDependOnServerTimeZone(*column, columns))
+                    return describeConversionToTypeOfColumn(*column);
             }
         }
 
@@ -170,7 +284,7 @@ private:
 
 }
 
-std::optional<String> findFunctionDependentOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns)
+std::optional<String> findDependenceOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns)
 {
     if (!expression)
         return {};
@@ -181,24 +295,24 @@ String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata)
 {
     const auto & columns = metadata.getColumns();
 
-    if (const auto function = findFunctionDependentOnServerTimeZone(metadata.getSortingKeyAST(), columns))
-        return fmt::format("The sorting key has the function {}", backQuote(*function));
+    if (const auto dependence = findDependenceOnServerTimeZone(metadata.getSortingKeyAST(), columns))
+        return fmt::format("The sorting key has {}", *dependence);
 
     for (const auto & index : metadata.getSecondaryIndices())
     {
-        if (const auto function = findFunctionDependentOnServerTimeZone(index.expression_list_ast, columns))
-            return fmt::format("The index {} has the function {}", backQuote(index.name), backQuote(*function));
+        if (const auto dependence = findDependenceOnServerTimeZone(index.expression_list_ast, columns))
+            return fmt::format("The index {} has {}", backQuote(index.name), *dependence);
     }
 
     /// The data part of a projection keeps the rows that its `WHERE` has chosen and the values of all expressions
     /// of its query, so the whole query is looked at.
     for (const auto & projection : metadata.getProjections())
     {
-        auto function = findFunctionDependentOnServerTimeZone(projection.query_ast, columns);
-        if (!function)
-            function = findFunctionDependentOnServerTimeZone(projection.where_clause_ast, columns);
-        if (function)
-            return fmt::format("The projection {} has the function {}", backQuote(projection.name), backQuote(*function));
+        auto dependence = findDependenceOnServerTimeZone(projection.query_ast, columns);
+        if (!dependence)
+            dependence = findDependenceOnServerTimeZone(projection.where_clause_ast, columns);
+        if (dependence)
+            return fmt::format("The projection {} has {}", backQuote(projection.name), *dependence);
     }
 
     return {};
@@ -216,8 +330,11 @@ findMissingColumnDependentOnServerTimeZone(const ColumnsDescription & columns, c
         if (part_columns.contains(column.name))
             continue;
 
-        if (auto function = findFunctionDependentOnServerTimeZone(column.default_desc.expression, columns))
-            return MissingColumnDependentOnServerTimeZone{.column = column.name, .function = std::move(*function)};
+        if (auto dependence = findDependenceOnServerTimeZone(column.default_desc.expression, columns))
+            return MissingColumnDependentOnServerTimeZone{.column = column.name, .dependence = std::move(*dependence)};
+
+        if (conversionToTypeOfColumnCanDependOnServerTimeZone(column, columns))
+            return MissingColumnDependentOnServerTimeZone{.column = column.name, .dependence = describeConversionToTypeOfColumn(column)};
     }
     return {};
 }

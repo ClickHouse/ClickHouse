@@ -201,6 +201,23 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
         assert "which can depend on the time zone of the server" in error, table
         assert destination.query(f"SELECT count() FROM {table}") == "0\n", table
 
+    # The values of an `ALIAS` column are the values of its expression converted to the type of the column,
+    # and the conversion of a string to a `DateTime` takes the time zone of the server.
+    for node in (source, destination):
+        node.query(
+            "CREATE TABLE projection_of_typed_alias (s String, ts DateTime ALIAS s, x UInt64, "
+            "PROJECTION p (SELECT ts, sum(x) GROUP BY ts)) ENGINE = MergeTree ORDER BY x"
+        )
+    source.query(
+        "INSERT INTO projection_of_typed_alias VALUES ('2026-11-15 12:00:00', 1), ('2026-11-16 12:00:00', 2)"
+    )
+    error = destination.query_and_get_error(fetch.format(table="projection_of_typed_alias"))
+    assert (
+        "The projection `p` has the conversion of the expression of the column `ts` to its type DateTime, "
+        "which can depend on the time zone of the server" in error
+    )
+    assert destination.query("SELECT count() FROM projection_of_typed_alias") == "0\n"
+
     destination.query(fetch.format(table="projection_of_columns"))
     query = "SELECT x, max(time) FROM projection_of_columns GROUP BY x ORDER BY x"
     assert destination.query(
@@ -214,40 +231,51 @@ def test_missing_column_in_the_time_zone_of_the_server(start_cluster):
     by the default expression when the part is read, in the time zone of the server, while a projection
     that was built later keeps the values of the other server. Such a data part is refused,
     and it is accepted when the values of the column are in the part.
+    The time zone is taken by a function of the expression, or by the conversion of its value to the type of the column.
     """
-    column = "ts UInt64 DEFAULT toUnixTimestamp('2026-11-15 12:00:00')"
-    projection = "PROJECTION p (SELECT ts, sum(x) GROUP BY ts)"
     # A mutation of a wide part writes only the files that it changes, so the part stays without the column.
     engine = "ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0"
+    projection = "PROJECTION p (SELECT ts, sum(x) GROUP BY ts)"
 
-    source.query(f"CREATE TABLE added_column (x UInt64) {engine}")
-    source.query("INSERT INTO added_column VALUES (1), (2)")
-    source.query(f"ALTER TABLE added_column ADD COLUMN {column}")
-    source.query(f"ALTER TABLE added_column ADD {projection}")
-    source.query(
-        "ALTER TABLE added_column MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2"
-    )
-    destination.query(
-        f"CREATE TABLE added_column (x UInt64, {column}, {projection}) {engine}"
-    )
+    for table, column, dependence in (
+        (
+            "added_with_function",
+            "ts UInt64 DEFAULT toUnixTimestamp('2026-11-15 12:00:00')",
+            "the function `toUnixTimestamp`",
+        ),
+        (
+            "added_with_conversion",
+            "ts DateTime DEFAULT '2026-11-15 12:00:00'",
+            "the conversion of the expression of the column `ts` to its type DateTime",
+        ),
+    ):
+        source.query(f"CREATE TABLE {table} (x UInt64) {engine}")
+        source.query(f"INSERT INTO {table} VALUES (1), (2)")
+        source.query(f"ALTER TABLE {table} ADD COLUMN {column}")
+        source.query(f"ALTER TABLE {table} ADD {projection}")
+        source.query(
+            f"ALTER TABLE {table} MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2"
+        )
+        destination.query(
+            f"CREATE TABLE {table} (x UInt64, {column}, {projection}) {engine}"
+        )
 
-    fetch = "ALTER TABLE added_column FETCH PARTITION ALL FROM remote('source', default.added_column)"
+        fetch = f"ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
 
-    error = destination.query_and_get_error(fetch)
-    assert "does not have the column `ts`" in error
-    assert "the function `toUnixTimestamp`, which can depend on the time zone of the server" in error
-    assert destination.query("SELECT count() FROM added_column") == "0\n"
+        error = destination.query_and_get_error(fetch)
+        assert "does not have the column `ts`" in error, table
+        assert f"{dependence}, which can depend on the time zone of the server" in error, table
+        assert destination.query(f"SELECT count() FROM {table}") == "0\n", table
 
-    source.query(
-        "ALTER TABLE added_column MATERIALIZE COLUMN ts SETTINGS mutations_sync = 2"
-    )
-    destination.query(fetch)
+        source.query(
+            f"ALTER TABLE {table} MATERIALIZE COLUMN ts SETTINGS mutations_sync = 2"
+        )
+        destination.query(fetch)
 
-    query = "SELECT ts, sum(x) FROM added_column GROUP BY ts"
-    assert destination.query(query + " SETTINGS optimize_use_projections = 0") == source.query(query)
-    assert destination.query(
-        query + " SETTINGS force_optimize_projection = 1"
-    ) == source.query(query)
+        query = f"SELECT toUInt64(ts), sum(x) FROM {table} GROUP BY ts"
+        expected = source.query(query)
+        assert destination.query(query + " SETTINGS optimize_use_projections = 0") == expected, table
+        assert destination.query(query + " SETTINGS force_optimize_projection = 1") == expected, table
 
 
 def test_share_nested_offsets_of_the_other_server(start_cluster):

@@ -2286,7 +2286,9 @@ Note that:
     of both tables, like `toDate(time, 'America/New_York')`, or set the same time zone for both servers.
   - A data part that was written before a column was added does not have the column, and its values are calculated
     by the `DEFAULT` or `MATERIALIZED` expression of the column when the part is read. Such a data part is refused
-    if the expression has such a function.
+    if the expression has such a function, or if its value is converted to a date or a time by the type of the column,
+    as in `ts DateTime DEFAULT '2026-11-15 12:00:00'`. The same goes for an `ALIAS` column that a key, an index
+    or a projection mentions.
   - The TTL expressions are not looked at: a data part keeps the times when its rows expire as the source table has calculated them,
     until the part is merged.
 - The setting `share_nested_offsets` must have the same value for both tables.

@@ -35,30 +35,34 @@ struct StorageInMemoryMetadata;
   * except for a part that was written before the column was added: see `findMissingColumnDependentOnServerTimeZone`.
   */
 
-/** The name of a function of `expression` that can depend on the time zone of the server, if there is one.
-  * `columns` are the columns of the table: the expression can mention its `ALIAS` columns.
+/** What of `expression` can depend on the time zone of the server, if anything does, as a part of a message:
+  * "the function `toDate`", "the conversion of the expression of the column `ts` to its type DateTime".
+  * `columns` are the columns of the table: the expression can mention its `ALIAS` columns, and the values of such
+  * a column are the values of its expression converted to the type of the column, which is not written in the expression.
   */
-[[nodiscard]] std::optional<String> findFunctionDependentOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns);
+[[nodiscard]] std::optional<String> findDependenceOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns);
 
 /** What of a table with the definition `metadata`, besides the partition key, can depend on the time zone of the server:
   * "The sorting key has the function `toDate`", also for a secondary index and a projection.
+  * See `findDependenceOnServerTimeZone` for the second part.
   * An empty string if nothing does. The partition key is not looked at: a data part can get a partition
   * of another table anew.
   */
 [[nodiscard]] String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata);
 
-/// A column that a data part does not have, and a function of its expression.
+/// A column that a data part does not have, and what of its values can depend on the time zone of the server,
+/// see `findDependenceOnServerTimeZone`.
 struct MissingColumnDependentOnServerTimeZone
 {
     String column;
-    String function;
+    String dependence;
 };
 
 /** A data part that was written before a column was added does not have the column, and its values are calculated
   * from the `DEFAULT` or `MATERIALIZED` expression of the column when the part is read, while an index or a projection
   * of the part that was built later keeps the values that the other server calculated.
-  * Returns such a column of `columns`, which is not among `part_columns`, if its expression has a function
-  * that can depend on the time zone of the server.
+  * Returns such a column of `columns`, which is not among `part_columns`, if its expression or the conversion
+  * of the expression to the type of the column can depend on the time zone of the server.
   */
 [[nodiscard]] std::optional<MissingColumnDependentOnServerTimeZone>
 findMissingColumnDependentOnServerTimeZone(const ColumnsDescription & columns, const NamesAndTypesList & part_columns);
