@@ -46,7 +46,8 @@ SETTINGS enable_cascades_optimizer = 0, distributed_plan_force_shuffle_aggregati
 
 -- `MergingAggregatedStep` sizes its aggregator pool from the task's settings while the fragment is deserialized.
 -- The merge of the grouping sets runs in one task with the subquery's limit of 2 and gets 200,000 two-level
--- partial states, which its aggregator merges and then converts with two threads each.
+-- partial states, which its aggregator merges and then converts with two threads each: the calling thread and one
+-- pool thread (with the query's `max_threads = 8` it would start seven pool threads for each).
 SELECT (
     SELECT count() FROM (SELECT k, count() FROM t_share_merge GROUP BY GROUPING SETS ((k), ()))
     SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 0, distributed_plan_default_reader_bucket_count = 8,
