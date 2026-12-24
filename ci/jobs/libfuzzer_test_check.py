@@ -388,7 +388,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     ERROR = r"^==\d+==\s?ERROR: (\S+): (.*)"
     # UBSan reports have no `==PID==ERROR` header: "<file>:<line>:<column>: runtime error: <message>"
     UBSAN_ERROR = r"^(\S+:\d+:\d+): runtime error: (.*)"
-    ERROR_END = r"^SUMMARY: .*"
+    # The next attempt of a merge also ends a report: the process that printed it is gone.
+    ERROR_END = r"^(?:SUMMARY: |MERGE-OUTER: attempt )"
     error_source = ""
     error_reason = ""
     test_unit = ""
@@ -491,7 +492,7 @@ UBSAN_STATE_SUFFIXES = {
 
 
 def ubsan_report_lines(tsv_path: Path, stopped: str):
-    """Report lines for the UBSan reports that `runner.py` collected, and `(location, state)` of those in ClickHouse code."""
+    """Report lines for the UBSan reports that `runner.py` collected, and the locations of those in ClickHouse code."""
     recovered = 0
     interrupted = 0
     lines = []
@@ -505,7 +506,7 @@ def ubsan_report_lines(tsv_path: Path, stopped: str):
                 recovered += state == "recovered"
                 interrupted += state == "interrupted"
             else:
-                own_code.append((location, state))
+                own_code.append(location)
                 lines.append(f"UBSan report in ClickHouse code{UBSAN_STATE_SUFFIXES.get(state, '')}: {location}: {message}")
     if interrupted:
         lines.insert(0, f"UBSan reports in third-party code interrupted by another error before their summary: {interrupted} locations, see {tsv_path.name}")
@@ -652,6 +653,8 @@ def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
                 if fingerprint not in fingerprints:
                     fingerprints.append(fingerprint)
             if not fingerprints:
+                if FINGERPRINT_PREFIX in result.info:
+                    continue
                 fingerprints.append(f"{target}: failed without a stack trace")
         result.set_info("\n".join(FINGERPRINT_PREFIX + f for f in fingerprints))
 
@@ -778,8 +781,8 @@ def process_results(result_path: Path):
         if file_path_ubsan.exists():
             lines, own_code = ubsan_report_lines(file_path_ubsan, "fuzzer")
             raw_logs += lines
-            # Without the line number, which moves between nights. A fatal report has a trace with its own fingerprint.
-            for path in sorted({location.rsplit(":", 2)[0] for location, state in own_code if state != "fatal"}):
+            # Without the line number, which moves between nights.
+            for path in sorted({location.rsplit(":", 2)[0] for location in own_code}):
                 raw_logs.append(f"{FINGERPRINT_PREFIX}{fuzzer}: UBSan report in {path}")
             log_files.append(str(file_path_ubsan))
             if own_code and result.status == Result.Status.OK:
