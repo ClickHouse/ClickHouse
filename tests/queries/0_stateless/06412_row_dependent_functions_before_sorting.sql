@@ -49,7 +49,8 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT x, toString(x) FROM t_row_depend
 DROP TABLE t_row_dependent_top_k;
 
 -- The same for `rowNumberInAllBlocks` in the PREWHERE or the row policy of the read: the index would skip granules while reading.
-SET max_block_size = 3, use_skip_indexes_for_top_k = 1, use_skip_indexes_on_data_read = 1, query_plan_max_limit_for_top_k_optimization = 1000;
+-- The index is used while reading only without a throwing `max_rows_to_read`, which the CI profile sets.
+SET max_block_size = 3, use_skip_indexes_for_top_k = 1, use_skip_indexes_on_data_read = 1, query_plan_max_limit_for_top_k_optimization = 1000, max_rows_to_read = 0;
 SET use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0, query_plan_optimize_lazy_materialization = 0, force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS t_row_dependent_top_k_filter;
 CREATE TABLE t_row_dependent_top_k_filter (i UInt64, x UInt64, INDEX ix x TYPE minmax GRANULARITY 1)
