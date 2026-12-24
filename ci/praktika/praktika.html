@@ -2843,7 +2843,14 @@
         const commitsSuffix = `${suffix}/${encodeURIComponent(normalizeTaskName(nameParams[0]))}`;
 
         if (!runtimeCache.commits || sha === 'latest') {
-            const { data, updated } = await fetchJson(`${baseUrl}/${commitsSuffix}/commits.json`);
+            let { data, updated } = await fetchJson(`${baseUrl}/${commitsSuffix}/commits.json`);
+            // TODO: backward-compat hack. Older reports uploaded commits.json at
+            // the unscoped path <suffix>/commits.json (before it was scoped by
+            // workflow). Fall back to that location when the scoped file is
+            // missing. Remove once all in-flight reports have expired.
+            if (!data || data.length === 0) {
+                ({ data, updated } = await fetchJson(`${baseUrl}/${suffix}/commits.json`));
+            }
             if (updated) {
                 runtimeCache.commits = data ? data : [];
                 hasNewData = true;
