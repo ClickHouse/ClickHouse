@@ -343,13 +343,15 @@ std::optional<ColumnPtr> tryConvertBetweenDateAndDateTimeColumnNative(
 /// The targets a `String` constant converts to column-natively (under `Nullable`/`LowCardinality` as well): those whose
 /// conversion of the parsed value to the target - the second step of the conversion from string in
 /// `convertFieldToType`, after `parseStringForConversion` - is reproduced here exactly. That is a narrowing from the
-/// promoted type of a number or a `Decimal`, the storage range of a date, or nothing. `DateTime64`/`Time`/`Time64`
-/// (tick windows), composites, `String` targets and the rest keep the `Field` path.
+/// promoted type of a number or a `Decimal`, the storage range of a date, or nothing. `Decimal512` (parsed as
+/// `Decimal512` of the maximum precision, which `tryConvertToDecimalColumnNative` does not narrow), `DateTime64`/`Time`/
+/// `Time64` (tick windows), composites, `String` targets and the rest keep the `Field` path.
 bool isConvertedFromStringNatively(const IDataType & type)
 {
     const WhichDataType which(type);
-    return which.isInteger() || which.isFloat32() || which.isFloat64() || which.isDecimal() || which.isDate() || which.isDate32()
-        || which.isDateTime() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+    return which.isInteger() || which.isFloat32() || which.isFloat64() || (which.isDecimal() && !which.isDecimal512())
+        || which.isDate() || which.isDate32() || which.isDateTime() || which.isEnum() || which.isUUID() || which.isIPv4()
+        || which.isIPv6();
 }
 
 /// A column of `type` holding the value of `nested`, a column of `type` without `Nullable` and `LowCardinality`.
@@ -401,11 +403,11 @@ std::optional<ColumnPtr> tryConvertFromStringColumnNative(
     {
         DataTypePtr storage_type;
         if (which_target.isDate())
-            storage_type = std::make_shared<DataTypeUInt16>();
+            storage_type = make_intrusive<DataTypeUInt16>();
         else if (which_target.isDate32())
-            storage_type = std::make_shared<DataTypeInt32>();
+            storage_type = make_intrusive<DataTypeInt32>();
         else
-            storage_type = std::make_shared<DataTypeUInt32>();
+            storage_type = make_intrusive<DataTypeUInt32>();
 
         auto date = tryConvertToDateColumnNative(*converted, storage_type, target, /*convert_inexact_floats=*/ false);
         if (!date)

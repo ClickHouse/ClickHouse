@@ -324,6 +324,11 @@ TEST(ConvertColumnToType, MatchesConvertFieldToType)
         {"String", Field(String("12345678.9")), "Decimal32(2)"},                                // does not fit
         {"String", Field(String("1.23.4")), "Decimal32(2)"},                                    // a second point is ignored
         {"String", Field(String("-0.5")), "Decimal128(10)"},
+        {"String", Field(String("1.5")), "Decimal(100, 2)"},                                    // `Decimal512`: `Field` path
+        {"String", Field(String("1.5")), "Decimal(153, 2)"},
+        {"String", Field(String("-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048")), "Int512"},
+        {"String", Field(String("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095")), "UInt512"},
+        {"String", Field(String("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096")), "UInt512"}, // above max -> null
         {"String", Field(String("2024-01-08")), "Date", true},
         {"String", Field(String("2200-01-01")), "Date"},                                        // past the `Date` range
         {"String", Field(String("2024-13-45")), "Date"},                                        // invalid, parsed as 1970-01-01
