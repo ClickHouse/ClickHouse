@@ -164,6 +164,9 @@ public:
         const MutationCommands & commands,
         ContextPtr context);
 
+    /// Throws if a `SETTINGS` clause inside the commands names `enable_case_insensitive_syntax`: a mutation is read as written.
+    static void validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands);
+
     /// Returns the name of a virtual column whose value may differ between replicas (`_table`, `_database`,
     /// `_disk_name`, ...), if the `UPDATE` or `DELETE` commands read it, directly or through `ALIAS` columns,
     /// or if a projection that the mutation may rebuild reads it. The mutation is checked against

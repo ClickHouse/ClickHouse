@@ -41,6 +41,7 @@
 #include <Processors/Transforms/CheckSortedTransform.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -3408,6 +3409,23 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
             "The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic expressions. "
             "Virtual column '{}', read by the mutation or by a projection it may rebuild, is non-deterministic: "
             "its value may differ between replicas, see allow_nondeterministic_mutations setting", *virtual_column_name);
+}
+
+static bool hasCaseInsensitiveSyntaxSetting(const IAST & ast)
+{
+    static constexpr std::string_view name = "enable_case_insensitive_syntax";
+    if (const auto * set_query = ast.as<ASTSetQuery>())
+        if (set_query->changes.tryGet(name) || std::ranges::contains(set_query->default_settings, name))
+            return true;
+
+    return std::ranges::any_of(ast.children, [](const auto & child) { return hasCaseInsensitiveSyntaxSetting(*child); });
+}
+
+void MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands)
+{
+    for (const auto & command : commands)
+        if (auto alter = command.ast(); alter && hasCaseInsensitiveSyntaxSetting(*alter))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `enable_case_insensitive_syntax` cannot be changed inside a mutation");
 }
 
 void MutationsInterpreter::validate()
