@@ -2052,19 +2052,25 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
     /// committed in this replica's own znodes above. Several entries may legitimately carry the same
     /// alter_version (see ReplicatedMergeTreeAltersSequence), and all of them match the same two znodes.
     LogEntryPtr pending_alter;
-    for (const String & entry_name : zookeeper->getChildren(zkutil::joinZooKeeperPath(replica_path, "queue")))
+    const Strings entry_names = zookeeper->getChildren(zkutil::joinZooKeeperPath(replica_path, "queue"));
+    Strings entry_paths;
+    entry_paths.reserve(entry_names.size());
+    for (const String & entry_name : entry_names)
+        entry_paths.emplace_back(zkutil::joinZooKeeperPath(replica_path, "queue", entry_name));
+
+    auto responses = zookeeper->tryGet(entry_paths);
+    for (size_t i = 0; i < entry_names.size(); ++i)
     {
-        String entry_str;
-        Coordination::Stat entry_stat;
-        if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(replica_path, "queue", entry_name), entry_str, &entry_stat))
+        const auto & response = responses[i];
+        if (response.error != Coordination::Error::ZOK)
             continue;
 
-        LogEntryPtr entry = LogEntry::parse(entry_str, entry_stat, format_version);
+        LogEntryPtr entry = LogEntry::parse(response.data, response.stat, format_version);
         if (entry->type == LogEntry::ALTER_METADATA && entry->alter_version == replica_metadata_version
             && entry->columns_str == zk_columns && entry->metadata_str == zk_metadata)
         {
             /// LogEntry::parse does not fill in znode_name, the queue assigns it separately.
-            entry->znode_name = entry_name;
+            entry->znode_name = entry_names[i];
             pending_alter = entry;
             break;
         }
@@ -2093,17 +2099,17 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
         getContext(), *current_metadata, std::move(columns_from_entry), metadata_diff, current_metadata->getMetadataVersion()));
 }
 
-bool StorageReplicatedMergeTree::adoptMetadataCommittedByPendingAlter(int32_t metadata_version)
+void StorageReplicatedMergeTree::adoptMetadataCommittedByPendingAlter(int32_t metadata_version)
 {
     auto committed_metadata = std::atomic_load(&metadata_committed_by_pending_alter);
     if (!committed_metadata)
-        return false;
+        return;
 
     auto alter_lock_holder = lockForAlter((*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+    ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
     setPropertiesAndResetSerializationHints(committed_metadata->withMetadataVersion(metadata_version), *current_metadata);
     std::atomic_store(&metadata_committed_by_pending_alter, StorageMetadataPtr{});
-    return true;
 }
 
 

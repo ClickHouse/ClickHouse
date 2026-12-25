@@ -634,7 +634,7 @@ private:
 
     /// Publishes metadata_committed_by_pending_alter in memory with `metadata_version`, if it is set. Writes
     /// nothing: the queue persists it later.
-    bool adoptMetadataCommittedByPendingAlter(int32_t metadata_version);
+    void adoptMetadataCommittedByPendingAlter(int32_t metadata_version);
 
     /** Check that the set of parts corresponds to that in ZK (/replicas/me/parts/).
       * If any parts described in ZK are not locally, throw an exception.

@@ -499,12 +499,21 @@ def test_later_attach_failure_keeps_local_metadata(start_cluster):
     assert node.query(f"SELECT x, y FROM {table} ORDER BY x") == "1\t10\n"
 
 
-def test_startup_failure_keeps_local_metadata(start_cluster):
+@pytest.mark.parametrize(
+    "alter, row_after",
+    [
+        # The new column is not in the part: it is read as 0 unless the rename is applied to the read.
+        pytest.param("RENAME COLUMN y TO z", "1\t10\n", id="rename"),
+        # The old column is read as 0 if the drop is applied to the read already.
+        pytest.param("DROP COLUMN y", "1\n", id="drop"),
+    ],
+)
+def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
     """A startup attempt that fails after the attach checks passed leaves the table readonly but readable, and
-    the restarting thread retries it. Until an attempt has loaded the queue and pulled the log, the parts must
-    keep being read with the local metadata they match; after that, the adopted metadata is read with the
+    the restarting thread retries it, dropping the loaded mutations first. Until an attempt gets through, the parts
+    must keep being read with the local metadata they match; after that, the adopted metadata is read with the
     queued ALTER's conversions."""
-    table = "startup_failure_after_adoption"
+    table = f"startup_failure_during_{alter.split()[0].lower()}"
     node.query(
         f"""
         DROP TABLE IF EXISTS {table} SYNC;
@@ -514,18 +523,17 @@ def test_startup_failure_keeps_local_metadata(start_cluster):
         """
     )
 
-    interrupt_alter(table, f"ALTER TABLE {table} RENAME COLUMN y TO z")
+    interrupt_alter(table, f"ALTER TABLE {table} {alter}")
 
     assert read_metadata_version(table) == 1
     assert count_queue_entries(table) >= 1
 
-    # With an unparsable log pointer, every startup attempt fails when it pulls the log, after activating the
-    # replica and loading the queue and the mutations, while the attach checks pass.
+    # With an unparsable quorum entry, every startup attempt fails in its last check, after loading the queue and
+    # pulling the log, while the attach checks pass.
     node.stop_clickhouse(kill=True)
     zk = cluster.get_kazoo_client("zoo1")
-    log_pointer_path = f"{replica_path(table)}/log_pointer"
-    log_pointer = zk.get(log_pointer_path)[0]
-    zk.set(log_pointer_path, b"not a number")
+    quorum_status_path = f"/clickhouse/{table}/quorum/status"
+    zk.create(quorum_status_path, b"not a quorum entry")
     try:
         node.start_clickhouse()
         node.wait_for_log_line(
@@ -546,7 +554,7 @@ def test_startup_failure_keeps_local_metadata(start_cluster):
         )
         assert node.query(f"SELECT x, y FROM {table}") == "1\t10\n"
     finally:
-        zk.set(log_pointer_path, log_pointer)
+        zk.delete(quorum_status_path)
 
     # The restarting thread retries with a backoff of up to 10 seconds.
     assert_eq_with_retry(
@@ -555,7 +563,7 @@ def test_startup_failure_keeps_local_metadata(start_cluster):
         "0\n",
         retry_count=60,
     )
-    assert node.query(f"SELECT x, z FROM {table}") == "1\t10\n"
+    assert node.query(f"SELECT * FROM {table}") == row_after
     assert_eq_with_retry(
         node,
         f"SELECT count() FROM system.zookeeper WHERE path = '{replica_path(table)}/queue'",

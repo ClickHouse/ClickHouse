@@ -254,7 +254,7 @@ void ReplicatedMergeTreeAttachThread::runImpl()
         storage.createTableSharedID(/* zookeeper_retries_info = */ {});
     }
 
-    /// Published by ReplicatedMergeTreeRestartingThread::tryStartup once the queue is loaded: until then the
+    /// Published by ReplicatedMergeTreeRestartingThread::tryStartup as its last step: until then the
     /// parts must keep being read with the local metadata they match.
     std::atomic_store(&storage.metadata_committed_by_pending_alter, committed_metadata);
 };

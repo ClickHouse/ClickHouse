@@ -230,7 +230,8 @@ bool ReplicatedMergeTreeRestartingThread::tryStartup()
             /// dedicated MergeTree arena like the ALTER paths (this runs on the restarting thread,
             /// outside the constructor's arena scope).
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-            if (!storage.adoptMetadataCommittedByPendingAlter(replica_metadata_version))
+            /// With the committed version, reads would apply the pending ALTER's conversions to the local columns.
+            if (!std::atomic_load(&storage.metadata_committed_by_pending_alter))
                 storage.setInMemoryMetadata(storage_metadata_snapshot->withMetadataVersion(replica_metadata_version));
         }
         else
@@ -245,6 +246,10 @@ bool ReplicatedMergeTreeRestartingThread::tryStartup()
         storage.last_queue_update_finish_time.store(time(nullptr));
 
         updateQuorumIfWeHavePart();
+
+        /// Last, because the table stays readable after a failed attempt, and the next one drops the loaded
+        /// mutations that the new columns need to read the old parts.
+        storage.adoptMetadataCommittedByPendingAlter(replica_metadata_version);
 
         /// Anything above can throw a KeeperException if something is wrong with ZK.
         /// Anything below should not throw exceptions.
