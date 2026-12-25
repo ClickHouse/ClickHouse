@@ -22,7 +22,10 @@ node_b = cluster.add_instance(
     "node_b", ipv4_address="10.5.96.12", with_remote_database_disk=False
 )
 
-FAN_OUT = "SELECT arraySort(groupArray(h)) FROM clusterAllReplicas('two_shards', view(SELECT hostName() AS h))"
+# Hedged requests time out a connection attempt outside of `Connection::connect`, so a failed attempt
+# to reach the old address of node_b would not drop its stale DNS cache entry, and node_b would stay
+# unreachable until the cache is updated.
+FAN_OUT = "SELECT arraySort(groupArray(h)) FROM clusterAllReplicas('two_shards', view(SELECT hostName() AS h)) SETTINGS use_hedged_requests = 0"
 
 
 @pytest.fixture(scope="module")
