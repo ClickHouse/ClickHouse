@@ -102,7 +102,6 @@ private:
         working_buffer = internal_buffer;
     }
 
-    /// The capacity that the vector had before the append is taken in pieces that double with the written data.
     size_t nextSize(size_t old_size) const
     {
         if (old_size < spare_capacity_end)
