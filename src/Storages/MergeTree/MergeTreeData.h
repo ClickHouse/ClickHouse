@@ -1209,6 +1209,10 @@ public:
     virtual std::optional<String> getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point /*time*/) { return {}; }
     virtual std::optional<String> readMovedPartsMarkOfLeader() { return {}; }
 
+    /// Called after the set of parts was refreshed from a storage shared with other servers: what else this server
+    /// keeps in memory about the files on that storage is refreshed too.
+    virtual void onRefreshedFromSharedStorage() {}
+
     /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
     /// scanned but holds no part directory is present with an empty set; a broken disk, which is
     /// not scanned at all, is absent altogether. The disk is part of the key because

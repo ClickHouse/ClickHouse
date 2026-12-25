@@ -650,6 +650,9 @@ private:
     /// server is still the leader in the leadership epoch of the move (`IMergeTreeDataPart::removeIfNeeded`).
     void dropSourcesOfMovedParts();
 
+    /// Under `leader_election`: a follower forgets the mutations whose files the leader has removed.
+    void onRefreshedFromSharedStorage() override;
+
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;
