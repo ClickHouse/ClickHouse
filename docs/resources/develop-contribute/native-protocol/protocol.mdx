@@ -879,7 +879,7 @@ The packet arrives once, immediately after the input-schema block and before the
 
 ### StreamingCursor (packet type 19) {#streamingcursor}
 
-Server → Client (inter-server), gated by `STREAMING_CURSOR` (v54504). Sent once, right before `EndOfStream`, for a secondary query with the setting `report_streaming_cursor = 1`: the cursor that the bounded streaming read (`SELECT ... STREAM BOUNDED`) of the shard advanced to. The initiator keeps it under the shard number for the next incremental refresh. If the initiator asked for it and gets `EndOfStream` without it, the query fails.
+Server → Client (inter-server), gated by `STREAMING_CURSOR` (v54514). Sent once, right before `EndOfStream`, for a secondary query with the setting `report_streaming_cursor = 1`: the cursor that the bounded streaming read (`SELECT ... STREAM BOUNDED`) of the shard advanced to. The initiator keeps it under the shard number for the next incremental refresh. If the initiator asked for it and gets `EndOfStream` without it, the query fails.
 
 | # | Field  | Type  | Role         | Description |
 |---|--------|-------|--------------|-------------|
