@@ -18,6 +18,8 @@ SET join_runtime_filter_exact_values_limit = 100, join_runtime_bloom_filter_byte
 SET max_threads = 4;
 SET join_runtime_filter_pass_ratio_threshold_for_disabling = 1;
 SET enable_join_runtime_filters_index_analysis = 0;
+-- The build streams fill every Bloom filter: the join does not build the ones of the single keys itself.
+SET join_runtime_bloom_filter_built_by_join = 'off';
 
 DROP TABLE IF EXISTS probe;
 DROP TABLE IF EXISTS build_unique;
