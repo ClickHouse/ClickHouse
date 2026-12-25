@@ -150,20 +150,24 @@ static void checkReplicaPathExists(const TableZnodeInfo & znode_info, const Stor
         );
 }
 
-/// The definition's own `SETTINGS` if they state the setting, otherwise `default_value`.
-/// A setting may be repeated in the definition; the settings loader applies the changes in order, so the last one wins.
-static bool isBoolSettingEnabledInDefinition(const ASTCreateQuery & create_query, std::string_view name, bool default_value)
+/// Older table definitions can repeat a setting. Use the value applied by `MergeTreeSettings::loadFromQuery`.
+static const Field * getSettingFromDefinition(const ASTCreateQuery & create_query, std::string_view name)
 {
     if (create_query.storage && create_query.storage->settings)
     {
         const auto & changes = create_query.storage->settings->changes;
         for (auto it = changes.rbegin(); it != changes.rend(); ++it)
-        {
             if (it->name == name)
-                return SettingFieldBool{it->value}.value;
-        }
+                return &it->value;
     }
 
+    return nullptr;
+}
+
+static bool isBoolSettingEnabledInDefinition(const ASTCreateQuery & create_query, std::string_view name, bool default_value)
+{
+    if (const Field * value = getSettingFromDefinition(create_query, name))
+        return SettingFieldBool{*value}.value;
     return default_value;
 }
 
@@ -285,50 +289,30 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
     /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
     /// the disk (and read the substitutions file for an `include`) for a table that is otherwise deferred
     /// until first access, so nullptr is returned instead and the flag is not looked for.
-    ///
-    /// A setting may be specified more than once in the stored definition (e.g. `storage_policy = 'a',
-    /// storage_policy = 'b'`). The last occurrence is the effective one, as in `MergeTreeSettings::loadFromQuery`,
-    /// so it is the one looked up here: resolving an earlier, overridden one could fail on a policy that
-    /// does not exist and prevent the server from starting.
-    if (create_query.storage)
+    if (const Field * disk_setting = getSettingFromDefinition(create_query, "disk"))
     {
-        if (auto * query_settings = create_query.storage->settings)
+        CustomType custom;
+        if (disk_setting->tryGet<CustomType>(custom) && 0 == strcmp(custom.getTypeName(), "AST")
+            && isDiskFunction(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast))
         {
-            auto find_last = [&](std::string_view name) -> const Field *
-            {
-                const auto & changes = query_settings->changes;
-                for (auto it = changes.rbegin(); it != changes.rend(); ++it)
-                    if (it->name == name)
-                        return &it->value;
+            if (!create_custom_disk)
                 return nullptr;
-            };
 
-            if (const Field * disk_setting = find_last("disk"))
-            {
-                CustomType custom;
-                if (disk_setting->tryGet<CustomType>(custom) && 0 == strcmp(custom.getTypeName(), "AST")
-                    && isDiskFunction(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast))
-                {
-                    if (!create_custom_disk)
-                        return nullptr;
-
-                    /// The disk is cached by its definition and reused when the table is loaded, so it has to be
-                    /// created exactly as `registerStorageMergeTree` creates it, with the exemption of `system` tables.
-                    SettingChange change{"disk", *disk_setting};
-                    MergeTreeSettings::resolveDiskSetting(
-                        change,
-                        getContext(),
-                        /* is_loading_from_existing_metadata = */ true,
-                        /* for_system_database = */ getDatabaseName() == DatabaseCatalog::SYSTEM_DATABASE);
-                    return getContext()->getStoragePolicyFromDisk(change.value.safeGet<String>());
-                }
-                return getContext()->getStoragePolicyFromDisk(disk_setting->safeGet<String>());
-            }
-
-            if (const Field * policy_setting = find_last("storage_policy"))
-                return getContext()->getStoragePolicy(policy_setting->safeGet<String>());
+            /// The disk is cached by its definition and reused when the table is loaded, so it has to be
+            /// created exactly as `registerStorageMergeTree` creates it, with the exemption of `system` tables.
+            SettingChange change{"disk", *disk_setting};
+            MergeTreeSettings::resolveDiskSetting(
+                change,
+                getContext(),
+                /* is_loading_from_existing_metadata = */ true,
+                /* for_system_database = */ getDatabaseName() == DatabaseCatalog::SYSTEM_DATABASE);
+            return getContext()->getStoragePolicyFromDisk(change.value.safeGet<String>());
         }
+        return getContext()->getStoragePolicyFromDisk(disk_setting->safeGet<String>());
     }
+
+    if (const Field * policy_setting = getSettingFromDefinition(create_query, "storage_policy"))
+        return getContext()->getStoragePolicy(policy_setting->safeGet<String>());
 
     MergeTreeSettings default_settings = getContext()->getMergeTreeSettings();
     return getContext()->getStoragePolicy(default_settings[MergeTreeSetting::storage_policy]);

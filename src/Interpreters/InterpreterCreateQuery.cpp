@@ -28,6 +28,7 @@
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/atomicRename.h>
 #include <Common/filesystemHelpers.h>
@@ -1526,6 +1527,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
 
+    /// Check before applying the settings, so a duplicate is reported regardless of its values.
+    /// System logs combine engine defaults with overrides from the server configuration.
+    if (is_fresh_definition && !is_system_log_table && create.storage && create.storage->engine
+        && create.storage->engine->name.ends_with("MergeTree") && create.storage->settings)
+    {
+        UnorderedSetWithMemoryTracking<std::string_view> names;
+        auto check_setting = [&](std::string_view name)
+        {
+            if (!names.emplace(MergeTreeSettings::resolveName(name)).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(name));
+        };
+
+        for (const auto & change : create.storage->settings->changes)
+            check_setting(change.name);
+        for (const auto & name : create.storage->settings->default_settings)
+            check_setting(name);
+    }
+
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
     {
@@ -2209,18 +2228,20 @@ namespace
             return;
         }
 
-        /// A later occurrence of a repeated source setting replaces the earlier one, as it does in the source table.
-        /// It moves to the end, so it also stays after an alias of the same setting, which is applied in order too.
-        /// An explicit setting wins over an inherited one also when either is spelled as an alias.
+        /// Older tables can repeat a setting under different names. Inherit only its effective value
+        /// unless the new table specifies the setting itself, including through an alias.
         std::unordered_set<String> explicit_names;
         for (const auto & change : storage.settings->changes)
             explicit_names.emplace(MergeTreeSettings::resolveName(change.name));
+        for (const auto & name : storage.settings->default_settings)
+            explicit_names.emplace(MergeTreeSettings::resolveName(name));
         auto & changes = storage.settings->changes;
         for (const auto & change : source_settings->changes)
         {
-            if (explicit_names.contains(String(MergeTreeSettings::resolveName(change.name))))
+            const auto name = MergeTreeSettings::resolveName(change.name);
+            if (explicit_names.contains(String(name)))
                 continue;
-            std::erase_if(changes, [&](const SettingChange & existing) { return existing.name == change.name; });
+            std::erase_if(changes, [&](const SettingChange & existing) { return MergeTreeSettings::resolveName(existing.name) == name; });
             changes.push_back(change);
         }
     }
