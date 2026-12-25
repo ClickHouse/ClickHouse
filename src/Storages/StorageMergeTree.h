@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <Core/Names.h>
 #include <Storages/AlterCommands.h>
@@ -24,6 +25,7 @@
 
 #include <Disks/StoragePolicy.h>
 #include <Common/SimpleIncrement.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -114,6 +116,12 @@ public:
     /// Makes backup entries to backup the data of the storage.
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
+    /// Restores the data of the storage from a backup. Fenced at admission under
+    /// `leader_election`: restoring copies every file of every part into `tmp_restore_*`
+    /// directories under the table's (shared) data path long before `attachRestoredParts`
+    /// publishes anything, so a follower must be rejected here rather than only at publish time.
+    void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+
     void drop() override;
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
@@ -151,6 +159,11 @@ public:
     /// running the ALTER in the first place).
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
+    Pipe alterPartition(
+        const StorageMetadataPtr & metadata_snapshot,
+        const PartitionCommands & commands,
+        ContextPtr query_context) override;
+
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
     void onActionLockRemove(StorageActionBlockType action_type) override;
@@ -163,7 +176,10 @@ public:
 
     std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const override;
 
-    MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
+    /// Callers keep the returned pointer for the whole operation: under `leader_election` the log
+    /// object is replaced on every leadership acquisition (see `loadDeduplicationLog`), and the
+    /// shared ownership keeps the previous object alive for foreground operations still using it.
+    std::shared_ptr<MergeTreeDeduplicationLog> getDeduplicationLog() const;
 
     void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
 
@@ -188,7 +204,11 @@ private:
 
     MergeTreeCleanupThread cleanup_thread;
 
-    std::unique_ptr<MergeTreeDeduplicationLog> deduplication_log;
+    /// Without `leader_election` the pointer is set once, by the constructor. Under `leader_election` every
+    /// leadership acquisition loads a new log, so the pointer is read and replaced only under
+    /// `LeaderElectionState::deduplication_log_mutex`. It is accessed only by `loadDeduplicationLog` and
+    /// `getDeduplicationLogAndEpoch`.
+    std::shared_ptr<MergeTreeDeduplicationLog> deduplication_log;
 
     /// For clearOldBrokenDetachedParts
     AtomicStopwatch time_after_previous_cleanup_broken_detached_parts;
@@ -278,22 +298,100 @@ private:
         /// attached again.
         StoragePolicyPtr storage_policy;
 
-        /// Held while this instance is NOT the leader. The cancellation causes
-        /// `MergeTreeDataMergerMutator::merges_blocker` to report active — any in-flight
-        /// merge task aborts at the next check, and no new tasks can be scheduled.
-        /// Released when leadership is acquired.
+        /// The disk of the storage policy that keeps the lease and what else is one for the table (the deduplication
+        /// log). It is the same on every node of the table, unlike the first disk of the policy. Set once, in the
+        /// constructor of the table.
+        DiskPtr lease_disk;
+
+        /// Protects the pointer `deduplication_log` itself, not the log object (it has its own synchronization).
+        std::mutex deduplication_log_mutex;
+        /// The leadership epoch (see `currentLeadershipEpoch`) sampled when `deduplication_log` was loaded.
+        /// Every leadership acquisition loads a new log, so a foreground operation admitted in an earlier
+        /// epoch can tell that the current log belongs to another epoch.
+        UInt64 deduplication_log_epoch TSA_GUARDED_BY(deduplication_log_mutex) = 0;
+
+        /// Held while this instance is NOT the leader. The cancellations cause
+        /// `MergeTreeDataMergerMutator::merges_blocker` and `MergeTreePartsMover::moves_blocker`
+        /// to report active — any in-flight merge or move task aborts at the next check, and no
+        /// new tasks can be scheduled. Released when leadership is acquired.
         ActionLock follower_merges_cancellation;
+        ActionLock follower_moves_cancellation;
+
+        /// The parts that this server, as the leader, has replaced with their copies on another disk. The object
+        /// of such a part removes its directory when it is destroyed, so it is kept here until the lease has recorded
+        /// `generation` (see "Moves of parts between the disks" in `MergeTreeLeaderElection`).
+        struct SourceOfMovedPart
+        {
+            DataPartPtr part;
+            UInt64 generation = 0;
+        };
+        std::mutex sources_of_moved_parts_mutex;
+        VectorWithMemoryTracking<SourceOfMovedPart> sources_of_moved_parts TSA_GUARDED_BY(sources_of_moved_parts_mutex);
     };
     std::unique_ptr<LeaderElectionState> leader_election_state;
 
     const bool support_transaction;
 
+    /// The deduplication log and the leadership epoch it was loaded in (0 without `leader_election`), read together.
+    std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> getDeduplicationLogAndEpoch() const;
+
     void assertCanCommitTransaction() const override;
+
+    /// The current leadership epoch (0 when `leader_election` is disabled). A write path captures
+    /// this at admission / block-number allocation and passes it back to `assertWritableLeaderAtEpoch`
+    /// before publishing the part.
+    UInt64 currentLeadershipEpoch() const override;
+
+    String getLeadershipEpochName(UInt64 epoch) const override;
+
+    void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
+    UInt64 getAbandonedStorageRollbacks() const override;
 
     bool hasLeaderElection() const override;
 
+    /// Guard called by write paths immediately BEFORE the first irreversible rename that publishes
+    /// a part on (possibly shared) storage (`MergeTreeSink::commitPart`, the merge finalize). For a
+    /// non-`leader_election` table it is a no-op. Otherwise it requires that this node still holds a
+    /// fresh, writable lease AND is in the same leadership epoch as `admission_epoch`. Enforcing the
+    /// check before the rename (rather than only inside `commit`) prevents a node that lost — or lost
+    /// and reacquired — leadership from publishing a part prepared under a stale lease, which a new
+    /// leader could otherwise activate via `loadNewlyAppearedParts`.
+    /// Also called by `MergeTreeData::Transaction::renameParts` before each rename of a batched
+    /// publish, via `Transaction::setPublishFenceEpoch`.
+    void assertWritableLeaderAtEpoch(UInt64 admission_epoch) const override;
+
+    /// Under `leader_election`, partition commands inside a user transaction are rejected: the
+    /// transactional branch stages removals (persisting `removal_tid` to shared part metadata)
+    /// while leader, but the final `COMMIT TRANSACTION` goes through `TransactionLog` without any
+    /// leadership or epoch re-check, so a leader that lost its lease could finalize the removal
+    /// after failover. Fail closed at admission instead. The same for the partition commands that are not a
+    /// part of a transaction at all (`DROP DETACHED`, `FREEZE`, the moves between disks): they change the
+    /// shared storage at once, and `ROLLBACK` does not take that back (see `alterPartition`).
+    void throwIfTransactionalPartitionOpUnderLeaderElection(const MergeTreeTransactionPtr & txn, std::string_view command) const;
+
+    /// Synchronous destructive cleanup run at the end of `truncate` / `dropPart` / `dropPartition`.
+    /// Under `leader_election` the lease freshness is re-checked before EACH destructive helper,
+    /// not just once: the lease may go stale inside `clearOldMutations` / `clearOldPartsFromFilesystem`
+    /// (which fails closed by itself, rolling the covered parts back to `Outdated`), and running
+    /// `clearEmptyParts` after that would still outdate the just-committed covering empty parts.
+    /// If this node later reacquired the lease (or crashed mid-cleanup), the covering empty parts
+    /// could be deleted from shared storage while the covered parts remain, letting the dropped
+    /// data reappear and effectively undo the DDL. The committed empty parts already make the DDL
+    /// effective, so on a stale lease the cleanup is simply left to the current leader.
+    ///
+    /// `admission_epoch` is the leadership epoch that has admitted the command. If the epoch is another one, the node
+    /// has lost the leadership and acquired it again while the command was between its commit and this cleanup:
+    /// the cleanup is left to the cleanup thread, which works with the state of the current epoch.
+    void clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations, UInt64 admission_epoch);
+
+    /// Whether this node is the leader that has finished the takeover synchronization of the given leadership epoch
+    /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
+    /// storage in this epoch (the takeover reloads the parts and the mutations, see `loadMutations`), and only this
+    /// node has changed the storage since then.
+    bool isWritableLeaderAtEpoch(UInt64 epoch) const override;
+
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
-    /// (repair/detach/remove
+    /// (delete stale mutation/dedup files, rotate the deduplication log, repair/detach/remove
     /// parts, persist removal TIDs). During construction and while a follower the lease is not
     /// held, so these maintenance writes are deferred and re-run by the leadership-acquisition
     /// callback as the single writer. Keyed on the persisted setting rather than
@@ -301,17 +399,23 @@ private:
     /// read-only on a follower.
     bool mayMutateSharedStorage() const override;
 
-    /// Under `leader_election`, temporary part directories are created under the shared
+    /// Under `leader_election`, temporary part directories and files are created under the shared
     /// `relative_data_path` by every participating server process, while their names are derived
-    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_merge_*`).
-    /// Scope them with a stable per-node token so in-flight temporary work of two
+    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_empty_*`,
+    /// `tmp_move_from_*`, `tmp_replace_from_*`, `tmp_mutation_*`, `tmp_merge_*`, `tmp_mut_*`,
+    /// `tmp_clone_*`). Scope them with a stable per-node token so in-flight temporary work of two
     /// processes cannot collide during failover. Empty (no postfix) when `leader_election` is
     /// disabled.
     std::string getPostfixForTempPartName() const override;
 
-    void loadMutations();
+    /// `reloading` is set on a `leader_election` leadership takeover, when mutation entries
+    /// created by the previous leader while this node was a follower must be picked up. Already
+    /// known entries are then skipped instead of triggering the "already exists" bug check.
+    void loadMutations(bool reloading = false);
     /// Reads a `mutation_*.txt` entry, reporting an entry that the owner of a shared directory removed meanwhile.
-    MergeTreeMutationEntry loadMutationEntry(const DiskPtr & disk, const String & file_name) const;
+    /// Returns `std::nullopt` when this node is a `leader_election` follower that does not hold the lease and the
+    /// leader removed the entry between the listing and the read.
+    std::optional<MergeTreeMutationEntry> loadMutationEntry(const DiskPtr & disk, const String & file_name) const;
     /// Removes the mutation entries and the deduplication log, which `dropAllData` leaves alone when the table
     /// occupies the whole disk (`table_disk`).
     void removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk) override;
@@ -320,8 +424,18 @@ private:
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
 
-    /// Remove the block ids of parts whose data is discarded from the deduplication log.
-    void dropDeduplicationLogParts(const DataPartsVector & parts);
+    /// Retire deduplication entries only while the current leadership epoch remains
+    /// trustworthy. `dropPart` updates its in-memory map incrementally; after a committed
+    /// data retirement, an error must therefore relinquish leadership rather than leave a
+    /// writable table with stale block ids that can silently deduplicate a retry.
+    /// `admission_epoch` is the leadership epoch the caller sampled together with its admission check: the
+    /// block ids are retired only in the log loaded in that epoch. After a loss and reacquisition of the
+    /// leadership the part names can be reused by new data, so retiring them in a newer log would drop the
+    /// block ids of that data; the newer log was already reconciled with the committed covering parts on load.
+    void dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch);
+
+    /// Forgets the entries of exactly this rolled back part in `from_log`, which can be a log that is not published yet.
+    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
@@ -342,7 +456,10 @@ private:
             bool optimize_skip_merged_partitions = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
-    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
+    /// `admission_epoch` is the leadership epoch captured by the caller at the DDL's admission
+    /// gate; it is re-checked immediately before the covering empty parts are published (see
+    /// `assertWritableLeaderAtEpoch`).
+    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, UInt64 admission_epoch, bool remove_covered_parts_immediately);
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.
@@ -350,8 +467,15 @@ private:
 
     /// Copy the parts to `detached/`. Must run after the removal is committed: cloning first would
     /// leave an orphan copy behind whenever the removal is still refused, and every retry of the
-    /// statement would add another `_tryN` directory next to it.
-    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+    /// statement would add another `_tryN` directory next to it. Under `leader_election` that
+    /// ordering is what keeps the shared `detached/` namespace free of copies of a `DETACH` that
+    /// was rejected: another server's `ATTACH PARTITION` only consults its OWN `temporary_parts`
+    /// set, so a copy visible there before the commit could be attached by a new leader after a
+    /// failover, duplicating rows that are still live.
+    /// `admission_epoch` is the leadership epoch captured at the DDL's admission gate; it is
+    /// re-checked before each clone, so a node that lost leadership after the commit does not keep
+    /// writing into the shared `detached/` namespace as a follower.
+    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context, UInt64 admission_epoch);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
     /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
@@ -374,18 +498,59 @@ private:
         String mutation_id;
         String additional_info;
         std::unique_ptr<PlainCommittingBlockHolder> block_holder;
+        /// The leadership epoch under which the mutation file was published (`leader_election`).
+        UInt64 admission_epoch = 0;
     };
 
     /// Allocate a block number, build the mutation entry, and commit it to disk.
     /// Touches no state guarded by `currently_processing_in_background_mutex`, so
     /// it is safe to call without that lock. The result must subsequently be
     /// passed to `addPreparedMutationEntry` under the mutex.
-    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context);
+    /// `admission_epoch` is the leadership epoch the caller captured before its write gate (`assertNotReadonly`).
+    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context, UInt64 admission_epoch);
 
     /// Register a prepared mutation in `current_mutations_by_version` and
     /// increment `mutation_counters`. Caller must hold
     /// `currently_processing_in_background_mutex`.
     void addPreparedMutationEntry(PreparedMutationEntry prepared);
+
+    /// Put an entry that `killMutation` had already taken out of
+    /// `current_mutations_by_version` back, because the removal of its
+    /// `mutation_*.txt` was rejected by the leadership fence and the file
+    /// therefore still exists on shared storage. A no-op if the entry is
+    /// already there (a takeover reload can re-add it under the new epoch), and
+    /// skipped if the leadership was reacquired after `admission_epoch`: the
+    /// takeover reload owns the mutation then.
+    /// Takes `currently_processing_in_background_mutex` itself.
+    void restoreKilledMutationEntry(UInt64 mutation_version, MergeTreeMutationEntry entry, UInt64 admission_epoch);
+
+    /// Under `leader_election`: waits until the lease records `version` as the version of a mutation, and throws if
+    /// this node stops being the writable leader of the leadership epoch `epoch` before that. Does nothing otherwise.
+    ///
+    /// It is called before the file of a mutation is published and before it is removed. A node that acquires the
+    /// lease counts the block numbers from at least the recorded version, so the name of the file is not given to
+    /// another mutation, and a request of this node that reaches the storage after the lease was lost affects only
+    /// the file of its own mutation (see "Versions of mutations" in `MergeTreeLeaderElection`).
+    ///
+    /// The checks that compare the leadership epoch or the contents of an entry before a file is touched by its
+    /// name (`isSameMutation`, `may_remove_unregistered_file`, the ones in `loadMutations` and `clearOldMutations`)
+    /// do not rely on it, and they stay: the lease records nothing after it was replaced because it could not be
+    /// parsed.
+    void recordMutationVersionInLease(UInt64 version, UInt64 epoch);
+
+    /// Under `leader_election`, after the file of a mutation was published and before the mutation is reported as
+    /// accepted. The request that publishes the file can reach the storage after the lease of this node has expired
+    /// and the next leader has listed the mutations of the table: that leader does not have the mutation and does
+    /// not execute it, although the file is there. So the command waits for a renewal of the lease that has started
+    /// after the file was published (see `MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow`), and fails
+    /// if there is none: this node does not know then whether the leader of the table has the mutation, and the
+    /// file is left to that leader.
+    void confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch);
+
+    /// Under `leader_election`, after `KILL MUTATION` has removed the file of the mutation and before the cancellation
+    /// is reported, for the same reason as `confirmLeaseAfterMutationFilePublished`: a removal that reaches the
+    /// storage after the next leader has listed the mutations does not cancel the mutation on that leader.
+    void confirmLeaseAfterKilledMutationFileRemoved(const String & mutation_id, UInt64 epoch);
 
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
@@ -458,17 +623,39 @@ private:
     /// where locking is unnecessary — see `loadMutations`).
     size_t markFinishedMutations(UInt64 first_just_completed_version = std::numeric_limits<UInt64>::max());
 
-    size_t clearOldMutations(bool truncate = false);
+    /// Removes the entries and the files of the finished mutations that are not kept (all of them with `truncate`).
+    /// `cleanup_epoch` is the leadership epoch that the cleanup belongs to: the one of the iteration of the cleanup
+    /// thread, or the one that has admitted the partition command. See the comment in the function.
+    size_t clearOldMutations(bool truncate, UInt64 cleanup_epoch);
 
     /// Delete irrelevant parts from memory and disk.
     /// If 'force' - don't wait for old_parts_lifetime.
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
+    /// Under `leader_election`: stamps every part that is outdated by now with the number of the latest write of
+    /// the lease (`IMergeTreeDataPart::removal_lease_sequence`), unless it has a stamp already. Returns false if
+    /// there are no outdated parts. See `clearOldPartsFromFilesystem`.
+    bool stampOutdatedPartsForReaders();
+
+    /// Under `leader_election`: tells the leader, through the reader file of this server, how recent the set of
+    /// parts of this follower is and which parts its queries still hold. See `MergeTreeLeaderElection`.
+    void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
+
+    std::optional<String> getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point time) override;
+    std::optional<String> readMovedPartsMarkOfLeader() override;
+
+    void onSourceOfMovedPartReplaced(const DataPartPtr & source) override;
+    void releaseSourcesOfMovedParts(bool wait) override;
+    /// Forgets the parts that `onSourceOfMovedPartReplaced` keeps. Their directories stay on the storage unless this
+    /// server is still the leader in the leadership epoch of the move (`IMergeTreeDataPart::removeIfNeeded`).
+    void dropSourcesOfMovedParts();
+
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
-    void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);
+    void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context, UInt64 admission_epoch);
     PartitionCommandsResultInfo attachPartition(const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context) override;
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;
@@ -506,7 +693,11 @@ private:
     BackupEntries backupMutations(UInt64 version, const String & data_path_in_backup) const;
 
     /// Attaches restored parts to the storage.
-    void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) override;
+    void attachRestoredParts(
+        MutableDataPartsVector && parts,
+        const ContextPtr & query_context,
+        const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info,
+        UInt64 admission_epoch) override;
 
     std::unique_ptr<MergeTreeSettings> getDefaultSettings() const override;
 

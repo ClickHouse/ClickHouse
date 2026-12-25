@@ -96,9 +96,11 @@ Float32 MergeTreeCleanupThread::iterate()
             /// before each one so that if an earlier helper consumes most of
             /// `leader_election_session_timeout` and another node legitimately takes over, the
             /// remaining destructive helpers fail closed instead of running as a stale leader.
+            /// The previous copies of the moved parts that a failed batch of moves has left (see `MergeTreeData::moveParts`).
+            storage.releaseSourcesOfMovedParts(/* wait = */ false);
             cleaned_parts += storage.clearOldPartsFromFilesystem(/* force */ false, /* with_pause_point */ true);
             if (storage.canRunDestructiveCleanup())
-                cleaned_other += storage.clearOldMutations();
+                cleaned_other += storage.clearOldMutations(/*truncate=*/ false, storage.currentLeadershipEpoch());
             if (storage.canRunDestructiveCleanup())
                 cleaned_part_like += storage.clearEmptyParts();
             if (storage.canRunDestructiveCleanup())
