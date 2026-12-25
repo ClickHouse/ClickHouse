@@ -277,6 +277,7 @@ namespace FailPoints
     extern const char zero_copy_unlock_zk_fail_before_op[];
     extern const char zero_copy_unlock_zk_fail_after_op[];
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
+    extern const char rmt_lightweight_update_pause_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
     extern const char rmt_merge_selecting_task_max_part_size[];
@@ -9734,6 +9735,7 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));
     });
+    FailPointInjection::pauseFailPoint(FailPoints::rmt_lightweight_update_pause_after_block_allocation);
 
     const auto & block_numbers = update_holder.partition_block_numbers.getBlockNumbers();
     auto partitions = std::make_shared<PartitionIdToMaxBlock>(block_numbers.begin(), block_numbers.end());
@@ -10077,12 +10079,24 @@ void StorageReplicatedMergeTree::clearLockedBlockNumbersInPartition(
 
             Stopwatch time_waiting;
             const Int64 timeout = getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalSeconds();
-            const auto & stop_waiting
-                = [this, &time_waiting, &timeout]() { return partial_shutdown_called || (timeout < Int64(time_waiting.elapsedSeconds())); };
+            /// The concurrent operation may run for a long time: stop waiting on KILL QUERY or max_execution_time of the waiting query.
+            QueryStatusPtr process_list_element;
+            if (auto query_context = CurrentThread::tryGetQueryContext())
+                process_list_element = query_context->getProcessListElementSafe();
+            const auto & stop_waiting = [this, &time_waiting, &timeout, &process_list_element]()
+            {
+                return partial_shutdown_called || (timeout < Int64(time_waiting.elapsedSeconds()))
+                    || (process_list_element && !process_list_element->checkTimeLimitSoft());
+            };
 
             if (!zookeeper.waitForDisappear(paths_to_get[i], stop_waiting))
+            {
+                /// Nothing is committed yet, so even with timeout_overflow_mode = 'break' the operation must fail rather than proceed.
+                if (process_list_element)
+                    process_list_element->checkTimeLimit(OverflowMode::THROW);
                 throw Exception(
                     ErrorCodes::TIMEOUT_EXCEEDED, "Path {} does not disappear, timed out after {} seconds", paths_to_get[i], timeout);
+            }
         }
     }
 }
