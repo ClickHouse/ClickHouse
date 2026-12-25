@@ -787,7 +787,8 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     MergeTreeData::MutableDataPartPtr & part,
     const std::vector<DeduplicationHash> & deduplication_hashes,
     const std::vector<String> & deduplication_block_ids,
-    UInt64 deduplication_cache_min_version)
+    UInt64 deduplication_cache_min_version,
+    const PartitionBlockNumbersHolder * locked_block_numbers)
 {
     /// It is possible that we alter a part with different types of source columns.
     /// In this case, if column was not altered, the result type will be different with what we have in metadata.
@@ -1070,6 +1071,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It will simultaneously add information about the part to all the necessary places in ZooKeeper and remove block_number_lock.
         Coordination::Requests ops;
 
+        size_t block_number_lock_check_op_idx = ops.size();
+        if (locked_block_numbers)
+            locked_block_numbers->getCheckLockOp(part->info.getOriginalPartitionId(), ops);
+
         get_logs_ops(ops);
 
         /// Deletes the information that the block number is used for writing.
@@ -1297,6 +1302,18 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         }
 
         transaction.rollback();
+
+        if (multi_code == Coordination::Error::ZNONODE && locked_block_numbers && failed_op_idx == block_number_lock_check_op_idx)
+        {
+            const auto partition_id = part->info.getOriginalPartitionId();
+            throw zkutil::KeeperException(
+                Coordination::Error::ZNONODE,
+                "Cannot commit patch part {}: the block number {} of the lightweight update in partition {} is not locked anymore, "
+                "probably because the Keeper session that held it expired. Patch parts the update has already committed are kept",
+                part->name,
+                locked_block_numbers->getBlockNumbers().at(partition_id),
+                partition_id);
+        }
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
@@ -1630,7 +1647,7 @@ ZooKeeperWithFaultInjectionPtr ReplicatedMergeTreeSink::createKeeper(String name
         static_cast<double>(settings[Setting::insert_keeper_fault_injection_probability]),
         settings[Setting::insert_keeper_fault_injection_seed],
         storage.getZooKeeper(),
-        name,
+        std::move(name),
         log);
 }
 }

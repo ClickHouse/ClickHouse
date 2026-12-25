@@ -1,5 +1,4 @@
 ---
-slug: /cloud/managed-postgres/monitoring/prometheus
 sidebarTitle: 'Prometheus endpoint'
 title: 'ClickHouse Managed Postgres Prometheus integration'
 description: 'Scrape ClickHouse Managed Postgres metrics into Prometheus, Grafana, Datadog, or any OpenMetrics-compatible collector'
@@ -96,7 +95,8 @@ Set `honor_labels: true` so the `postgres_service` and
 `postgres_service_name` labels from the endpoint are preserved instead
 of being overwritten by Prometheus.
 
-To scrape a single service, append `/<PG_ID>` to the `metrics_path`.
+To scrape a single service, set `metrics_path` to
+`/v1/organizations/<ORG_ID>/postgres/<PG_ID>/prometheus`.
 
 ### Automatic service discovery {#automatic-service-discovery}
 
