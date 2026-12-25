@@ -777,6 +777,8 @@ if [[ "$BUGFIX_VALIDATE_CHECK" -eq 1 || "$PREVIOUS_RELEASE_CONFIG" -eq 1 ]]; the
     remove_keeper_config "log_readahead_commit_window_bytes" "[[:digit:]]\+"
     remove_keeper_config "changelog_prefill_next_file" "[01]"
     remove_keeper_config "write_log_entry_version" "[[:digit:]]\+"
+    # The `increment` feature flag appeared in 27.1, and an older server does not start with a feature flag that it does not know.
+    remove_keeper_config "increment" "[01]"
 fi
 
 if [[ $REMOTE_DATABASE_DISK -eq 1 ]]; then
