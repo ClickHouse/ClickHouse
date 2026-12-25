@@ -102,9 +102,6 @@ public:
 
         bool useBucketsForProcessing() const { return use_buckets_for_processing; }
 
-        /// Finish the iterator, so the next batch lists the files again.
-        void invalidate() { iterator_invalidated = true; }
-
     private:
         using Bucket = ObjectStorageQueueMetadata::Bucket;
         using Processor = ObjectStorageQueueMetadata::Processor;
