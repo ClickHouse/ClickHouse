@@ -35,8 +35,8 @@ void collectRowPolicyFilters(
         context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER));
 
     for (const auto & underlying : storage.getUnderlyingStorages())
-        if (underlying)
-            collectRowPolicyFilters(*underlying, underlying->getStorageID(), context, result, visited);
+        if (underlying.storage)
+            collectRowPolicyFilters(*underlying.storage, underlying.storage_id, context, result, visited);
 }
 
 }

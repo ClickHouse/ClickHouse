@@ -1372,7 +1372,7 @@ static std::optional<bool> keepsDataOnlyInMemory(
             continue;
         }
         auto underlying = table->getUnderlyingStorages();
-        table = underlying.size() == 1 ? underlying.front() : nullptr;
+        table = underlying.size() == 1 ? underlying.front().storage : nullptr;
     }
     if (unknown)
         return std::nullopt;
