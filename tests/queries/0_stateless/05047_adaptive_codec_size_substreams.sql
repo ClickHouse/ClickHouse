@@ -30,7 +30,7 @@ CREATE TABLE t_size_substreams_nested (k UInt64, n Nested(a UInt64, b UInt64))
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, default_compression_codec = 'LZ4',
          enable_vertical_merge_algorithm = 1,
-         vertical_merge_algorithm_min_columns_to_activate = 1, vertical_merge_algorithm_min_rows_to_activate = 1;
+         vertical_merge_algorithm_min_columns_to_activate = 1, vertical_merge_algorithm_min_rows_to_activate = 1, substream_naming_version = 'basic';
 
 INSERT INTO t_size_substreams_nested
     SELECT number, range(cityHash64(number) % 32), range(cityHash64(number) % 32) FROM numbers(150000);

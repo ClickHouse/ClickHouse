@@ -2064,12 +2064,10 @@ protected:
     }
 
 private:
-    /// `SharedPartColumns::describeColumns` of the stored columns, plus the `share_nested_offsets` value
-    /// the bundle was built with (readers compare its descriptions against the live setting).
+    /// `SharedPartColumns::describeColumns` of the stored columns.
     struct SharedPartColumnsCacheKey
     {
         std::reference_wrapper<const String> interning_key;
-        bool collect_nested;
     };
     struct SharedPartColumnsCacheKeyHash
     {
@@ -2079,7 +2077,7 @@ private:
     {
         bool operator()(const SharedPartColumnsCacheKey & lhs, const SharedPartColumnsCacheKey & rhs) const
         {
-            return lhs.collect_nested == rhs.collect_nested && lhs.interning_key.get() == rhs.interning_key.get();
+            return lhs.interning_key.get() == rhs.interning_key.get();
         }
     };
     mutable AggregatedMetrics::GlobalSum shared_part_columns_metric_handle;
@@ -2828,6 +2826,8 @@ private:
         SelectQueryInfo & query_info) const;
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
+    /// Throws if the columns collide in file names under the naming scheme of a part to attach.
+    void checkColumnFilenamesForCollisionInPartsToAttach(const MutableDataPartsVector & parts) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 

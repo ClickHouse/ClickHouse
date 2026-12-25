@@ -1365,7 +1365,7 @@ void SerializationObjectTypedSharedData::enumerateTypedSharedDataStreams(
 void SerializationObjectTypedSharedData::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    /// The caller has pushed ObjectData and ObjectTypedSharedData.
+    /// The caller has pushed ObjectTypedSharedData.
     const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedData>(data.deserialize_state) : nullptr;
 
     /// A reader's state tells the layout of its part, a writer of the column chooses it. Without either the layout
@@ -1532,7 +1532,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData
 {
     settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
     SCOPE_EXIT(settings.path.pop_back());
-    if (auto cached_state = getFromSubstreamsDeserializeStatesCache(cache, settings.path))
+    if (auto cached_state = getFromSubstreamsDeserializeStatesCache(cache, settings))
         return cached_state;
 
     auto * stream = settings.getter(settings.path);
@@ -1542,7 +1542,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData
     auto shared_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>();
     shared_state->header = readHeader(*stream, num_paths, settings.data_part_type != MergeTreeDataPartType::Compact);
     shared_state->num_paths = num_paths;
-    addToSubstreamsDeserializeStatesCache(cache, settings.path, shared_state);
+    addToSubstreamsDeserializeStatesCache(cache, settings, shared_state);
     return shared_state;
 }
 
@@ -1839,7 +1839,7 @@ bool SerializationObjectTypedSharedData::insertPathFromCache(
     IColumn & column, const String & path, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache)
 {
     settings.path.push_back(getPathElement(path));
-    auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path);
+    auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings);
     settings.path.pop_back();
     if (!cached)
         return false;
@@ -2000,7 +2000,7 @@ void SerializationObjectTypedSharedData::deserializePlainLayoutPaths(
     {
         settings.path.push_back(getPathElement(destination.path->name));
         addColumnWithNumReadRowsToSubstreamsCache(
-            cache, settings.path, destination.column->getPtr(), destination.column->size() - destination.rows_before);
+            cache, settings, destination.column->getPtr(), destination.column->size() - destination.rows_before);
         settings.path.pop_back();
     }
 }
@@ -2077,8 +2077,8 @@ void SerializationObjectTypedSharedData::deserializeBinaryBulkWithMultipleStream
         return;
     }
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. Every path is read from the plain layout, whose first
-    /// reader in a call decodes all of them, so either every path is in the cache or none is.
+    /// The caller has pushed ObjectTypedSharedData. Every path is read from the plain layout, whose first reader in a
+    /// call decodes all of them, so either every path is in the cache or none is.
     if (insertPathFromCache(*typed_paths.at(paths.front().name), paths.front().name, settings, cache))
     {
         for (size_t path_index = 1; path_index != paths.size(); ++path_index)

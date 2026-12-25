@@ -322,7 +322,7 @@ std::optional<RangesInDataParts> matchParts(
             if (isString(*column.type))
             {
                 if (!IMergeTreeDataPart::getStreamNameForColumn(
-                        column, MergeTreeCompressedColumnsReader::stringSizesPath(), ".bin", part->checksums, part->storage.getSettings()))
+                        column, MergeTreeCompressedColumnsReader::stringSizesPath(), ".bin", part->checksums, part->getStreamFileNameSettings()))
                     GPU_AGGREGATION_REFUSE("a part that keeps the sizes of a string read inline rather than in a stream of their own");
             }
         }

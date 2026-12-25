@@ -250,7 +250,7 @@ void MergeTreeReaderCompact::readData(
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, stream_file_name_settings);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -260,6 +260,8 @@ void MergeTreeReaderCompact::readData(
     try
     {
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
+        deserialize_settings.name_in_storage = name_and_type.getNameInStorage();
+        deserialize_settings.share_nested_offsets = stream_file_name_settings.share_nested_offsets;
         deserialize_settings.getter = buffer_getter;
         deserialize_settings.use_specialized_prefixes_and_suffixes_substreams = true;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Compact;
@@ -270,7 +272,7 @@ void MergeTreeReaderCompact::readData(
         deserialize_settings.get_avg_value_size_hint_callback
             = [&](const ISerialization::SubstreamPath & substream_path) -> double
         {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), stream_file_name_settings);
             if (!stream_name)
                 return 0.0;
 
@@ -280,7 +282,7 @@ void MergeTreeReaderCompact::readData(
         deserialize_settings.update_avg_value_size_hint_callback
             = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), stream_file_name_settings);
             if (!stream_name)
                 return;
 
@@ -296,7 +298,7 @@ void MergeTreeReaderCompact::readData(
 
             deserialize_settings.seek_stream_to_current_mark_callback = [&](const ISerialization::SubstreamPath & substream_path)
             {
-                size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+                size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, stream_file_name_settings);
                 stream.seekToMarkAndColumn(from_mark, substream_position);
             };
         }
@@ -469,10 +471,10 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
         /// that do not exist in this part (e.g. MapBucketIndexes in old bucketed Map parts).
         enumerate_settings.check_stream_exists_callback = [&, column_pos = *pos](const ISerialization::SubstreamPath & substream_path) -> bool
         {
-            return columns_substreams.tryGetSubstreamPosition(column_pos, column_from_part, substream_path, storage_settings).has_value();
+            return columns_substreams.tryGetSubstreamPosition(column_pos, column_from_part, substream_path, stream_file_name_settings).has_value();
         };
 
-        auto order = getSubcolumnsDeserializationOrder(column, subcolumns_data, columns_substreams.getColumnSubstreams(*pos), enumerate_settings, ISerialization::StreamFileNameSettings(*storage_settings));
+        auto order = getSubcolumnsDeserializationOrder(column, subcolumns_data, columns_substreams.getColumnSubstreams(*pos), enumerate_settings, stream_file_name_settings);
         deserialization_order.reserve(subcolumns_indexes.size());
         for (size_t i : order)
             deserialization_order.push_back(subcolumn_data_index_to_subcolumn_index[i]);
@@ -507,7 +509,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], column, substream_path, storage_settings);
+            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], column, substream_path, stream_file_name_settings);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -520,7 +522,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
     {
         check_stream_exists_callback = [&](const ISerialization::SubstreamPath & substream_path) -> bool
         {
-            return columns_substreams.tryGetSubstreamPosition(*column_positions[column_idx], column, substream_path, storage_settings).has_value();
+            return columns_substreams.tryGetSubstreamPosition(*column_positions[column_idx], column, substream_path, stream_file_name_settings).has_value();
         };
     }
 
@@ -572,6 +574,8 @@ void MergeTreeReaderCompact::readPrefix(
     try
     {
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
+        deserialize_settings.name_in_storage = name_and_type.getNameInStorage();
+        deserialize_settings.share_nested_offsets = stream_file_name_settings.share_nested_offsets;
         deserialize_settings.getter = buffer_getter;
         /// Only merges and mutations use the internal statistics.
         deserialize_settings.read_statistics = settings.is_merge_or_mutation

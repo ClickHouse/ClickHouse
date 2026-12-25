@@ -7,7 +7,7 @@ DROP TABLE IF EXISTS t_nested_subcolumns;
 -- mergeTreeCodecBlockCounts must list only the final, file-backed streams, so intermediate `t.b` has no row.
 CREATE TABLE t_nested_subcolumns (t Tuple(a UInt32, b Tuple(c UInt32, d UInt32)))
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, substream_naming_version = 'basic';
 
 INSERT INTO t_nested_subcolumns SELECT (number, (number, number)) FROM numbers(1000);
 

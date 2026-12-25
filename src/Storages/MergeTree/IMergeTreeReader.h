@@ -92,7 +92,7 @@ public:
     /// then try to perform conversions of columns.
     void performRequiredConversions(Columns & res_columns) const;
 
-    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
+    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
@@ -171,19 +171,6 @@ protected:
     /// resolve default expressions for virtual columns.
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
-    /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
-    /// Throws if a column of that Nested takes the name of the offsets.
-    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const;
-
-    /// Returns true if the table or the part has a column named like the shared offsets of the Nested column (`n.size0`).
-    [[nodiscard]] bool isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const;
-
-    /// The substreams read for a column are cached under this name, so that a substream shared by several columns is
-    /// read from its stream once. It is the name of the column in the storage, and the name of the Nested column for
-    /// the subcolumn with the offsets of its array (`n` for `n.x.size0`): the offsets are shared with the other arrays
-    /// of the Nested column, which are read as its subcolumns.
-    [[nodiscard]] String getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const;
-
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
@@ -209,8 +196,8 @@ protected:
     DeserializeBinaryBulkStateMap cached_deserialize_binary_bulk_state_map_for_subcolumns;
 
     /// The columns of the part without those that pending mutations drop: the part is read as the mutations will
-    /// leave it. Set only if a requested column is in the `Nested` of such a column, the second one only if a wide part
-    /// collects `Nested` columns.
+    /// leave it. Set only if a requested column is in the `Nested` of such a column. The second one collects the
+    /// flattened `Nested` columns, for a wide part that shares their sizes.
     std::optional<ColumnsDescription> stored_columns_without_dropped;
     std::optional<ColumnsDescription> part_columns_without_dropped;
 
@@ -231,6 +218,9 @@ protected:
 
     MergeTreeReaderSettings settings;
     MergeTreeSettingsPtr storage_settings;
+    /// Use this rather than `storage_settings` to resolve stream file names: the naming scheme is
+    /// recorded per part.
+    ISerialization::StreamFileNameSettings stream_file_name_settings;
 
     const StorageSnapshotPtr storage_snapshot;
     MarkRanges all_mark_ranges;
@@ -402,19 +392,15 @@ private:
     /// Columns that are requested to read.
     NamesAndTypesList original_requested_columns;
 
-    /// The same as above but with converted Arrays to subcolumns of Nested.
+    /// The same as above with the Arrays of a Nested group turned into subcolumns of it. Only
+    /// `fillMissingColumns` and `mayEvaluateMissingDefaults` need it, to give a missing Array of a group
+    /// arrays of the right length taken from the offsets of its surviving siblings.
     NamesAndTypesList converted_requested_columns;
-
-    /// For a column of `converted_requested_columns` that is a subcolumn of a `Nested` column only after the conversion,
-    /// the name in storage of the requested column, which is the flattened column of its leaf: `n.x` for the subcolumn
-    /// `n.x.y.z`, requested as the subcolumn `y.z` of `n.x`. The leaf cannot always be found in the `Nested` type alone,
-    /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
-    std::unordered_map<String, String> nested_leaf_of_converted_column;
 
     /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
     struct FrozenColumn
     {
-        size_t index; /// position in `converted_requested_columns`
+        size_t index; /// position in `getColumns`
         String name_in_storage; /// the current name of the column
         bool is_subcolumn; /// a subcolumn was requested, not the whole column
         ColumnPtr default_row; /// one row of the default of the requested column or subcolumn

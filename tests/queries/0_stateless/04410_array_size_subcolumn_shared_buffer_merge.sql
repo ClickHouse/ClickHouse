@@ -20,13 +20,13 @@ DROP TABLE IF EXISTS t_array_size_shared_marks;
 CREATE TABLE t_array_size_shared (k UInt64, a Array(UInt32), big Array(UInt32))
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 32, index_granularity_bytes = '100Gi', min_bytes_for_wide_part = 1000000000,
-         write_marks_for_substreams_in_compact_parts = 0;
+         write_marks_for_substreams_in_compact_parts = 0, substream_naming_version = 'basic';
 
 -- Per-substream marks (the current default): exercises the subcolumn-serialization branch.
 CREATE TABLE t_array_size_shared_marks (k UInt64, a Array(UInt32), big Array(UInt32))
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 32, index_granularity_bytes = '100Gi', min_bytes_for_wide_part = 1000000000,
-         write_marks_for_substreams_in_compact_parts = 1;
+         write_marks_for_substreams_in_compact_parts = 1, substream_naming_version = 'basic';
 
 INSERT INTO t_array_size_shared
 SELECT number, range(number % 80), range(number % 200)

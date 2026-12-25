@@ -2793,7 +2793,7 @@ CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std:
                     {
                         if (path_to_data_file.empty())
                         {
-                            auto stream_name = getStreamNameForColumn(part_column, substream_path, ".bin", getDataPartStorage(), storage.getSettings());
+                            auto stream_name = getStreamNameForColumn(part_column, substream_path, ".bin", getDataPartStorage(), getStreamFileNameSettings());
                             if (!stream_name)
                                 return;
 
@@ -3346,6 +3346,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
                 "Empty columns.txt in part {}, expected path {} on disk {}, and no {} to rebuild it from",
                 name, path, getDataPartStorage().getDiskName(), COLUMNS_SUBSTREAMS_FILE_NAME);
+
+        /// `getFirstFileNameForColumn` renders the stream names with the naming scheme of the part, which is recorded
+        /// in its serialization infos. `setColumns` replaces them with the complete ones.
+        if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
+        {
+            try
+            {
+                serialization_infos = SerializationInfoByName(SerializationInfoByName::readSettingsJSON(*serialization_file));
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+                throw;
+            }
+        }
 
         NameSet loaded_column_names;
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
@@ -4484,14 +4499,18 @@ std::optional<String> IMergeTreeDataPart::getStreamNameOrHashResolved(const Stri
     return getStreamNameOrHash(stream_name, extension, getDataPartStorage());
 }
 
+ISerialization::StreamFileNameSettings IMergeTreeDataPart::getStreamFileNameSettings() const
+{
+    return ISerialization::StreamFileNameSettings(*storage.getSettings(), &serialization_infos.getSettings());
+}
+
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const String & column_name,
     const ISerialization::SubstreamPath & substream_path,
     const String & extension,
     const Checksums & checksums_,
-    const MergeTreeSettingsPtr & settings)
+    ISerialization::StreamFileNameSettings stream_file_name_settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
     auto stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
     if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, checksums_))
         return result_stream_name;
@@ -4511,9 +4530,8 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const ISerialization::SubstreamPath & substream_path,
     const String & extension,
     const Checksums & checksums_,
-    const MergeTreeSettingsPtr & settings)
+    ISerialization::StreamFileNameSettings stream_file_name_settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
     auto stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
     if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, checksums_))
         return result_stream_name;
@@ -4533,9 +4551,8 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const ISerialization::SubstreamPath & substream_path,
     const String & extension,
     const IDataPartStorage & storage_,
-    const MergeTreeSettingsPtr & settings)
+    ISerialization::StreamFileNameSettings stream_file_name_settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
     auto stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
     if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, storage_))
         return result_stream_name;
@@ -4555,9 +4572,8 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const ISerialization::SubstreamPath & substream_path,
     const String & extension,
     const IDataPartStorage & storage_,
-    const MergeTreeSettingsPtr & settings)
+    ISerialization::StreamFileNameSettings stream_file_name_settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
     auto stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
     if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, storage_))
         return result_stream_name;

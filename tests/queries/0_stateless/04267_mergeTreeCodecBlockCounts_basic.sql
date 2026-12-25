@@ -19,7 +19,7 @@ CREATE TABLE t_basic
     t Tuple(x UInt32, y UInt32) CODEC(LZ4)
 )
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, substream_naming_version = 'basic';
 
 INSERT INTO t_basic
 SELECT number, number, (toUInt32(number), toUInt32(number * 2))

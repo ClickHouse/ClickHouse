@@ -32,7 +32,6 @@ public:
     [[nodiscard]] DataPartStoragePtr getDataPartStorage() const override { return {}; }
     [[nodiscard]] const NamesAndTypesList & getColumns() const override { unexpectedCall(); }
     [[nodiscard]] const ColumnsDescription & getColumnsDescription() const override { unexpectedCall(); }
-    [[nodiscard]] const ColumnsDescription & getColumnsDescriptionWithCollectedNested() const override { unexpectedCall(); }
     [[nodiscard]] const ColumnsSubstreams & getColumnsSubstreams() const override { unexpectedCall(); }
     [[nodiscard]] std::optional<size_t> getColumnPosition(const String &) const override { unexpectedCall(); }
     [[nodiscard]] std::optional<NameAndTypePair> tryGetColumn(const String &) const override { unexpectedCall(); }

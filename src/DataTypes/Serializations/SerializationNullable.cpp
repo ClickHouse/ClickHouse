@@ -69,7 +69,7 @@ public:
                 const size_t prev_size = column.size();
                 deserializeBinaryBulk(column, *stream, limit, 0);
                 setNullFrom(column, prev_size);
-                addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), column.size() - prev_size);
+                addColumnWithNumReadRowsToSubstreamsCache(cache, settings, column.getPtr(), column.size() - prev_size);
             }
         }
         settings.path.pop_back();
@@ -125,8 +125,9 @@ void SerializationNullable::enumerateStreams(
     }
 
     settings.path.push_back(Substream::NullableElements);
-    if (type_nullable && type_nullable->getNestedType()->canBeInsideNullable())
-        settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
+    /// Attached unconditionally: the creator decides what to wrap the extracted subcolumn in, so
+    /// allowing a new type inside `Nullable` cannot silently leave its subcolumns without one.
+    settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
     settings.path.back().data = data;
 
     /// The prefix of the nested serialization is the prefix of this one, so it shares the deserialize state.
@@ -260,7 +261,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
                     setNullFrom(col.getNullMapColumn(), prev_size);
                 size_t n = col.getNullMapColumn().size() - prev_size;
                 addColumnWithNumReadRowsToSubstreamsCache(
-                    cache, settings.path, col.getNullMapColumn().getPtr(), n);
+                    cache, settings, col.getNullMapColumn().getPtr(), n);
             }
         }
         else
@@ -276,7 +277,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
                 SerializationNumber<UInt8>::create()->deserializeBinaryBulk(*null_map, *stream, limit, 0);
                 if (col.onlyNull())
                     setNullFrom(*null_map, 0);
-                addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, null_map->getPtr(), null_map->size());
+                addColumnWithNumReadRowsToSubstreamsCache(cache, settings, null_map->getPtr(), null_map->size());
             }
 
             if (memoryIsZero(null_map->getData().data(), 0, null_map->size()))

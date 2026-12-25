@@ -60,11 +60,12 @@ bool isInsideDynamicType(const ISerialization::SubstreamPath & substream_path)
     {
         switch (elem.type)
         {
-            case Substream::ObjectData:
+            case Substream::ObjectPaths:
             case Substream::ObjectStructure:
             case Substream::ObjectTypedPath:
             case Substream::ObjectDynamicPath:
             case Substream::ObjectSharedData:
+            case Substream::ObjectTypedSharedData:
             case Substream::DynamicData:
             case Substream::DynamicStructure:
             case Substream::VariantDiscriminators:

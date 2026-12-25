@@ -49,12 +49,12 @@ ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --query "
     SELECT k, n.a, n.b FROM compact ORDER BY k;
 
     CREATE TABLE corrupted (k UInt32, a Array(UInt32)) ENGINE = MergeTree ORDER BY k
-        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, substream_naming_version = 'basic';
     INSERT INTO corrupted SELECT number, range(number % 3) FROM numbers(10);
 
     CREATE TABLE corrupted_compact (k UInt32, a Array(UInt32) CODEC(Delta(4), LZ4)) ENGINE = MergeTree ORDER BY k
         SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = '1G',
-            write_marks_for_substreams_in_compact_parts = 1;
+            write_marks_for_substreams_in_compact_parts = 1, substream_naming_version = 'basic';
     INSERT INTO corrupted_compact SELECT number, range(number % 3) FROM numbers(10);
 "
 

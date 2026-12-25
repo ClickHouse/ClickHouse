@@ -26,7 +26,8 @@ SETTINGS
     ratio_of_defaults_for_sparse_serialization = 0.9,
     write_marks_for_substreams_in_compact_parts=0,
     serialization_info_version = 'basic',
-    compact_parts_max_granules_to_buffer = 1;
+    compact_parts_max_granules_to_buffer = 1,
+    substream_naming_version = 'basic';
 
 SYSTEM STOP MERGES t_merge_tree_index;
 

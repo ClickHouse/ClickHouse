@@ -27,7 +27,7 @@ CREATE TABLE lc_single_dict_repro
 )
 ENGINE = MergeTree
 PRIMARY KEY (id, stack)
-SETTINGS index_granularity = 32, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 32, min_bytes_for_wide_part = 0, substream_naming_version = 'basic';
 
 INSERT INTO lc_single_dict_repro
     SELECT
@@ -97,7 +97,7 @@ CREATE TABLE lc_multi_dict
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 32, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 32, min_bytes_for_wide_part = 0, substream_naming_version = 'basic';
 
 INSERT INTO lc_multi_dict
     SELECT

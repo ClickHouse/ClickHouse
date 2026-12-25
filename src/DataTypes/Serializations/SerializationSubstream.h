@@ -140,7 +140,7 @@ struct SerializationSubstream
         DynamicData,
         DynamicStructure,
 
-        ObjectData,
+        ObjectPaths,
         ObjectTypedPath,
         ObjectDynamicPath,
         ObjectSharedData,

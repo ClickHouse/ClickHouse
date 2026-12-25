@@ -97,7 +97,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, map('k1', number, 'k2', number + 1) FROM numbers(100);
 OPTIMIZE TABLE t FINAL;
@@ -128,7 +129,8 @@ SETTINGS
     min_bytes_for_wide_part = '200G',
     min_rows_for_wide_part = 1000000,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, map('k1', number, 'k2', number + 1) FROM numbers(100);
 OPTIMIZE TABLE t FINAL;
@@ -164,7 +166,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- avg = 1 key per map: constant strategy ignores size → always 4 buckets
 INSERT INTO t SELECT number, mapFromArrays(range(1), range(1)) FROM numbers(100);
@@ -204,7 +207,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- avg = 4: round(1.0 * sqrt(4)) = round(2.0) = 2 buckets
 INSERT INTO t SELECT number, mapFromArrays(range(4), range(4)) FROM numbers(100);
@@ -256,7 +260,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, mapFromArrays(range(4), range(4)) FROM numbers(100);
 
@@ -289,7 +294,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, mapFromArrays(range(16), range(16)) FROM numbers(100);
 
@@ -327,7 +333,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- avg = 2: round(1.0 * 2) = 2 buckets
 INSERT INTO t SELECT number, mapFromArrays(range(2), range(2)) FROM numbers(100);
@@ -379,7 +386,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, mapFromArrays(range(3), range(3)) FROM numbers(100);
 
@@ -412,7 +420,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, mapFromArrays(range(10), range(10)) FROM numbers(100);
 
@@ -451,7 +460,8 @@ SETTINGS
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
     write_marks_for_substreams_in_compact_parts = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- avg = 1 < min_avg_size = 4: use 1 bucket regardless of formula
 INSERT INTO t SELECT number, mapFromArrays(range(1), range(1)) FROM numbers(100);
