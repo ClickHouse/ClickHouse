@@ -1,0 +1,154 @@
+#!/usr/bin/expect -f
+
+# A line that is left by a move in the history and returned to is shown with the cursor where it was.
+# What a query returns tells where the cursor was: the result is in angle brackets, and the typed text is not.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set UP "\033\[A"
+set DOWN "\033\[B"
+set LEFT "\033\[D"
+set END "\033\[F"
+set PAGE_UP "\033\[5~"
+set PAGE_DOWN "\033\[6~"
+set CTRL_N "\016"
+set CTRL_P "\020"
+# Alt-Enter inserts a line feed.
+set NEW_LINE "\033\r"
+
+# The AI chat has no provider here: neither in the environment nor saved with `? login`.
+proc start {options} {
+    global basedir basename history_file CLICKHOUSE_TMP spawn_id
+    spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; unset OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY AWS_BEARER_TOKEN_BEDROCK ; export XDG_CONFIG_HOME=$CLICKHOUSE_TMP/$basename.config ; \$CLICKHOUSE_LOCAL --disable_suggestion --progress-table off --progress no --highlight 0 --history_file=$history_file $options"
+    expect ":) "
+}
+
+exec bash -c "rm -f $history_file"
+start ""
+
+send -- "SELECT format('<{}>', 'one')\r"
+expect "<one>"
+expect ":) "
+send -- "SELECT format('<{}>', 'two')\r"
+expect "<two>"
+expect ":) "
+
+# The line that is being typed, after one move there and back.
+send -- "SELECT format('<{}>', 'ac')$LEFT$LEFT$LEFT$UP${DOWN}b\r"
+expect "<abc>"
+expect ":) "
+
+# After several moves.
+send -- "SELECT format('<{}>', 'df')$LEFT$LEFT$LEFT$UP$UP$DOWN${DOWN}e\r"
+expect "<def>"
+expect ":) "
+
+# A recalled line that was changed.
+send -- "$UP$LEFT${LEFT}h$LEFT$UP${DOWN}g\r"
+expect "<defgh>"
+expect ":) "
+
+# A recalled line that was not changed, returned to from the other side.
+send -- "$UP$UP$LEFT$LEFT$DOWN$UP!\r"
+expect "<def!>"
+expect ":) "
+
+# A line that is being typed and has several lines: the cursor is in the first of them.
+send -- "SELECT format('<{}>', 'jl'$NEW_LINE)$UP$END$LEFT$LEFT$UP${DOWN}k\r"
+expect "<jkl>"
+expect ":) "
+
+# A recalled text of several lines, left with a key that does not go through its lines.
+send -- "$CTRL_P$UP$END$LEFT$CTRL_P$CTRL_N!\r"
+expect "<jkl!>"
+expect ":) "
+
+# Up goes through the lines of a recalled text before it leaves it. Down then leaves it at once.
+send -- "SELECT format('<{}>', 'mo')$LEFT$LEFT$LEFT$UP$UP$UP$DOWN${DOWN}n\r"
+expect "<mno>"
+expect ":) "
+
+# An entry that was not visited yet is shown with the cursor at its end, also if it is shorter than the line that is left.
+send -- "SELECT format('<{}>', 'a line that is longer than the previous one')$UP$LEFT$LEFT!\r"
+expect "<mno!>"
+expect ":) "
+
+# A position is forgotten when the line is entered.
+send -- "$UP$LEFT$LEFT${DOWN}SELECT format('<{}>', 'next')\r"
+expect "<next>"
+expect ":) "
+send -- "$UP$UP$LEFT$LEFT+\r"
+expect "<mno!+>"
+expect ":) "
+
+# The jumps to the first entry and back.
+send -- "SELECT format('<{}>', 'qs')$LEFT$LEFT$LEFT$PAGE_UP${PAGE_DOWN}r\r"
+expect "<qrs>"
+expect ":) "
+
+# In the line that is being typed Page Down goes to its end.
+send -- "SELECT format('<{}>', 'u'$LEFT$LEFT$PAGE_DOWN)\r"
+expect "<u>"
+expect ":) "
+
+send -- "\004"
+expect eof
+
+# The normal mode of vim. Escape is sent as in `05394_client_vim_mode_1.expect`, and Ctrl-J enters the line.
+start "--vim"
+send -- "SELECT format('<{}>', 'vim')\n"
+expect "<vim>"
+expect ":) "
+send -- "SELECT format('<{}>', 'vy')"
+send -- "\014"
+expect -ex "\033\[2J"
+expect -re "\x1b\\\[\\?25h"
+send -- "\033"
+expect -re "\x1b\\\[\\?25h"
+send -- "hh$CTRL_P${CTRL_N}ix\n"
+expect "<vxy>"
+expect ":) "
+
+send -- "\004"
+expect eof
+
+# A question for the AI chat is stored with a prefix that is not a part of the line. A client that is built without
+# the chat takes `?` for a part of the query.
+start ""
+send -- "?"
+send -- "ac$LEFT$UP${DOWN}b"
+# A move in the history prints the prompt anew: the one that follows the question is to be told from it.
+expect "abc"
+send -- "\r"
+expect {
+    -ex "Esc to cancel" { send -- "\033" ; exp_continue }
+    -re {:[)?] }        {}
+}
+# Backspace leaves the mode of the questions.
+send -- "\177"
+send -- "SELECT format('<{}>', 'ce')$LEFT$LEFT$LEFT$UP${DOWN}d\r"
+expect "<cde>"
+expect ":) "
+
+send -- "\004"
+expect eof
+
+exec grep -q -E {^\? ?abc$} $history_file

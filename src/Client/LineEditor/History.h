@@ -4,6 +4,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -14,7 +15,8 @@ namespace DB::LineEditor
 /// of the line that is being recalled.
 ///
 /// While a line is edited, the last entry is that line. A recalled entry can be edited too, and the changes
-/// are kept (in its `scratch`) until the editing of the line is over, so that going up and down does not lose them.
+/// and the position of the cursor are kept (in its `scratch` and `cursor`) until the editing of the line is over,
+/// so that going up and down does not lose them.
 ///
 /// The format of the file is the one of `replxx`, so that the history is shared with the older versions:
 ///
@@ -27,6 +29,9 @@ namespace DB::LineEditor
 class History
 {
 public:
+    /// The position of the cursor in an entry that was not visited yet. It is to be limited by the size of the text.
+    static constexpr int END_OF_TEXT = std::numeric_limits<int>::max();
+
     struct Entry
     {
         std::string timestamp;
@@ -34,10 +39,18 @@ public:
         Text text;
         /// What is shown when the entry is recalled: the same text with the changes made after it was recalled.
         Text scratch;
+        /// The position of the cursor in `scratch`.
+        int cursor = END_OF_TEXT;
 
         Entry(std::string timestamp_, Text text_)
             : timestamp(std::move(timestamp_)), text(text_), scratch(std::move(text_))
         {
+        }
+
+        void resetScratch()
+        {
+            scratch = text;
+            cursor = END_OF_TEXT;
         }
     };
 
@@ -73,19 +86,23 @@ public:
 
     /// The entry that is being recalled.
     [[nodiscard]] const Text & current() const { return current_entry->scratch; }
+    /// The position of the cursor in it. It can be past the end of the text (see `END_OF_TEXT`).
+    [[nodiscard]] int currentCursor() const { return current_entry->cursor; }
+    /// The same entry as it was entered, without the changes.
+    [[nodiscard]] const Text & currentOriginal() const { return current_entry->text; }
     [[nodiscard]] bool isLast() const;
-    void setCurrentScratch(const Text & line);
+    void setCurrentScratch(const Text & line, int cursor);
     void resetCurrentScratch();
     /// Forgets the changes of all the recalled entries.
     void resetScratches();
     /// Replaces the text of the last entry: the line that is edited (see `addDraft`).
-    void updateLast(const Text & line);
+    void updateLast(const Text & line, int cursor);
     void dropLast();
 
     /// Moves to the previous entry (`up`) or to the next one. Returns false at the end of the history.
     bool move(bool up);
-    /// Moves to the first entry or to the last one.
-    void jump(bool to_first, bool reset_recall = true);
+    /// Moves to the first entry or to the last one. Returns false if it is the current one already.
+    bool jump(bool to_first, bool reset_recall = true);
     /// Moves to the nearest entry that begins with the first `prefix_size` characters of `line`.
     bool commonPrefixSearch(const Text & line, size_t prefix_size, bool backward, bool ignore_case);
 

@@ -317,7 +317,8 @@ private:
     ActionResult linePrevious(UInt32);
     ActionResult historyNext(UInt32);
     ActionResult historyPrevious(UInt32);
-    ActionResult historyMove(bool previous);
+    /// `through_lines`: the key moves between the lines of a text first, and has left it from its first line.
+    ActionResult historyMove(bool previous, bool through_lines = false);
     ActionResult historyFirst(UInt32);
     ActionResult historyLast(UInt32);
     ActionResult historyRestore(UInt32);
