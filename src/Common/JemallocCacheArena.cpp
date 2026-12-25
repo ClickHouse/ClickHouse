@@ -124,6 +124,15 @@ unsigned getHugePageArenaIndex()
     return index;
 }
 
+unsigned getHugePageArenaIndex([[maybe_unused]] size_t bytes)
+{
+#if defined(MADV_HUGEPAGE)
+    if (bytes >= huge_page_size)
+        return getHugePageArenaIndex();
+#endif
+    return 0;
+}
+
 void setEnabled(bool value)
 {
     chassert(created_index.load(std::memory_order_relaxed) < 0 || value);
@@ -184,6 +193,7 @@ void setEnabled(bool) {}
 bool isEnabled() { return false; }
 unsigned getArenaIndex() { return 0; }
 unsigned getHugePageArenaIndex() { return 0; }
+unsigned getHugePageArenaIndex(size_t) { return 0; }
 std::optional<unsigned> tryGetCreatedArenaIndex() { return std::nullopt; }
 void purge() {}
 

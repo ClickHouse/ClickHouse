@@ -1073,7 +1073,12 @@ bool MergeTreeReaderWide::writeStripeToColumnsCache(
     if (!canWriteToColumnsCache() || !admitStripeToColumnsCache(stripe))
         return true;
 
-    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
+    /// See `accumulateRowsForColumnsCache`.
+    size_t max_bytes = 0;
+    for (size_t pos = 0; pos < res_columns.size(); ++pos)
+        if (from_disk[pos])
+            max_bytes = std::max(max_bytes, res_columns[pos]->allocatedBytes());
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex(max_bytes));
     for (size_t pos = 0; pos < res_columns.size(); ++pos)
     {
         const auto & existing = cachedEntryFor(pos, first_mark);
@@ -1139,8 +1144,18 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
         accumulated_columns.resize(res_columns.size());
     }
 
-    /// The copies are kept by the cache: see `JemallocCacheArena::getHugePageArenaIndex`.
-    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
+    /// The copies are kept by the cache, the large ones in the arena of `JemallocCacheArena::getHugePageArenaIndex`.
+    /// The thread switches to it once per call at most, and only for a copy of at least a huge page: a switch costs
+    /// more than copying a granule of a small column, which the arena does not back with huge pages anyway.
+    std::optional<ScopedJemallocThreadArena> cache_arena;
+    auto use_cache_arena = [&](size_t bytes)
+    {
+        if (cache_arena)
+            return;
+        if (unsigned arena = JemallocCacheArena::getHugePageArenaIndex(bytes))
+            cache_arena.emplace(arena);
+    };
+
     for (size_t pos = 0; pos < res_columns.size(); ++pos)
     {
         const auto * column = rows_of(pos);
@@ -1159,11 +1174,12 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
 
             /// Nor is a run whose entry the cache would not keep, estimated from the rows read.
             const auto & granularity = data_part_info_for_read->getIndexGranularity();
-            if (!column->empty()
-                && !columnsCacheKeepsRun(existing, accumulated_first_mark, run_end, static_cast<size_t>(static_cast<double>(column->byteSize())
-                    * static_cast<double>(granularity.getRowsCountInRange(accumulated_first_mark, run_end)) / static_cast<double>(column->size()))))
+            const size_t run_bytes = column->empty() ? 0 : static_cast<size_t>(static_cast<double>(column->byteSize())
+                * static_cast<double>(granularity.getRowsCountInRange(accumulated_first_mark, run_end)) / static_cast<double>(column->size()));
+            if (!column->empty() && !columnsCacheKeepsRun(existing, accumulated_first_mark, run_end, run_bytes))
                 continue;
 
+            use_cache_arena(run_bytes);
             accumulated = column->cloneEmpty();
             /// The copy must own its data: otherwise `insertRangeFrom` lets a `ColumnAggregateFunction`
             /// (also nested in a `Tuple`, `Array`, ...) share the states of the column being read by
@@ -1179,6 +1195,8 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
             accumulated->reserve(std::min(rows_left_in_run, index_granularity.getRowsCountInRange(
                 mark, stripes.endMark(accumulated_stripe, index_granularity.getMarksCountWithoutFinal())) - offset));
         }
+        else
+            use_cache_arena(accumulated->allocatedBytes());
         accumulated->insertRangeFrom(*column, sizes_before_reading[pos] + row_in_run, rows);
     }
 
@@ -1206,7 +1224,12 @@ void MergeTreeReaderWide::finishAccumulatedGranules()
         const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
         const size_t complete_rows = index_granularity.getMarkStartingRow(accumulated_next_mark) - index_granularity.getMarkStartingRow(accumulated_first_mark);
 
-        ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
+        /// See `accumulateRowsForColumnsCache`.
+        size_t max_bytes = 0;
+        for (const auto & column : accumulated_columns)
+            if (column)
+                max_bytes = std::max(max_bytes, column->allocatedBytes());
+        ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex(max_bytes));
         for (size_t pos = 0; pos < accumulated_columns.size(); ++pos)
         {
             auto & column = accumulated_columns[pos];

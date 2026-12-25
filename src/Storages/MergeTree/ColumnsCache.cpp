@@ -478,7 +478,8 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
         incoming_column = incoming_column->convertToFullColumnIfSparse();
 
     /// The merged column is kept by the cache: see `JemallocCacheArena::getHugePageArenaIndex`.
-    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex(
+        existing->column->allocatedBytes() + incoming_column->allocatedBytes()));
     auto column = existing->column->cloneEmpty();
     column->reserve(merged->rows);
     if (incoming->row_begin < existing->row_begin)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 
 namespace DB::JemallocCacheArena
@@ -31,6 +32,12 @@ std::optional<unsigned> tryGetCreatedArenaIndex();
 /// arena selection") if the cache arena is disabled, huge pages are not available or jemalloc
 /// is not available.
 unsigned getHugePageArenaIndex();
+
+/// `getHugePageArenaIndex` for a buffer of `bytes`, but 0 for a buffer smaller than a huge page:
+/// the arena treats only extents of at least a huge page differently, and routing to it costs two
+/// `thread.arena` calls, each moving the thread cache from one arena to the other, which is too
+/// much to pay per granule of small columns.
+unsigned getHugePageArenaIndex(size_t bytes);
 
 /// Purge dirty pages only in the cache arena, returning memory to the OS.
 /// No-op if disabled or jemalloc is not available.
