@@ -158,6 +158,23 @@ Empty substrings may be selected when:
 │ ['1','2','3','abcde']           │
 └─────────────────────────────────┘
         )"
+    },
+    {
+        "Split a postcode column and select the first part with `[1]`",
+        R"(
+SELECT
+    postcode,
+    splitByChar(' ', postcode) AS parts,
+    splitByChar(' ', postcode)[1] AS first_part
+FROM VALUES('postcode String', ('SW1A 1AA'), ('M1 1AE'))
+ORDER BY postcode;
+        )",
+        R"(
+┌─postcode─┬─parts──────────┬─first_part─┐
+│ M1 1AE   │ ['M1','1AE']   │ M1         │
+│ SW1A 1AA │ ['SW1A','1AA'] │ SW1A       │
+└──────────┴────────────────┴────────────┘
+        )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
