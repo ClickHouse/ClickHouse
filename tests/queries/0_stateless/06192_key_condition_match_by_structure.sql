@@ -12,8 +12,9 @@ INSERT INTO t_int64 SELECT number - 500 FROM numbers(1000);
 SELECT 'Int64, same constant, by structure', count() FROM t_int64 WHERE x + 1 = 10 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
 SELECT 'Int64, same constant, by name', count() FROM t_int64 WHERE x + 1 = 10 SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
 SELECT 'Int64, Int32 constant, by structure', count() FROM t_int64 WHERE x + toInt32(1) = 10 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
--- By name, a folded constant is named by its value, so `x + toInt32(1)` is named like `x + 1` too.
-SELECT 'Int64, Int32 constant, by name', count() FROM t_int64 WHERE x + toInt32(1) = 10 SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
+-- By name, the name of a constant has its type when it is not the default type of the literal: `x + toInt32(1)` is named
+-- `plus(x, _CAST(1, 'Int32'))`, not like `x + 1`.
+SELECT 'Int64, Int32 constant, by name', count() FROM t_int64 WHERE x + toInt32(1) = 10 SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SELECT 'Int64, UInt64 constant, by structure', count() FROM t_int64 WHERE x + toUInt64(1) = 10 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
 SELECT 'Int64, Int32 constant, range', count() FROM t_int64 WHERE x + toInt32(1) BETWEEN -5 AND 5 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
 SELECT 'Int64, Int32 constant, without index', count() FROM t_int64 WHERE x + toInt32(1) BETWEEN -5 AND 5 SETTINGS use_primary_key = 0;
