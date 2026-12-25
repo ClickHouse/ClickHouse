@@ -90,6 +90,17 @@ SELECT 'fileCluster, 2', (SELECT count() FROM dst), (SELECT count() FROM v);
 TRUNCATE TABLE dst;
 TRUNCATE TABLE v;
 
+-- By default the rows for the shards are sent in the background. The view does not wait for them.
+
+SYSTEM STOP DISTRIBUTED SENDS dist_with_view;
+INSERT INTO dist_with_view SELECT k FROM dist_src SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert = 0, prefer_localhost_replica = 0;
+SELECT 'background, 2, queued', (SELECT count() FROM dst), (SELECT count() FROM v);
+SYSTEM FLUSH DISTRIBUTED dist_with_view;
+SELECT 'background, 2, sent', (SELECT count() FROM dst), (SELECT count() FROM v);
+SYSTEM START DISTRIBUTED SENDS dist_with_view;
+TRUNCATE TABLE dst;
+TRUNCATE TABLE v;
+
 -- The INSERT SELECT is the refresh of a view that appends to the `Distributed` table.
 
 CREATE MATERIALIZED VIEW rmv REFRESH AFTER 1 YEAR SETTINGS all_replicas = 1 APPEND TO dist_with_view EMPTY AS

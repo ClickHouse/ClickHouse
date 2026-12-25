@@ -1980,7 +1980,7 @@ Enables parallel distributed `INSERT ... SELECT` query.
 
 If we execute `INSERT INTO distributed_table_a SELECT ... FROM distributed_table_b` queries and both tables use the same cluster, and both tables are either [replicated](/reference/engines/table-engines/mergetree-family/replication) or non-replicated, then this query is processed locally on every shard.
 
-With `2`, if a materialized view reads from `distributed_table_a`, the `INSERT` runs on the initiator instead, so that the view gets the rows. With `1`, each shard inserts through its own `distributed_table_a`, so create the view on every shard.
+Since version 27.1, if a materialized view reads from `distributed_table_a`, `2` works like `0`: the `INSERT` runs on the initiator, so that the view gets the rows. With `1`, each shard inserts through its own `distributed_table_a`, so create the view on every shard.
 
 Possible values:
 
