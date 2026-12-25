@@ -1180,6 +1180,18 @@ private:
         if (it != min_id_to_finish_loading_dependencies.end())
             return it->second;
 
+        /// The source query of a loading can run in other threads (`dictionary_use_async_executor`), attached to the group
+        /// of the loading thread.
+        if (!min_id_to_finish_loading_dependencies_by_group.empty())
+        {
+            if (auto thread_group = CurrentThread::getGroup())
+            {
+                auto group_it = min_id_to_finish_loading_dependencies_by_group.find(thread_group.get());
+                if (group_it != min_id_to_finish_loading_dependencies_by_group.end())
+                    return group_it->second;
+            }
+        }
+
         /// We just need the first loading to be finished, that's why we return 1 here
         /// (because info.state_id >= 1 since the first loading is finished, successfully or not).
         return 1;
@@ -1311,7 +1323,7 @@ private:
             std::optional<Info> info;
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
-                info = prepareToLoadSingleObject(name, loading_id, min_id_to_finish_loading_dependencies_, lock);
+                info = prepareToLoadSingleObject(name, loading_id, min_id_to_finish_loading_dependencies_, thread_group.get(), lock);
                 if (!info)
                 {
                     LOG_TRACE(log, "Could not lock object '{}' for loading", name);
@@ -1327,7 +1339,7 @@ private:
                 if (reload_blocker.isCancelled())
                 {
                     LOG_TRACE(log, "Could not load object '{}': Reload is blocked", name);
-                    finishLoadingSingleObject(name, loading_id, /* blocked = */ true, lock);
+                    finishLoadingSingleObject(name, loading_id, /* blocked = */ true, thread_group.get(), lock);
                     event.notify_all();
                     return;
                 }
@@ -1365,19 +1377,23 @@ private:
             new_object.reset();
 
             LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, false, lock);
+            finishLoadingSingleObject(name, loading_id, false, thread_group.get(), lock);
         }
         catch (...)
         {
             LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, false, lock);
+            finishLoadingSingleObject(name, loading_id, false, thread_group.get(), lock);
             throw;
         }
     }
 
     /// Returns single object info, checks loading_id and name.
     std::optional<Info> prepareToLoadSingleObject(
-        const String & name, size_t loading_id, size_t min_id_to_finish_loading_dependencies_, const LoadingGuardForAsyncLoad &)
+        const String & name,
+        size_t loading_id,
+        size_t min_id_to_finish_loading_dependencies_,
+        const ThreadGroup * loading_thread_group,
+        const LoadingGuardForAsyncLoad &)
     {
         Info * info = getInfo(name);
         /// We check here if this is exactly the same loading as we planned to perform.
@@ -1386,6 +1402,8 @@ private:
             return {};
 
         min_id_to_finish_loading_dependencies[std::this_thread::get_id()] = min_id_to_finish_loading_dependencies_;
+        if (loading_thread_group)
+            min_id_to_finish_loading_dependencies_by_group[loading_thread_group] = min_id_to_finish_loading_dependencies_;
         return *info;
     }
 
@@ -1493,7 +1511,8 @@ private:
     }
 
     /// Removes the references to the loading thread from the maps.
-    void finishLoadingSingleObject(const String & name, size_t loading_id, bool blocked, const LoadingGuardForAsyncLoad &)
+    void finishLoadingSingleObject(
+        const String & name, size_t loading_id, bool blocked, const ThreadGroup * loading_thread_group, const LoadingGuardForAsyncLoad &)
     {
         Info * info = getInfo(name);
         if (info && (info->loading_id == loading_id))
@@ -1503,6 +1522,8 @@ private:
         }
 
         min_id_to_finish_loading_dependencies.erase(std::this_thread::get_id());
+        if (loading_thread_group)
+            min_id_to_finish_loading_dependencies_by_group.erase(loading_thread_group);
 
         /// Add `loading_id` to the list of recently finished loadings.
         /// This list is used to later put the threads which finished loading back to the thread pool.
@@ -1580,6 +1601,8 @@ private:
     std::unordered_map<size_t, ThreadFromGlobalPool> loading_threads;
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
+    /// The same by the group of the loading thread, which is created for that loading.
+    std::unordered_map<const ThreadGroup *, size_t> min_id_to_finish_loading_dependencies_by_group;
     size_t next_id_counter = 1; /// should always be > 0
     mutable pcg64 rnd_engine{randomSeed()};
     ActionBlocker reload_blocker;
