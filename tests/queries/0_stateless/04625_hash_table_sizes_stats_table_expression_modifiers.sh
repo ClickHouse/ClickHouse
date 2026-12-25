@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-distributed-plan
+# Tag no-distributed-plan: the query hangs when the pipeline narrows the two streams of the distributed result into one, https://github.com/ClickHouse/ClickHouse/issues/138965
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

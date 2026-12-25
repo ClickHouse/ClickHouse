@@ -10,6 +10,8 @@ node = cluster.add_instance(
     "node",
     main_configs=["configs/limits.yaml"],
     user_configs=["configs/users.yaml"],
+    # The tasks of a distributed plan spill, so the initial query has no spill events.
+    use_make_distributed_plan=False,
 )
 
 SETTINGS = {

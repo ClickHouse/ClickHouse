@@ -23,6 +23,8 @@ node1 = cluster.add_instance(
     with_zookeeper=True,
     stay_alive=True,
     with_remote_database_disk=False,
+    # A worker cannot resolve a WebAssembly UDF: https://github.com/ClickHouse/ClickHouse/issues/138434
+    use_make_distributed_plan=False,
 )
 node2 = cluster.add_instance(
     "node2",
@@ -30,6 +32,8 @@ node2 = cluster.add_instance(
     with_zookeeper=True,
     stay_alive=True,
     with_remote_database_disk=False,  # Disable `with_remote_database_disk` as test_start_without_zookeeper stops keeper before starting.
+    # A worker cannot resolve a WebAssembly UDF: https://github.com/ClickHouse/ClickHouse/issues/138434
+    use_make_distributed_plan=False,
 )
 
 all_nodes = [node1, node2]

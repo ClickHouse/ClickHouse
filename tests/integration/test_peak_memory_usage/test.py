@@ -15,6 +15,8 @@ shard_1 = cluster.add_instance(
     macros={
         "shard": "shard_1",
     },
+    # With a distributed plan the client shows a lower peak memory usage than the server log, e.g. 2.27 MiB vs 80.6 MiB.
+    use_make_distributed_plan=False,
 )
 shard_2 = cluster.add_instance(
     "shard_2",
@@ -23,6 +25,8 @@ shard_2 = cluster.add_instance(
     macros={
         "shard": "shard_2",
     },
+    # With a distributed plan the client shows a lower peak memory usage than the server log, e.g. 2.27 MiB vs 80.6 MiB.
+    use_make_distributed_plan=False,
 )
 
 

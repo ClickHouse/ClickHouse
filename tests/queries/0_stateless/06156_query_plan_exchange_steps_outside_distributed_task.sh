@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-distributed-plan
+# Tag no-distributed-plan: a distributed plan ships the plan to a worker, which throws `LOGICAL_ERROR` instead of `INCORRECT_DATA`, https://github.com/ClickHouse/ClickHouse/issues/146318
 # A plan in a `QueryPlan` packet (native protocol packet 13, a query at stage `QueryPlan`, server setting
 # `process_query_plan_packet`) can hold the exchange and runtime filter transport steps of a task of a
 # distributed query plan. Their pipeline needs the exchanges and the parameters of that task, which a plan

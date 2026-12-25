@@ -25,6 +25,8 @@ node = cluster.add_instance(
     ],
     with_minio=True,
     with_zookeeper=True,
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
 )
 
 node2 = cluster.add_instance(
@@ -37,6 +39,8 @@ node2 = cluster.add_instance(
     ],
     with_minio=True,
     with_zookeeper=True,
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
 )
 
 
