@@ -159,7 +159,7 @@ struct TranslateUTF8Impl
             std::optional<UInt32> res_from;
             std::optional<UInt32> res_to;
 
-            if (map_from_ptr + len_from <= map_from_end)
+            if (static_cast<size_t>(map_from_end - map_from_ptr) >= len_from)
                 res_from = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(map_from_ptr), len_from);
 
             if (!res_from)
@@ -169,7 +169,7 @@ struct TranslateUTF8Impl
             {
                 size_t len_to = UTF8::seqLength(*map_to_ptr);
 
-                if (map_to_ptr + len_to <= map_to_end)
+                if (static_cast<size_t>(map_to_end - map_to_ptr) >= len_to)
                     res_to = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(map_to_ptr), len_to);
 
                 if (!res_to)
@@ -247,7 +247,7 @@ struct TranslateUTF8Impl
                 size_t src_len = UTF8::seqLength(*src);
                 chassert(0 < src_len && src_len <= 4);
 
-                if (src + src_len <= src_end)
+                if (static_cast<size_t>(src_end - src) >= src_len)
                 {
                     auto src_code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(src), src_len);
 

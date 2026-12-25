@@ -4,6 +4,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 #include <absl/functional/function_ref.h>
 #include <base/types.h>
@@ -94,17 +95,14 @@ public:
         /// `bytes` is the size of what the write puts on disk, or a bound of it.
         Writer(AdaptiveSpillStreams & streams_, size_t bytes, size_t min_free_disk_space_);
 
-        /// Appends the records that `records` holds for its partition `records_partition` to the stream of
-        /// `partition`, as a block of `kind`, and returns the bytes of the records. The two partitions differ for a
-        /// buffer that holds only some of the partitions. `large_state_bytes` is the size of the large states that
-        /// the records contain. Producers append concurrently. After a failed write the stream takes no more
-        /// appends: they rethrow that failure.
-        size_t append(
-            size_t partition,
-            BlockKind kind,
-            const PartitionedRecordBuffer & records,
-            size_t records_partition,
-            size_t large_state_bytes = 0);
+        /// Appends the chunks of `partition` as one block and returns the number of bytes in its records.
+        /// Producers may append concurrently. After a failed write, further appends to the same stream
+        /// rethrow that failure.
+        size_t appendStagedRecords(size_t partition, const PartitionedRecordBuffer & records);
+
+        /// Appends one contiguous block of table groups and returns the number of bytes in its records.
+        /// `large_state_bytes` counts the serialized bytes of the states marked for parallel deserialization.
+        size_t appendGroups(size_t partition, BlockKind kind, std::string_view records, size_t groups, size_t large_state_bytes);
 
         /// A group that outgrows the writer's buffer occupies a block of its own. The writer holds
         /// the partition lock from the header through the last byte of the states.
@@ -113,6 +111,10 @@ public:
         void failStreamedGroup();
 
     private:
+        size_t appendBlock(
+            size_t partition, BlockKind kind, UInt64 bytes, size_t count, size_t large_state_bytes,
+            absl::FunctionRef<void(WriteBuffer &)> write_records);
+
         TemporaryDataBuffer & open(PartitionStream & partition);
 
         AdaptiveSpillStreams & streams;
