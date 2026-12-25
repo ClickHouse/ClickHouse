@@ -198,21 +198,21 @@ DROP TABLE IF EXISTS t_projection_now_alias_subcolumn;
 DROP TABLE IF EXISTS t_projection_now_alias_matcher;
 DROP TABLE IF EXISTS t_projection_now_alias_chain_where;
 CREATE TABLE t_projection_now_alias_subcolumn (a UInt64, b Float64, u Float64 ALIAS b,
-    c Tuple(v Float64) ALIAS tuple(toFloat64(toUnixTimestamp64Nano(now64(9)))),
-    PROJECTION p (SELECT a, b ORDER BY b * c.v)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 16;
+    c Tuple(Float64) ALIAS tuple(toFloat64(toUnixTimestamp64Nano(now64(9)))),
+    PROJECTION p (SELECT a, b ORDER BY b * c.1)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 16;
 CREATE TABLE t_projection_now_alias_matcher (a UInt64, b Float64, c Float64 ALIAS toFloat64(toUnixTimestamp64Nano(now64(9))),
     PROJECTION p (SELECT a, b ORDER BY b * greatest(COLUMNS('^c$')))) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE t_projection_now_alias_chain_where (a UInt64, b Float64,
     c Tuple(v Float64) ALIAS tuple(toFloat64(toUnixTimestamp64Nano(now64(9)))), e Float64 ALIAS c.v,
     PROJECTION p (SELECT a, b WHERE b < e ORDER BY a)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_projection_now_alias_subcolumn (a, b) SELECT number, number FROM numbers(10000);
-ALTER TABLE t_projection_now_alias_subcolumn MODIFY COLUMN c Tuple(v Float64) ALIAS tuple(toFloat64(-1)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_alias_subcolumn MODIFY COLUMN c Tuple(Float64) ALIAS tuple(toFloat64(-1)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_projection_now_alias_matcher MODIFY COLUMN c Float64 ALIAS toFloat64(-1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_projection_now_alias_chain_where MODIFY COLUMN c Tuple(v Float64) ALIAS tuple(toFloat64(-1)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_projection_now_alias_subcolumn MODIFY COLUMN u Float64 ALIAS -b;
 ALTER TABLE t_projection_now_alias_subcolumn COMMENT COLUMN c 'same expression';
-SELECT b, u FROM t_projection_now_alias_subcolumn ORDER BY b * c.v DESC LIMIT 3 SETTINGS optimize_use_projections = 0;
-SELECT b, u FROM t_projection_now_alias_subcolumn ORDER BY b * c.v DESC LIMIT 3 SETTINGS optimize_use_projections = 1;
+SELECT b, u FROM t_projection_now_alias_subcolumn ORDER BY b * c.1 DESC LIMIT 3 SETTINGS optimize_use_projections = 0;
+SELECT b, u FROM t_projection_now_alias_subcolumn ORDER BY b * c.1 DESC LIMIT 3 SETTINGS optimize_use_projections = 1;
 DROP TABLE t_projection_now_alias_subcolumn;
 DROP TABLE t_projection_now_alias_matcher;
 DROP TABLE t_projection_now_alias_chain_where;
