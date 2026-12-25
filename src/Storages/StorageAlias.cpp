@@ -1,6 +1,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -37,6 +38,7 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsBool optimize_throw_if_noop;
+    extern const SettingsUInt64 parallel_distributed_insert_select;
 }
 
 namespace ErrorCodes
@@ -770,6 +772,11 @@ void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_contex
 
 std::optional<QueryPipeline> StorageAlias::distributedWrite(ASTInsertQuery & query, ContextPtr local_context)
 {
+    /// The target checks its own views, not the views of this alias.
+    if (local_context->getSettingsRef()[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
+        return {};
+
     return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }
 

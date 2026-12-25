@@ -148,8 +148,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -1861,6 +1859,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(ASTInsertQuery
     }
 
     if (!src_storage)
+        return {};
+
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case
