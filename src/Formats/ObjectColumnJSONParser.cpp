@@ -604,10 +604,14 @@ Node Document::makeValue(const IColumn & column, size_t row, const IDataType & t
             return makeString(assert_cast<const DataTypeEnum8 &>(type).getNameForValue(assert_cast<const ColumnInt8 &>(column).getData()[row]));
         case TypeIndex::Enum16:
             return makeString(assert_cast<const DataTypeEnum16 &>(type).getNameForValue(assert_cast<const ColumnInt16 &>(column).getData()[row]));
-        case TypeIndex::Date:
-        case TypeIndex::Date32:
         case TypeIndex::DateTime:
         case TypeIndex::DateTime64:
+            /// A Unix timestamp is a number in the document.
+            if (format_settings->date_time_output_format == FormatSettings::DateTimeOutputFormat::UnixTimestamp)
+                return set_text();
+            [[fallthrough]];
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
         case TypeIndex::Time:
         case TypeIndex::Time64:
         case TypeIndex::UUID:

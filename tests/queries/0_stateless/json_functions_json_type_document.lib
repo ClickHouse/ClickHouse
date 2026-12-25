@@ -28,19 +28,19 @@ create_tables()
 
     CREATE TABLE t_typed (id UInt64, j JSON(
         i8 Int8, u64 UInt64, i128 Int128, u256 UInt256, f64 Float64, f32 Float32,
-        d4 Decimal(18, 4), d38 Decimal(38, 2), d0 Decimal(18, 0), dt Date, dt64 DateTime64(3), uuid UUID, ip IPv4,
+        d4 Decimal(18, 4), d38 Decimal(38, 2), d0 Decimal(18, 0), dt Date, dtm DateTime, dt64 DateTime64(3), uuid UUID, ip IPv4,
         e Enum8('x' = 1, 'y' = 2), b Bool, str String, fs FixedString(4), lcs LowCardinality(String), ni Nullable(Int64),
         arr Array(Nullable(Int64)), aj Array(JSON), tj JSON(x Int64), tn Tuple(a Int64, b Nullable(String)), tu Tuple(Int64, String),
         m Map(String, Int64), v Variant(Int64, String), dyn Dynamic, sab SimpleAggregateFunction(any, Bool))) ENGINE = Memory;
 
     INSERT INTO t_typed SETTINGS $INSERT_SETTINGS VALUES
         (1, '{\"i8\":-5,\"u64\":18446744073709551615,\"i128\":-9223372036854775808,\"u256\":9223372036854775808,\"f64\":5,\"f32\":0.1,
-             \"d4\":1.5,\"d38\":123.45,\"d0\":3,\"dt\":\"2020-01-02\",\"dt64\":\"2020-01-02 03:04:05.678\",\"uuid\":\"61f0c404-5cb3-11e7-907b-a6006ad3dba0\",
+             \"d4\":1.5,\"d38\":123.45,\"d0\":3,\"dt\":\"2020-01-02\",\"dtm\":\"2020-01-02 03:04:05\",\"dt64\":\"2020-01-02 03:04:05.678\",\"uuid\":\"61f0c404-5cb3-11e7-907b-a6006ad3dba0\",
              \"ip\":\"1.2.3.4\",\"e\":\"y\",\"b\":true,\"str\":\"he said \\\\\"hi\\\\\"\\\\n\\\\u00e9/\",\"fs\":\"ab\",\"lcs\":\"lc\",\"ni\":null,\"arr\":[1,null,3],
              \"aj\":[{\"x\":1},{\"y\":\"z\",\"w\":[1,2]}],\"tj\":{\"x\":1,\"y\":{\"z\":2}},\"tn\":{\"a\":1,\"b\":\"s\"},\"tu\":[1,\"u\"],\"m\":{\"k1\":1,\"k2\":2},
              \"v\":5,\"dyn\":7,\"sab\":true,
              \"o\":{\"x\":1,\"y\":[1,{\"z\":2}],\"A\":\"ci\",\"a\":\"lower\"},\"n\":null,\"\":\"empty\",\"a\":{\"\":{\"b\":\"dots\"}},\"s\":\"x\",\"S\":\"y\",
-             \"lst\":[{\"p\":1},{\"p\":2}],\"neg\":-3,\"big\":12345678901234,\"flt\":0.25,\"t\":true,\"fl\":false,\"date\":\"2021-03-04\",
+             \"lst\":[{\"p\":1},{\"p\":2}],\"neg\":-3,\"big\":12345678901234,\"flt\":0.25,\"t\":true,\"fl\":false,\"date\":\"2021-03-04\",\"time\":\"2021-03-04 05:06:07\",
              \"a\\\\u0000X\":1,\"a\\\\u0000Y\":2,\"esc\":\"\\\\u2028\"}'),
         (2, '{\"i8\":127,\"u64\":5,\"i128\":42,\"u256\":0,\"f64\":-0.0,\"f32\":3,\"d4\":2,\"d38\":12345678901.23,\"d0\":-7,
              \"dt\":\"1970-01-01\",\"dt64\":\"2000-12-31 23:59:59.999\",\"ip\":\"0.0.0.0\",\"e\":\"x\",\"b\":false,\"str\":\"\",\"fs\":\"abcd\",

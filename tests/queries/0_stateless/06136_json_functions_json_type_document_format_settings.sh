@@ -27,6 +27,8 @@ run_scalars "skip_null_value_in_named_tuples" "output_format_json_skip_null_valu
     ", 'tn'|, 'tn'" ", 'tn', 'b'|, 'tn', 'b'"
 run_scalars "map_as_array_of_tuples" "output_format_json_map_as_array_of_tuples = 1" 50 ", 'm'|, 'm'" ", 'm', -1|, 'm', -1"
 run_scalars "date_time_output_format = iso" "date_time_output_format = 'iso'" 55 ", 'dt'|, 'dt'" ", 'dt64'|, 'dt64'" ", 'date'|, 'date'"
+run_scalars "date_time_output_format = unix_timestamp" "date_time_output_format = 'unix_timestamp'" 60 \
+    ", 'dt'|, 'dt'" ", 'dtm'|, 'dtm'" ", 'dt64'|, 'dt64'" ", 'date'|, 'date'" ", 'time'|, 'time'"
 run_scalars "session_timezone" "session_timezone = 'Asia/Kolkata'" 55 ", 'dt'|, 'dt'" ", 'dt64'|, 'dt64'" ", 'date'|, 'date'"
 run_scalars "trim_fixed_string" "output_format_trim_fixed_string = 1" 45 ", 'fs'|, 'fs'"
 
