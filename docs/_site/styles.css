@@ -4485,6 +4485,17 @@ ch-docs-search .ch-search .ch-search-bar { height: 56px; }
 .ch-search .ch-search-footer { height: 46px; font-size: 12px; border-top: 1px solid var(--line); }
 .ch-search .ch-search-footer a { margin-right: auto; color: var(--secondary); }
 .ch-search .ch-search-footer a:hover { text-decoration: underline; }
+.ch-search .ch-search-legacy {
+  flex: none;
+  padding: 6px 16px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+}
+.ch-search-legacy span { text-decoration: underline; text-underline-offset: 2px; }
+.ch-search .ch-search-legacy:disabled { cursor: progress; }
 @media (max-width: 640px) {
   #ch-search {
     inset: 0 0 auto;

@@ -113,7 +113,8 @@
         <a href="https://clickhouse.com/docs/search">Open full search ↗</a>
         <span role="status"></span>
         <span class="ch-search-keys"><kbd>↑</kbd> <kbd>↓</kbd> Navigate &nbsp; <kbd>↵</kbd> Open</span>
-      </div>` : ''}`;
+      </div>
+      <button type="button" class="ch-search-legacy">This is the new search. <span>Check out our shiny old, non-working, and poor quality search.</span></button>` : ''}`;
     const input = panel.querySelector('input');
     const body = panel.querySelector('.ch-search-body');
     const status = panel.querySelector('[role=status]');

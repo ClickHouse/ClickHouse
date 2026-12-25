@@ -284,6 +284,9 @@
       "src": "/_site/customizations/docs-search.js"
     },
     {
+      "src": "/_site/customizations/inkeep-init.js"
+    },
+    {
       "src": "/_site/customizations/clickhouse-sql-lexer-wasm.js"
     },
     {
