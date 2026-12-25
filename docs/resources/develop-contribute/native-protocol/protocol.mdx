@@ -1,7 +1,6 @@
 ---
 description: 'Specification of the ClickHouse native TCP protocol: packet framing, the connection lifecycle, version negotiation, and the body of each message'
 sidebarTitle: 'Native Protocol'
-slug: /native-protocol/protocol
 title: 'Native Protocol'
 doc_type: 'reference'
 keywords: ['native protocol', 'TCP', 'wire protocol', 'handshake', 'packets', 'connection']
@@ -379,6 +378,7 @@ sequenceDiagram
     end
     S->>C: Data — empty block (boundary marker)
     S->>C: Progress — final updates
+    S->>C: ProfileEvents — final counters if enabled
     S->>C: EndOfStream — authoritative end of query
 ```
 
@@ -827,6 +827,8 @@ A server that receives the packet from another server of a distributed query for
 ### ProfileEvents (packet type 14) {#profileevents}
 
 Server → Client. Carries per-query performance counters.
+
+For a `SELECT`, the server can send periodic updates while streaming results. The final report includes counters updated during query finalization, such as `QueryTimeMicroseconds`. It can be the only `ProfileEvents` packet and can arrive after the empty `Data` block. Keep reading until `EndOfStream` or `Exception`.
 
 The server sends them when `send_profile_events` is enabled for the query, and for a secondary query (`query_kind = SecondaryQuery` in [ClientInfo](#clientinfo)) regardless of that setting: the initiator of a distributed query charges the profile events reported by the remote servers to the quotas of the initiating user, so neither the `SETTINGS` clause of the query nor a constraint of the user on the remote server may turn the reports off.
 
