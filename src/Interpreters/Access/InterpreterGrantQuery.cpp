@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <algorithm>
+#include <mutex>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -410,6 +411,9 @@ namespace
         rights.grant(elements_to_grant);
         rights.makeIntersection(current_user_grantable_rights);
     }
+
+    /// Serializes the checks and the updates of `GRANT` and `REVOKE` queries, see `InterpreterGrantQuery::execute`.
+    std::mutex grant_query_mutex;
 
     using TableNames = SetWithMemoryTracking<std::pair<String, String>>;
 
@@ -812,6 +816,11 @@ BlockIO InterpreterGrantQuery::execute()
         checkRenameColumnIsNotCombinedWithRestrictedSelect(*entity, *clone);
         return clone;
     };
+
+    /// The check of the rights that come with roles reads other users and roles, so a concurrent `GRANT` to another role
+    /// of the same user could make the combination together with this one while each of them passes the check.
+    /// `GRANT` and `REVOKE` queries are serialized from the check to the update to prevent that.
+    std::lock_guard lock(grant_query_mutex);
 
     /// Check all the grantees before any of them is updated, so that a query that is refused changes nothing.
     UpdatedEntities updated_grantees;
