@@ -17,6 +17,7 @@ t	['id','public','n.secret','n.open']
 [2]
 [(\'hidden_1\',\'open_1\')]
 -- denied: an existing column under the name of a column that the statement adds
+-- denied: a virtual column under the name of a column that the statement adds
 -- denied: a name that means other columns after another command of the statement
 -- denied: a name with a column above or below it that the user cannot read
 -- denied: a name with the table in front that can mean a column the user cannot read
@@ -38,12 +39,14 @@ t	['id','public','n.secret','n.open']
 1	public_1
 1	public_1
 1	public_1
+1	public_1
 add	['id','public','n.secret']
 both	['id','public','n','n.secret']
 deep	['id','public','secret','j','j.a']
 dist	['id','public']
 fn	['id','public','secret','tup']
 mixed	['id','public','n.secret','n.k']
+part	['id','public','secret']
 plain	['id','public','secret','n.secret']
 scalar	['id','public','n.secret','n.k']
 shadow	['id','public','n','n.s']

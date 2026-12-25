@@ -1386,13 +1386,14 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 
-        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. A `RENAME COLUMN` to an added name is not covered.
+        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after
+        /// `DROP COLUMN`. A `RENAME COLUMN` to an added name is not covered.
         /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
         if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
         {
             const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;
             const String first_part = name.substr(0, name.find('.'));
-            const bool is_new = std::ranges::none_of(metadata->getColumns(), [&](const auto & column)
+            const bool is_new = !metadata->isVirtualColumn(first_part) && std::ranges::none_of(metadata->getColumns(), [&](const auto & column)
             {
                 return column.name == first_part || column.name.starts_with(first_part + ".");
             });

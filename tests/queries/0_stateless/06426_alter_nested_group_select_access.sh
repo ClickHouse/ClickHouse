@@ -143,6 +143,8 @@ CREATE TABLE $db.deep (id UInt64, public String, secret String, j Tuple(a Tuple(
 INSERT INTO $db.deep (id, public, secret, j) VALUES (1, 'public_1', 'hidden_1', tuple(tuple('open_1')));
 CREATE TABLE $db.sub (id UInt64, public String, tup Tuple(s String, h String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.sub VALUES (1, 'public_1', tuple('open_1', 'hidden_1'));
+CREATE TABLE $db.part (id UInt64, public String, secret String) ENGINE = MergeTree PARTITION BY secret ORDER BY id;
+INSERT INTO $db.part VALUES (1, 'public_1', 'hidden_1');
 CREATE TABLE $db.shard (id UInt64, public String, secret String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.shard VALUES (1, 'public_1', 'hidden_1');
 CREATE TABLE $db.$db (id UInt64, public String, \`$db.secret\` Array(String), secret String) ENGINE = MergeTree ORDER BY id;
@@ -168,6 +170,7 @@ GRANT SELECT(id, public, n), ALTER ON $db.both TO $user_columns;
 GRANT SELECT(id, public, \`n.s\`), ALTER ON $db.shadow TO $user_columns;
 GRANT SELECT(id, public, j), ALTER ON $db.deep TO $user_columns;
 GRANT SELECT(id, public, \`tup.s\`), ALTER ON $db.sub TO $user_columns;
+GRANT SELECT(id, public), ALTER ON $db.part TO $user_columns;
 GRANT SELECT(id, public), ALTER ON $db.dist TO $user_columns;
 GRANT ALTER ADD COLUMN ON $db.merge_gone TO $user_columns;
 GRANT SELECT, ALTER ON $db.scalar TO $user;
@@ -196,6 +199,15 @@ ALTER TABLE $db.add ADD COLUMN n Nested(extra String) DEFAULT [tuple('x')], UPDA
 ALTER TABLE $db.add ADD COLUMN n String, UPDATE public = toString(n.secret) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.add ADD COLUMN n Tuple(secret Array(String)) ALIAS tuple(['x']), UPDATE public = toString(n.secret) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.sizes ADD COLUMN \`n.extra\` Array(String), UPDATE public = toString(length(n.extra)) WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
+
+# A column can have the name of a virtual column, and without it the name reads the virtual one: here the value of `secret`.
+echo "-- denied: a virtual column under the name of a column that the statement adds"
+${CLICKHOUSE_CLIENT} --user "$user_columns" --mutations_sync 2 --allow_reserved_column_names 1 <<EOF
+ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, UPDATE public = toString(_partition_value) WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, UPDATE public = _partition_value.1 WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.part ADD COLUMN _partition_value String, RENAME COLUMN _partition_value TO z, UPDATE public = toString(_partition_value) WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, DELETE WHERE toString(_partition_value) LIKE '%hidden%'; -- { serverError ACCESS_DENIED }
 EOF
 
 echo "-- denied: a name that means other columns after another command of the statement"
@@ -312,11 +324,12 @@ SELECT id, public FROM $db.mixed;
 SELECT id, public FROM $db.shadow;
 SELECT id, public FROM $db.deep;
 SELECT id, public FROM $db.sub;
+SELECT id, public FROM $db.part;
 SELECT id, public FROM $db.$db;
 SELECT id, public FROM $db.\`a.b\`;
 SELECT id, public FROM $db.plain;
 SELECT id, public FROM $db.fn;
-SELECT table, groupArray(name) FROM (SELECT table, name FROM system.columns WHERE database = '$db' AND table IN ('add', 'sizes', 'both', 'scalar', 'mixed', 'shadow', 'deep', 'sub', 'dist', 'plain', 'fn') ORDER BY table, position) GROUP BY table ORDER BY table;
+SELECT table, groupArray(name) FROM (SELECT table, name FROM system.columns WHERE database = '$db' AND table IN ('add', 'sizes', 'both', 'scalar', 'mixed', 'shadow', 'deep', 'sub', 'part', 'dist', 'plain', 'fn') ORDER BY table, position) GROUP BY table ORDER BY table;
 EOF
 
 echo "-- allowed: columns with new names"
