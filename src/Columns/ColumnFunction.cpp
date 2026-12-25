@@ -601,6 +601,8 @@ ColumnFunction::Replacements ColumnFunction::getReplacements(
                     /*is_function_compiled_=*/ false,
                     /*recursively_convert_result_to_full_column_if_low_cardinality_=*/ false,
                     column_function->allow_lazy_replicated_captures);
+            else if (is_short_circuit)
+                replacement.column = replacement.column->convertToFullColumnIfReplicated();
             res.emplace_back(i, std::move(replacement));
             continue;
         }
@@ -649,7 +651,10 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
     if (const auto * reduced_column = reduced.find(*this))
     {
         chassert(reduced_column->column->size() == elements_size);
-        return *reduced_column;
+        auto result = *reduced_column;
+        if (!keep_replicated)
+            result.column = result.column->convertToFullColumnIfReplicated();
+        return result;
     }
 
     auto args = function->getArgumentTypes().size();
@@ -705,10 +710,33 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
     if (is_function_compiled)
         ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
+    /// Sibling lazy arguments can independently filter or compact the same indexes.
+    /// Restore sharing only when the complete row mappings and nested sizes agree.
+    if (is_short_circuit_argument && columns.size() > 1)
+    {
+        const ColumnReplicated * first = nullptr;
+        for (auto & argument : columns)
+        {
+            const auto * replicated = typeid_cast<const ColumnReplicated *>(argument.column.get());
+            if (!replicated)
+                continue;
+            if (!first)
+            {
+                first = replicated;
+                continue;
+            }
+            const auto & indexes = replicated->getIndexesColumn();
+            const auto & common = first->getIndexesColumn();
+            if (indexes != common && replicated->getNestedColumn()->size() == first->getNestedColumn()->size()
+                && indexes->getDataType() == common->getDataType() && indexes->getRawData() == common->getRawData())
+                argument.column = ColumnReplicated::create(replicated->getNestedColumn(), common);
+        }
+    }
+
     res.column = function->execute(columns, res.type, elements_size, dry_run);
     /// A nested ordinary function can execute on the distinct rows before replication.
-    /// Keep public results, shared cache entries and low-cardinality conversion materialized.
-    if (!keep_replicated || shared_node || recursively_convert_result_to_full_column_if_low_cardinality)
+    /// Materialize only for consumers that need a full column, including on cache hits.
+    if (!keep_replicated || recursively_convert_result_to_full_column_if_low_cardinality)
         res.column = res.column->convertToFullColumnIfReplicated();
 
     const auto * replicated = typeid_cast<const ColumnReplicated *>(res.column.get());
