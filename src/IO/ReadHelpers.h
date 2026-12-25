@@ -575,7 +575,7 @@ inline ReturnType readDateTextImpl(LocalDate & date, ReadBuffer & buf, const cha
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
     /// Optimistic path, when whole value is in buffer.
-    if (!buf.eof() && buf.position() + 10 <= buf.buffer().end())
+    if (!buf.eof() && buf.buffer().end() - buf.position() >= 10)
     {
         char * pos = buf.position();
 
@@ -953,7 +953,7 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
     static constexpr auto date_time_broken_down_length = 19;
     /// YYYY-MM-DD
     static constexpr auto date_broken_down_length = 10;
-    bool optimistic_path_for_date_time_input = s + date_time_broken_down_length <= buf.buffer().end();
+    bool optimistic_path_for_date_time_input = buf.buffer().end() - s >= date_time_broken_down_length;
 
     if (optimistic_path_for_date_time_input)
     {
@@ -1105,7 +1105,7 @@ NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int nega
         /// Take the delimiter only if two digits follow it. If they are past the end of the buffer, assume they are digits.
         const char * pos = buf.position();
         const char * end = buf.buffer().end();
-        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (pos + 2 < end && !isNumericASCII(pos[2])))
+        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (end - pos > 2 && !isNumericASCII(pos[2])))
             break;
 
         token[token_size] = *pos;
