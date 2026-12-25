@@ -203,15 +203,14 @@ static void markDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMem
 
 /// Mark as required the outputs of the DAG that must be calculated before the `LIMIT`:
 /// - the ones computed by a function depending on its block;
-/// - for a step below an `ARRAY JOIN`, the ones computed from a column that the `ARRAY JOIN` changes. The lazy half runs
-///   after the `LIMIT`, so also after the `ARRAY JOIN`, and a column of `array_joined_columns` has the element there,
-///   not the array. A node with such a name is computed in the main half, and passes through the `ARRAY JOIN`.
+/// - the ones that depend on a column changed by an `ARRAY JOIN` or consumed by a later main step.
+///   The lazy half runs above the whole chain, where the original column is no longer available.
 static void markMainOutputsAsRequired(
-    const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions, const NameSet & array_joined_columns)
+    const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions, const NameSet & main_only_columns)
 {
     markDependentOutputsAsRequired(dag, required_output_positions, [&](const ActionsDAG::Node & node)
     {
-        return dependsOnItsBlock(node) || array_joined_columns.contains(node.result_name);
+        return dependsOnItsBlock(node) || main_only_columns.contains(node.result_name);
     });
 }
 
@@ -692,8 +691,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     bool has_filter = false;
 
-    /// The columns that the `ARRAY JOIN` steps above the current step change.
-    NameSet array_joined_columns;
+    /// Columns that a step above the current one changes or consumes before the lazy half can use them.
+    NameSet main_only_columns;
 
     VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> steps_to_split;
 
@@ -719,7 +718,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             /// `tryExecuteFunctionsAfterSorting` in `liftUpFunctions.cpp`.
             if (expr.hasArrayJoin())
                 return false;
-            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
+            markMainOutputsAsRequired(expr, required_columns, main_only_columns);
             /// The number of DAG outputs can be less than the number of columns in the header.
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *expr_step->getInputHeaders().front() , std::move(required_columns));
@@ -732,7 +731,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             if (expr.hasArrayJoin())
                 return false;
             updateRequiredColumnsForFilterDAG(required_columns, *filter_step);
-            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
+            markMainOutputsAsRequired(expr, required_columns, main_only_columns);
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *filter_step->getInputHeaders().front(), std::move(required_columns));
             has_filter = true;
@@ -747,10 +746,18 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             for (const auto & name : array_join_step->getReadColumns())
                 required_inputs[input_header.getPositionByName(name)] = true;
             required_columns = std::move(required_inputs);
-            array_joined_columns.insert_range(array_join_step->getColumns());
+            main_only_columns.insert_range(array_join_step->getColumns());
         }
         else
             return false;
+
+        /// An expression above a filter can rename a sorting key that the filter also uses
+        /// to compute an output. Keep that computation below the rename.
+        const auto & input_header = *step->getInputHeaders().front();
+        const auto & output_header = *step->getOutputHeader();
+        for (size_t i = 0; i < required_columns.size(); ++i)
+            if (required_columns[i] && !output_header.has(input_header.getByPosition(i).name))
+                main_only_columns.insert(input_header.getByPosition(i).name);
 
         steps_to_split.push_back(std::move(step_to_split));
         node = node->children.front();
