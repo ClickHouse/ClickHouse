@@ -266,10 +266,37 @@ def get_tidy_shard_targets(index, count):
     return selected
 
 
+def seed_large_tidy_tests(targets):
+    # The toolchain's training build does not build the unit tests, so the seed has no timing
+    # for them. Give the large ones an estimate, so that ninja starts them early.
+    log = os.path.join(build_dir, ".ninja_log")
+    if not os.path.isfile(log):
+        return
+    prefix = "src/CMakeFiles/unit_tests_dbms.dir/"
+    known = set()
+    end = 0
+    with open(log) as f:
+        if f.readline().strip() != "# ninja log v6":
+            return
+        for line in f:
+            row = line.split("\t")
+            if len(row) == 5:
+                known.add(row[3])
+                end = max(end, int(row[1]))
+    with open(log, "a") as f:
+        for obj in targets:
+            if obj in known or not obj.startswith(prefix) or "/gtest_" not in obj:
+                continue
+            source = os.path.join(current_directory, "src", obj[len(prefix) : -2])
+            if os.path.isfile(source) and os.path.getsize(source) >= 256 * 1024:
+                f.write(f"{end}\t{end + 60000}\t0\t{obj}\t0\n")
+
+
 def build_tidy_shard(index, count):
     # The targets are passed as an argument list, not through a shell, so ninja gets
     # every target name verbatim.
     targets = get_tidy_shard_targets(index, count)
+    seed_large_tidy_tests(targets)
     process = subprocess.Popen(
         ["time", "-v", "ninja", "-k0", *targets],
         cwd=build_dir,
@@ -884,7 +911,8 @@ def main():
                 f'$(grep "does not exist in cache" {clang_tidy_cache_log} | wc -l) not in cache"',
             )
             # Per-file clang-tidy durations (start and end of every ninja edge). The entries
-            # of this build follow the ones pre-seeded from the toolchain.
+            # of this build follow the ones pre-seeded from the toolchain and the estimates for
+            # the large unit tests.
             ninja_log = "./ci/tmp/ninja_log.txt"
             Shell.check(f"cp {build_dir}/.ninja_log {ninja_log}")
             files.append(ninja_log)
