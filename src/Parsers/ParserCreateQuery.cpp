@@ -17,6 +17,7 @@
 #include <Parsers/ASTTableOverrides.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/ParserPropertyGraph.h>
 #include <Parsers/ParserDictionary.h>
 #include <Parsers/ParserDictionaryAttributeDeclaration.h>
 #include <Parsers/ParserProjectionSelectQuery.h>
@@ -2002,7 +2003,8 @@ bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return table_p.parse(pos, node, expected)
         || database_p.parse(pos, node, expected)
         || view_p.parse(pos, node, expected)
-        || dictionary_p.parse(pos, node, expected);
+        || dictionary_p.parse(pos, node, expected)
+        || ParserCreatePropertyGraph().parse(pos, node, expected);
 }
 
 MapWithMemoryTracking<String, Documentation> ParserCreateQuery::getDocumentation() const

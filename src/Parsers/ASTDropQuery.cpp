@@ -52,6 +52,7 @@ void ASTDropQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
     hash_state.update(case_insensitive_like);
     hash_state.update(is_dictionary);
     hash_state.update(is_view);
+    hash_state.update(is_property_graph);
     hash_state.update(sync);
     hash_state.update(permanently);
     ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
@@ -106,6 +107,8 @@ void ASTDropQuery::writeJSON(WriteBuffer & out) const
     w.writeBool("case_insensitive_like", case_insensitive_like);
     w.writeBool("is_dictionary", is_dictionary);
     w.writeBool("is_view", is_view);
+    if (is_property_graph)
+        w.writeBool("is_property_graph", true);
     w.writeBool("sync", sync);
     w.writeBool("permanently", permanently);
     /// `TEMPORARY` is part of the formatted DDL (`DROP TEMPORARY TABLE ...`) and selects a
@@ -183,6 +186,7 @@ void ASTDropQuery::readJSON(const Poco::JSON::Object & json)
     case_insensitive_like = r.getBool("case_insensitive_like");
     is_dictionary = r.getBool("is_dictionary");
     is_view = r.getBool("is_view");
+    is_property_graph = r.getBool("is_property_graph");
     sync = r.getBool("sync");
     permanently = r.getBool("permanently");
     if (r.getBool("is_temporary"))
@@ -259,6 +263,9 @@ void ASTDropQuery::readJSON(const Poco::JSON::Object & json)
     if (!table && !database_and_tables && (is_view || is_dictionary))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`DropQuery` with 'is_view' or 'is_dictionary' set must specify a table target ('table' or 'database_and_tables') during AST JSON deserialization");
 
+    if (is_property_graph && (kind != Kind::Drop || isTemporary() || is_view || is_dictionary || has_tables || (!table && !database_and_tables)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid DROP PROPERTY GRAPH target");
+
     readOutputOptionsJSON(r);
 }
 
@@ -286,6 +293,8 @@ void ASTDropQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & se
         ostr << "DICTIONARY ";
     else if (is_view)
         ostr << "VIEW ";
+    else if (is_property_graph)
+        ostr << "PROPERTY GRAPH ";
     else
         ostr << "TABLE ";
 

@@ -294,7 +294,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
     auto table_id = StorageID(query);
     if (query.isTemporary() || table_id.database_name.empty())
     {
-        if (context_->tryResolveStorageID(table_id, Context::ResolveExternal))
+        if (!query.is_property_graph && context_->tryResolveStorageID(table_id, Context::ResolveExternal))
             return executeToTemporaryTable(table_id.getTableName(), query);
         query.setDatabase(table_id.database_name = context_->getCurrentDatabase());
     }
@@ -356,6 +356,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
         checkStorageSupportsTransactionsIfNeeded(table, context_);
 
         auto & ast_drop_query = query.as<ASTDropQuery &>();
+
+        if (ast_drop_query.is_property_graph)
+        {
+            if (!query.no_access_check)
+                context_->checkAccess(AccessType::DROP_TABLE, table_id);
+            auto proxy = std::dynamic_pointer_cast<StorageTableProxy>(table);
+            if ((proxy ? proxy->getNested() : table)->getName() != "PropertyGraph")
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a property graph", table_id.getNameForLogs());
+        }
 
         if (ast_drop_query.is_view && !table->isView())
             throw Exception(ErrorCodes::INCORRECT_QUERY,
@@ -665,6 +674,9 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
     UUID & uuid_to_wait)
 {
     StorageID table_id(database->getDatabaseName(), query.getTable(), create.uuid);
+
+    if (query.is_property_graph && (!isTableWithEngine(create) || create.storage->engine->name != "PropertyGraph"))
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a property graph", table_id.getNameForLogs());
 
     if (query.is_view)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table_id.getNameForLogs());

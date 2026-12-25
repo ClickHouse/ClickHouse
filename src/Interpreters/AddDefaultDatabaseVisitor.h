@@ -424,6 +424,15 @@ private:
 
         auto & arguments = function->arguments->children;
 
+        if (function->name == "GRAPH_TABLE" && !arguments.empty())
+        {
+            /// Bind a stored view to the graph in the database where the view query was defined.
+            const auto * database = arguments[0]->as<ASTLiteral>();
+            if (database && database->value.getType() == Field::Types::String && database->value.safeGet<String>().empty())
+                arguments[0] = make_intrusive<ASTLiteral>(database_name);
+            return;
+        }
+
         if (function->name == "merge")
         {
             /// merge('tables_regexp') -> merge('database_name', 'tables_regexp')

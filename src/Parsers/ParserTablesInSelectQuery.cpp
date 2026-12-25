@@ -9,6 +9,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ParserPropertyGraph.h>
 #include <Parsers/ParserSelectQuery.h>
 #include <Parsers/ParserSampleRatio.h>
 #include <Parsers/ParserStreamSettings.h>
@@ -31,6 +32,8 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     auto res = make_intrusive<ASTTableExpression>();
 
     if (!ParserWithOptionalAlias(std::make_unique<ParserSubquery>(), allow_alias_without_as_keyword).parse(pos, res->subquery, expected)
+        && !(ParserKeyword(Keyword::GRAPH_TABLE).checkWithoutMoving(pos, expected)
+            && ParserWithOptionalAlias(std::make_unique<ParserGraphTable>(), allow_alias_without_as_keyword).parse(pos, res->table_function, expected))
         && !ParserWithOptionalAlias(std::make_unique<ParserFunction>(false, true), allow_alias_without_as_keyword).parse(pos, res->table_function, expected)
         && !ParserWithOptionalAlias(std::make_unique<ParserCompoundIdentifier>(true, true), allow_alias_without_as_keyword)
                 .parse(pos, res->database_and_table_name, expected)
@@ -462,6 +465,53 @@ FROM table
 |> WHERE x > 1
 |> AGGREGATE count() AS c GROUP BY y
 ```
+
+## Property graph queries with GRAPH_TABLE {#graph-table}
+
+`GRAPH_TABLE` is an experimental subset of SQL/PGQ. It matches graph patterns against existing tables and returns rows that you can join, aggregate or filter in the enclosing `SELECT`. It requires the analyzer.
+
+```sql
+CREATE TABLE people (id UInt64, name String) ENGINE = Memory;
+CREATE TABLE follows (src UInt64, dst UInt64, since Date) ENGINE = Memory;
+INSERT INTO people VALUES (1, 'Ada'), (2, 'Lin'), (3, 'Sam');
+INSERT INTO follows VALUES (1, 2, '2025-02-01'), (2, 3, '2025-03-01');
+
+CREATE PROPERTY GRAPH social
+    VERTEX TABLES (people KEY (id) LABEL Person)
+    EDGE TABLES (follows
+        SOURCE KEY (src) REFERENCES people (id)
+        DESTINATION KEY (dst) REFERENCES people (id)
+        LABEL Follows PROPERTIES (since));
+
+SELECT * FROM GRAPH_TABLE(social
+    MATCH (a:Person)-[e:Follows]->(b:Person)
+    WHERE a.name = 'Ada'
+    COLUMNS (b.name AS person, e.since));
+```
+
+This query returns `Lin` and `2025-02-01`. The graph stores only the mapping in the `PropertyGraph` engine. Changes to the source tables are visible in subsequent queries. Unqualified table names refer to the graph's database. You need `SELECT` on the graph and access to the source columns used by the query, including keys.
+
+- `VERTEX TABLES` and `EDGE TABLES` accept comma-separated tables with optional `AS` aliases. Use these aliases in `REFERENCES`. By default each table's label is its alias or table name. The `EDGE TABLES` clause is optional.
+- Declare a unique, non-null `KEY` for each vertex table. Keys can contain multiple columns. Endpoint columns match the referenced key in declaration order. ClickHouse does not enforce uniqueness or referential integrity. Edges missing either endpoint do not match. Parallel edges produce separate matches.
+- `PROPERTIES (col, ...)` exposes a list of columns. `NO PROPERTIES` hides all columns from graph expressions. The default is `PROPERTIES ALL COLUMNS`.
+- `MATCH` supports vertices `(a:Person)` or `(a IS Person)`, outgoing `-[e]->`, incoming `<-[e]-` and undirected `-[e]-` edges. Variables and labels are optional. Reusing a variable connects paths or closes a cycle. Separate paths with commas. An undirected self-loop matches once.
+- In `WHERE` and `COLUMNS`, qualify properties with their variable. Use `AS` to give projected columns distinct names. Fixed-length patterns expand to joins and, for multiple possible table mappings, `UNION ALL`.
+
+### Reachability and shortest distances {#graph-table-shortest}
+
+For a single directed edge between vertices of the same table with a single-column key, use `ANY` for reachability or `ANY SHORTEST` for unweighted shortest distances. `*` includes the zero-edge path and `+` requires at least one edge. Project `PATH_LENGTH` on a named path to return its length in edges.
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+SELECT * FROM GRAPH_TABLE(social
+    MATCH p = ANY SHORTEST (a:Person WHERE a.id = 1)-[:Follows]->*(b:Person)
+    COLUMNS (b.name AS person, PATH_LENGTH(p) AS hops))
+ORDER BY hops;
+```
+
+The result is `Ada` at zero hops, `Lin` at one hop and `Sam` at two hops. The inline `WHERE` on the first vertex restricts the starting set. Without it the query starts from every vertex and can produce a quadratic number of pairs. The final `WHERE` filters the resulting pairs. Traversal uses a recursive CTE keyed by the two endpoints and is subject to `max_recursive_cte_evaluation_depth`.
+
+`DROP PROPERTY GRAPH social` removes the mapping and leaves the source tables intact.
 
 ## FINAL Modifier {#final-modifier}
 

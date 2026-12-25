@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/GraphTable.h>
 #include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTJSONHelpers.h>
@@ -581,6 +582,11 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
 {
     frame.expression_list_prepend_whitespace = false;
     auto kind = getKind();
+    if (kind == Kind::TABLE_FUNCTION && name == "GRAPH_TABLE")
+    {
+        if (auto graph = GraphTable::tryRead(*this))
+            return graph->format(ostr, settings, state, frame);
+    }
     if (kind == Kind::CODEC || kind == Kind::STATISTICS || kind == Kind::BACKUP_NAME)
         frame.allow_operators = false;
     FormatStateStacked nested_need_parens = frame;

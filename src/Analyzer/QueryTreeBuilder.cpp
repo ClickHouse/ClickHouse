@@ -1,5 +1,6 @@
 #include <Interpreters/applyColumnsTransformer.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/expandGraphTable.h>
 
 #include <unordered_set>
 
@@ -1113,6 +1114,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));
             }
 
+            ASTPtr subquery = table_expression.subquery;
+            if (table_expression.table_function && table_expression.table_function->as<ASTFunction &>().name == "GRAPH_TABLE")
+                subquery = expandGraphTable(table_expression.table_function, context);
+
             if (table_expression.database_and_table_name)
             {
                 auto & table_identifier_typed = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
@@ -1130,9 +1135,9 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
                 table_expressions.push_back(std::move(table_identifier_node));
             }
-            else if (table_expression.subquery)
+            else if (subquery)
             {
-                auto & subquery_expression = table_expression.subquery->as<ASTSubquery &>();
+                auto & subquery_expression = subquery->as<ASTSubquery &>();
                 const auto & select_with_union_query = subquery_expression.children[0];
 
                 /// Views store CTE references in FROM as subqueries with cte_name set (ApplyWithSubqueryVisitor).

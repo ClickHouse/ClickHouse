@@ -271,6 +271,22 @@ namespace
         /// Finds dependencies of a table engine.
         void visitTableEngine(const ASTFunction & table_engine)
         {
+            if (table_engine.name == "PropertyGraph" && table_engine.arguments)
+            {
+                /// Both `vertex` and `edge` start with the database and table name. Unqualified
+                /// element tables are local to the graph's database, even during metadata replay.
+                for (const auto & element : table_engine.arguments->children)
+                {
+                    const auto * function = element->as<ASTFunction>();
+                    if (!function || (function->name != "vertex" && function->name != "edge"))
+                        continue;
+                    auto database = tryGetStringFromArgument(*function, 0, /*evaluate=*/false);
+                    auto table = tryGetStringFromArgument(*function, 1, /*evaluate=*/false);
+                    if (database && table && !table->empty())
+                        dependencies.emplace(QualifiedTableName{database->empty() ? table_name.database : *database, *table});
+                }
+            }
+
             /// Dictionary(db_name.dictionary_name)
             if (table_engine.name == "Dictionary")
                 addQualifiedNameFromArgument(table_engine, 0);
@@ -328,6 +344,10 @@ namespace
                 /// We set evaluate=false here because we don't want to evaluate a subquery in "x IN subquery".
                 if (function.arguments && function.arguments->children.size() > 1 && !function.arguments->children[1]->as<ASTLiteral>())
                     addQualifiedNameFromArgument(function, 1, /* evaluate= */ false);
+            }
+            else if (function.getKind() == ASTFunction::Kind::TABLE_FUNCTION && function.name == "GRAPH_TABLE")
+            {
+                addDatabaseAndTableNameFromArguments(function, 0, 1);
             }
             else if (function.name == "dictionary")
             {

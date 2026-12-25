@@ -32,6 +32,7 @@ void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageElasticsearch(StorageFactory & factory);
 void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
+void registerStoragePropertyGraph(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
 void registerStorageArrowFlight(StorageFactory & factory);
@@ -153,6 +154,7 @@ void registerStorages()
     registerStorageElasticsearch(factory);
     registerStorageMSSQL(factory);
     registerStorageAlias(factory);
+    registerStoragePropertyGraph(factory);
 
 #if USE_ARROWFLIGHT
     registerStorageArrowFlight(factory);
