@@ -32,6 +32,7 @@
   }
 
   const api = 'https://docsearch.clickhouse.com/v1';
+  let retryAt = 0;
   const preconnect = document.createElement('link');
   preconnect.rel = 'preconnect';
   preconnect.href = new URL(api).origin;
@@ -118,6 +119,7 @@
     const status = panel.querySelector('[role=status]');
     const fullSearch = panel.querySelector('.ch-search-footer a');
     let active, timer, pending;
+    let nextSearch = 0;
 
     function resultLink(id, url) {
       const link = element('a');
@@ -169,7 +171,7 @@
 
     function cancel() {
       clearTimeout(timer);
-      active?.close();
+      active?.abort();
       active = pending = null;
       status.textContent = '';
     }
@@ -181,38 +183,76 @@
       return path === section || path.startsWith(section + '/');
     }
 
-    function search(q, lang) {
-      const stream = new EventSource(`${api}/search?${new URLSearchParams({ q, lang })}`);
-      active = stream;
-      stream.onmessage = event => {
-        if (active !== stream) return;
-        const update = JSON.parse(event.data);
-        if (update.done) {
-          stream.close();
-          active = null;
+    function receive(update) {
+      // Source indices refer to the original snapshot, before section filtering.
+      if (update.answer) {
+        const sources = update.answer.sources.map(i => update.results[i]);
+        update.answer = sources.length && sources.every(inScope) ? { text: update.answer.text, sources } : null;
+      }
+      update.results = update.results.filter(inScope);
+      const count = update.results.length;
+      status.textContent = update.done ? `${count} result${count === 1 ? '' : 's'}` : 'Searching…';
+      // Keep only the latest snapshot while the reader is pointing at a link.
+      pending = update;
+      release();
+    }
+
+    async function search(q, lang, retry = true) {
+      if (retryAt > performance.now()) {
+        status.textContent = 'Waiting to retry…';
+        timer = setTimeout(() => search(q, lang, retry), retryAt - performance.now());
+        return;
+      }
+      nextSearch = performance.now() + 250;
+      status.textContent = 'Searching…';
+      const controller = new AbortController();
+      active = controller;
+      const { signal } = controller;
+      try {
+        // `EventSource` hides the HTTP status and `Retry-After` header.
+        const response = await fetch(`${api}/search?${new URLSearchParams({ q, lang })}`, { signal });
+        if (signal.aborted) return;
+        if (response.status === 429) {
+          const seconds = Number(response.headers.get('Retry-After')) || 1;
+          retryAt = Math.max(retryAt, performance.now() + seconds * 1000);
+          if (retry) {
+            status.textContent = 'Waiting to retry…';
+            timer = setTimeout(() => search(q, lang, false), seconds * 1000);
+          } else {
+            status.textContent = 'Too many searches';
+            body.replaceChildren(element('p', 'Please wait a moment and press Enter to retry.', 'ch-search-note'));
+          }
+          return;
         }
-        // Source indices refer to the original snapshot, before section filtering.
-        if (update.answer) {
-          const sources = update.answer.sources.map(i => update.results[i]);
-          update.answer = sources.length && sources.every(inScope) ? { text: update.answer.text, sources } : null;
+        if (!response.ok) throw new Error(`Search returned HTTP ${response.status}`);
+        // The API sends one JSON data line per SSE event. Chunks can split
+        // UTF-8 characters and lines, or contain several snapshots at once.
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = '';
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (signal.aborted) return;
+          if (done) throw new Error('Incomplete search stream');
+          const lines = (buffer + value).split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const update = JSON.parse(line.slice(5));
+            receive(update);
+            if (update.done) return;
+          }
         }
-        update.results = update.results.filter(inScope);
-        const count = update.results.length;
-        status.textContent = update.done ? `${count} result${count === 1 ? '' : 's'}` : 'Searching…';
-        // The stream sends full snapshots. Keep only the latest while the
-        // reader is pointing at a link or navigating it with the keyboard.
-        pending = update;
-        release();
-      };
-      stream.onerror = () => {
-        if (active !== stream) return;
-        stream.close(); // Never reconnect a one-shot search.
-        active = null;
+      } catch (error) {
+        if (signal.aborted) return;
+        console.warn('Search interrupted:', error);
         status.textContent = 'Search interrupted';
         if (!body.querySelector('a')) {
           body.replaceChildren(element('p', 'Search unavailable. Press Enter to retry.', 'ch-search-note'));
         }
-      };
+      } finally {
+        controller.abort();
+        if (active === controller) active = null;
+      }
     }
 
     function edit(delay = 100) {
@@ -241,7 +281,7 @@
         return;
       }
       status.textContent = 'Searching…';
-      timer = setTimeout(() => search(q, lang), delay);
+      timer = setTimeout(() => search(q, lang), Math.max(delay, nextSearch - performance.now()));
     }
 
     input.addEventListener('input', event => event.isComposing ? cancel() : edit());
