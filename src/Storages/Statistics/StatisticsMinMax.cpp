@@ -51,7 +51,7 @@ void StatisticsMinMax::merge(const StatisticsPtr & other_stats)
 
 void StatisticsMinMax::serialize(WriteBuffer & buf, StatisticsFileVersion version)
 {
-    writeIntBinary(row_count, buf);
+    writeBinaryLittleEndian(row_count, buf);
     if (version >= StatisticsFileVersion::V5)
     {
         StatisticsUtils::serializeBounds(min, max, *value_type, buf);
@@ -78,7 +78,7 @@ std::optional<UInt64> StatisticsMinMax::getSerializedSize(StatisticsFileVersion 
 
 void StatisticsMinMax::deserialize(ReadBuffer & buf, StatisticsFileVersion version)
 {
-    readIntBinary(row_count, buf);
+    readBinaryLittleEndian(row_count, buf);
 
     if (version == StatisticsFileVersion::V1)
     {
@@ -88,8 +88,8 @@ void StatisticsMinMax::deserialize(ReadBuffer & buf, StatisticsFileVersion versi
         /// column type. They are skipped, and the statistics are dropped (see `ColumnStatistics::deserialize`).
         Float64 min_val = 0;
         Float64 max_val = 0;
-        readFloatBinary(min_val, buf);
-        readFloatBinary(max_val, buf);
+        readBinaryLittleEndian(min_val, buf);
+        readBinaryLittleEndian(max_val, buf);
         is_unusable = true;
         return;
     }

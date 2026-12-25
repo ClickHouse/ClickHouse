@@ -192,16 +192,16 @@ void PackedFilesWriter::applyRemoveFile(MetadataChange & change, Map & index_map
 
 void PackedFilesWriter::writePackedIndex(WriteBuffer & out, const PackedFilesIO::Index & index, UInt8 version)
 {
-    writeIntBinary(version, out);
-    writeIntBinary(index.size(), out);
+    writeBinaryLittleEndian(version, out);
+    writeBinaryLittleEndian(static_cast<UInt64>(index.size()), out);
 
     for (const auto & [name, offset] : index)
     {
         writeStringBinary(name, out);
-        writeIntBinary(offset.offset, out);
-        writeIntBinary(offset.size, out);
+        writeBinaryLittleEndian(offset.offset, out);
+        writeBinaryLittleEndian(offset.size, out);
         if (version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE)
-            writeIntBinary(offset.uncompressed_size, out);
+            writeBinaryLittleEndian(offset.uncompressed_size, out);
     }
 }
 
@@ -276,17 +276,17 @@ void PackedFilesWriter::finalize(WriteBuffer & out, const FinalizePlan & plan) c
     const bool with_uncompressed_size = plan.version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE;
     const UInt64 num_files = plan.ordered_file_names.size();
 
-    writeIntBinary(plan.version, out);
-    writeIntBinary(num_files, out);
+    writeBinaryLittleEndian(plan.version, out);
+    writeBinaryLittleEndian(num_files, out);
 
     for (const auto & name : plan.ordered_file_names)
     {
         const auto & offset = plan.index.at(name);
         writeStringBinary(name, out);
-        writeIntBinary(offset.offset, out);
-        writeIntBinary(offset.size, out);
+        writeBinaryLittleEndian(offset.offset, out);
+        writeBinaryLittleEndian(offset.size, out);
         if (with_uncompressed_size)
-            writeIntBinary(offset.uncompressed_size, out);
+            writeBinaryLittleEndian(offset.uncompressed_size, out);
     }
 
     /// The data cannot be moved out of memory anymore: the temporary file is read only after all writes to it.

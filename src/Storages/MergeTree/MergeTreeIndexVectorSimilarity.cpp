@@ -28,6 +28,7 @@
 #include <base/unit.h>
 
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
@@ -276,11 +277,11 @@ void MergeTreeIndexGranuleVectorSimilarity::serializeBinary(WriteBuffer & ostr) 
     if (empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempt to write empty vector similarity index {}", backQuote(index_name));
 
-    writeIntBinary(FILE_FORMAT_VERSION, ostr);
+    writeBinaryLittleEndian(FILE_FORMAT_VERSION, ostr);
 
     /// Number of dimensions is required in the index constructor,
     /// so it must be written and read separately from the other part
-    writeIntBinary(static_cast<UInt64>(index->dimensions()), ostr);
+    writeBinaryLittleEndian(static_cast<UInt64>(index->dimensions()), ostr);
 
     index->serialize(ostr);
 
@@ -293,7 +294,17 @@ void MergeTreeIndexGranuleVectorSimilarity::deserializeBinary(ReadBuffer & istr,
     LOG_TRACE(logger, "Start loading vector similarity index");
 
     UInt64 file_version = 0;
-    readIntBinary(file_version, istr);
+    readBinaryLittleEndian(file_version, istr);
+    /// Older s390x writers used native order for both fields of the header.
+    auto byte_order = std::endian::little;
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        if (std::byteswap(file_version) == FILE_FORMAT_VERSION)
+        {
+            file_version = std::byteswap(file_version);
+            byte_order = std::endian::big;
+        }
+    }
     if (file_version != FILE_FORMAT_VERSION)
         throw Exception(
             ErrorCodes::FORMAT_VERSION_TOO_OLD,
@@ -303,7 +314,7 @@ void MergeTreeIndexGranuleVectorSimilarity::deserializeBinary(ReadBuffer & istr,
         /// behave as if the index does not exist. Since format changes are expected to happen only rarely and it is "only" an index, keep it simple for now.
 
     UInt64 dimensions = 0;
-    readIntBinary(dimensions, istr);
+    readBinaryEndian(dimensions, istr, byte_order);
 
     index = std::make_shared<USearchIndexWithSerialization>(dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
     index->deserialize(istr);
