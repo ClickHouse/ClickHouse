@@ -91,6 +91,34 @@ SELECT 'below cutoff keeps has', count() FROM (
 SELECT 'lowcardinality array source', has((SELECT a FROM t_05228_lc_array WHERE id = 1), if(number = 0, 'a', 'b')) AS p, count()
 FROM remote('127.0.0.1,127.0.0.1', numbers(2)) GROUP BY p ORDER BY p;
 
+-- A secondary server does not fold the array in the `ON` of an `ASOF JOIN`, so the rewrite is declined there.
+-- The set of the enclosing `IN` is named after its whole subquery, which holds that predicate.
+SELECT 'asof join on', countIf(number IN (
+    SELECT a.number FROM numbers(3) AS a
+    ASOF JOIN numbers(3) AS b ON a.number = b.number AND has((SELECT [1]), a.number) AND a.number >= b.number))
+FROM remote('127.0.0.1,127.0.0.1', numbers(3));
+SELECT 'asof join on, no rewrite', countIf(number IN (
+    SELECT a.number FROM numbers(3) AS a
+    ASOF JOIN numbers(3) AS b ON a.number = b.number AND has((SELECT [1]), a.number) AND a.number >= b.number))
+FROM remote('127.0.0.1,127.0.0.1', numbers(3))
+SETTINGS optimize_rewrite_has_to_in = 0;
+SELECT 'asof left join on, nothas', countIf(number IN (
+    SELECT a.number FROM numbers(3) AS a
+    ASOF LEFT JOIN numbers(3) AS b ON a.number = b.number AND notHas((SELECT [1]), toNullable(b.number)) AND a.number >= b.number
+    WHERE b.number != 0))
+FROM remote('127.0.0.1,127.0.0.1', numbers(3));
+-- It is folded in the rest of such a query, also in a lambda or a subquery of that `ON`: only one `has` stays.
+SELECT 'asof join on shape', countIf(explain ILIKE '%function_name: has,%'), countIf(explain ILIKE '%function_name: in,%') FROM (
+    EXPLAIN QUERY TREE run_passes = 1
+    SELECT a.number FROM numbers(3) AS a
+    JOIN numbers(3) AS c ON a.number = c.number AND has((SELECT [1]), c.number)
+    ASOF JOIN numbers(3) AS b ON a.number = b.number AND a.number >= b.number
+        AND has((SELECT [1]), a.number)
+        AND arrayExists(x -> has((SELECT [1]), x), [a.number])
+        AND a.number IN (SELECT number FROM numbers(3) WHERE has((SELECT [1]), number))
+    WHERE has((SELECT [1]), b.number)
+    );
+
 -- A constant LowCardinality needle reaches the rewrite through `arrayExists`, and the initiator has to fold
 -- its cast, as a shard does.
 SELECT 'constant lowcardinality needle', arrayExists(x -> x = toLowCardinality('3'), (SELECT groupUniqArray(uids) FROM t_05228_local)) AS p, count()

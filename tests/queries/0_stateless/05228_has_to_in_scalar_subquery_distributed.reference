@@ -15,6 +15,10 @@ above cutoff keeps has	2
 below cutoff keeps has	0
 lowcardinality array source	0	2
 lowcardinality array source	1	2
+asof join on	2
+asof join on, no rewrite	2
+asof left join on, nothas	2
+asof join on shape	1	5
 constant lowcardinality needle	1	2
 constant lowcardinality needle rewritten	1
 literal array control	0	16

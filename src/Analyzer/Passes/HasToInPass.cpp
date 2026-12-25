@@ -10,8 +10,12 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/JoinNode.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/traverseQueryTree.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
 
 #include <base/unit.h>
@@ -36,6 +40,9 @@ public:
     {
         if (!getSettings()[Setting::optimize_rewrite_has_to_in])
             return;
+
+        if (const auto * query_node = node->as<QueryNode>())
+            collectNodesInAsofJoinExpression(*query_node);
 
         auto * has_function_node = node->as<FunctionNode>();
         if (!has_function_node || (has_function_node->getFunctionName() != "has" && has_function_node->getFunctionName() != "notHas"))
@@ -67,10 +74,11 @@ public:
             return;
 
         /// A secondary server lowers the shipped `in` back to `has` when it does not fold the set source into a constant
-        /// (1 MiB or more), and may hold a LowCardinality set source in another dictionary layout, which hashes into
-        /// another set name.
+        /// (1 MiB or more, or in the `ON` of an ASOF join), and may hold a LowCardinality set source in another
+        /// dictionary layout, which hashes into another set name.
         if (!first_arg_constant
-            && (data_type.isLowCardinality() || ConstantValue::wrapToColumnConst(first_arg_column)->byteSize() >= 1_MiB))
+            && (data_type.isLowCardinality() || nodes_in_asof_join_expression.contains(node.get())
+                || ConstantValue::wrapToColumnConst(first_arg_column)->byteSize() >= 1_MiB))
             return;
 
         const Field array_field = (*first_arg_column)[0];
@@ -149,6 +157,27 @@ public:
         std::swap(has_function_arguments_nodes[0], has_function_arguments_nodes[1]);
         resolveOrdinaryFunctionNodeByName(*has_function_node, *in_function_name, getContext());
     }
+
+private:
+    /// The nodes for which `QueryAnalyzer::resolveFunction` disables constant folding.
+    void collectNodesInAsofJoinExpression(const QueryNode & query_node)
+    {
+        const auto * join_node = query_node.getJoinTreeNode()->as<JoinNode>();
+        if (!join_node || join_node->getStrictness() != JoinStrictness::Asof || !join_node->hasJoinExpression())
+            return;
+
+        /// A lambda and a subquery are resolved in their own scope, where folding is enabled.
+        auto is_in_query_scope = [](const QueryTreeNodePtr &, const QueryTreeNodePtr & child)
+        {
+            return child->getNodeType() != QueryTreeNodeType::LAMBDA && !isQueryOrUnionNode(child);
+        };
+        traverseQueryTree(
+            join_node->getJoinExpression(),
+            is_in_query_scope,
+            [&](const QueryTreeNodePtr & node) { nodes_in_asof_join_expression.insert(node.get()); });
+    }
+
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes_in_asof_join_expression;
 };
 
 }
