@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
+#include <algorithm>
 #include <mutex>
 
 namespace DB
@@ -356,6 +357,21 @@ String ReplicatedMergeTreeZooKeeperMergePredicate::getCoveringVirtualPart(const 
 {
     std::lock_guard lock(queue.state_mutex);
     return queue.virtual_parts.getContainingPart(MergeTreePartInfo::fromPartName(part_name, queue.format_version));
+}
+
+bool ReplicatedMergeTreeZooKeeperMergePredicate::hasOtherPartsInPartition(const MergeTreePartInfo & part_info) const
+{
+    const MergeTreePartInfo whole_partition(
+        part_info.getPartitionId(),
+        0,
+        MergeTreePartInfo::MAX_BLOCK_NUMBER,
+        MergeTreePartInfo::MAX_LEVEL,
+        MergeTreePartInfo::MAX_BLOCK_NUMBER);
+
+    std::lock_guard lock(queue.state_mutex);
+    return std::ranges::any_of(
+        queue.virtual_parts.getPartInfosCoveredBy(whole_partition),
+        [&](const auto & info) { return !info.isFakeDropRangePart() && !part_info.contains(info); });
 }
 
 }

@@ -11386,6 +11386,17 @@ bool StorageReplicatedMergeTree::dropPartImpl(
         /// Like DROP PARTITION, dropping the part that contains the last part inserted with quorum forgets it.
         auto clean_last_part_node = getCleanLastPartNodeRequest(*zookeeper, part->info);
 
+        /// Only this entry makes select_sequential_consistency reject a replica that lacks the other parts.
+        if (clean_last_part_node && merge_predicate->hasOtherPartsInPartition(part->info))
+        {
+            if (throw_if_noop)
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Part {} contains the last part inserted with quorum, and there are other parts in the partition. Cannot drop",
+                    part_name);
+            return false;
+        }
+
         if (partIsInsertingWithParallelQuorum(part->info))
         {
             if (throw_if_noop)
