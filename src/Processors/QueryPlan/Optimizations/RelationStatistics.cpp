@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <limits>
 
-#include <Interpreters/ActionsDAG.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <Functions/IFunction.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Storages/MergeTree/KeyCondition.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -67,6 +69,80 @@ void updateJoinKeyDistinctCounts(
         right_stats.num_distinct_values = minimum;
 }
 
+static const ActionsDAG::Node & skipValuePreservingActions(const ActionsDAG::Node & expression)
+{
+    const auto * node = &expression;
+    /// Only unary wrappers can be skipped. Leave inputs and multi-argument functions such as `modulo` for the estimator.
+    while (node->children.size() == 1)
+    {
+        const auto hop = describeActionsDAGLineageHop(*node);
+        /// With no known mapping or only a `DistinctValuesBound`, the child's range may no longer apply.
+        /// For example, in `materialize(toYear(d))` we stop at `toYear` to estimate how many years the dates span.
+        if (!hop || hop->kind == ActionsDAGLineageKind::DistinctValuesBound)
+            break;
+
+        /// Aliases, `materialize` and `toNullable` preserve the values, so the child's range still applies.
+        node = node->children.front();
+    }
+    return *node;
+}
+
+std::optional<UInt64> estimateExpressionDistinctValues(
+    const ActionsDAG::Node & expression,
+    const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,
+    const ColumnStats * input_stats)
+{
+    const auto & node = skipValuePreservingActions(expression);
+    const auto & function = node.function_base;
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !function || node.children.empty() || !function->isDeterministic())
+        return {};
+
+    const auto & input_type = node.children.front()->result_type;
+    const auto & input = skipValuePreservingActions(*node.children.front());
+    if (input.type != ActionsDAG::ActionType::INPUT)
+        return {};
+    if (!input_stats)
+    {
+        const auto it = inputs.find(input.result_name);
+        input_stats = it == inputs.end() ? nullptr : &it->second;
+    }
+    if (!input_stats || !input_stats->num_distinct_values)
+        return {};
+
+    /// A function mapping NULL to a value could add another distinct key.
+    if (isNullableOrLowCardinalityNullable(input_type) && (!node.function || !node.function->isNullPropagating(node.result_type)))
+        return {};
+
+    const UInt64 input_ndv = input_stats->num_distinct_values;
+    if (const auto divisor = getUnsignedModuloDivisor(node))
+        return std::min(input_ndv, *divisor);
+
+    if (node.children.size() != 1 || !function->hasInformationAboutMonotonicity() || !function->isSuitableForConstantFolding())
+        return {};
+
+    const WhichDataType source(removeLowCardinalityAndNullable(input_type));
+    const WhichDataType result(removeLowCardinalityAndNullable(node.result_type));
+    if (input_type->lowCardinality() || !(source.isNativeInteger() || source.isDateOrDate32OrDateTimeOrDateTime64())
+        || !(result.isNativeInteger() || result.isDateOrDate32() || result.isDateTime()))
+        return {};
+
+    const auto range = input_stats->valueRange(ValueRangeGuarantee::Superset);
+    if (!range || range->min.isNull() || range->max.isNull() || range->min > range->max)
+        return {};
+
+    /// Require monotonicity over the entire range, including gaps between parts.
+    const auto bounds = KeyCondition::applyMonotonicFunctionsChainToRange({range->min, true, range->max, true}, {function}, 0, input_type);
+    if (!bounds || !isInt64OrUInt64FieldType(bounds->left.getType()) || bounds->left.getType() != bounds->right.getType()
+        || bounds->left > bounds->right)
+        return {};
+
+    /// The inclusive span can be 2^64, even when both endpoints fit in `Int64`.
+    const auto span = bounds->left.getType() == Field::Types::UInt64
+        ? Int128(bounds->right.safeGet<UInt64>()) - bounds->left.safeGet<UInt64>() + 1
+        : Int128(bounds->right.safeGet<Int64>()) - bounds->left.safeGet<Int64>() + 1;
+    return static_cast<UInt64>(std::min<Int128>(input_ndv, span));
+}
+
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)
 {
     /// Column statistics are usually absent; do not pay for a full lineage walk of the
@@ -95,6 +171,9 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
             stats.num_distinct_values += output_lineage.input->ndv_delta;
         if (output_lineage.input->kind == ActionsDAGLineageKind::DistinctValuesBound)
         {
+            if (const auto ndv = estimateExpressionDistinctValues(*outputs[output_lineage.output_position], original, &stats_it->second))
+                stats.num_distinct_values = *ndv;
+
             /// The measured range does not describe the values of a function that may change them (e.g. `negate(k)`),
             /// and `NDVBoundExpression` keeps no value-range guarantee, so this clears the range. The NULL fraction
             /// stays with its provenance: a `CAST` can turn NULL rows into values, which the provenance records.
