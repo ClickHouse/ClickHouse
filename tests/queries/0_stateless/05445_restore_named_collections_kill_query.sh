@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database
+# no-fasttest: a test that arms a global failpoint must run alone, and such tests are kept out of the fast test.
 # no-parallel: `BACKUP TABLE system.named_collections` captures every SQL-created collection on the
 #              server, and the restore in 'replace' mode would overwrite collections of concurrent
 #              tests.

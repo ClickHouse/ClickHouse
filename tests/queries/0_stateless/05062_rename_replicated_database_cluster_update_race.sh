@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel
+# Tags: zookeeper, no-fasttest, no-parallel
+# no-fasttest: a test that arms a global failpoint must run alone, and such tests are kept out of the fast test.
 # no-parallel: uses a global pauseable failpoint; a cluster update of an unrelated `Replicated`
 # database from a concurrent test could pause on it.
 
