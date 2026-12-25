@@ -108,6 +108,10 @@ class Labels:
     # Gates the PromQL compliance dedicated job + PR comment (see promql_compliance_job.py).
     COMP_PROMQL = "comp-promql"
 
+    # Added by the AI `Code Review` for visibility when a review session was stopped as a
+    # cybersecurity risk and re-run with the daybreak cyber-access program (codex_review_job.py).
+    CYBERSECURITY_REVIEW = "cybersecurity-review"
+
     # automatic backport for critical bug fixes
     AUTO_BACKPORT = {"pr-critical-bugfix"}
 

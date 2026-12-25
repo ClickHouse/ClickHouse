@@ -11,7 +11,6 @@
 #include <Common/FramePointers.h>
 #include <Common/formatIPv6.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/transformEndianness.h>
@@ -576,7 +575,7 @@ inline ReturnType readDateTextImpl(LocalDate & date, ReadBuffer & buf, const cha
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
     /// Optimistic path, when whole value is in buffer.
-    if (!buf.eof() && buf.position() + 10 <= buf.buffer().end())
+    if (!buf.eof() && buf.buffer().end() - buf.position() >= 10)
     {
         char * pos = buf.position();
 
@@ -954,7 +953,7 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
     static constexpr auto date_time_broken_down_length = 19;
     /// YYYY-MM-DD
     static constexpr auto date_broken_down_length = 10;
-    bool optimistic_path_for_date_time_input = s + date_time_broken_down_length <= buf.buffer().end();
+    bool optimistic_path_for_date_time_input = buf.buffer().end() - s >= date_time_broken_down_length;
 
     if (optimistic_path_for_date_time_input)
     {
@@ -1106,7 +1105,7 @@ NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int nega
         /// Take the delimiter only if two digits follow it. If they are past the end of the buffer, assume they are digits.
         const char * pos = buf.position();
         const char * end = buf.buffer().end();
-        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (pos + 2 < end && !isNumericASCII(pos[2])))
+        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (end - pos > 2 && !isNumericASCII(pos[2])))
             break;
 
         token[token_size] = *pos;
@@ -1238,7 +1237,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[4] - '0') * 10 + (s[5] - '0');
             second = (s[7] - '0') * 10 + (s[8] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 9;
 
             return ReturnType(true);
@@ -1254,7 +1253,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[3] - '0') * 10 + (s[4] - '0');
             second = (s[6] - '0') * 10 + (s[7] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 8;
 
             return ReturnType(true);
@@ -1270,7 +1269,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[2] - '0') * 10 + (s[3] - '0');
             second = (s[5] - '0') * 10 + (s[6] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 7;
 
             return ReturnType(true);
@@ -1284,7 +1283,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[0] - '0') * 10 + (s[1] - '0');
             second = (s[3] - '0') * 10 + (s[4] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 5;
 
             return ReturnType(true);
@@ -1298,7 +1297,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = s[0] - '0';
             second = (s[2] - '0') * 10 + (s[3] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 4;
 
             return ReturnType(true);
@@ -1310,7 +1309,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = (s[0] - '0') * 10 + (s[1] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 2;
 
             return ReturnType(true);
@@ -1322,7 +1321,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = s[0] - '0';
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 1;
 
             return ReturnType(true);
@@ -2385,6 +2384,7 @@ void readTSVField(String & s, ReadBuffer & buf);
 void readTSVFieldCRLF(String & s, ReadBuffer & buf);
 
 String escapeDotInJSONKey(const String & key);
+void escapeDotInJSONKey(String & out, std::string_view key);
 String unescapeDotInJSONKey(const String & key);
 
 /** Parse the escape sequence, which can be simple (one character after backslash) or more complex (multiple characters).
