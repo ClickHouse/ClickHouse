@@ -180,7 +180,8 @@ void validateHTTPPathUpload(const HTTPPathInfo & path_info)
 void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
     for (const auto & [name, value] : config.http_options_response_headers)
-        response.add(name, value);
+        if (!isHTTPFramingHeader(name))
+            response.add(name, value);
 }
 
 /// Process options request. Useful for CORS.
@@ -1573,6 +1574,11 @@ void HTTPHandler::processQuery(
                 if (used_output.out_holder->isCanceled())
                     return;
 
+                /// The format was finalized before the query failed (it was killed while the format wrote its epilogue),
+                /// so the exception can't be written into it anymore. `trySendExceptionToClient` sends it instead.
+                if (!framing && current_output_format.isFinalized())
+                    return;
+
                 bool with_stacktrace = (params.getParsed<bool>("stacktrace", false) && server.config().getBool("enable_http_stacktrace", true));
                 ExecutionStatus status = ExecutionStatus::fromCurrentException("", with_stacktrace);
 
@@ -2079,6 +2085,8 @@ std::string DynamicQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm 
     /// Support for "external data for query processing".
     /// Used in case of POST request with form-data, but it isn't expected to be deleted after that scope.
     ExternalTablesHandler handler(context, params);
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     params.load(request, body, handler);
 
     std::string full_query;
@@ -2235,6 +2243,8 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
 
 std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm & params, ContextMutablePtr context, ReadBuffer & body)
 {
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     bool body_fields_loaded = false;
 
     /// A handler may declare `_request_body` alongside form-bindable parameters. Form parsing consumes the
