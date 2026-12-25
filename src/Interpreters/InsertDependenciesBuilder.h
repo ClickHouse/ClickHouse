@@ -131,7 +131,6 @@ public:
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
     /// The metadata of the destination table the chains are built with.
     StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
-    /// For an insert into a materialized view, whether its target does.
     bool destinationSharesNestedOffsets() const;
 
     const auto & getSquashingProcessors() const { return squashing_processors; }

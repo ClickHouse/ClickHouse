@@ -23,7 +23,7 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
     const ASTPtr & input_function);
 
 /// Prepares a pipe from input format got from ASTInsertQuery,
-/// which produce data containing in INSERT query. The omitted fields get the defaults of `columns`.
+/// which produce data containing in INSERT query.
 Pipe getSourceFromInputFormat(
     InputFormatPtr format,
     const std::shared_ptr<ColumnsDescription> & columns,

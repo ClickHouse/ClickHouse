@@ -461,7 +461,6 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
     return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
 }
 
-/// Arrays of default values with the sizes of the arrays in `sizes_source`.
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
 {
     auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(type.getNestedType()->getName()));
