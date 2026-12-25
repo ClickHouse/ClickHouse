@@ -408,8 +408,14 @@ public:
         return promise.get_future();
     }
 
+    /// A synchronous read is served by the same code as `submit`, but is also recorded separately,
+    /// so that the tests can check whether a read was done synchronously or through the future.
     Result execute(Request request) override
     {
+        {
+            std::lock_guard lock(mutex);
+            execute_offsets.push_back(request.offset);
+        }
         return submit(request).get();
     }
 
@@ -420,6 +426,7 @@ public:
     std::mutex mutex;
     std::vector<size_t> request_offsets;
     std::vector<size_t> request_ignores;
+    std::vector<size_t> execute_offsets;
 };
 
 std::unique_ptr<AsynchronousReadBufferFromFileDescriptor> makeAsyncBuffer(
@@ -462,6 +469,10 @@ try
     ASSERT_EQ(reader.request_offsets.size(), 1u);
     EXPECT_EQ(reader.request_offsets.front(), 0u);
 
+    /// Without a prefetch, the read is done synchronously with `execute`.
+    ASSERT_EQ(reader.execute_offsets.size(), 1u);
+    EXPECT_EQ(reader.execute_offsets.front(), 0u);
+
     /// Prefetch must also stay silent at a known EOF.
     buf->prefetch(Priority{});
     EXPECT_EQ(reader.request_offsets.size(), 1u);
@@ -492,6 +503,9 @@ try
 
     EXPECT_EQ(result, data);
     EXPECT_EQ(reader.request_offsets.size(), 1u);
+
+    /// The pending prefetch is consumed, so nothing is read synchronously.
+    EXPECT_TRUE(reader.execute_offsets.empty());
 }
 catch (...)
 {
