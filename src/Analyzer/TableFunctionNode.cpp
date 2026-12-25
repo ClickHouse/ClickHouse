@@ -45,7 +45,7 @@ bool isSentQualified(const TableFunctionNode & node)
 
 TableFunctionNode::TableFunctionNode(String table_function_name_)
     : ITableExpressionNode(QueryTreeNodeType::TABLE_FUNCTION, children_size)
-    , table_function_name(table_function_name_)
+    , table_function_name(std::move(table_function_name_))
     , storage_id("system", "one")
 {
     children[arguments_child_index] = std::make_shared<ListNode>();
