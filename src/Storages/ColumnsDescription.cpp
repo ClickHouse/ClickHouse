@@ -59,6 +59,7 @@
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
@@ -1579,6 +1580,13 @@ std::optional<std::unordered_map<String, NameSet>> tryCollectDefaultDependencies
                         expression_dependencies.insert(column_node->getColumn().getNameInStorage());
                     continue;
                 }
+
+                /// A `Nested` prefix `n` is read as `nested` of the members `n.*` (`tryResolveIdentifierAsNestedPrefix`, the only
+                /// `nested` node not built from the query), but a default is calculated from the members in the block, which do
+                /// not include those still to be calculated, so it reads no default through it.
+                if (const auto * function_node = node->as<FunctionNode>();
+                    function_node && function_node->getFunctionName() == "nested" && !function_node->hasOriginalAST())
+                    continue;
 
                 /// A folded constant still reads the columns of its expression (`toTypeName(b)`), as it did before.
                 if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())

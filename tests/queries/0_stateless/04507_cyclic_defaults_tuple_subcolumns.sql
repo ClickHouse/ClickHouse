@@ -177,3 +177,10 @@ ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN b UInt32 D
 INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id, `a.x`) VALUES (2, (7));
 SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns WHERE id = 2;
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A `Nested` prefix is read from the members in the block, without those still to be calculated: the default of `n.b`
+-- that names `n` does not read itself.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (`n.a` Array(UInt64), `n.b` Array(UInt64) DEFAULT arrayMap(e -> e.a + 1, n)) ENGINE = Memory;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (`n.a`) VALUES ([3, 4]);
+SELECT n.b FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
