@@ -7586,6 +7586,13 @@ BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & d
 
 void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
+    /// The election of a table that the `RESTORE` has just created (or that was created right before it) runs in the
+    /// background, started by `startup`. Without the wait, the `RESTORE` would be rejected below while the first
+    /// attempt is still running, and would leave the table empty. If another server holds the lease of the table, the
+    /// check below rejects the `RESTORE` as before.
+    if (leader_election_ptr)
+        leader_election_ptr->waitForElectionAttempt();
+
     /// Capture the leadership epoch BEFORE the admission gate, like `write` does: sampled after
     /// the gate, a `RESTORE` admitted under one lease that survives a lose-and-reacquire window
     /// and only then samples the epoch would inherit the new epoch without ever passing the new

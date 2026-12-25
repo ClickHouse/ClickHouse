@@ -600,6 +600,10 @@ void MergeTreeLeaderElection::run()
                 }
             }
         }
+
+        /// This node either leads now, with the takeover finished, or has found the lease held by another node.
+        if (!election_attempt_finished.exchange(true, std::memory_order_acq_rel))
+            wakeWaitersForLeaseRecords();
     }
     catch (...)
     {
@@ -1054,6 +1058,23 @@ bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
 
     /// A renewal in a later leadership epoch does not count: this node has lost the lease in between.
     return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;
+}
+
+bool MergeTreeLeaderElection::waitForElectionAttempt()
+{
+    /// The first attempt reads the lease, and acquires it if it is absent, together with the takeover. The bound is
+    /// for the attempts that fail and are retried at the next heartbeats.
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(session_timeout_ms + 2 * heartbeat_interval_ms);
+
+    std::unique_lock lock(lease_records_mutex);
+    while (!election_attempt_finished.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
+    {
+        if (lease_record_written.wait_until(lock, deadline) == std::cv_status::timeout)
+            break;
+    }
+
+    return isLeaderAndWritable();
 }
 
 void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()
