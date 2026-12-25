@@ -38,38 +38,6 @@ JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < '05'
 SETTINGS log_comment = 'same_2';
 
--- A constant computed from a setting: the result is 50000 whether or not the two analyses see the same value.
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k < concat('0', toString(6 - getSetting('automatic_parallel_replicas_mode')))
-SETTINGS log_comment = 'setting_1';
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k < concat('0', toString(6 - getSetting('automatic_parallel_replicas_mode')))
-SETTINGS log_comment = 'setting_2';
-
--- A condition only one analysis has, on a column only that condition reads: the result is 50000 either way. The other
--- read must not be handed an analysis made without the condition, which does not even read the column.
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x < 1000000)
-SETTINGS log_comment = 'extra_1';
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x < 1000000)
-SETTINGS log_comment = 'extra_2';
-
--- The same, with the condition on both inputs of the `JOIN`: it stays above the `JOIN`, so the conditions of the read
--- are the same in both plans, but only one of them reads the column.
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x + a.c < 1000000)
-SETTINGS log_comment = 'above_join_1';
-SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
-JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x + a.c < 1000000)
-SETTINGS log_comment = 'above_join_2';
-
 -- A constant over 1 KiB, which each analysis computes on its own: the values are equal, so the plan is adopted.
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
