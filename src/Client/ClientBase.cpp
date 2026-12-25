@@ -4424,6 +4424,9 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 if (const auto * insert = parsed_query->as<ASTInsertQuery>())
                     insert_query_without_data_length = insert->data - query_to_execute.data();
 
+                const char * parsed_query_end = this_query_end;
+                const Dialect query_dialect = client_context->getSettingsRef()[Setting::dialect];
+
                 // Try to include the trailing comment with test hints. It is just
                 // a guess for now, because we don't yet know where the query ends
                 // if it is an INSERT query with inline data. We will do it again
@@ -4613,9 +4616,14 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 // , where the inline data is delimited by semicolon and not by a
                 // newline.
                 auto * insert_ast = parsed_query->as<ASTInsertQuery>();
-                if (insert_ast && insert_ast->data && !is_async_insert_with_inlined_data)
+                const bool has_inline_data = insert_ast && insert_ast->data && !is_async_insert_with_inlined_data;
+                /// SET takes effect after the initial scan. The SQL lexer may have skipped the first
+                /// PromQL statement after a CR-terminated comment, so scan again from the parsed end.
+                const bool entered_promql = query_dialect != Dialect::promql
+                    && client_context->getSettingsRef()[Setting::dialect] == Dialect::promql;
+                if (has_inline_data || entered_promql)
                 {
-                    this_query_end = insert_ast->end;
+                    this_query_end = has_inline_data ? insert_ast->end : parsed_query_end;
                     adjustQueryEnd(
                         this_query_end,
                         all_queries_end,

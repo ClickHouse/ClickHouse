@@ -47,6 +47,9 @@ done
 {}	1
 {}	2
 {}	3
+-- a CR-terminated comment immediately after SET dialect enters PromQL
+{}	1
+{}	2
 -- a trailing PromQL #comment at EOF
 {'__name__':'up','instance':'host1'}	30
 -- only PromQL #comments at EOF

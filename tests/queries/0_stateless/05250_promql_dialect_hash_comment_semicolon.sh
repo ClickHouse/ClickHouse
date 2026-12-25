@@ -91,6 +91,9 @@ $CLICKHOUSE_LOCAL --allow_experimental_time_series_table 1 -m -q $'CREATE TABLE 
 echo "-- a CR-terminated PromQL comment before a statement whose semicolon is on the next line"
 $CLICKHOUSE_LOCAL --allow_experimental_time_series_table 1 -m -q $'CREATE TABLE ts ENGINE = TimeSeries; SET dialect = \'promql\'; SET promql_table = \'ts\'; SET promql_evaluation_time = 1700000000;\nvector(1);# comment\rvector(2)\n;vector(3)' | cut -f1,3
 
+echo "-- a CR-terminated comment immediately after SET dialect enters PromQL"
+$CLICKHOUSE_LOCAL --allow_experimental_time_series_table 1 -m -q $'CREATE TABLE ts ENGINE = TimeSeries; SET promql_table = \'ts\'; SET promql_evaluation_time = 1700000000; SET dialect = \'promql\';\r# comment\rvector(1)\n;vector(2)' | cut -f1,3
+
 echo "-- a trailing PromQL #comment at EOF"
 promql_client -m -q $'up{instance="host1"};\n#last' | cut -f1,3
 
