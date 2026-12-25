@@ -4,6 +4,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -228,9 +229,35 @@ void replaceScalarNames(QueryTreeNodePtr & node, const Names & scalar_ids, Vecto
             replaceScalarNames(child, scalar_ids, uses_of_scalar);
 }
 
-/// In the expressions of the node, the id of a scalar is the name of its value. With a column of that name in the
-/// table or in the input of the node, an expression that names the column would get the value.
-void checkScalarsAreNotColumns(const QueryNode & query_node, const PlanDocument::Node & node)
+[[noreturn]] void throwIdIsOtherName(const String & id, const String & node_id, const char * other_name)
+{
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Plan document: in the node '{}', '{}' is the id of a set or of a scalar, and also the name of {}. Give another id to the "
+        "root node of the plan of the set or of the scalar", node_id, id, other_name);
+}
+
+/// In the expressions of a node, the id of a set or of a scalar stands for its rows or its value. If an expression could
+/// give this name to something else, it would get the set or the scalar in the place of what it names.
+void checkIdsAreNotNamesInExpressions(const QueryTreeNodePtr & tree_node, const Names & ids, const String & node_id)
+{
+    if (const auto * lambda = tree_node->as<LambdaNode>())
+        for (const auto & argument : lambda->getArguments().getNames())
+            if (std::ranges::contains(ids, argument))
+                throwIdIsOtherName(argument, node_id, "an argument of a lambda");
+
+    /// `total AS total` still names the scalar.
+    const auto * identifier = tree_node->as<IdentifierNode>();
+    const bool is_its_own_name = identifier && identifier->getIdentifier().getFullName() == tree_node->getAlias();
+    if (tree_node->hasAlias() && !is_its_own_name && std::ranges::contains(ids, tree_node->getAlias()))
+        throwIdIsOtherName(tree_node->getAlias(), node_id, "an expression");
+
+    for (const auto & child : tree_node->getChildren())
+        if (child)
+            checkIdsAreNotNamesInExpressions(child, ids, node_id);
+}
+
+/// The same for the columns of the table or of the inputs of the node.
+void checkIdsAreNotColumns(const QueryNode & query_node, const Names & ids, const String & node_id)
 {
     auto all_columns = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
     all_columns.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
@@ -240,11 +267,9 @@ void checkScalarsAreNotColumns(const QueryNode & query_node, const PlanDocument:
         if (!table)
             continue;
 
-        for (const auto & scalar_id : node.scalars)
-            if (table->getStorageSnapshot()->tryGetColumn(all_columns, scalar_id))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the node '{}' names the scalar '{}', and the rows that the node reads have a column with "
-                    "this name. Give another id to the root node of the plan of the scalar", node.id, scalar_id);
+        for (const auto & id : ids)
+            if (table->getStorageSnapshot()->tryGetColumn(all_columns, id))
+                throwIdIsOtherName(id, node_id, "a column of the rows that the node reads");
     }
 }
 
@@ -1705,6 +1730,12 @@ private:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan node '{}' has {} inputs, but its query reads {} of them",
                 node.id, inputs.size(), replaced);
 
+        Names ids_in_expressions = node.scalars;
+        for (const auto & set : sets)
+            ids_in_expressions.push_back(document.nodes[set.root].id);
+        if (!ids_in_expressions.empty())
+            checkIdsAreNotNamesInExpressions(query_tree, ids_in_expressions, node.id);
+
         const auto set_storages = putSetTables(query_tree, node, sets, node_context);
         putScalarValues(query_tree, node);
 
@@ -1714,9 +1745,9 @@ private:
             QueryTreePassManager pass_manager(node_context);
             addQueryTreePasses(pass_manager);
             pass_manager.run(query_tree);
-            if (!node.scalars.empty())
+            if (!ids_in_expressions.empty())
                 for (const auto * query_node : queriesOf(query_tree, node))
-                    checkScalarsAreNotColumns(*query_node, node);
+                    checkIdsAreNotColumns(*query_node, ids_in_expressions, node.id);
             checkRightSidesOfIn(query_tree, set_storages, node);
 
             SelectQueryOptions select_query_options;

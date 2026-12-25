@@ -1101,6 +1101,17 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = result_names};
     }
 
+    /// A query can also give the name of the subtotal number to a column of its own. The document would lose that column.
+    static void checkIsSubtotalNumber(const ActionsDAG::Node * output, const Relation & input)
+    {
+        const auto * input_node = output ? ExpressionWriter::tryGetInput(*output) : nullptr;
+        const bool is_computed = output && !(input_node && isColumnOfSubtotalNumber(input_node->result_name));
+        if (is_computed || std::ranges::any_of(input.columns, isColumnOfSubtotalNumber))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the query has a column with the name `__grouping_set`, which is the name of an internal column of "
+                "`ROLLUP`, `CUBE` and `GROUPING SETS`. Give another name to the column");
+    }
+
     /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
     Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input)
     {
@@ -1112,10 +1123,13 @@ private:
         bool changes_nothing = true;
         for (const auto & column : header)
         {
-            if (isColumnOfSubtotalNumber(column.name))
-                continue;
-            const auto & name = names.get(column.name);
             const auto * output = dag.tryFindInOutputs(column.name);
+            if (isColumnOfSubtotalNumber(column.name))
+            {
+                checkIsSubtotalNumber(output, input);
+                continue;
+            }
+            const auto & name = names.get(column.name);
 
             bool is_same_column = false;
             String expression;
