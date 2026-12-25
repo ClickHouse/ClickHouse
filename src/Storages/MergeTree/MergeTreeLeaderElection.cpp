@@ -600,6 +600,10 @@ void MergeTreeLeaderElection::run()
                 }
             }
         }
+
+        /// This node either leads now, with the takeover finished, or has found the lease held by another node.
+        if (!election_attempt_finished.exchange(true, std::memory_order_acq_rel))
+            wakeWaitersForLeaseRecords();
     }
     catch (...)
     {
@@ -1056,6 +1060,23 @@ bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
     return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;
 }
 
+bool MergeTreeLeaderElection::waitForElectionAttempt()
+{
+    /// The first attempt reads the lease, and acquires it if it is absent, together with the takeover. The bound is
+    /// for the attempts that fail and are retried at the next heartbeats.
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(session_timeout_ms + 2 * heartbeat_interval_ms);
+
+    std::unique_lock lock(lease_records_mutex);
+    while (!election_attempt_finished.load(std::memory_order_acquire) && !stopped.load(std::memory_order_acquire))
+    {
+        if (lease_record_written.wait_until(lock, deadline) == std::cv_status::timeout)
+            break;
+    }
+
+    return isLeaderAndWritable();
+}
+
 void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()
 {
     /// The mutex is taken and released so that a waiter that has checked the state and has not started to wait yet
@@ -1280,12 +1301,20 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
 {
     std::lock_guard lock(readers_scan_mutex);
 
+    /// The listing describes the reader files at some moment between the start of the request and its answer, which
+    /// can come late. A reader file is considered expired only after its ETag stayed unchanged for the session timeout
+    /// of our own steady time, so the two ends of that interval are taken from the two ends of the request:
+    /// - an ETag seen for the first time is counted from the moment the listing returned (`steady_now`), like the
+    ///   observation time of the lease in `run`, which is after its writer anchored its own freshness;
+    /// - the time it stayed unchanged is counted until the moment the listing started (`listing_started`), because
+    ///   the listing may show it as it was then. Counted until the answer, a delayed listing that still shows an
+    ///   ETag that its writer has replaced since would expire a node that keeps renewing its file, and the parts
+    ///   that its queries read would be removed.
+    const auto listing_started = std::chrono::steady_clock::now();
+
     RelativePathsWithMetadata files;
     object_storage->listObjects(readers_path_prefix, files, /* max_keys= */ 0);
 
-    /// Sampled after the listing returned, like the observation time of the lease in `run`: a reader file is
-    /// considered expired only after its ETag stayed unchanged for the session timeout of our own steady time,
-    /// counted from when we first saw that ETag, which is after its writer anchored its own freshness.
     const auto steady_now = std::chrono::steady_clock::now();
 
     auto read_settings = context->getReadSettings();
@@ -1363,7 +1392,8 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
 
         const auto & reader_file = it->second;
         const auto timeout = std::chrono::milliseconds(std::max(session_timeout_ms, reader_file.session_timeout_ms));
-        const auto unchanged_for = steady_now - reader_file.etag_since;
+        /// A file seen for the first time in this listing has `etag_since` after `listing_started`, so it is fresh.
+        const auto unchanged_for = listing_started - reader_file.etag_since;
         if (unchanged_for >= timeout)
         {
             /// Its node did not rewrite it for the whole session timeout: the node is gone or stalled, and, like a
