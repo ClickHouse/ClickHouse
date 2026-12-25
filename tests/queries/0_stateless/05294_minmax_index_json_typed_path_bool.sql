@@ -183,3 +183,5 @@ CREATE HYPOTHETICAL INDEX h ON w_bool (j) TYPE minmax GRANULARITY 1;
 SELECT 'whatif dynamic', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_dynamic WHERE j <= '{"a": false}') WHERE explain LIKE '%skip_ratio%';
 SELECT 'whatif dynamic typed constant', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_dynamic WHERE j <= '{"a": false}'::JSON(a Bool)) WHERE explain LIKE '%skip_ratio%';
 SELECT 'whatif bool', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_bool WHERE j <= '{"a": false}') WHERE explain LIKE '%skip_ratio%';
+
+DROP TABLE t_bool, t_nullable, t_array, t_tuple, t_map, t_nested, t_mixed, t_array_of_json, t_tuple_of_json, t_map_of_json, t_dynamic, t_shared, t_uint8, t_int, t_low_cardinality, t_simple_aggregate, t_nullable_json, p_bool, p_dynamic, p_simple_aggregate, p_merge, w_dynamic, w_bool;
