@@ -1,5 +1,6 @@
 #include <Formats/ChartSVG.h>
 
+#include <Common/SetWithMemoryTracking.h>
 #include <Formats/ChartColor.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
@@ -24,21 +25,18 @@ constexpr size_t NUM_COLORS = 8;
 
 /// The colors are selected for each of the color schemes separately. The colors of the series are in the order
 /// that keeps the adjacent ones distinguishable with any kind of color vision, so the order matters.
+/// The first series, which is the only one of most charts, is of the yellow of ClickHouse in the dark theme, and magenta in the light theme,
+/// as on a white surface the yellow is hardly visible. Magenta is hard to tell from blue without the perception of red,
+/// so the order of the rest of the colors is different in the light theme.
 struct Theme
 {
-    const char * surface;
-    const char * primary_text;
-    const char * secondary_text;
-    const char * grid;
-    const char * axis;
-    const char * series[NUM_COLORS];
+    const char * surface = nullptr;
+    const char * primary_text = nullptr;
+    const char * secondary_text = nullptr;
+    const char * grid = nullptr;
+    const char * axis = nullptr;
+    ChartColor series[NUM_COLORS] = {};
 };
-
-/// The colors of the series of the light theme as numbers. A tile of a heatmap with several series
-/// is of a mix of their colors, which is calculated here, so it is the same in both themes.
-constexpr ChartColor SERIES_COLORS_FOR_MIX[NUM_COLORS] = {
-    {0x25, 0x7d, 0xe0}, {0xf4, 0x72, 0x30}, {0x00, 0xb8, 0x94}, {0xf2, 0xa6, 0x00},
-    {0xee, 0x7f, 0xac}, {0x00, 0x8a, 0x17}, {0x6a, 0x4c, 0xe2}, {0xec, 0x46, 0x47}};
 
 constexpr Theme LIGHT_THEME
 {
@@ -47,7 +45,9 @@ constexpr Theme LIGHT_THEME
     .secondary_text = "#666666",
     .grid = "#e7e7e7",
     .axis = "#c2c2c2",
-    .series = {"#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"},
+    .series = {
+        {0xff, 0x00, 0xc8}, {0x00, 0x8a, 0x17}, {0x00, 0xb8, 0x94}, {0x6a, 0x4c, 0xe2},
+        {0xf4, 0x72, 0x30}, {0x25, 0x7d, 0xe0}, {0xf2, 0xa6, 0x00}, {0xec, 0x46, 0x47}},
 };
 
 constexpr Theme DARK_THEME
@@ -57,7 +57,9 @@ constexpr Theme DARK_THEME
     .secondary_text = "#9c9c9c",
     .grid = "#303030",
     .axis = "#474747",
-    .series = {"#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"},
+    .series = {
+        {0xfa, 0xff, 0x69}, {0x33, 0x8c, 0xed}, {0xe7, 0x66, 0x24}, {0x00, 0xa8, 0x88},
+        {0xe2, 0x4d, 0x8b}, {0x0a, 0xac, 0x23}, {0x98, 0x87, 0xef}, {0xeb, 0x62, 0x63}},
 };
 
 constexpr Float64 FONT_SIZE = 12;
@@ -118,6 +120,13 @@ void writeEscaped(std::string_view text, WriteBuffer & out)
     writeXMLStringForTextElementOrAttributeValue(text, out);
 }
 
+/// The six hexadecimal digits of a color.
+String toHex(ChartColor color)
+{
+    return fmt::format(
+        "{:02x}{:02x}{:02x}", static_cast<UInt32>(color.red), static_cast<UInt32>(color.green), static_cast<UInt32>(color.blue));
+}
+
 void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, WriteBuffer & out)
 {
     out << ".bg{fill:" << theme.surface << "}"
@@ -129,8 +138,8 @@ void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, Wri
     if (has_tiles)
         out << ".tiles :hover{stroke:" << theme.primary_text << "}";
     for (size_t i = 0; i < num_colors; ++i)
-        out << ".s" << i << "{fill:" << theme.series[i] << "}"
-            << ".l" << i << "{stroke:" << theme.series[i] << "}";
+        out << ".s" << i << "{fill:#" << toHex(theme.series[i]) << "}"
+            << ".l" << i << "{stroke:#" << toHex(theme.series[i]) << "}";
 }
 
 void writeTooltip(const String & tooltip, WriteBuffer & out)
@@ -142,23 +151,51 @@ void writeTooltip(const String & tooltip, WriteBuffer & out)
 
 /// A rectangle of a color of a heatmap: of the color of a series, or of a mix of them,
 /// which is the more opaque over the surface, the stronger it is. Without the end of the tag.
-void writeShade(Float64 left, Float64 top, Float64 width, Float64 height, const ChartTileColor & color, WriteBuffer & out)
+/// A mix has the color of the light theme in the attribute, and a class named after its color in the dark theme,
+/// whose rule, which is only in the dark theme, overrides the attribute (see `writeMixedTileRules`).
+void writeShade(
+    Float64 left, Float64 top, Float64 width, Float64 height, const ChartTileColor & color, ChartColor dark_color, WriteBuffer & out)
 {
     out << "<path ";
     if (color.pure)
         out << R"(class="s)" << color.series % NUM_COLORS << '"';
     else
-        out << "fill=\"#"
-            << fmt::format(
-                   "{:02x}{:02x}{:02x}",
-                   static_cast<UInt32>(color.color.red), static_cast<UInt32>(color.color.green), static_cast<UInt32>(color.color.blue))
-            << '"';
+        out << R"(class="d)" << toHex(dark_color) << R"(" fill="#)" << toHex(color.color) << '"';
 
     out << " d=\"M" << Coordinate{left} << " " << Coordinate{top}
         << "h" << Coordinate{width} << "v" << Coordinate{height} << "h" << Coordinate{-width} << R"(z")";
 
     if (color.strength < 0.995)
         out << " fill-opacity=\"" << Coordinate{color.strength} << '"';
+}
+
+ChartTileColor getTileColor(const ChartScene::Tiles & tiles, size_t row, size_t column, const Theme & theme)
+{
+    return mixChartTileColor(tiles.sharesOfTile(row, column), tiles.num_series, theme.series, NUM_COLORS);
+}
+
+/// The rules of the dark theme for the tiles that are of a mix of the colors of several series.
+void writeMixedTileRules(const ChartScene & scene, WriteBuffer & out)
+{
+    SetWithMemoryTracking<String> colors;
+    for (const auto & tiles : scene.tiles)
+    {
+        if (tiles.num_series < 2)
+            continue;
+
+        for (size_t row = 0; row < tiles.rows; ++row)
+        {
+            for (size_t column = 0; column < tiles.columns; ++column)
+            {
+                auto color = getTileColor(tiles, row, column, DARK_THEME);
+                if (color.strength > 0 && !color.pure)
+                    colors.insert(toHex(color.color));
+            }
+        }
+    }
+
+    for (const auto & color : colors)
+        out << ".d" << color << "{fill:#" << color << "}";
 }
 
 void writeTiles(const ChartScene::Tiles & tiles, WriteBuffer & out)
@@ -181,11 +218,12 @@ void writeTiles(const ChartScene::Tiles & tiles, WriteBuffer & out)
         Float64 top = tiles.top + tiles.row_pitch * static_cast<Float64>(row);
         for (size_t column = 0; column < tiles.columns; ++column)
         {
-            auto color = mixChartTileColor(tiles.sharesOfTile(row, column), tiles.num_series, SERIES_COLORS_FOR_MIX, NUM_COLORS);
+            auto color = getTileColor(tiles, row, column, LIGHT_THEME);
             if (!(color.strength > 0))
                 continue;
 
-            writeShade(tiles.left + tiles.tile_width * static_cast<Float64>(column), top, width, height, color, out);
+            auto dark_color = getTileColor(tiles, row, column, DARK_THEME).color;
+            writeShade(tiles.left + tiles.tile_width * static_cast<Float64>(column), top, width, height, color, dark_color, out);
 
             const String * tooltip = tiles.tooltips.empty() ? nullptr : &tiles.tooltips[row * tiles.columns + column];
             if (tooltip && !tooltip->empty())
@@ -211,7 +249,7 @@ void writeRamp(const ChartScene::Ramp & ramp, WriteBuffer & out)
         color.pure = true;
         color.series = ramp.series;
         color.strength = getChartTileStrength(static_cast<Float64>(i + 1) / static_cast<Float64>(RAMP_STEPS));
-        writeShade(ramp.x + step * static_cast<Float64>(i), ramp.y + (LINE_HEIGHT - KEY_SIZE) / 2, step, KEY_SIZE, color, out);
+        writeShade(ramp.x + step * static_cast<Float64>(i), ramp.y + (LINE_HEIGHT - KEY_SIZE) / 2, step, KEY_SIZE, color, color.color, out);
         out << "/>\n";
     }
     out << "</g>\n";
@@ -291,6 +329,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
     writeThemeRules(LIGHT_THEME, num_colors, has_tiles, out);
     out << "@media (prefers-color-scheme:dark){";
     writeThemeRules(DARK_THEME, num_colors, has_tiles, out);
+    writeMixedTileRules(scene, out);
     out << "}</style>\n";
 
     out << R"(<rect class="bg" width="100%" height="100%"/>)" "\n";
