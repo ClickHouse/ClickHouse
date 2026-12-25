@@ -76,7 +76,7 @@ public:
         }
 
         /// Always return Array(Float64)
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     }
 
     static constexpr size_t MAX_AUTOCORRELATION_OPERATIONS = 100'000'000;
@@ -198,8 +198,8 @@ public:
     {
         const IColumn & col_data_raw = col_array.getData();
         const auto * col_data_specific = checkAndGetColumn<ColumnVector<Element>>(&col_data_raw);
-        const PaddedPODArray<Element> & data = col_data_specific->getData();
-        const ColumnArray::Offsets & offsets = col_array.getOffsets();
+        PaddedSpan<const Element> data = col_data_specific->getData();
+        ColumnArray::OffsetsView offsets = col_array.getOffsets();
 
         auto res_data_col = ColumnFloat64::create();
         auto & res_data = res_data_col->getData();

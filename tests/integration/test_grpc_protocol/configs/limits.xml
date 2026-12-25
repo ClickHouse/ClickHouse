@@ -1,0 +1,5 @@
+<clickhouse>
+    <max_connections>4</max_connections>
+    <listen_backlog>1</listen_backlog>
+    <handshake_timeout_milliseconds>5000</handshake_timeout_milliseconds>
+</clickhouse>

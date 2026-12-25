@@ -1,5 +1,4 @@
 import random
-import time
 import uuid
 from datetime import datetime
 
@@ -132,7 +131,10 @@ def started_cluster():
 
         cluster.start()
 
-        time.sleep(15)
+        cluster.wait_for_url(
+            f"{get_nessie_local_url(cluster)}v1/config?warehouse={WAREHOUSE_NAME}",
+            timeout=120,
+        )
 
         yield cluster
 
