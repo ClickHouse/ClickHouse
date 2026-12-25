@@ -1911,11 +1911,15 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
             }
             write_helper.finalize();
 
+            /// The text is parsed with the settings it was written with, not with those an input format reader parses strings with.
+            FunctionConvertSettings parse_settings = settings;
+            parse_settings.reader_format_settings.reset();
+
             ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), std::make_shared<DataTypeString>(), "")};
             if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-                return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, settings);
+                return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
 
-            return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, settings);
+            return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
         };
     }
 
@@ -3250,9 +3254,10 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    const FormatSettings * reader_format_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior);
+    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, reader_format_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(
