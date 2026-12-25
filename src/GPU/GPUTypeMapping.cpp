@@ -223,18 +223,17 @@ bool canAggregateOnDevice(const IDataType * argument_type, const IDataType & res
             return grouped && elementTypeOf(result_type) == GPUElementType::UInt64;
         case GPUAggregationKind::Mean:
         {
-            /// cuDF sums for `avg` in the argument's width: 64-bit integers overflow, a `Float32` loses precision.
+            /// cuDF sums for `avg` in the argument's width, where 64-bit integers overflow. A `Float32` is summed as a `Float64`.
             const auto element_type = argument_type ? elementTypeOf(*argument_type) : std::nullopt;
-            return grouped && element_type && *element_type != GPUElementType::Float32
+            return grouped && element_type
                 && (!isInteger(*element_type) || sizeOf(*element_type) <= 4)
                 && elementTypeOf(result_type) == GPUElementType::Float64;
         }
         case GPUAggregationKind::Sum:
         {
+            /// The device sums a `Float32` as a `Float64`, as ClickHouse does.
             const auto element_type = argument_type ? elementTypeOf(*argument_type) : std::nullopt;
-            /// cuDF groups a sum of a `Float32` into a `Float32`, where ClickHouse sums it into a `Float64`.
-            return element_type && !(grouped && *element_type == GPUElementType::Float32)
-                && elementTypeOf(result_type) == sumResultTypeFor(*element_type);
+            return element_type && elementTypeOf(result_type) == sumResultTypeFor(*element_type);
         }
         case GPUAggregationKind::Min:
         case GPUAggregationKind::Max:

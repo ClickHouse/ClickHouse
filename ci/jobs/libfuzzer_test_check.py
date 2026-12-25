@@ -410,7 +410,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 trace_file = f"{test_unit}.trace"
                 trace_path = f"{fuzzer_result_dir}/{trace_file}"
 
-                if not is_error and len(stack_trace) > 0:
+                # libFuzzer writes a timeout unit before its own report, so a finished report is not its stack.
+                if not is_error and len(stack_trace) > 0 and not test_unit.startswith(("timeout-", "mini-timeout-")):
                     with open(trace_path, "w", encoding="utf-8") as tracef:
                         tracef.write("\n".join(stack_trace))
                     error_info.append(

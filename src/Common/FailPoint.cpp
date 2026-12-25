@@ -28,6 +28,10 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(serialization_spill_fail_write) \
+    REGULAR(serialization_spill_fail_part_disk) \
+    REGULAR(serialization_spill_read_eof) \
+    ONCE(serialization_spill_reserve_more_refused) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
@@ -345,6 +349,7 @@ namespace DB
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \
     REGULAR(output_format_sleep_on_progress) \
+    PAUSEABLE_ONCE(output_format_pause_before_epilogue) \
     ONCE(smt_commit_exception_before_op) \
     ONCE(disk_object_storage_fail_commit_metadata_transaction) \
     ONCE(disk_object_storage_fail_precommit_metadata_transaction) \
@@ -554,6 +559,7 @@ namespace DB
     PAUSEABLE_ONCE(smt_merge_commit_pause_after_state_swap) \
     PAUSEABLE_ONCE(smt_metadata_update_pause_before_apply) \
     PAUSEABLE(mt_pause_before_register_mutation) \
+    PAUSEABLE(optimize_query_pause_before_storage_call) \
     ONCE(transaction_rollback_reset_removal_tid_fail) \
     REGULAR(mt_mutate_task_can_skip_conversion_to_nullable_force_null_column_desc) \
     PAUSEABLE(iceberg_compaction_merge_pause_in_step) \
