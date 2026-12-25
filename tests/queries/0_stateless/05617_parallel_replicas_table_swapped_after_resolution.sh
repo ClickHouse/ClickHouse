@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-replicated-database, no-ordinary-database, no-fasttest
 # Tag no-replicated-database: a Replicated database refuses a non-APPEND refreshable materialized view over a plain MergeTree table.
-# Tag no-fasttest: each of the ten swap cases holds a read for 3 seconds, too slow for the fast test (~30s).
+# Tag no-fasttest: each of the fourteen swap cases holds a read for 3 seconds, too slow for the fast test (~45s).
 
 # A query reads the tables it resolved. When one of them is exchanged or dropped before the query is planned, the replicas
 # would look up another table or none by its name, so the query is read without parallel replicas.
@@ -84,6 +84,27 @@ for query in "SELECT sum(x) FROM $JOIN WHERE $HOLD" "$IN_QUERY AND $HOLD" "SELEC
 done
 read_during_swap "$IN_QUERY AND $HOLD" "$CUSTOM_KEY" "$CREATE_TABLES" "EXCHANGE TABLES a AND b"
 
+# A plan-based fragment names the `Set` table of an `IN`, also when the `IN` is in the plan of another set. Index analysis would
+# build that other set on the initiator and ship its values.
+SET_QUERY="SELECT sum(x) FROM c WHERE x IN s"
+CREATE_SETS="
+    DROP TABLE IF EXISTS s;
+    DROP TABLE IF EXISTS t;
+    CREATE TABLE s (x UInt64) ENGINE = Set AS SELECT number FROM numbers(500);
+    CREATE TABLE t (x UInt64) ENGINE = Set AS SELECT number + 500 FROM numbers(500);"
+for local_plan in 0 1; do
+    read_during_swap "$SET_QUERY AND $HOLD" "$PLAN_BASED, parallel_replicas_local_plan = $local_plan" "$CREATE_SETS" "EXCHANGE TABLES s AND t"
+done
+NESTED_SET_QUERY="SELECT sum(x) FROM c WHERE x IN (SELECT x FROM c WHERE x IN s)"
+NESTED_SET_SETTINGS="$PLAN_BASED, parallel_replicas_local_plan = 0, use_index_for_in_with_subqueries = 0"
+read_during_swap "$NESTED_SET_QUERY AND $HOLD" "$NESTED_SET_SETTINGS" "$CREATE_SETS" "EXCHANGE TABLES s AND t"
+# An `Alias` keeps its name when its target is exchanged. The target is resolved at the start of the planning, so the read is held
+# later: while index analysis builds the set of another `IN`.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE al ENGINE = Alias('s')"
+ALIAS_QUERY="SELECT sum(x) FROM c WHERE x IN al AND x IN (SELECT number + sleepEachRow(0.1) FROM numbers(30) SETTINGS max_block_size = 1)"
+ALIAS_SETTINGS="$PLAN_BASED, parallel_replicas_local_plan = 0, use_index_for_in_with_subqueries = 1"
+read_during_swap "$ALIAS_QUERY" "$ALIAS_SETTINGS" "$CREATE_SETS" "EXCHANGE TABLES s AND t"
+
 # A `timeSeries*` table function is looked up again by each replica: the external samples table of the `TimeSeries` table.
 # Qualified: the replicas resolve an unqualified argument in their default database (https://github.com/ClickHouse/ClickHouse/issues/118130).
 TS_QUERY="SELECT sum(value) FROM timeSeriesSamples(${CLICKHOUSE_DATABASE}.ts)"
@@ -111,10 +132,11 @@ read_during_swap "SELECT sum(x) FROM dest WHERE $HOLD" "$PLAN_BASED, parallel_re
 
 # Without a swap, the tables are read with parallel replicas. The plan-based analysis keeps the target of the view local anyway.
 for args in "SELECT sum(x) FROM a|$QUERY_BASED" "SELECT sum(x) FROM a|$PLAN_BASED" "SELECT sum(x) FROM dest|$QUERY_BASED" \
-    "SELECT sum(x) FROM $JOIN|$QUERY_BASED" "$IN_QUERY|$QUERY_BASED" "$IN_QUERY|$CUSTOM_KEY" "$TS_QUERY|$QUERY_BASED"; do
+    "SELECT sum(x) FROM $JOIN|$QUERY_BASED" "$IN_QUERY|$QUERY_BASED" "$IN_QUERY|$CUSTOM_KEY" "$SET_QUERY|$PLAN_BASED" "$NESTED_SET_QUERY|$NESTED_SET_SETTINGS" "$ALIAS_QUERY|$ALIAS_SETTINGS" \
+    "$TS_QUERY|$QUERY_BASED" "SELECT sum(value) FROM (${TS_QUERY/sum(value)/value})|$QUERY_BASED, parallel_replicas_local_plan = 0"; do
     query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_${RANDOM}${RANDOM}"
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "${args%%|*} SETTINGS $PR_SETTINGS, ${args#*|}" > /dev/null
     used_parallel_replicas "$query_id"
 done
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE ts; DROP TABLE s1; DROP TABLE s2; DROP VIEW rmv; DROP TABLE dest; DROP TABLE src; DROP TABLE IF EXISTS a; DROP TABLE IF EXISTS b; DROP TABLE c"
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts; DROP TABLE s1; DROP TABLE s2; DROP VIEW rmv; DROP TABLE dest; DROP TABLE src; DROP TABLE IF EXISTS a; DROP TABLE IF EXISTS b; DROP TABLE c; DROP TABLE al; DROP TABLE s; DROP TABLE t"
