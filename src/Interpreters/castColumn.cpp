@@ -13,7 +13,12 @@
 namespace DB
 {
 
-static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr)
+static ColumnPtr castColumn(
+    CastType cast_type,
+    const ColumnWithTypeAndName & arg,
+    const DataTypePtr & type,
+    InternalCastFunctionCache * cache = nullptr,
+    const FormatSettings * reader_format_settings = nullptr)
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -37,9 +42,9 @@ static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & ar
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type]
+    auto get_cast_func = [from = arg, to = type, cast_type, reader_format_settings]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr);
+        return createInternalCast(from, to, cast_type, {}, nullptr, reader_format_settings);
     };
 
     FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
@@ -52,6 +57,11 @@ static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & ar
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
     return castColumn(CastType::nonAccurate, arg, type, cache);
+}
+
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const FormatSettings & reader_format_settings)
+{
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, &reader_format_settings);
 }
 
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
