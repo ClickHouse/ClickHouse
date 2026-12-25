@@ -108,8 +108,8 @@ auto constructPreconditionsPredicate(const StoragePolicyPtr & storage_policy, co
         else if (!part->version->isVisibleByLatestSnapshot())
         {
             /// Active parts include parts whose commit the latest snapshot has not reached;
-            /// a transaction begun after selection would not see them
-            return std::unexpected(PreformattedMessage::create("Part {} is not visible without a transaction", part->name));
+            /// a transaction begun after selection might not see them
+            return std::unexpected(PreformattedMessage::create("Part {} is not visible in the latest snapshot", part->name));
         }
 
         chassert(merge_pred);
