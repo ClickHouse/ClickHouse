@@ -61,7 +61,7 @@ Expression (Project names)
   {"id": "distinct_5", "op": "distinct", "input": "project_4"},
   {"id": "join_6", "op": "join", "inputs": ["read_1", "distinct_5"], "on": "c_id = big_cust", "columns": ["c_id", "c_region"]},
   {"id": "project_7", "op": "project", "input": "read_2", "columns": ["o_cust AS o_cust_2", "o_total AS o_total_2"]},
-  {"id": "join_8", "op": "join", "inputs": ["join_6", "project_7"], "on": "c_id = o_cust_2"},
+  {"id": "join_8", "op": "join", "inputs": ["join_6", "project_7"], "algorithm": "hash", "on": "c_id = o_cust_2"},
   {"id": "project_9", "op": "project", "input": "join_8", "columns": ["c_id", "c_region", "o_cust_2 AS o_cust", "o_total_2 AS o_total"]}]}
 -- the document of a query with a correlated subquery: the rows of `o1` are an input of two nodes
 {"version": 1, "result": "project_13", "nodes": [
@@ -74,7 +74,7 @@ Expression (Project names)
   {"id": "filter_7", "op": "filter", "input": "join_6", "condition": "(o_id != o_id_2) AND 1", "columns": ["o_cust_2", "o_id_2"]},
   {"id": "project_8", "op": "project", "input": "filter_7", "columns": ["o_cust_2 AS exists_1", "o_id_2 AS exists_2"]},
   {"id": "project_9", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
-  {"id": "join_10", "op": "join", "inputs": ["project_8", "project_9"], "kind": "right", "strictness": "semi", "on": "(exists_1 = o_cust_2) AND (exists_2 = o_id_2)"},
+  {"id": "join_10", "op": "join", "inputs": ["project_8", "project_9"], "kind": "right", "strictness": "semi", "algorithm": "hash", "on": "(exists_1 = o_cust_2) AND (exists_2 = o_id_2)"},
   {"id": "project_11", "op": "project", "input": "join_10", "columns": ["0 AS __join_result_dummy"]},
   {"id": "aggregate_12", "op": "aggregate", "input": "project_11", "aggregates": ["count() AS count_1"]},
   {"id": "project_13", "op": "project", "input": "aggregate_12", "columns": ["count_1 AS `count()`"]}]}

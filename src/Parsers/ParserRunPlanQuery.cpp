@@ -122,14 +122,14 @@ void writeValueWithHiddenSecrets(
     }
 }
 
-#endif
-
 /// JSON can write `/` as `\/` and each character as `\u` with its code, and a quoted SQL string has escapes of its own. The
 /// rules that find credentials in a logged text, such as a password in a URL, do not know these forms.
 bool canHideTextInEscapes(const String & document, bool literal_has_escapes)
 {
     return literal_has_escapes || document.contains("\\/") || document.contains("\\u");
 }
+
+#endif
 
 /// What the logs show in place of the document, or nothing when they can show the document as it is.
 /// `literal_has_escapes` is true when the query has the document as a quoted string with escapes.

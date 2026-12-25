@@ -73,7 +73,7 @@ CreatingSets (Create sets before main query execution)
   {"id": "filter_4", "op": "filter", "input": "aggregate_3", "condition": "sum_1 > 17", "columns": ["l_order"]},
   {"id": "read_5", "op": "read", "table": "default.t_set_lines", "columns": ["l_qty", "l_order"], "filter": "l_order IN (filter_4)", "sets": ["filter_4"]},
   {"id": "project_6", "op": "project", "input": "read_5", "columns": ["l_qty AS l_qty_2", "l_order AS l_order_2"]},
-  {"id": "join_7", "op": "join", "inputs": ["read_1", "project_6"], "on": "o_id = l_order_2", "columns": ["o_total", "l_qty_2"]},
+  {"id": "join_7", "op": "join", "inputs": ["read_1", "project_6"], "algorithm": "hash", "on": "o_id = l_order_2", "columns": ["o_total", "l_qty_2"]},
   {"id": "project_8", "op": "project", "input": "join_7", "columns": ["o_total", "l_qty_2 AS l_qty"]}]}
 -- the nodes that name a set must be in one plan
 -- a plan for a cluster: the reads of two stages name one set

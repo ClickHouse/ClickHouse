@@ -14,7 +14,7 @@
 {"version": 1, "result": "project_4", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_asof_trades", "columns": ["qty", "t_sym", "t_time"]},
   {"id": "read_2", "op": "read", "table": "default.t_asof_quotes", "columns": ["price", "q_sym", "q_time"]},
-  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "asof", "on": "(t_sym = q_sym) AND (t_time >= q_time)", "columns": ["qty", "price"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "asof", "algorithm": "hash", "on": "(t_sym = q_sym) AND (t_time >= q_time)", "columns": ["qty", "price"]},
   {"id": "project_4", "op": "project", "input": "join_3", "columns": ["price", "qty"]}]}
 -- the kind of such a join is `inner` or `left`
 -- a plan for a cluster: the two inputs are shuffled by the equal keys

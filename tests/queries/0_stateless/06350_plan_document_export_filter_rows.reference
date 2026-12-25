@@ -10,7 +10,7 @@
   {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "n < 5"},
   {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["n AS ln"]},
   {"id": "project_4", "op": "project", "input": "read_1", "columns": ["n AS rn"]},
-  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "on": "(ln % 1) = (rn % 1)", "columns": ["ln"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "algorithm": "hash", "on": "(ln % 1) = (rn % 1)", "columns": ["ln"]},
   {"id": "aggregate_6", "op": "aggregate", "input": "join_5", "aggregates": ["count() AS count_1"]},
   {"id": "project_7", "op": "project", "input": "aggregate_6", "columns": ["count_1 AS c"]}]}
 -- that document gives the rows of the plan

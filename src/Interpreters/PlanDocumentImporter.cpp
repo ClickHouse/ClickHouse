@@ -1196,6 +1196,10 @@ private:
     {
         const auto & partial_node = document.nodes[findPartialNode(index)];
         auto plan = importInput(index);
+        /// An exchange between the two nodes, such as a `scatter`, can mix the sorted rows.
+        checkOrderOfInput(
+            *plan.getRootNode(), orderOfColumns(partial_node, *plan.getCurrentHeader()), nullptr, document.nodes[index],
+            "in the order of its partial node");
         plan.addStep(std::make_unique<LimitStep>(plan.getCurrentHeader(), *partial_node.limit, /*offset_=*/ 0));
         return plan;
     }

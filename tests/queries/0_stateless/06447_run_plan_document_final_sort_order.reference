@@ -1,0 +1,8 @@
+-- a gather merges the sorted rows of the tasks
+99
+98
+97
+96
+95
+-- a scatter mixes the rows
+-- a shuffle mixes the rows

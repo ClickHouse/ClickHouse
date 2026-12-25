@@ -16,6 +16,7 @@
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
 #include <Core/Block.h>
+#include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -1488,6 +1489,30 @@ private:
         return result;
     }
 
+    /// The algorithm that the plan names for the join, or an empty text when the server that runs the document chooses it.
+    /// It can change the result: a merge join finds a match for two `NaN` with different bits, and a hash join does not.
+    static String joinAlgorithmText(const JoinStepLogical & join)
+    {
+        const auto & join_operator = join.getJoinOperator();
+        /// The join that the planner makes for `INTERSECT DISTINCT` or `EXCEPT DISTINCT` always has this algorithm.
+        if (join_operator.set_operation != JoinSetOperation::None)
+            return "hash";
+        if (isCrossOrComma(join_operator.kind))
+            return {};
+        if (const auto planned_algorithm = join.getPlannedAlgorithm())
+            return SettingFieldJoinAlgorithm(*planned_algorithm).toString();
+
+        const auto & join_settings = join.getJoinSettings();
+        if (join_settings.hasDefaultJoinAlgorithms())
+            return {};
+        /// `hash` and `parallel_hash` are one algorithm, so a list can have it two times.
+        std::vector<JoinAlgorithm> algorithms;
+        for (const auto algorithm : join_settings.join_algorithms)
+            if (!std::ranges::contains(algorithms, algorithm))
+                algorithms.push_back(algorithm);
+        return SettingFieldJoinAlgorithm(std::move(algorithms)).toString();
+    }
+
     Relation exportJoin(const JoinStepLogical & join, Relation left, Relation right)
     {
         const auto & join_operator = join.getJoinOperator();
@@ -1526,9 +1551,7 @@ private:
         node.join_strictness = strictness;
         if (!conditions.empty())
             node.condition = formatExpression(makeConjunction(std::move(conditions)));
-        /// The join that the planner makes for `INTERSECT DISTINCT` or `EXCEPT DISTINCT` always has this algorithm.
-        if (join_operator.set_operation != JoinSetOperation::None)
-            node.join_algorithm = "hash";
+        node.join_algorithm = joinAlgorithmText(join);
 
         Relation joined{.node = document.nodes.size() - 1, .columns = std::move(all_columns)};
 
