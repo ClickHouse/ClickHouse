@@ -48,6 +48,8 @@ namespace Setting
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
+    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
+    extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
@@ -195,7 +197,7 @@ static bool filledInExpressionsHaveAnd(QueryNode & query_node)
 /// an argument is a constant. A shard resolves the types again from the text of the query, so an argument that was not a
 /// constant must not become one. Adds the `and` nodes inside such functions under `root` to `result`, not descending into subqueries.
 static void collectAndsInsideFunctionsWithTypeByConstness(
-    const QueryTreeNodePtr & root, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & result)
+    const QueryTreeNodePtr & root, bool is_filter, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & result)
 {
     /// A node and whether it is inside such a function.
     VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process{{root.get(), false}};
@@ -212,8 +214,9 @@ static void collectAndsInsideFunctionsWithTypeByConstness(
             const auto & name = function_node->getFunctionName();
             if (is_inside && name == "and")
                 result.insert(node);
-            /// For any result type: a shard does not return a GROUP BY key that it folds to a constant.
-            is_inside |= name == "if" || name == "multiIf" || name == "transform";
+            /// For any result type: a shard does not return a GROUP BY key that it folds to a constant. In a filter only the type matters.
+            is_inside |= (name == "if" || name == "multiIf" || name == "transform")
+                && (!is_filter || isString(removeLowCardinalityAndNullable(function_node->getResultType())));
         }
 
         for (const auto & child : node->getChildren())
@@ -224,20 +227,23 @@ static void collectAndsInsideFunctionsWithTypeByConstness(
 
 /// The nodes of the query that must not become constants: the `and` nodes above. If there is one, also all the nodes of the
 /// clauses other than FROM, PREWHERE and WHERE: an expression and its copy in GROUP BY have to stay equal.
-static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesKeepingConstness(QueryNode & query_node)
+static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesKeepingConstness(QueryNode & query_node, bool types_depend_on_constness)
 {
+    const auto is_filter = [&](const QueryTreeNodePtr & child) { return &child == &query_node.getPrewhere() || &child == &query_node.getWhere(); };
+
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> ands;
     for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode())
-            collectAndsInsideFunctionsWithTypeByConstness(child, ands);
+        if (child && &child != &query_node.getJoinTreeNode() && (types_depend_on_constness || !is_filter(child)))
+            collectAndsInsideFunctionsWithTypeByConstness(child, is_filter(child), ands);
     if (ands.empty())
         return {};
 
     /// This can copy the filters, so their nodes are collected after it.
     auto result = copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
-    for (const auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
-        if (*filter)
-            collectAndsInsideFunctionsWithTypeByConstness(*filter, result);
+    if (types_depend_on_constness)
+        for (const auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+            if (*filter)
+                collectAndsInsideFunctionsWithTypeByConstness(*filter, /*is_filter=*/ true, result);
     return result;
 }
 
@@ -2336,7 +2342,11 @@ public:
                 outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
             nodes_keeping_constness.emplace_back();
             if (mode == Mode::OTHER_REWRITES)
-                nodes_keeping_constness.back() = collectNodesKeepingConstness(*query_node);
+            {
+                const auto & settings = getSettings();
+                nodes_keeping_constness.back() = collectNodesKeepingConstness(*query_node,
+                    settings[Setting::optimize_if_transform_const_strings_to_lowcardinality] && !settings[Setting::optimize_if_transform_strings_to_enum]);
+            }
         }
 
         if (auto * join_node = node->as<JoinNode>())

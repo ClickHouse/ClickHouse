@@ -39,6 +39,7 @@ SELECT if(c >= 0 AND c <= 255, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote
 -- A shard does not return a key that it folds to a constant.
 SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
 SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+WITH if(c = 2 AND c = 3, 1, 2) AS e SELECT e AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE e = 2 GROUP BY r;
 SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
 
 -- The condition is also a key, and also a part of the filter.
@@ -67,10 +68,16 @@ SETTINGS optimize_if_transform_strings_to_enum = 1, optimize_if_chain_to_multiif
     make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
 SELECT DISTINCT c FROM folded_condition WHERE toString(multiIf(c >= 0 AND c <= 255, 'a', c = 0, 'b', 'x')) != 'q' ORDER BY c
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
+SELECT DISTINCT c FROM folded_condition WHERE if(c, toString(c = 2 AND c = 3), 'y') != 'q' ORDER BY c
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
 
 -- A filter gets a constant, also when it shares the expression with `if`.
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') FROM folded_condition WHERE f)
 WHERE explain ILIKE '%if(materialize(0)%WHERE 0%';
+-- In a filter also inside a function whose type does not depend on it.
+SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT c FROM folded_condition WHERE if(c = 2 AND c = 3, 1, 0)) WHERE explain ILIKE '%WHERE if(0,%';
+SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT c FROM folded_condition WHERE if(c = 2 AND c = 3, 'a', 'x') = 'a' SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0)
+WHERE explain ILIKE '%WHERE equals(if(0,%';
 
 -- { echoOff }
 
