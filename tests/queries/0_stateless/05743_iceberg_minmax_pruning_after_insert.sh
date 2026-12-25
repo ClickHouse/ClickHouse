@@ -44,7 +44,7 @@ run()
     done
 
     local results
-    mapfile -t results < <(${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg 1 --query "
+    mapfile -t results < <(${CLICKHOUSE_CLIENT} --session_timezone UTC --allow_insert_into_iceberg 1 --query "
         DROP TABLE IF EXISTS ${table};
         CREATE TABLE ${table} (tag Int32, date Date32, ts DateTime, name String, number Int64)
             ENGINE = ${engine} SETTINGS iceberg_format_version = ${format_version};

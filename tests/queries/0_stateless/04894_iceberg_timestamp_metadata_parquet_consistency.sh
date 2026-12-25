@@ -62,3 +62,5 @@ ${CLICKHOUSE_CLIENT} --query "
     FROM ${TABLE}
     ORDER BY k
 "
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"
