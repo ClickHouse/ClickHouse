@@ -18,7 +18,7 @@ function extract()
     $CLICKHOUSE_BINARY extract-from-config --config-file "$1" --key "${2:-a}" 2>&1 \
         | sed -r \
             -e 's/^.*(SAXParseException: .* column [0-9]+).*$/\1/' \
-            -e 's/^.*DB::Exception: (Element .* includes itself).*(TOO_DEEP_RECURSION).*$/\2: \1/'
+            -e 's/^.*DB::Exception: ((Elements and substitutions|The configuration) .*): while preprocessing.*(TOO_DEEP_RECURSION).*$/\3: \1/'
 }
 
 # The arguments: the content of the file with substitutions, the content of the config, the key.
@@ -54,6 +54,20 @@ do
         printf '</clickhouse>'
     } > deep.xml
     extract deep.xml
+done
+
+echo "--- 500 and 501 nested elements after substitutions"
+# The root, 498 elements and the one with the substitution.
+RECURSION_LIMITS_VALUE=v substitute '' \
+    "<a>ok</a>$(repeat '<x>' 498)<y from_env=\"RECURSION_LIMITS_VALUE\"/>$(repeat '</x>' 498)"
+section="<deep>$(repeat '<x>' 250)$(repeat '</x>' 250)</deep>"
+for depth in 250 251
+do
+    substitute "$section" "<a>ok</a>$(repeat '<x>' $((depth - 1)))<include incl=\"deep\"/>$(repeat '</x>' $((depth - 1)))"
+done
+for depth in 250 251
+do
+    substitute "$section" "<a>ok</a>$(repeat '<x>' $((depth - 2)))<y incl=\"deep\"/>$(repeat '</x>' $((depth - 2)))"
 done
 
 echo "--- substitutions that are not a cycle"

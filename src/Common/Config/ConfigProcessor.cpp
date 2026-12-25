@@ -242,6 +242,16 @@ static void deleteAttributesRecursive(Node * root)
     }
 }
 
+/// The number of nested elements in the deepest place of the tree, including `node` itself.
+static size_t getMaxDepth(const Node * node)
+{
+    size_t max_child_depth = 0;
+    for (const Node * child = node->firstChild(); child; child = child->nextSibling())
+        if (child->nodeType() == Node::ELEMENT_NODE)
+            max_child_depth = std::max(max_child_depth, getMaxDepth(child));
+    return max_child_depth + 1;
+}
+
 static void mergeAttributes(Element & config_element, Element & with_element)
 {
     auto * with_element_attributes = with_element.attributes();
@@ -525,11 +535,11 @@ void ConfigProcessor::doIncludesRecursive(
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
 
-    /// Elements of a document are not nested this deep, so substitutions are, and most likely one includes itself.
-    if (depth >= DOMBuilder::MAX_DEPTH)
+    /// A document has at most `MAX_DEPTH` nested elements, and each of them is visited twice if it has a substitution.
+    if (depth >= 2 * DOMBuilder::MAX_DEPTH)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
-            "Element <{}> is nested deeper than {} levels after substitutions, probably a substitution includes itself",
-            node->nodeName(), DOMBuilder::MAX_DEPTH);
+            "Elements and substitutions are nested deeper than {} levels at element <{}>, probably a substitution includes itself",
+            2 * DOMBuilder::MAX_DEPTH, node->nodeName());
 
     std::map<std::string, const Node *> attr_nodes;
     NamedNodeMapPtr attributes = node->attributes();
@@ -1048,6 +1058,11 @@ void ConfigProcessor::processIncludes(
     doIncludesRecursive(
         config, include_from, substitutions, throw_on_bad_incl, dom_parser, log,
         getRootNode(config.get()), zk_node_cache, zk_changed_event, contributing_zk_paths);
+
+    /// The preprocessed configuration is read back with the same limit.
+    if (getMaxDepth(getRootNode(config.get())) > DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "The configuration has more than {} nested elements after substitutions", DOMBuilder::MAX_DEPTH);
 }
 
 ConfigProcessor::LoadedConfig ConfigProcessor::loadConfig(bool allow_zk_includes, bool is_config_changed)
