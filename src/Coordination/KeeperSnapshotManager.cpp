@@ -2092,7 +2092,8 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 
     ++nodes_read;
     readVarUInt(out_path_size, *in);
-    chassert(out_path_size != 0);
+    if (out_path_size == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains an empty node path");
     return true;
 }
 
@@ -2245,8 +2246,8 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
         out_stats.num_children = num_children;
 
-    if (!path.starts_with('/'))
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot does not start with '/'", path);
+    if (!path.starts_with('/') || path.starts_with("//") || (path.size() > 1 && path.ends_with('/')))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot is not normalized", path);
     if (path == "/" && (out_stats.isEphemeral() || out_stats.isTTL()))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,

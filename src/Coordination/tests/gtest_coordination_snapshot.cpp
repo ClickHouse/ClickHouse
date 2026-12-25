@@ -3082,22 +3082,29 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
         }
     };
 
-    /// `KeeperNodeStats` cannot hold a `ctime` that does not fit, so write another one and replace its bytes.
+    /// For nodes that the storage cannot hold: write another one and replace its bytes.
+    const auto replace_bytes = [](std::string snapshot, std::string_view from, std::string_view to)
+    {
+        const size_t position = snapshot.find(from);
+        if (position == std::string::npos || snapshot.find(from, position + 1) != std::string::npos)
+            ADD_FAILURE() << "The snapshot must contain the replaced bytes exactly once";
+        else
+            snapshot.replace(position, from.size(), to);
+        return snapshot;
+    };
     const auto snapshot_with_ctime = [&](int64_t ctime)
     {
         static constexpr int64_t written_ctime = 0x0112233445566778;
-        std::string snapshot = write_snapshot([&](auto & nodes)
-        {
-            Stats stats;
-            stats.setCTime(written_ctime);
-            add_node(nodes, "/node", stats);
-        });
-        const std::string_view written_bytes(reinterpret_cast<const char *>(&written_ctime), sizeof(written_ctime));
-        const size_t position = snapshot.find(written_bytes);
-        EXPECT_NE(position, std::string::npos);
-        EXPECT_EQ(snapshot.find(written_bytes, position + 1), std::string::npos);
-        snapshot.replace(position, sizeof(ctime), reinterpret_cast<const char *>(&ctime), sizeof(ctime));
-        return snapshot;
+        const auto bytes = [](const int64_t & value) { return std::string_view(reinterpret_cast<const char *>(&value), sizeof(value)); };
+        return replace_bytes(
+            write_snapshot([&](auto & nodes)
+            {
+                Stats stats;
+                stats.setCTime(written_ctime);
+                add_node(nodes, "/node", stats);
+            }),
+            bytes(written_ctime),
+            bytes(ctime));
     };
     static constexpr int64_t max_ctime = (1LL << 60) - 1;
     static constexpr int64_t min_ctime = -(1LL << 60);
@@ -3145,7 +3152,32 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
             nodes.removeCommittedNode("/a");
             add_node(nodes, "xa");
         }),
-        "Node path xa of the snapshot does not start with '/'");
+        "Node path xa of the snapshot is not normalized");
+
+    /// A path is written as its length and its bytes.
+    const auto snapshot_with_path = [&](std::initializer_list<std::string_view> written_paths, std::string_view from, std::string_view to)
+    {
+        return replace_bytes(
+            write_snapshot([&](auto & nodes)
+            {
+                for (const auto path : written_paths)
+                    add_node(nodes, path);
+            }),
+            from,
+            to);
+    };
+    expect_corrupted(snapshot_with_path({"/node"}, "\x05/node", std::string_view("\x00", 1)), "Snapshot contains an empty node path");
+    expect_corrupted(snapshot_with_path({"/a", "/aZ"}, "\x03/aZ", "\x03/a/"), "Node path /a/ of the snapshot is not normalized");
+    expect_corrupted(snapshot_with_path({"/Z"}, "\x02/Z", "\x02//"), "Node path // of the snapshot is not normalized");
+    /// `/b` and `//b` have the same parent and the same base name.
+    expect_corrupted(snapshot_with_path({"/b", "/Zb"}, "\x03/Zb", "\x03//b"), "Node path //b of the snapshot is not normalized");
+
+    /// The in-memory storage keeps one of two nodes with the same path.
+    const std::string snapshot_with_repeated_path = snapshot_with_path({"/b", "/Z"}, "\x02/Z", "\x02/b");
+    if (use_lsmt_storage)
+        expect_corrupted(snapshot_with_repeated_path, "Node /b is in the snapshot more than once");
+    else
+        EXPECT_TRUE(load_snapshot(snapshot_with_repeated_path)->nodes_storage->getCommittedNodeSimple("/b", /*out_stats=*/nullptr, /*out_data=*/nullptr));
 
     /// A release build can write a negative number of children, and it loads such a snapshot.
     const auto storage = load_snapshot(write_snapshot([&](auto & nodes)
