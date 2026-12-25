@@ -35,8 +35,13 @@ inline std::optional<std::string> normalizeWKTDimensions(std::string_view wkt, b
             ++pos;
     };
     skip_separators();
+    const size_t keyword_start = pos;
     while (pos < wkt.size() && !isWKTSeparator(wkt[pos]) && wkt[pos] != '(')
         ++pos;
+    /// The members of a collection have their own keywords and tags, which are not handled here.
+    /// A dimensioned collection is left to the 2D parser, which rejects it.
+    if (boost::iequals(wkt.substr(keyword_start, pos - keyword_start), "GEOMETRYCOLLECTION"))
+        return std::nullopt;
     skip_separators();
     const size_t tag_start = pos;
     while (pos < wkt.size() && !isWKTSeparator(wkt[pos]) && wkt[pos] != '(')

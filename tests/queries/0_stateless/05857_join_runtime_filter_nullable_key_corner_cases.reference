@@ -1,0 +1,14 @@
+bloom filter	42	30
+exact set	42	30
+no filter	42	30
+batch join_use_nulls, bloom filter	1
+batch join_use_nulls, exact set	1
+batch join_use_nulls, no filter	0
+batch keys and <=>, bloom filter	1
+batch keys and <=>, exact set	1
+batch keys and <=>, no filter	0
+batch no NULLs, only NULLs or no rows, bloom filter	1
+batch no NULLs, only NULLs or no rows, exact set	1
+batch no NULLs, only NULLs or no rows, no filter	0
+no filter, join_use_nulls = transform_null_in = 0	0
+no filter, join_use_nulls = transform_null_in = 1	0

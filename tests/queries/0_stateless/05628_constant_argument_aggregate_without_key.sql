@@ -105,6 +105,7 @@ SELECT 'cancelled copies', sumArray(arrayResize([1.], 1000000, 1.)) FROM numbers
 SETTINGS max_block_size = 600000, max_threads = 1, max_execution_time = 1; -- { serverError TIMEOUT_EXCEEDED }
 
 SYSTEM FLUSH LOGS query_log;
+-- On a loaded host the deadline can expire during analysis or planning, before the pipeline starts.
 SELECT query_duration_ms < 30000 FROM system.query_log
-WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'ExceptionWhileProcessing'
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
     AND query LIKE '%SELECT \'cancelled copies\'%' AND query NOT LIKE '%query_log%';
