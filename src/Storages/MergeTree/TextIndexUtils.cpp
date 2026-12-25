@@ -1798,7 +1798,8 @@ static std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStreamImpl(
 
     /// Bounds the reads at the end of the file, as `MergeTreeIndexReader` does for the other skip indexes.
     /// Unbounded, a remote read buffer opens a new request on every forward seek instead of reading on.
-    stream->adjustRightMark(marks_count);
+    /// Deferred, because a stream whose data is all in the caches must not open its file.
+    stream->deferRightMark(marks_count);
     return stream;
 }
 

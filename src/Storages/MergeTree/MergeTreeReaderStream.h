@@ -160,6 +160,8 @@ public:
      * (In case of MergeTree* tables). Mostly needed for reading from remote fs.
      */
     void adjustRightMark(size_t right_mark);
+    /// The same for a stream that may not be read at all: the bound is set when the file is opened, and does not open it.
+    void deferRightMark(size_t right_mark);
     ReadBuffer * getDataBuffer();
 
     /// Where granule `row_index` of column `column_position` starts: in the file, the compressed block it starts in, and
@@ -214,6 +216,8 @@ private:
     std::optional<size_t> last_right_offset;
     /// (row_index, column_position) of a seek requested before the buffer exists, performed at the first data access.
     std::optional<std::pair<size_t, size_t>> deferred_seek;
+    /// See `deferRightMark`.
+    std::optional<size_t> deferred_right_mark;
 
 protected:
     void init();
