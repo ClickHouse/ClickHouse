@@ -129,7 +129,9 @@ SettingsChanges InterpreterExecuteAsQuery::getImpersonatedSchedulingSettings(con
 
     /// The settings that the admission of a query and the scheduling of its CPU and IO read
     SettingsChanges changes;
-    for (const auto * name : {"workload", "workload_admission_timeout_ms", "reserve_memory", "min_bytes_to_spill"})
+    for (const auto * name : {"workload", "weight", "weight_lowering_factor", "weight_lowering_age_seconds",
+                              "weight_lowering_cpu_seconds", "weight_lowering_io_bytes", "workload_priority",
+                              "workload_admission_timeout_ms", "reserve_memory", "min_bytes_to_spill"})
     {
         Field value = subquery_context->getSettingsRef().get(name);
         if (value != outer_context->getSettingsRef().get(name))
