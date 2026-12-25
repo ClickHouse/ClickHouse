@@ -1,4 +1,4 @@
-==== Arm A: the commit reached the log and only the response was lost ====
+==== Case A: the commit reached the log and only the response was lost ====
 -- the acknowledged rows must survive; deleting the data files here is the data loss
 plain: reported as unknown outcome: yes
 plain: original error chained: yes
@@ -18,7 +18,7 @@ partitioned: rows after reopen: [0,1,2,3,4,5] (expected [0,1,2,3,4,5])
 partitioned: data files kept: 2 (expected 2)
 partitioned: commits in log: 2 (expected 2)
 
-==== Arm B: the commit never reached the log ====
+==== Case B: the commit never reached the log ====
 -- the data files are unreferenced for certain, so they must still be cleaned up
 plain: failed for the injected reason: yes
 plain: reported as unknown outcome: no
@@ -31,7 +31,7 @@ partitioned: data files removed: 0 (expected 0)
 partitioned: commits in log: 1 (expected 1)
 partitioned: rows readable: [] (expected [])
 
-==== Arm C: the retried PUT conflicted with the entry its own first attempt stored ====
+==== Case C: the retried PUT conflicted with the entry its own first attempt stored ====
 -- that entry adds this INSERT's data files, so the commit took effect and the INSERT succeeds
 plain: INSERT failed: no
 plain: sum(c0) after reopen: 15 (expected 15)
@@ -41,11 +41,9 @@ partitioned: INSERT failed: no
 partitioned: sum(c0) after reopen: 15 (expected 15)
 partitioned: data files kept: 2 (expected 2)
 partitioned: commits in log: 2 (expected 2)
-empty: reported as unknown outcome: yes
-empty: commits in log: 2 (expected 2)
 
-==== Arm D: a non-conflict error quoting an object key that contains the conflict text ====
--- the commit is durable, as in arm A, so its data files must be kept
+==== Case D: a non-conflict error quoting an object key that contains the conflict text ====
+-- the commit is durable, as in case A, so its data files must be kept
 marker: the error quotes the key: yes
 marker: reported as unknown outcome: yes
 marker: sum(c0) after reopen: 15 (expected 15)

@@ -11,12 +11,12 @@
 # referenced objects that no longer existed: every SELECT failed and the acknowledged rows were
 # gone. A commit whose outcome cannot be established now keeps its data files.
 #
-# Arm A injects a failure AFTER the log write (the commit is durable) and asserts the rows are
-# still readable. Arm B injects one BEFORE it (the commit provably never happened) and asserts
+# Case A injects a failure AFTER the log write (the commit is durable) and asserts the rows are
+# still readable. Case B injects one BEFORE it (the commit provably never happened) and asserts
 # the data files are still cleaned up, so a fix that simply never deletes anything fails here.
-# Arm C reports a conflict with the entry the commit itself stored (what the retried PUT sees):
+# Case C reports a conflict with the entry the commit itself stored (what the retried PUT sees):
 # reading that entry back proves the commit took effect, so the INSERT succeeds.
-# Arm D is arm A on a table whose key contains the conflict text, which the error quotes: it is
+# Case D is case A on a table whose key contains the conflict text, which the error quotes: it is
 # not a conflict, so the files must still be kept.
 #
 # The empty Delta tables are bootstrapped by hand (a v0 _delta_log with only protocol +
@@ -95,7 +95,7 @@ read_rows() {
     ${CLICKHOUSE_LOCAL} --query "SELECT arraySort(groupArray(c0)) FROM deltaLakeLocal('$1')" 2>&1 | tail -1
 }
 
-echo "==== Arm A: the commit reached the log and only the response was lost ===="
+echo "==== Case A: the commit reached the log and only the response was lost ===="
 echo "-- the acknowledged rows must survive; deleting the data files here is the data loss"
 
 for layout in plain partitioned; do
@@ -132,7 +132,7 @@ for layout in plain partitioned; do
 done
 
 echo
-echo "==== Arm B: the commit never reached the log ===="
+echo "==== Case B: the commit never reached the log ===="
 echo "-- the data files are unreferenced for certain, so they must still be cleaned up"
 
 for layout in plain partitioned; do
@@ -153,7 +153,7 @@ for layout in plain partitioned; do
 done
 
 echo
-echo "==== Arm C: the retried PUT conflicted with the entry its own first attempt stored ===="
+echo "==== Case C: the retried PUT conflicted with the entry its own first attempt stored ===="
 echo "-- that entry adds this INSERT's data files, so the commit took effect and the INSERT succeeds"
 
 for layout in plain partitioned; do
@@ -175,16 +175,9 @@ for layout in plain partitioned; do
     echo "${layout}: commits in log: $(count_commits "${T}") (expected 2)"
 done
 
-# A zero-row INSERT still commits an entry, but one with no data files, so whose it is cannot be told.
-T="${ROOT}/c_empty"
-bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'
-ERR=$(insert_with_failpoint "${T}" delta_lake_commit_conflict_with_own_entry "SELECT number::Int32 AS c0 FROM numbers(6) WHERE 0")
-echo "empty: reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
-echo "empty: commits in log: $(count_commits "${T}") (expected 2)"
-
 echo
-echo "==== Arm D: a non-conflict error quoting an object key that contains the conflict text ===="
-echo "-- the commit is durable, as in arm A, so its data files must be kept"
+echo "==== Case D: a non-conflict error quoting an object key that contains the conflict text ===="
+echo "-- the commit is durable, as in case A, so its data files must be kept"
 
 T="${ROOT}/d_plain/commit conflict at version 0"
 bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'

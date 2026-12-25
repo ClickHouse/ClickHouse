@@ -388,10 +388,20 @@ def _insert_through_fault(started_cluster, node, path, stage, action, count, par
     return error
 
 
-def _assert_consistent(started_cluster, node, path, committed_inserts, partitioned):
+def _count_unknown_inserts(error, stage):
+    """A reset commit PUT may have been applied, so the INSERT must report an unknown outcome. A
+    failed data-file upload is before the commit, so it must not."""
+    unknown = "UNKNOWN_STATUS_OF_TRANSACTION" in (error or "")
+    assert unknown == bool(error and stage == "commit"), error
+    return int(unknown)
+
+
+def _assert_consistent(started_cluster, node, path, committed_inserts, partitioned, unknown_inserts=0):
     assert log_versions(started_cluster, path) == list(range(committed_inserts + 1))
     files_per_insert = 2 if partitioned else 1
-    assert len(list_delta_data_files(started_cluster, "s3", path)) == committed_inserts * files_per_insert
+    # An INSERT with an unknown commit outcome keeps its data files, and the log does not reference them.
+    assert len(list_delta_data_files(started_cluster, "s3", path)) == (committed_inserts + unknown_inserts) * files_per_insert
+    assert len(_committed_add_objects(started_cluster, path)) == committed_inserts * files_per_insert
     assert node.query(f"SELECT count() FROM {path}").strip() == str(committed_inserts * 6)
 
 
@@ -403,7 +413,8 @@ def test_transient_s3_fault(started_cluster, stage, action, partitioned):
     path = _new_mock_table(started_cluster, node, f"test_transient_{stage}_{action}", partitioned)
     error = _insert_through_fault(started_cluster, node, path, stage, action, 1, partitioned)
     # Retried past the fault, or failed closed: never a half-committed table.
-    _assert_consistent(started_cluster, node, path, 1 if error else 2, partitioned)
+    unknown_inserts = _count_unknown_inserts(error, stage)
+    _assert_consistent(started_cluster, node, path, 1 if error else 2, partitioned, unknown_inserts)
     node.query(f"DROP TABLE {path}")
 
 
@@ -414,10 +425,11 @@ def test_persistent_s3_fault_fails_closed(started_cluster, stage, partitioned):
     path = _new_mock_table(started_cluster, node, f"test_persistent_{stage}", partitioned)
     error = _insert_through_fault(started_cluster, node, path, stage, "connection_reset_by_peer", 100000, partitioned)
     assert error, "the INSERT succeeded although every upload was reset"
-    _assert_consistent(started_cluster, node, path, 1, partitioned)
+    unknown_inserts = _count_unknown_inserts(error, stage)
+    _assert_consistent(started_cluster, node, path, 1, partitioned, unknown_inserts)
     # The table keeps working once the fault is gone.
     node.query(f"INSERT INTO {path} SELECT number + 200 AS id, number % 2 AS part FROM numbers(6)")
-    _assert_consistent(started_cluster, node, path, 2, partitioned)
+    _assert_consistent(started_cluster, node, path, 2, partitioned, unknown_inserts)
     node.query(f"DROP TABLE {path}")
 
 
@@ -438,10 +450,6 @@ def _committed_add_objects(started_cluster, path):
 
 
 @pytest.mark.parametrize("partitioned", [False, True])
-@pytest.mark.xfail(
-    strict=True,
-    reason="https://github.com/ClickHouse/ClickHouse/issues/112096: a lost response on the commit PUT makes the writer delete the data files of the version it just committed",
-)
 def test_lost_commit_response_keeps_committed_data(started_cluster, partitioned):
     """The commit PUT reaches the object storage and lands as version 1, but the writer never sees
     the 200. Whatever the INSERT then reports, the log must never reference a missing data file and
@@ -460,7 +468,7 @@ def test_lost_commit_response_keeps_committed_data(started_cluster, partitioned)
 
 @pytest.mark.parametrize("partitioned", [False, True])
 def test_commit_failure_with_failing_cleanup(started_cluster, partitioned):
-    """The commit fails and the removal of the already-uploaded data files fails too: the INSERT
+    """The commit fails before its PUT and the removal of the already-uploaded data files fails too: the INSERT
     reports an error, the table is unchanged and readable, the next INSERT works. The uploaded
     files may remain as orphans (documented; nothing references them)."""
     node = started_cluster.instances["node1"]
@@ -468,13 +476,14 @@ def test_commit_failure_with_failing_cleanup(started_cluster, partitioned):
     path = _new_mock_table(started_cluster, node, "test_commit_and_cleanup_fail", partitioned)
     data_files_per_insert = 2 if partitioned else 1
     broken_s3.reset()
-    broken_s3.setup_at_object_upload(count=100000, after=data_files_per_insert, action="connection_reset_by_peer")
     broken_s3.setup_at_object_delete(count=100000, action="connection_reset_by_peer")
+    node.query("SYSTEM ENABLE FAILPOINT delta_lake_commit_fail_before_log_write")
     try:
         _, error = node.query_and_get_answer_with_error(f"INSERT INTO {path} SELECT number + 100 AS id, number % 2 AS part FROM numbers(6)")
     finally:
+        node.query("SYSTEM DISABLE FAILPOINT delta_lake_commit_fail_before_log_write")
         broken_s3.reset()
-    assert error, "the INSERT succeeded although the commit upload was reset"
+    assert "Failpoint for a commit failure before the log write" in error, error
     logging.info("commit and cleanup failed: %s", error.splitlines()[0][:200])
     assert log_versions(started_cluster, path) == [0, 1]
     assert node.query(f"SELECT count() FROM {path}").strip() == "6"
