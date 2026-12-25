@@ -180,7 +180,8 @@ void validateHTTPPathUpload(const HTTPPathInfo & path_info)
 void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
     for (const auto & [name, value] : config.http_options_response_headers)
-        response.add(name, value);
+        if (!isHTTPFramingHeader(name))
+            response.add(name, value);
 }
 
 /// Process options request. Useful for CORS.
@@ -1571,6 +1572,11 @@ void HTTPHandler::processQuery(
             else
             {
                 if (used_output.out_holder->isCanceled())
+                    return;
+
+                /// The format was finalized before the query failed (it was killed while the format wrote its epilogue),
+                /// so the exception can't be written into it anymore. `trySendExceptionToClient` sends it instead.
+                if (!framing && current_output_format.isFinalized())
                     return;
 
                 bool with_stacktrace = (params.getParsed<bool>("stacktrace", false) && server.config().getBool("enable_http_stacktrace", true));

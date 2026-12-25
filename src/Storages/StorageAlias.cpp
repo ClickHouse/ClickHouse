@@ -26,6 +26,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
+#include <Common/logger_useful.h>
 
 
 namespace DB
@@ -35,6 +36,7 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
+    extern const SettingsBool optimize_throw_if_noop;
 }
 
 namespace ErrorCodes
@@ -44,6 +46,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ACCESS_DENIED;
+    extern const int CANNOT_ASSIGN_OPTIMIZE;
 }
 
 namespace
@@ -76,6 +79,12 @@ bool StorageAlias::isMergeTree() const
 {
     auto target = tryGetTargetTable();
     return target && resolveLazyStandIn(target)->isMergeTree();
+}
+
+bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    return target && resolveLazyStandIn(target)->producesMergeableState(query_context);
 }
 
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
@@ -138,6 +147,8 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
         /// A cyclic chain is loadable state, so a repeated name means there is no final table left to
         /// reach, and every name in the chain is authorized.
         if (!authorized.emplace(alias->target_database, alias->target_table).second)
+            break;
+        if (alias->isTargetInExternalDatabase())
             break;
 
         alias_holder = alias->tryGetTargetTable();
@@ -250,6 +261,8 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
+    void setCheckPreconditionsOnStart(bool value) override { check_preconditions_on_start = value; }
+
     void onStart() override
     {
         StoragePtr target = storage.getTargetTable();
@@ -289,6 +302,17 @@ public:
             /* async_insert */ async_insert);
 
         block_io = interpreter.execute();
+
+        /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
+        if (check_preconditions_on_start)
+        {
+            for (const auto & processor : block_io.pipeline.getProcessors())
+            {
+                if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                    sink->setCheckPreconditionsOnStart(true);
+            }
+        }
+
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
         executor->start();
     }
@@ -348,6 +372,7 @@ private:
     StorageAlias & storage;
     Block non_materialized_header;
     bool async_insert;
+    bool check_preconditions_on_start = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
     /// Memoizes the deduplication data hashes across the sibling chunks of one source block, so a
@@ -495,13 +520,21 @@ void StorageAlias::forwardAlter(
         metadata_cache->clear();
 
     /// The commands were validated and prepared before this lock. Validate them again against the locked target without
-    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`), then prepare again.
+    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`, the resolved
+    /// subcolumns), then prepare again.
     AlterCommands commands = params;
     for (auto & command : commands)
     {
         command.ignore = false;
         if (command.add_enum_values)
             command.data_type = nullptr;
+        /// `prepare` splits a `MODIFY COLUMN` of a subcolumn into the column in storage and the subcolumn,
+        /// so `validate` would take it for a command on the whole column.
+        if (!command.subcolumn_name.empty())
+        {
+            command.column_name = command.column_name + "." + command.subcolumn_name;
+            command.subcolumn_name.clear();
+        }
     }
     commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
@@ -542,7 +575,7 @@ void StorageAlias::truncate(
 
 bool StorageAlias::optimize(
     const ASTPtr & query,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -564,6 +597,21 @@ bool StorageAlias::optimize(
                 local_context,
                 StorageID(target_database, target_table)));
     }
+
+    /// `deduplicate_by_columns` were resolved against `metadata_snapshot`, read before the target was resolved again here.
+    if (deduplicate && !deduplicate_by_columns.empty() && metadata_snapshot
+        && metadata_snapshot->getColumns().getNamesOfPhysical() != target_metadata->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(getLogger("StorageAlias"), message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
+    }
+
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
@@ -614,7 +662,7 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
     auto lock = target_storage->lockForShare(
-        local_context->getCurrentQueryId(),
+        local_context->getInitialQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     auto pipeline = target_storage->updateLightweight(commands, local_context);
@@ -646,9 +694,9 @@ void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_
 
     /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
     const auto & settings = local_context->getSettingsRef();
-    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto lock = target_storage->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
     auto loaded_target = resolveStorageProxyLoading(target_storage);
-    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto loaded_lock = loaded_target->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
     loaded_target->deleteByUniqueKey(query_ptr, local_context);
 }
@@ -699,6 +747,15 @@ std::optional<CheckResult> StorageAlias::checkDataNext(DataValidationTasksPtr & 
 {
     auto * tasks = assert_cast<AliasCheckTasks *>(check_task_list.get());
     return tasks->target->checkDataNext(tasks->inner);
+}
+
+bool StorageAlias::isTargetInExternalDatabase() const
+{
+    /// A definition may name an empty database, which `tryGetDatabase` does not accept.
+    if (target_database.empty())
+        return false;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(target_database);
+    return database && database->isExternal() && database->ownsTables();
 }
 
 CancellationCode StorageAlias::killPartMoveToShard(const UUID & task_uuid)
