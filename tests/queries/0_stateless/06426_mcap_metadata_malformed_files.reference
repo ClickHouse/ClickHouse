@@ -1,0 +1,14 @@
+chunk_index_length.mcap
+chunk_index_offset.mcap
+footer_opcode.mcap
+header_opcode.mcap
+header_size.mcap
+metadata_opcode.mcap
+metadata_outside_of_file.mcap
+offsets_start.mcap
+part_of_a_record.mcap
+record_size.mcap
+start_magic.mcap
+string_size.mcap
+summary_start.mcap
+zero_opcode.mcap

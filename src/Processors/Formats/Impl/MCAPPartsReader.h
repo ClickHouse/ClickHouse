@@ -3,6 +3,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Processors/Formats/Impl/MCAPBlockBuilder.h>
+#include <Processors/Formats/Impl/MCAPFile.h>
 #include <Processors/Formats/Impl/MCAPReadPlan.h>
 
 #include <condition_variable>
@@ -12,7 +13,6 @@
 namespace DB
 {
 
-class SeekableReadBuffer;
 struct FormatParserSharedResources;
 
 /// Reads the parts of a file in the threads of the format and gives their blocks in the order of the file.
@@ -20,8 +20,7 @@ class MCAPPartsReader
 {
 public:
     MCAPPartsReader(
-        SeekableReadBuffer & in_,
-        MCAPTail tail_,
+        MCAPFile file_,
         VectorWithMemoryTracking<MCAPPart> parts_,
         const MCAPChannels & channels_,
         const MCAPFilter & filter_,
@@ -43,13 +42,11 @@ private:
     struct Task;
     using TaskPtr = std::shared_ptr<Task>;
 
-    SeekableReadBuffer & in;
-    const MCAPTail tail;
+    const MCAPFile file;
     const MCAPChannels & channels;
     const MCAPFilter & filter;
     const MCAPBlockBuilder & builder;
     const bool verify_checksums;
-    const bool can_read_at;
     FormatParserSharedResources & shared_resources;
     const std::function<bool()> is_cancelled;
 

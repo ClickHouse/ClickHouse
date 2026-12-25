@@ -2,7 +2,6 @@
 
 #include <Common/Exception.h>
 #include <Formats/FormatParserSharedResources.h>
-#include <IO/SeekableReadBuffer.h>
 #include <Processors/Formats/Impl/MCAPChunkReader.h>
 
 #include <algorithm>
@@ -13,7 +12,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
 }
 
@@ -72,7 +70,8 @@ public:
         char * to = bytes.data();
         for (const auto & range : part.ranges)
         {
-            if (!readRange(range, to))
+            parent.file.readTo(to, range, [this](size_t) { return parent.isStopped(); });
+            if (parent.isStopped())
                 return;
             to += range.size;
         }
@@ -98,31 +97,6 @@ private:
     PaddedPODArray<char> chunk_records;
     MCAPMessages messages;
     std::span<const MCAPMessage> rest;
-
-    /// Returns false if the read was stopped.
-    bool readRange(const MCAPPart::Range & range, char * to) const
-    {
-        if (const char * from = parent.tail.find(range.offset, range.size))
-        {
-            memcpy(to, from, range.size);
-            return true;
-        }
-
-        if (!parent.can_read_at)
-        {
-            seekToMCAPRange(parent.in, range.offset, range.offset + range.size);
-            parent.in.readStrict(to, range.size);
-            return true;
-        }
-
-        const size_t size = parent.in.readBigAt(to, range.size, range.offset, [&](size_t) { return parent.isStopped(); });
-        if (size == range.size)
-            return true;
-        if (parent.isStopped())
-            return false;
-        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-            "Unexpected end of the MCAP file: {} bytes are needed at {}, and it has {}", range.size, range.offset, size);
-    }
 
     void readMessages(const MCAPPart & part)
     {
@@ -168,8 +142,7 @@ private:
 };
 
 MCAPPartsReader::MCAPPartsReader(
-    SeekableReadBuffer & in_,
-    MCAPTail tail_,
+    MCAPFile file_,
     VectorWithMemoryTracking<MCAPPart> parts_,
     const MCAPChannels & channels_,
     const MCAPFilter & filter_,
@@ -177,13 +150,11 @@ MCAPPartsReader::MCAPPartsReader(
     bool verify_checksums_,
     FormatParserSharedResources & shared_resources_,
     std::function<bool()> is_cancelled_)
-    : in(in_)
-    , tail(std::move(tail_))
+    : file(std::move(file_))
     , channels(channels_)
     , filter(filter_)
     , builder(builder_)
     , verify_checksums(verify_checksums_)
-    , can_read_at(in.supportsReadAt())
     , shared_resources(shared_resources_)
     , is_cancelled(std::move(is_cancelled_))
     , parts(std::move(parts_))
@@ -225,7 +196,7 @@ bool MCAPPartsReader::areBlocksFull() const
 
 void MCAPPartsReader::addTasks()
 {
-    const bool use_threads = can_read_at && shared_resources.parsing_runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
+    const bool use_threads = file.supportsParallelReads() && shared_resources.parsing_runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
     const size_t max_tasks = use_threads ? shared_resources.getParsingThreadsPerReader() * tasks_per_thread : 1;
 
     while (next_part < parts.size() && tasks.size() < max_tasks && (tasks.empty() || num_bytes_in_tasks < max_bytes_in_tasks))

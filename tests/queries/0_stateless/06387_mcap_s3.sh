@@ -6,6 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The reads go through the distributed cache by default where it is enabled, but the test checks the reads of this server.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --table_engine_read_through_distributed_cache 0"
+
 DATA_DIR="$CUR_DIR/data_mcap"
 
 for name in zstd many_chunks; do
@@ -30,6 +33,6 @@ SYSTEM FLUSH LOGS query_log;
 SELECT 'chunks read', ProfileEvents['MCAPReadChunks'], 'pruned', ProfileEvents['MCAPPrunedChunks']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_part' AND type = 'QueryFinish' AND event_date >= yesterday();
-SELECT 'requests for a small file', ProfileEvents['S3GetObject']
+SELECT 'requests for a small file', ProfileEvents['S3GetObject'] - ProfileEvents['ReadBufferFromS3RequestsErrors']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_small' AND type = 'QueryFinish' AND event_date >= yesterday()"

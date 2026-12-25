@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/PODArray.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
 
 struct ZSTD_DCtx_s;

@@ -9,7 +9,9 @@
 namespace DB
 {
 
-/// Produces one row with the metadata of an MCAP file, read from its end without the messages.
+enum MCAPMetadataColumn : size_t;
+
+/// Returns one row with the metadata of an MCAP file.
 class MCAPMetadataInputFormat final : public IInputFormat
 {
 public:
@@ -23,17 +25,14 @@ private:
     Chunk read() override;
 
     const FormatSettings format_settings;
-    /// The MCAPMetadata column of each column of the header.
-    VectorWithMemoryTracking<size_t> column_indexes;
+    VectorWithMemoryTracking<MCAPMetadataColumn> requested_columns;
     BlockMissingValues block_missing_values;
     bool done = false;
 };
 
-class MCAPMetadataSchemaReader final : public ISchemaReader
+class MCAPMetadataSchemaReader final : public IExternalSchemaReader
 {
 public:
-    explicit MCAPMetadataSchemaReader(ReadBuffer & in_);
-
     NamesAndTypesList readSchema() override;
 };
 

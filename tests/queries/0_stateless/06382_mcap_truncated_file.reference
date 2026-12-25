@@ -28,6 +28,6 @@ unchunked cut at 1000: 10 rows, the first rows of the file
 16
 === an input without seek ===
 16	5
-CANNOT_READ_ALL_DATA
+INCORRECT_DATA
 === a file that is not an MCAP file ===
 INCORRECT_DATA

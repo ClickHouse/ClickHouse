@@ -6,7 +6,6 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
-#include <IO/SeekableReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WithFileSize.h>
 #include <Processors/Formats/Impl/MCAPColumns.h>
@@ -67,11 +66,10 @@ static std::optional<UInt64> getNumMessages(const MCAPSummary & summary, const S
 
 void MCAPBlockInputFormat::open()
 {
-    size_t file_size = 0;
-    auto * seekable_in = tryGetSeekableMCAPInput(*in, format_settings, file_size);
+    auto file = format_settings.seekable_read ? MCAPFile::tryOpen(*in) : std::nullopt;
     std::optional<MCAPSummary> summary;
-    if (seekable_in)
-        summary = readMCAPSummary(*seekable_in, file_size, /* with_chunk_indexes = */ !need_only_count, format_settings.mcap.allow_truncated_file);
+    if (file)
+        summary = readMCAPSummary(*file, /* with_chunks = */ !need_only_count, format_settings.mcap.allow_truncated_file);
 
     if (summary && need_only_count)
     {
@@ -84,15 +82,15 @@ void MCAPBlockInputFormat::open()
     filter.emplace(header, format_settings, format_filter_info.get());
     builder.emplace(header, channels, format_settings, format_filter_info.get());
 
-    if (summary && !need_only_count && hasAllMCAPChunksAndChannels(*summary) && openParts(*seekable_in, *summary))
+    if (summary && !need_only_count && hasAllMCAPChunksAndChannels(*summary) && openParts(*file, *summary))
         return;
 
-    if (seekable_in)
-        seekToMCAPRange(*seekable_in, 0, file_size);
-    file_reader.emplace(*in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
+    if (file)
+        file->rewind();
+    sequential_reader.emplace(*in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
 }
 
-bool MCAPBlockInputFormat::openParts(SeekableReadBuffer & seekable_in, MCAPSummary & summary)
+bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summary)
 {
     for (const auto & schema : summary.schemas)
         channels.addSchema(schema);
@@ -122,7 +120,7 @@ bool MCAPBlockInputFormat::openParts(SeekableReadBuffer & seekable_in, MCAPSumma
 
     builder->update();
     parts_reader.emplace(
-        seekable_in, std::move(summary.tail), std::move(plan->parts), channels, *filter, *builder,
+        std::move(file), std::move(plan->parts), channels, *filter, *builder,
         format_settings.mcap.verify_checksums, *parser_shared_resources, [this] { return isCancelled(); });
     return true;
 }
@@ -146,7 +144,7 @@ bool MCAPBlockInputFormat::readBlockFromStart(MCAPBlock & block)
     }
 
     const size_t offset = getDataOffsetMaybeCompressed(*in);
-    if (!file_reader->read(records))
+    if (!sequential_reader->read(records))
         return false;
 
     messages.clear();
@@ -206,11 +204,9 @@ MCAPSchemaReader::MCAPSchemaReader(ReadBuffer & in_, const FormatSettings & form
 MCAPChannels MCAPSchemaReader::readChannels()
 {
     MCAPChannels channels;
-    size_t file_size = 0;
-    if (auto * seekable_in = tryGetSeekableMCAPInput(in, format_settings, file_size))
+    if (auto file = format_settings.seekable_read ? MCAPFile::tryOpen(in) : std::nullopt)
     {
-        const MCAPSummary summary
-            = readMCAPSummary(*seekable_in, file_size, /* with_chunk_indexes = */ false, format_settings.mcap.allow_truncated_file);
+        const MCAPSummary summary = readMCAPSummary(*file, /* with_chunks = */ false, format_settings.mcap.allow_truncated_file);
         for (const auto & schema : summary.schemas)
             channels.addSchema(schema);
         for (const auto & channel : summary.channels)
@@ -218,14 +214,14 @@ MCAPChannels MCAPSchemaReader::readChannels()
                 channels.addChannel(channel);
         if (summary.statistics && channels.size() >= summary.statistics->channel_count)
             return channels;
-        seekToMCAPRange(*seekable_in, 0, file_size);
+        file->rewind();
     }
 
-    MCAPFileReader file_reader(in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
+    MCAPSequentialReader reader(in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
     MCAPFilter filter({}, format_settings, nullptr);
     PaddedPODArray<char> records;
     MCAPMessages messages;
-    while (messages.empty() && file_reader.read(records))
+    while (messages.empty() && reader.read(records))
         readMCAPMessagesAndChannels({records.data(), records.size()}, channels, filter, messages);
     return channels;
 }
@@ -336,11 +332,10 @@ records are skipped.
 </Note>
 
 <Note>
-A file that ends before its Footer record, for example a recording that was
-interrupted, is an error. With the setting
-`input_format_mcap_allow_truncated_file` the format returns the messages
-before the place where the file ends. The messages of a chunk that is not
-whole are not returned.
+A truncated file, for example a recording that was interrupted, is an error.
+With the setting `input_format_mcap_allow_truncated_file` the format returns
+the messages before the place where the file ends. The messages of a chunk that
+is not whole are not returned.
 </Note>
 
 ## Columns {#columns}
@@ -621,7 +616,7 @@ FROM file('recordings/*.mcap', MCAP);
 | `input_format_mcap_filter_push_down` | Use the condition of the query to skip chunks and messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
 | `input_format_mcap_use_message_index` | Read the message indexes of a file instead of its chunks when a query needs only the time and the channel of the messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
 | `input_format_mcap_max_array_size_in_message` | The largest array in a JSON object of the `message` column. A larger array is `NULL`, see [Messages of all topics](#messages-of-all-topics). | `4096` |
-| `input_format_mcap_allow_truncated_file` | Read a file that ends before its Footer record up to the place where it ends. Without the setting such a file is an error. | `0` |
+| `input_format_mcap_allow_truncated_file` | Read a truncated file up to the place where it ends. If the setting is disabled, such a file causes an exception. | `0` |
 )DOCS_MD"});
 }
 

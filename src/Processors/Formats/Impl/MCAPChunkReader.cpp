@@ -42,9 +42,9 @@ struct ChunkRecord
 
 ChunkRecord parseChunk(std::string_view record)
 {
-    MCAPRecordFields fields(record, "Chunk");
+    MCAPRecordFields fields(record, "Chunk record");
     /// The times of the first and of the last message.
-    fields.take(2 * sizeof(UInt64));
+    fields.skip(2 * sizeof(UInt64));
 
     ChunkRecord chunk;
     chunk.uncompressed_size = fields.read<UInt64>();

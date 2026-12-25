@@ -1,5 +1,6 @@
 #pragma once
 
+#include <IO/ByteRange.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <functional>
@@ -19,17 +20,9 @@ struct MCAPPart
         MessageIndexes,
     };
 
-    struct Range
-    {
-        UInt64 offset = 0;
-        UInt64 size = 0;
-
-        [[nodiscard]] UInt64 end() const { return offset + size; }
-    };
-
     Kind kind = Kind::Records;
     /// One read of the file for each.
-    VectorWithMemoryTracking<Range> ranges;
+    VectorWithMemoryTracking<ByteRange> ranges;
     /// The bytes of all the ranges.
     UInt64 size = 0;
     /// The bytes of the records of the chunks.

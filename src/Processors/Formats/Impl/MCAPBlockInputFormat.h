@@ -4,9 +4,9 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/MCAPBlockBuilder.h>
-#include <Processors/Formats/Impl/MCAPFileReader.h>
 #include <Processors/Formats/Impl/MCAPFilter.h>
 #include <Processors/Formats/Impl/MCAPPartsReader.h>
+#include <Processors/Formats/Impl/MCAPSequentialReader.h>
 
 #include <algorithm>
 #include <optional>
@@ -59,7 +59,7 @@ private:
     std::optional<MCAPPartsReader> parts_reader;
 
     /// Otherwise the file is read from its start.
-    std::optional<MCAPFileReader> file_reader;
+    std::optional<MCAPSequentialReader> sequential_reader;
     PaddedPODArray<char> records;
     MCAPMessages messages;
     std::span<const MCAPMessage> rest_messages;
@@ -71,7 +71,7 @@ private:
 
     void open();
     /// Returns false if the file has to be read from its start.
-    bool openParts(SeekableReadBuffer & seekable_in, MCAPSummary & summary);
+    bool openParts(MCAPFile & file, const MCAPSummary & summary);
     bool readBlock(MCAPBlock & block);
     bool readBlockFromStart(MCAPBlock & block);
 };

@@ -37,7 +37,7 @@ ALWAYS_INLINE UInt32 getChannel(const MCAPChannels & channels, UInt16 channel_id
 
 ALWAYS_INLINE void addMessage(std::string_view record, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages)
 {
-    MCAPRecordFields fields(record, "Message");
+    MCAPRecordFields fields(record, "Message record");
     MCAPMessage message;
     message.channel = getChannel(channels, fields.read<UInt16>());
     if (!filter.isChannelAllowed(message.channel))
@@ -46,7 +46,7 @@ ALWAYS_INLINE void addMessage(std::string_view record, const MCAPChannels & chan
     message.sequence = fields.read<UInt32>();
     message.log_time = fields.read<UInt64>();
     message.publish_time = fields.read<UInt64>();
-    message.data = fields.takeRest();
+    message.data = fields.take(fields.size());
     messages.push_back(message);
 }
 
@@ -85,7 +85,7 @@ void sortByOffset(MessageIndexEntries & entries, const VectorWithMemoryTracking<
 
 void readMCAPMessages(std::string_view records, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages)
 {
-    forEachMCAPRecord(records, "Chunk", [&](MCAPOpcode opcode, std::string_view record)
+    forEachMCAPRecord(records, "chunk", [&](MCAPOpcode opcode, std::string_view record)
     {
         if (opcode == MCAPOpcode::Message)
             addMessage(record, channels, filter, messages);
@@ -94,17 +94,17 @@ void readMCAPMessages(std::string_view records, const MCAPChannels & channels, c
 
 void readMCAPMessagesAndChannels(std::string_view records, MCAPChannels & channels, MCAPFilter & filter, MCAPMessages & messages)
 {
-    forEachMCAPRecord(records, "Chunk", [&](MCAPOpcode opcode, std::string_view record)
+    forEachMCAPRecord(records, "chunk", [&](MCAPOpcode opcode, std::string_view record)
     {
         switch (opcode)
         {
             /// Writers repeat the definitions in every chunk that uses them.
             case MCAPOpcode::Schema:
-                if (!channels.hasSchema(MCAPRecordFields(record, "Schema").read<UInt16>()))
+                if (!channels.hasSchema(MCAPRecordFields(record, "Schema record").read<UInt16>()))
                     channels.addSchema(readMCAPSchema(record));
                 break;
             case MCAPOpcode::Channel:
-                if (channels.findChannel(MCAPRecordFields(record, "Channel").read<UInt16>()) == MCAPChannels::not_found)
+                if (channels.findChannel(MCAPRecordFields(record, "Channel record").read<UInt16>()) == MCAPChannels::not_found)
                     channels.addChannel(readMCAPChannel(record));
                 break;
             case MCAPOpcode::Message:
@@ -123,14 +123,14 @@ void readMCAPMessageIndexes(std::string_view records, const MCAPChannels & chann
 
     MessageIndexEntries entries;
     VectorWithMemoryTracking<size_t> runs{0};
-    forEachMCAPRecord(records, "Message Index", [&](MCAPOpcode opcode, std::string_view record)
+    forEachMCAPRecord(records, "message indexes", [&](MCAPOpcode opcode, std::string_view record)
     {
         if (opcode != MCAPOpcode::MessageIndex)
             return;
 
-        MCAPRecordFields fields(record, "Message Index");
+        MCAPRecordFields fields(record, "Message Index record");
         const auto channel_id = fields.read<UInt16>();
-        MCAPRecordFields record_entries(fields.readPrefixed(), "Message Index");
+        MCAPRecordFields record_entries = fields.readNested();
         if (record_entries.empty())
             return;
 

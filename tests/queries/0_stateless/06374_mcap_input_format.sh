@@ -5,6 +5,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 DATA_DIR="$CUR_DIR/data_mcap"
+TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
+trap 'rm -rf "$TMP_DIR"' EXIT
+python3 "$DATA_DIR/generate.py" "$TMP_DIR"
 
 echo "--- schema, the format is detected by the file extension ---"
 $CLICKHOUSE_LOCAL -q "DESCRIBE file('$DATA_DIR/zstd.mcap') FORMAT TSV" | cut -f1,2
@@ -51,17 +54,13 @@ $CLICKHOUSE_LOCAL -q "SELECT blockSize() AS rows, count() FROM file('$DATA_DIR/z
 echo "--- errors ---"
 function error()
 {
-    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 -E 'THERE_IS_NO_COLUMN|CHECKSUM_DOESNT_MATCH|CANNOT_READ_ALL_DATA|INCORRECT_DATA' || echo "no error"
+    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 -E 'THERE_IS_NO_COLUMN|CHECKSUM_DOESNT_MATCH|INCORRECT_DATA' || echo "no error"
 }
 
 error "SELECT payload FROM file('$DATA_DIR/zstd.mcap', MCAP, 'payload String')"
-error "SELECT count() FROM file('$DATA_DIR/bad_summary_offset.mcap', MCAP)"
+error "SELECT count() FROM file('$TMP_DIR/malformed/summary_start.mcap', MCAP)"
 error "SELECT sum(length(data)) FROM file('$DATA_DIR/bad_crc.mcap', MCAP)"
 $CLICKHOUSE_LOCAL -q "SELECT count(data) FROM file('$DATA_DIR/bad_crc.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
-
-TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
-trap 'rm -rf "$TMP_DIR"' EXIT
-mkdir -p "$TMP_DIR"
 
 # The file ends inside the magic bytes, inside a chunk, before the Footer record and inside the last magic bytes.
 # The queries read the messages, because a count of rows takes only the statistics at the end of a file.

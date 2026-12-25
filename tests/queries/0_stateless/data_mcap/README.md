@@ -1,8 +1,13 @@
 # MCAP test files
 
-`generate.py <output directory>` writes most of the files with the reference
-Python writer (`pip install mcap zstandard lz4 mcap-ros2-support mcap-protobuf-support`). The files are stored here,
-because the tests do not have that library.
+`generate.py <output directory>` writes the files of the tests. The tests run it, so these files are not stored here.
+
+- `valid/` — recordings that differ in the optional parts of the summary section, named by that part.
+- `malformed/` — files with one damaged place, named by that place. A read without the `chunks` column is an error.
+- `damaged_chunk_index.mcap` — a file that can be read only without the `chunks` column.
+
+The other files are stored, because the tests do not have the libraries that wrote them. `generate_stored_files.py <output directory>`
+writes most of them with the reference Python writer (`pip install mcap zstandard lz4 mcap-ros2-support mcap-protobuf-support`).
 
 - `zstd.mcap`, `lz4.mcap`, `uncompressed.mcap` — 30 messages of three channels
   (`/imu` with a JSON schema, `/pose` with a ROS 2 schema and channel metadata,
@@ -11,8 +16,6 @@ because the tests do not have that library.
 - `unchunked.mcap` — the same messages outside of chunks.
 - `no_summary.mcap` — the same messages in `zstd` chunks without indexes,
   without a summary section and without checksums.
-- `no_summary_offsets.mcap` — the same messages in `zstd` chunks. The summary
-  section does not have the offsets of its groups.
 - `attachments.mcap` — the same messages with a metadata record and two
   attachments between them, and with the checksum of the data section.
 - `cli_zstd.mcap`, `cli_lz4.mcap` — `attachments.mcap` written again by the
@@ -85,17 +88,9 @@ because the tests do not have that library.
   that several threads read the file. The messages compress to 72 KB.
 - `bad_crc.mcap` — `uncompressed.mcap` with one byte of a message changed, so
   the checksum of its chunk does not match.
-- `bad_summary_offset.mcap` — `uncompressed.mcap` whose Summary Offset record
-  of the schemas refers to the start of the file.
-- `partial_summary_offsets.mcap` — `uncompressed.mcap` without the Summary Offset
-  record of the schemas.
 - `nested_arrays.mcap` — three ROS 2 messages with arrays inside a message and
   inside an array of messages.
 - `padded.mcap` — `TenMessages-ch-chx-mx-pad-rch-rsh-st-sum.mcap` of the
   [conformance tests](https://github.com/foxglove/mcap/tree/main/tests/conformance/data)
   of MCAP (MIT license): its records have extra bytes at the end, which a reader
   must ignore.
-
-`write_long_recording.py` writes a file of 1 MB with 5000 chunks,
-whose summary section is longer than the part of a file that the format reads
-first. The tests run it, so the file is not stored here.

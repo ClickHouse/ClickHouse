@@ -34,8 +34,6 @@ constexpr UInt64 max_size_outside_of_chunks = 16 * 1024 * 1024;
 /// While a remote storage answers a request, the same connection could read about as many bytes.
 constexpr UInt64 remote_request_cost = 2 * 1024 * 1024;
 
-using Ranges = VectorWithMemoryTracking<MCAPPart::Range>;
-
 /// The number of messages that the message indexes of the chunk have. It is known if there is a record for each listed channel and nothing else.
 std::optional<UInt64> getNumIndexedMessages(const MCAPChunkIndex & chunk)
 {
@@ -89,15 +87,12 @@ VectorWithMemoryTracking<const MCAPChunkIndex *> getOrderedChunks(const MCAPSumm
 }
 
 /// The attachments and the metadata records in the order of the file.
-Ranges getRangesWithoutMessages(const MCAPSummary & summary)
+VectorWithMemoryTracking<ByteRange> getRangesWithoutMessages(const MCAPSummary & summary)
 {
-    Ranges ranges;
-    ranges.reserve(summary.attachments.size() + summary.metadata.size());
+    auto ranges = summary.metadata;
     for (const auto & attachment : summary.attachments)
         ranges.push_back({attachment.offset, attachment.length});
-    for (const auto & metadata : summary.metadata)
-        ranges.push_back({metadata.offset, metadata.length});
-    std::ranges::sort(ranges, {}, &MCAPPart::Range::offset);
+    std::ranges::sort(ranges, {}, &ByteRange::offset);
     return ranges;
 }
 
@@ -146,7 +141,7 @@ public:
 private:
     const bool is_remote;
     const bool use_message_index;
-    const Ranges ranges_without_messages;
+    const VectorWithMemoryTracking<ByteRange> ranges_without_messages;
     size_t next_without_messages = 0;
     bool is_after_skipped_chunk = false;
 
@@ -157,7 +152,7 @@ private:
             && uncompressed_size <= max_part_uncompressed_size - part.uncompressed_size;
     }
 
-    void add(MCAPPart::Kind kind, MCAPPart::Range range, UInt64 uncompressed_size, size_t num_chunks)
+    void add(MCAPPart::Kind kind, ByteRange range, UInt64 uncompressed_size, size_t num_chunks)
     {
         auto & parts = plan.parts;
         /// The records outside of chunks are before the chunks of a part.

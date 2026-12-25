@@ -13,7 +13,7 @@ ROW="cityHash64(topic, log_time, publish_time, sequence, data)"
 
 function error()
 {
-    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 -E 'CANNOT_READ_ALL_DATA|INCORRECT_DATA' || echo "no error"
+    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 'INCORRECT_DATA' || echo "no error"
 }
 
 # The rows of a file that is cut after `$2` bytes, and the same number of the first rows of the whole file.
@@ -54,7 +54,7 @@ $CLICKHOUSE_LOCAL -q "
 
 echo "=== an input without seek ==="
 head -c 2000 "$DATA_DIR/uncompressed.mcap" | $CLICKHOUSE_LOCAL --input_format_mcap_allow_truncated_file 1 --input-format MCAP --structure 'topic String, sequence UInt32' -q "SELECT count(), max(sequence) FROM table FORMAT TSV"
-head -c 2000 "$DATA_DIR/uncompressed.mcap" | $CLICKHOUSE_LOCAL --input-format MCAP --structure 'topic String, sequence UInt32' -q "SELECT count() FROM table" 2>&1 | grep -o -m1 'CANNOT_READ_ALL_DATA'
+head -c 2000 "$DATA_DIR/uncompressed.mcap" | $CLICKHOUSE_LOCAL --input-format MCAP --structure 'topic String, sequence UInt32' -q "SELECT count() FROM table" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 
 echo "=== a file that is not an MCAP file ==="
 echo "not an MCAP file, but it is long enough to hold a Footer record" > "$TMP_DIR/text.mcap"
