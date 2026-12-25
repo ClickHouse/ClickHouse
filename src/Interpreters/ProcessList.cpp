@@ -11,6 +11,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTKillQueryQuery.h>
+#include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/IAST.h>
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/Runtime/IExecutor.h>
@@ -124,6 +125,12 @@ static bool isUnlimitedQuery(const IAST * ast)
     return false;
 }
 
+static bool isOnClusterInitiator(const IAST * ast)
+{
+    const auto * on_cluster = dynamic_cast<const ASTQueryWithOnCluster *>(ast);
+    return on_cluster && !on_cluster->cluster.empty();
+}
+
 bool isMetadataQuery(const IAST & ast)
 {
     switch (ast.getQueryKind())
@@ -233,7 +240,9 @@ ProcessList::EntryPtr ProcessList::insert(
         String memory_reservation_resource_name;
         if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
             memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
-        if (!memory_reservation_resource_name.empty())
+        /// The `ON CLUSTER` initiator waits for DDL workers that reserve memory themselves.
+        /// Holding a reservation here can prevent the local worker from acquiring its own.
+        if (!memory_reservation_resource_name.empty() && !isOnClusterInitiator(ast))
         {
             // The same for a resource being recreated: run without a reservation
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)

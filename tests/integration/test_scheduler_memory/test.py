@@ -15,7 +15,7 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     stay_alive=True,
-    main_configs=[],
+    main_configs=["configs/cluster.xml"],
     with_zookeeper=True,
 )
 
@@ -101,6 +101,35 @@ def test_create_workload():
     do_checks()
     node.restart_clickhouse()  # Check that workloads persist
     do_checks()
+
+
+def test_on_cluster_memory_reservation():
+    # The workload can admit one copy of the query, but not two.
+    node.query("CREATE RESOURCE memory (MEMORY RESERVATION)")
+    node.query("CREATE WORKLOAD all SETTINGS max_memory = '100Mi'")
+    settings = {
+        "workload": "all",
+        "reserve_memory": 60 * 1024 * 1024,
+        "workload_admission_timeout_ms": 3000,
+        "distributed_ddl_task_timeout": 30,
+    }
+
+    node.query("CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x")
+    try:
+        node.query("INSERT INTO t VALUES (1)")
+        node.query("OPTIMIZE TABLE t ON CLUSTER one FINAL", settings=settings)
+        node.query("CREATE VIEW v ON CLUSTER one AS SELECT x FROM t", settings=settings)
+        assert node.query("SELECT x FROM v") == "1\n"
+
+        # The worker must still acquire a reservation after the cluster clause is removed.
+        error = node.query_and_get_error(
+            "OPTIMIZE TABLE t ON CLUSTER one FINAL",
+            settings={**settings, "reserve_memory": 120 * 1024 * 1024},
+        )
+        assert "RESOURCE_LIMIT_EXCEEDED" in error
+    finally:
+        node.query("DROP VIEW IF EXISTS v SYNC")
+        node.query("DROP TABLE IF EXISTS t SYNC")
 
 
 def test_reserve_memory():
