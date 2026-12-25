@@ -146,18 +146,15 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
 }
 
 
-namespace
+bool parentAggregationRemovesMetricName(const Node * node)
 {
-    bool parentAggregationRemovesMetricName(const Node * node)
-    {
-        const auto * parent = node->parent;
-        if (!parent || (parent->node_type != NodeType::AggregationOperator))
-            return false;
-        const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(parent);
-        if (!isOneArgumentAggregationOperator(aggregation->operator_name) && !isAggregationOperatorQuantile(aggregation->operator_name))
-            return false;
-        return !aggregationOperatorKeepsMetricName(aggregation);
-    }
+    const auto * parent = node->parent;
+    if (!parent || (parent->node_type != NodeType::AggregationOperator))
+        return false;
+    const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(parent);
+    if (!isOneArgumentAggregationOperator(aggregation->operator_name) && !isAggregationOperatorQuantile(aggregation->operator_name))
+        return false;
+    return !aggregationOperatorKeepsMetricName(aggregation);
 }
 
 

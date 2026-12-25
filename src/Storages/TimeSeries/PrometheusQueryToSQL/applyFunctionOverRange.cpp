@@ -247,7 +247,8 @@ SQLQueryPiece applyFunctionOverRange(
     const bool can_fuse_drop_metric_name = ((argument.store_method == StoreMethod::SAMPLES)
             || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
         && should_drop_metric_name
-        && hasExactMetricNameMatcher(argument.node);
+        && hasExactMetricNameMatcher(argument.node)
+        && !parentAggregationRemovesMetricName(node);
 
     SelectQueryBuilder builder;
 

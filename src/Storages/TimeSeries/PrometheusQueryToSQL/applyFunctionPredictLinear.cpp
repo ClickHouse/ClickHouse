@@ -135,7 +135,8 @@ SQLQueryPiece applyFunctionPredictLinear(
         || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
     const bool can_fuse_drop_metric_name = ((range_argument.store_method == StoreMethod::SAMPLES)
             || (range_argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
-        && hasExactMetricNameMatcher(range_argument.node);
+        && hasExactMetricNameMatcher(range_argument.node)
+        && !parentAggregationRemovesMetricName(function_node);
 
     SelectQueryBuilder builder;
 
