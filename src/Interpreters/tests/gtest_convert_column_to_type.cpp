@@ -7,17 +7,26 @@
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Common/Exception.h>
 #include <Common/assert_cast.h>
 
 #include <gtest/gtest.h>
 #include <base/types.h>
 #include <base/Decimal.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int TYPE_MISMATCH;
+}
 
 using namespace DB;
 
@@ -437,4 +446,113 @@ TEST(ConvertColumnToType, DynamicHoldingRawBoolIsNormalized)
     ASSERT_NE(converted, nullptr);
     ASSERT_EQ(converted->size(), 1u);
     EXPECT_EQ(converted->compareAt(0, 0, *expected, 1), 0);
+}
+
+TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
+{
+    const auto & type_factory = DataTypeFactory::instance();
+    const auto json_plain = type_factory.get("JSON(max_dynamic_paths=1)");
+    const auto json_u64 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)");
+    const auto json_u8 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)");
+    const auto json_str = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String)");
+    const auto json_bool = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)");
+
+    /// Coercion from plain JSON to DEFAULT PATH TYPE String across dynamic and shared paths.
+    {
+        auto src = json_plain->createColumn();
+        src->insert(Object{{"a", Int64(1)}, {"b", Int64(2)}});
+        const ColumnPtr converted = convertColumnToTypeOrThrow(*src, json_plain, json_str);
+        ASSERT_NE(converted, nullptr);
+        ASSERT_EQ(converted->size(), 1u);
+        EXPECT_EQ((*converted)[0], Field(Object{{"a", String("1")}, {"b", String("2")}}));
+    }
+
+    /// Out-of-range UInt64 -> UInt8 rejected for both dynamic and shared paths (never silently wrapped to 0).
+    for (const auto & obj : {Object{{"a", UInt64(256)}}, Object{{"a", UInt64(1)}, {"b", UInt64(256)}}})
+    {
+        auto src = json_u64->createColumn();
+        src->insert(obj);
+        EXPECT_ANY_THROW(convertColumnToTypeOrThrow(*src, json_u64, json_u8));
+        EXPECT_EQ(tryConvertColumnToTypeOrNull(*src, json_u64, json_u8), nullptr);
+    }
+
+    /// Raw non-canonical Bool byte (2) in both dynamic path and shared data is normalized to 1 (true).
+    {
+        auto raw = json_bool->createColumn();
+        raw->insert(Object{{"a", UInt64(2)}, {"b", UInt64(2)}});
+        auto expected = json_bool->createColumn();
+        expected->insert(Object{{"a", UInt64(1)}, {"b", UInt64(1)}});
+
+        const auto & raw_obj = assert_cast<const ColumnObject &>(*raw);
+        ASSERT_EQ(assert_cast<const ColumnUInt8 &>(*ColumnObject::getDefaultTypeDynamicPathValuesColumn(*raw_obj.getDefaultTypeDynamicPathsPtrs().at("a"))).getData()[0], 2);
+        ASSERT_EQ(assert_cast<const ColumnUInt8 &>(*raw_obj.getSharedDataPathsAndDefaultTypeValues().second).getData()[0], 2);
+
+        const ColumnPtr converted = convertColumnToTypeOrNull(*raw, json_bool, json_bool);
+        ASSERT_NE(converted, nullptr);
+        ASSERT_EQ(converted->size(), 1u);
+        EXPECT_EQ(converted->compareAt(0, 0, *expected, 1), 0);
+        const auto & conv_obj = assert_cast<const ColumnObject &>(*converted);
+        EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*ColumnObject::getDefaultTypeDynamicPathValuesColumn(*conv_obj.getDefaultTypeDynamicPathsPtrs().at("a"))).getData()[0], 1);
+        EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*conv_obj.getSharedDataPathsAndDefaultTypeValues().second).getData()[0], 1);
+    }
+
+    /// LowCardinality(Nullable(Bool)) raw byte (2) normalization in DPT JSON.
+    {
+        const auto json_lc_bool = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE LowCardinality(Nullable(Bool)))");
+        auto raw = json_lc_bool->createColumn();
+        raw->insert(Object{{"a", UInt64(2)}, {"b", UInt64(2)}});
+        auto expected = json_lc_bool->createColumn();
+        expected->insert(Object{{"a", UInt64(1)}, {"b", UInt64(1)}});
+
+        const ColumnPtr converted = convertColumnToTypeOrNull(*raw, json_lc_bool, json_lc_bool);
+        ASSERT_NE(converted, nullptr);
+        ASSERT_EQ(converted->size(), 1u);
+        EXPECT_EQ(converted->compareAt(0, 0, *expected, 1), 0);
+    }
+
+    /// Non-Object scalar source into JSON keeps TYPE_MISMATCH diagnostics via Field path.
+    {
+        const auto uint8_type = type_factory.get("UInt8");
+        auto src = uint8_type->createColumn();
+        src->insert(UInt64(1));
+        EXPECT_THROW(
+            try
+            {
+                convertColumnToTypeOrThrow(*src, uint8_type, json_u8);
+            }
+            catch (const Exception & e)
+            {
+                EXPECT_EQ(e.code(), ErrorCodes::TYPE_MISMATCH);
+                throw;
+            },
+            Exception);
+    }
+
+    /// Dynamic wrapping an Object source is unwrapped and validated against target DPT.
+    {
+        const auto dynamic_type = type_factory.get("Dynamic");
+        auto src = dynamic_type->createColumn();
+        auto obj_col = json_u64->createColumn();
+        obj_col->insert(Object{{"a", UInt64(256)}});
+        assert_cast<ColumnDynamic &>(*src).insertFrom(
+            *castColumn({std::move(obj_col), json_u64, ""}, dynamic_type), 0);
+        EXPECT_ANY_THROW(convertColumnToTypeOrThrow(*src, dynamic_type, json_u8));
+    }
+
+    /// Variant(JSON(DEFAULT PATH TYPE String), UInt8) accepts both Object coercion and scalar UInt8.
+    {
+        const auto variant_type = type_factory.get("Variant(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), UInt8)");
+        auto src_obj = json_plain->createColumn();
+        src_obj->insert(Object{{"a", Int64(1)}, {"b", Int64(2)}});
+        const ColumnPtr conv_obj = convertColumnToTypeOrThrow(*src_obj, json_plain, variant_type);
+        ASSERT_NE(conv_obj, nullptr);
+        EXPECT_EQ((*conv_obj)[0], Field(Object{{"a", String("1")}, {"b", String("2")}}));
+
+        const auto int64_type = type_factory.get("Int64");
+        auto src_num = int64_type->createColumn();
+        src_num->insert(Int64(5));
+        const ColumnPtr conv_num = convertColumnToTypeOrThrow(*src_num, int64_type, variant_type);
+        ASSERT_NE(conv_num, nullptr);
+        EXPECT_EQ((*conv_num)[0], Field(UInt64(5)));
+    }
 }

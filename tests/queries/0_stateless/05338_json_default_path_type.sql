@@ -457,3 +457,25 @@ create table test_dpt_with_size_stream (id UInt64, js JSON(max_dynamic_paths=1, 
 insert into test_dpt_with_size_stream values (1, '{"a":"hello","b":"world"}', '{"a":[1,"x"],"b":[2,"y"]}'), (2, '{}', '{}');
 select id, js.a, js.b, jt.a, jt.b from test_dpt_with_size_stream order by id;
 drop table test_dpt_with_size_stream;
+-- values() table function must apply schema-aware JSON conversion (coercion, range checking, Bool normalization, SKIP, skip_invalid_typed_paths, and nested containers) across both dynamic and shared paths.
+select j, j.a, j.b from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String)', CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1)));
+select j, j.a, j.b from values('j JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String)', CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1)));
+select j from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)', CAST('{"a":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
+select j from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)', CAST('{"a":1,"b":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
+select j from values('j JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt8)', CAST('{"a":256}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64))); -- { serverError INCORRECT_DATA }
+select j, j.a, j.b, CAST(j.a as UInt8), CAST(j.b as UInt8) from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)', CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8)));
+select j, j.a, j.b, CAST(j.a as UInt8), CAST(j.b as UInt8) from values('j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)', CAST('{"a":2,"b":0}' as JSON(max_dynamic_paths=1)));
+select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP a)', CAST('{"a":"bad","b":1}' as JSON));
+select j from values('j JSON(DEFAULT PATH TYPE Int64)', CAST('{"a":"bad","b":2}' as JSON)) settings type_json_skip_invalid_typed_paths = 1;
+select j from values('j JSON(a DateTime(\'UTC\'))', CAST('{"a":"1970-01-02"}' as JSON(a Date32)));
+select id, j from values('id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String)', (1, CAST('{"a":1,"b":2}' as JSON)));
+select arr from values('arr Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', [CAST('{"a":1,"b":2}' as JSON)]);
+select arr from values('arr Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))', [CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))]); -- { serverError INCORRECT_DATA }
+select j from values('j JSON(DEFAULT PATH TYPE UInt8)', 1); -- { serverError TYPE_MISMATCH }
+select j from values('j JSON(DEFAULT PATH TYPE String)', CAST(CAST('{"a":1}' as JSON) as Dynamic));
+select j from values('j JSON(DEFAULT PATH TYPE UInt8)', CAST(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)) as Dynamic)); -- { serverError INCORRECT_DATA }
+select v from values('v Variant(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), UInt8)', CAST('{"a":1,"b":2}' as JSON), 5);
+select v from values('v Variant(JSON(DEFAULT PATH TYPE UInt8), UInt8)', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))); -- { serverError ARGUMENT_OUT_OF_BOUND }
+select m from values('m Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', map('k', CAST('{"a":1,"b":2}' as JSON)));
+select m from values('m Map(String, JSON(DEFAULT PATH TYPE UInt8))', map('k', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))); -- { serverError INCORRECT_DATA }
+select t from values('t Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', (1, CAST('{"a":1,"b":2}' as JSON)));

@@ -1010,12 +1010,18 @@ static bool columnMatchesTypeStructure(const IColumn & column, const IDataType &
     }
 
     /// `SerializationObject::enumerateStreams` walks every typed path declared by the type and
-    /// looks it up in the column, so the typed paths have to match. Dynamic paths and shared data
-    /// are taken from the column itself, hence they need no check.
+    /// looks it up in the column, and dispatches dynamic/shared serialization by `default_path_type`,
+    /// so both typed paths and `default_path_type` have to match.
     if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
         const auto * column_object = typeid_cast<const ColumnObject *>(&column);
         if (!column_object || column_object->getTypedPaths().size() != type_object->getTypedPaths().size())
+            return false;
+
+        const auto & col_dpt = column_object->getDefaultPathType();
+        const auto & type_dpt = type_object->getDefaultPathType();
+        if (bool(col_dpt) != bool(type_dpt)
+            || (col_dpt && (!col_dpt->equals(*type_dpt) || col_dpt->getName() != type_dpt->getName())))
             return false;
 
         for (const auto & [path, path_type] : type_object->getTypedPaths())
