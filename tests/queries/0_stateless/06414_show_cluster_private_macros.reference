@@ -1,0 +1,6 @@
+--- no grant on system.macros
+not in the server setting
+WHERE cluster = 's1'
+not in the server setting
+--- grant on system.macros
+WHERE cluster = 'Hello, world!'

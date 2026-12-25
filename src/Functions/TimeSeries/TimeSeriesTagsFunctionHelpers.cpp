@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
+#include <Interpreters/Context.h>
 #include <base/insertAtEnd.h>
 
 
@@ -33,6 +34,14 @@ namespace DB::ErrorCodes
 
 namespace DB::TimeSeriesTagsFunctionHelpers
 {
+
+std::shared_ptr<ContextTimeSeriesTagsCollector> getQueryTagsCollector(const ContextPtr & context)
+{
+    auto tags_collector = context->getQueryContext()->getTimeSeriesTagsCollector();
+    /// Not the record of the query context: a child of a `Merge` read decides `make_distributed_plan` on a record of its own.
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::TimeSeriesTagsCollector, "");
+    return tags_collector;
+}
 
 namespace
 {
