@@ -47,7 +47,7 @@ ReplicatedDatabaseQueryStatusSource::ReplicatedDatabaseQueryStatusSource(
 {
 }
 
-ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]] const String & host_id)
+ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus(const String & host_id)
 {
     /// A present finished/<host_id> for a Replicated database always holds status 0; an absent one is the benign
     /// cleaner/retry race, not a remote error. This is a debug/sanitizer-only cross-check.
@@ -99,6 +99,7 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
                     "surfacing it via the cross-check", status_path);
     return status;
 #else
+    UNUSED(host_id);
     return ExecutionStatus{0};
 #endif
 }

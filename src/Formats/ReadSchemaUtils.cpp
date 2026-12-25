@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
@@ -604,6 +605,14 @@ try
 
         if (names_and_types.empty())
         {
+            /// A schema reader returns an empty schema without an error, for example when a
+            /// `*_skip_columns_with_unsupported_types_in_schema_inference` setting skipped every column.
+            if (!exception_messages.empty())
+                exception_messages += "\n";
+            exception_messages += "The schema has no columns. If the data has columns, the format may not support any of "
+                                  "their types, and a `*_skip_columns_with_unsupported_types_in_schema_inference` setting "
+                                  "may have skipped all of them";
+
             if (iterations <= 1)
             {
                 throw Exception(
@@ -713,11 +722,25 @@ std::optional<UInt128> getColumnNamesHashForNumRowsCache(
     if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
         return std::nullopt;
 
+    std::optional<FormatSettings> settings_from_context;
+    const FormatSettings & settings = format_settings ? *format_settings : settings_from_context.emplace(getFormatSettings(context));
+
     SipHash hash;
-    for (const auto & column : header)
+    hash.update(header.columns());
+    /// Whether and how the names in the data are matched with the columns.
+    hash.update(settings.with_names_use_header);
+    hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+
+    /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
+    const auto header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+    for (const auto & column : header_to_parse ? *header_to_parse : header)
     {
         hash.update(column.name.size());
         hash.update(column.name);
+        /// The canonical name spells out every parameter of the type, `IDataType::updateHash` does not (e.g. for `QBit`).
+        const auto type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name);
     }
     return hash.get128();
 }

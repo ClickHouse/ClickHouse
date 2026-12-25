@@ -27,7 +27,10 @@ DROP TABLE tab;
 CREATE TABLE tab (id UInt64, s String, preprocessor String ALIAS lower(s), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = preprocessor)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tab VALUES (1, 'Foo Bar'), (2, 'Baz');
 ALTER TABLE tab RENAME COLUMN preprocessor TO p;
-SELECT expr, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
+-- The definition of the index holds either the alias, which the `RENAME` changes to `p` while the name of the argument
+-- stays `preprocessor`, or, since https://github.com/ClickHouse/ClickHouse/pull/130661, the expression of the alias,
+-- which the `RENAME` does not touch.
+SELECT expr, type_full IN ('text(tokenizer = \'splitByNonAlpha\', preprocessor = p)', 'text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(s))') FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
 SELECT id FROM tab WHERE hasToken(s, 'foo');
 DROP TABLE tab;
 
