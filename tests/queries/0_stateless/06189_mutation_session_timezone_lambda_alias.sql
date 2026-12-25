@@ -147,12 +147,19 @@ SELECT 'in alias shadow survivors', arraySort(groupArray(id)) FROM mut_tz_in_ali
 -- only there.
 DROP TABLE IF EXISTS mut_tz_in_alias_lambda SYNC;
 CREATE TABLE mut_tz_in_alias_lambda (id UInt32, time DateTime) ENGINE = MergeTree ORDER BY id;
-INSERT INTO mut_tz_in_alias_lambda VALUES (1, toDateTime('2000-01-01 01:00:00')), (9, toDateTime('2000-01-01 01:00:00', 'UTC'));
-SELECT 'in alias lambda selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_lambda
-    WHERE arrayExists(x -> length(('k' AS time)) = 1, ['x']) AND notEmpty(arrayMap((y -> y) AS time, [1])) AND time IN ('2000-01-01 01:00:00');
+INSERT INTO mut_tz_in_alias_lambda VALUES (1, toDateTime('2000-01-01 01:00:00')), (9, toDateTime('2000-01-01 01:00:00', 'UTC')),
+                                          (2, toDateTime('2000-01-01 01:00:00')), (8, toDateTime('2000-01-01 01:00:00', 'UTC'));
+SELECT 'in alias lambda body selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_lambda
+    WHERE id IN (1, 9) AND arrayExists(x -> length(('k' AS time)) = 1, ['x']) AND time IN ('2000-01-01 01:00:00');
 ALTER TABLE mut_tz_in_alias_lambda DELETE
-    WHERE arrayExists(x -> length(('k' AS time)) = 1, ['x']) AND notEmpty(arrayMap((y -> y) AS time, [1])) AND time IN ('2000-01-01 01:00:00');
+    WHERE id IN (1, 9) AND arrayExists(x -> length(('k' AS time)) = 1, ['x']) AND time IN ('2000-01-01 01:00:00');
+SELECT 'in alias lambda selected', arraySort(groupArray(id)) FROM mut_tz_in_alias_lambda
+    WHERE id IN (2, 8) AND notEmpty(arrayMap((y -> y) AS time, [1])) AND time IN ('2000-01-01 01:00:00');
+ALTER TABLE mut_tz_in_alias_lambda DELETE
+    WHERE id IN (2, 8) AND notEmpty(arrayMap((y -> y) AS time, [1])) AND time IN ('2000-01-01 01:00:00');
 SELECT 'in alias lambda survivors', arraySort(groupArray(id)) FROM mut_tz_in_alias_lambda;
+SELECT 'in alias lambda rewritten', countIf(command NOT LIKE '%2000-01-01 01:00:00%') FROM system.mutations
+    WHERE database = currentDatabase() AND table = 'mut_tz_in_alias_lambda';
 
 DROP TABLE IF EXISTS mut_tz_in_alias_subquery SYNC;
 CREATE TABLE mut_tz_in_alias_subquery (id UInt32, time DateTime) ENGINE = MergeTree ORDER BY id;
