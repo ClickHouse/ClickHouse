@@ -1,11 +1,11 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -181,7 +181,7 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
-    /// They are analyzed for the first block and reused, so all blocks must have the same structure.
+    /// They are analyzed once for all blocks of the same structure.
     [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
@@ -255,15 +255,10 @@ protected:
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
 
-    struct MissingDefaultsActions
-    {
-        /// Names and types of the columns that the expressions were analyzed for.
-        Block input_header;
-        ExpressionActionsPtr actions;
-    };
-
-    /// The result of `getMissingDefaultsActions`, not set before the first call.
-    mutable std::optional<MissingDefaultsActions> missing_defaults_actions;
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
+    /// There are two if patch parts are applied by sorting key columns missing in the part: these columns
+    /// are computed first, and then are in the block for which the other missing columns are computed.
+    mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
 
     /// Column, serialization and level (of nesting) of column
     /// which is used for reading offsets for missing nested column.
