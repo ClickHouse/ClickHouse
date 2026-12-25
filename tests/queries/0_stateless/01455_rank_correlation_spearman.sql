@@ -64,6 +64,14 @@ SELECT arrayReduce('rankCorrMerge', [CAST(unhex('01000000000000000000') AS Aggre
 SELECT 'nan';
 SELECT arrayReduce('rankCorrMerge', [CAST(unhex('02030000000000000000000000000000F03F0000000000000000000000000000F03F0000000000000000') AS AggregateFunction(rankCorr, Float64, Float64)), CAST(unhex('01000000000000000000') AS AggregateFunction(rankCorr, Float64, Float64))]);
 
+-- The verdict survives serializing the merged state, as in distributed queries and AggregatingMergeTree merges.
+SELECT 'nan';
+SELECT finalizeAggregation(CAST(unhex(hex(arrayReduce('rankCorrMergeState', [CAST(unhex('01000000000000000000') AS AggregateFunction(rankCorr, Float64, Float64)), CAST(unhex('02030000000000000000000000000000F03F0000000000000000000000000000F03F0000000000000000') AS AggregateFunction(rankCorr, Float64, Float64))]))) AS AggregateFunction(rankCorr, Float64, Float64)));
+
+-- Merging the serialized verdict with a valid state keeps it.
+SELECT 'nan';
+SELECT arrayReduce('rankCorrMerge', [CAST(unhex(hex(arrayReduce('rankCorrMergeState', [CAST(unhex('01000000000000000000') AS AggregateFunction(rankCorr, Float64, Float64)), CAST(unhex('02030000000000000000000000000000F03F0000000000000000000000000000F03F0000000000000000') AS AggregateFunction(rankCorr, Float64, Float64))]))) AS AggregateFunction(rankCorr, Float64, Float64)), (SELECT rankCorrState(toFloat64(number), toFloat64(number)) FROM numbers(10))]);
+
 -- An older state with equal sizes cannot be told apart from a paired one, so it still computes.
 SELECT '0.5';
 SELECT finalizeAggregation(CAST(unhex('03030000000000000000000000000000F03F000000000000004000000000000000000000000000000040000000000000F03F') AS AggregateFunction(rankCorr, Float64, Float64)));

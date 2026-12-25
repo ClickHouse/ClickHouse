@@ -8,6 +8,7 @@
 #include <Common/PODArray_fwd.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/WriteHelpers.h>
 #include <cmath>
 #include <limits>
 
@@ -120,7 +121,19 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        data(place).write(buf);
+        const auto & sample = data(place);
+        if (!sample.pairing_lost)
+        {
+            sample.write(buf);
+            return;
+        }
+
+        /// The verdict is only inferred from unequal sizes on deserialize, and merge may have equalized
+        /// them, so write a canonical unequal state: no x and a single y. The values of such a state never
+        /// contribute to a result, and the encoding stays readable by servers without the flag.
+        writeVarUInt(0, buf);
+        writeVarUInt(1, buf);
+        writeBinaryLittleEndian(Float64(0), buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
