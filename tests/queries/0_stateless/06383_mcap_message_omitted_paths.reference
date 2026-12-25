@@ -1,0 +1,36 @@
+=== arrays inside a message and inside an array of messages ===
+0	[]	{"bytes":[0,0],"inner":{"deep":{"names":["n"]},"values":[0]},"items":[{"deep":{"names":[]},"values":[0,1]}]}
+1	['inner.values','inner.deep.names','items.deep.names','items.values']	{"bytes":[0,0],"items":[{"values":[0]},{"deep":{"names":["n"]}},{}]}
+2	['items','bytes']	{"inner":{"deep":{"names":[]},"values":[]}}
+=== the limit by default ===
+/sample	0	[]	0	0
+/sample	1	['image']	1	0
+/sample	2	[]	0	0
+/text	0	[]	1	1
+/text	1	[]	1	1
+/text	2	[]	1	1
+=== only the column of the paths ===
+[]	3
+['rgb']	1
+['rgb','samples','bounded','image']	1
+['rgb','samples','bounded','tags','points','image']	1
+=== Protobuf: a repeated field, bytes, a map and an extension ===
+0	[]
+1	['data']
+2	['data']
+/extensions	[]
+/extensions	['ext.tags']
+/extensions	['ext.tags','ext.parts']
+/repeated	['numbers','parts']
+=== messages that are not decoded or are JSON ===
+/big_endian	0
+/idl	0
+/imu	0
+/json_array	0
+/json_object	0
+/little_endian	0
+/log	0
+/pose	0
+/ros1	0
+/wide	0
+/xcdr2	0

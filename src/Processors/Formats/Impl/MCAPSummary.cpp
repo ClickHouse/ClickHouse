@@ -38,8 +38,10 @@ void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record
             MCAPRecordFields fields(record, "Statistics");
             MCAPStatistics statistics;
             statistics.message_count = fields.read<UInt64>();
-            /// The numbers of schemas, channels, attachments and metadata records.
-            fields.take(sizeof(UInt16) + 3 * sizeof(UInt32));
+            statistics.schema_count = fields.read<UInt16>();
+            statistics.channel_count = fields.read<UInt32>();
+            /// The numbers of attachments and of metadata records.
+            fields.take(2 * sizeof(UInt32));
             statistics.chunk_count = fields.read<UInt32>();
             statistics.message_start_time = fields.read<UInt64>();
             statistics.message_end_time = fields.read<UInt64>();
@@ -69,8 +71,7 @@ void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record
                 message_index_offsets.take(sizeof(UInt64));
             }
 
-            /// The length of the message indexes of the chunk.
-            fields.take(sizeof(UInt64));
+            chunk.message_index_length = fields.read<UInt64>();
             chunk.compression.assign(fields.readPrefixed());
             chunk.compressed_size = fields.read<UInt64>();
             chunk.uncompressed_size = fields.read<UInt64>();
@@ -148,7 +149,7 @@ void readRecords(ReadBuffer & in, UInt64 size, UInt32 opcodes, AddRecord && add_
 MCAPSummary readTruncatedMCAPSummary(SeekableReadBuffer & in, size_t file_size)
 {
     seekToMCAPRange(in, 0, std::min(file_size, mcap_magic.size()));
-    readMCAPMagic(in);
+    readMCAPMagic(in, "start");
     in.setReadUntilEnd();
 
     MCAPSummary summary;

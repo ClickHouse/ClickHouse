@@ -3915,6 +3915,19 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
+            /// An extension is not in the list of the fields. The dots of its name would mean nested fields in the name of a column,
+            /// so the column has the number of the extension in brackets.
+            if (column_name.starts_with('[') && column_name.ends_with(']'))
+            {
+                int number = 0;
+                const auto * extension = tryParse(number, column_name.substr(1, column_name.size() - 2))
+                    ? message_descriptor.file()->pool()->FindExtensionByNumber(&message_descriptor, number)
+                    : nullptr;
+                if (extension)
+                    out_field_descriptors_with_suffixes.emplace_back(extension, "");
+                return extension != nullptr;
+            }
+
             /// Find a field which has the same name as column's name (case-insensitively, a field with the same case wins);
             /// i.e. we're checking field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))

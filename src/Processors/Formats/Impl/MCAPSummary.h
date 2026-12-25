@@ -14,6 +14,8 @@ struct FormatSettings;
 struct MCAPStatistics
 {
     UInt64 message_count = 0;
+    UInt16 schema_count = 0;
+    UInt32 channel_count = 0;
     UInt32 chunk_count = 0;
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
@@ -27,6 +29,8 @@ struct MCAPChunkIndex
     UInt64 message_end_time = 0;
     UInt64 offset = 0;
     UInt64 length = 0;
+    /// The Message Index records of the chunk are right after it.
+    UInt64 message_index_length = 0;
     StringWithMemoryTracking compression;
     UInt64 compressed_size = 0;
     UInt64 uncompressed_size = 0;

@@ -101,6 +101,11 @@ public:
 
     MCAPMap readMap();
 
+    std::string_view takeRest()
+    {
+        return std::exchange(fields, {});
+    }
+
     [[nodiscard]] bool empty() const { return fields.empty(); }
 
 private:
@@ -123,12 +128,29 @@ inline MCAPRecordHeader parseMCAPRecordHeader(std::string_view bytes)
     return {static_cast<MCAPOpcode>(bytes[0]), unalignedLoadLittleEndian<UInt64>(bytes.data() + sizeof(UInt8))};
 }
 
-/// Checks the magic bytes at the start of a file.
-void readMCAPMagic(ReadBuffer & in);
+/// Calls `f` with the opcode and the content of each record. `name` is what holds the records, for the messages of exceptions.
+template <typename F>
+void forEachMCAPRecord(std::string_view records, std::string_view name, F && f)
+{
+    MCAPRecordFields fields(records, name);
+    while (!fields.empty())
+    {
+        const MCAPRecordHeader header = parseMCAPRecordHeader(fields.take(mcap_record_header_size));
+        f(header.opcode, fields.take(header.size));
+    }
+}
+
+void readMCAPMagic(ReadBuffer & in, std::string_view place);
 MCAPRecordHeader readMCAPRecordHeader(ReadBuffer & in);
 void skipMCAPRecord(ReadBuffer & in, UInt64 size);
 /// Returns the record in place if the working buffer of `in` has it all, otherwise in `buffer`.
 std::string_view readMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer);
+
+/// Return false if the input ends before the end of the magic bytes or of the record.
+bool tryReadMCAPMagic(ReadBuffer & in, std::string_view place);
+bool tryReadMCAPRecordHeader(ReadBuffer & in, MCAPRecordHeader & header);
+bool trySkipMCAPRecord(ReadBuffer & in, UInt64 size);
+bool tryReadMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer, std::string_view & record);
 
 /// The times of MCAP are unsigned nanoseconds, so the ones after the year 2262 are saturated.
 Int64 mcapTimeToDateTime64(UInt64 nanoseconds);
