@@ -71,6 +71,11 @@ SELECT id, arrayMap((x -> x + 1) AS multiply, [id]) FROM (SELECT id, double_pric
 SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS inc, items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
 SELECT id, double_price, formatRow('JSONEachRow', arrayMap(i -> arrayMap((x -> x + 1) AS multiply, [i]), items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
 SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS tuple, items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
+-- A subquery with `enable_global_with_statement` turned off does not see the lambda, so the function called there does not matter.
+SELECT id, m, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS multiply, items.qty)) FROM t CROSS JOIN (SELECT multiply(number, 2) AS m FROM numbers(3, 1)) AS q ORDER BY id SETTINGS serialize_query_plan = 0, enable_global_with_statement = 0;
+SELECT id, m, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS multiply, items.qty)) FROM d CROSS JOIN (SELECT multiply(number, 2) AS m FROM numbers(3, 1)) AS q ORDER BY id SETTINGS serialize_query_plan = 0, enable_global_with_statement = 0;
+SELECT id, m, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS multiply, items.qty)) FROM d CROSS JOIN (SELECT multiply(number, 2) AS m FROM numbers(3, 1) UNION ALL SELECT multiply(number, 3) FROM numbers(3, 1) SETTINGS enable_global_with_statement = 0) AS q ORDER BY id, m SETTINGS serialize_query_plan = 0;
+SELECT id, m, arrayMap((x -> x + 1) AS multiply, [id]) FROM d CROSS JOIN (SELECT double_price AS m FROM t WHERE id = 2 SETTINGS enable_global_with_statement = 1) AS q ORDER BY id SETTINGS enable_global_with_statement = 0;
 SELECT r FROM remote('127.0.0.1', view(WITH (x -> x + 1) AS inc SELECT inc(number) AS r FROM numbers(2))) ORDER BY r;
 
 -- An inlined view and parallel replicas.
