@@ -44,6 +44,21 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
+/// Appends the rows [start, start + length) of the column to `merged`, a full column: a sparse column is materialized
+/// for these rows only.
+void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t start, size_t length)
+{
+    if (!column.isSparse())
+    {
+        if (length == 1)
+            merged.insertFrom(column, start);
+        else
+            merged.insertRangeFrom(column, start, length);
+        return;
+    }
+    merged.insertRangeFrom(*recursiveRemoveSparse(column.cut(start, length)), 0, length);
+}
+
 }
 
 MergeSorter::MergeSorter(
@@ -61,6 +76,10 @@ MergeSorter::MergeSorter(
     chassert(group_limit > 0);
     Chunks nonempty_chunks;
     size_t chunks_size = chunks.size();
+    const bool materialize_everything = !limit;
+    VectorWithMemoryTracking<bool> is_sort_key(header->columns(), false);
+    for (const auto & column_desc : description)
+        is_sort_key[header->getPositionByName(column_desc.column_name)] = true;
 
     for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
     {
@@ -68,11 +87,18 @@ MergeSorter::MergeSorter(
         if (chunk.getNumRows() == 0)
             continue;
 
-        /// Materialize sparse columns to avoid searching their offsets during comparisons.
-        convertToFullIfSparse(chunk);
-
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
+
+        /// They compare materialized sort keys. With a `limit`, the merge reads only up to the rows it keeps: a sparse payload
+        /// is materialized as its rows are copied to the result. Without a `limit`, every row is materialized here.
+        {
+            auto columns = chunk.getColumns();
+            for (size_t position = 0; position < columns.size(); ++position)
+                if (materialize_everything || is_sort_key[position] || !columns[position]->isSparse())
+                    columns[position] = recursiveRemoveSparse(columns[position]);
+            chunk.setColumns(std::move(columns), chunk.getNumRows());
+        }
 
         size_t num_rows = chunk.getNumRows();
         total_input_rows += num_rows;
@@ -177,6 +203,8 @@ Chunk MergeSorter::read()
     {
         auto res = std::move(chunks[0]);
         chunks.clear();
+        /// Full columns, as a merge of it would return.
+        convertToFullIfSparse(res);
         return res;
     }
 
@@ -206,7 +234,7 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
         if (range_length == 0)
             return;
         for (size_t i = 0; i < merged_columns.size(); ++i)
-            merged_columns[i]->insertRangeFrom(*current->all_columns[i], range_start, range_length);
+            insertRowsMaterializing(*merged_columns[i], *current->all_columns[i], range_start, range_length);
         inserted_rows += range_length;
         range_length = 0;
     };
@@ -416,7 +444,8 @@ size_t MergeSorter::byteSizeOfMergedRows(
     if (fixed_size_rows)
         return std::min(rows, total_rows) * row_bytes;
 
-    /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
+    /// Over copies of the chunks, the columns shared: the sort keys materialized as by the merge, a sparse payload
+    /// left to `IColumn::byteSizeAt`, which counts a row as the merge materializes it.
     Chunks inputs;
     inputs.reserve(chunks.size());
     for (const auto & chunk : chunks)
@@ -504,12 +533,29 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             return;
         for (size_t position : other_columns)
         {
+            /// The runs of a full column go in one call; a sparse column is materialized run by run.
+            size_t first_full = 0;
+            auto insert_full_runs = [&](size_t last_full)
+            {
+                for (size_t i = first_full; i < last_full; ++i)
+                {
+                    const auto & run = other_columns_runs[i];
+                    other_column_ranges[i - first_full] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+                }
+                if (last_full > first_full)
+                    merged_columns[position]->insertRangesFrom({other_column_ranges.data(), last_full - first_full});
+            };
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
-                other_column_ranges[i] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+                if ((*run.columns)[position]->isSparse())
+                {
+                    insert_full_runs(i);
+                    first_full = i + 1;
+                    insertRowsMaterializing(*merged_columns[position], *(*run.columns)[position], run.start, run.length);
+                }
             }
-            merged_columns[position]->insertRangesFrom({other_column_ranges.data(), num_other_columns_runs});
+            insert_full_runs(num_other_columns_runs);
         }
         num_other_columns_runs = 0;
     };
@@ -590,10 +636,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 const size_t row = first_row + skipped_rows;
                 auto insert_rows = [&](size_t position)
                 {
-                    if (rows_to_insert == 1)
-                        merged_columns[position]->insertFrom(*current->all_columns[position], row);
-                    else
-                        merged_columns[position]->insertRangeFrom(*current->all_columns[position], row, rows_to_insert);
+                    insertRowsMaterializing(*merged_columns[position], *current->all_columns[position], row, rows_to_insert);
                 };
 
                 if (!fixed_size_columns.empty())
@@ -682,6 +725,9 @@ MutableColumns MergeSorter::createMergedColumns() const
     MutableColumns merged_columns = chunks[0].cloneEmptyColumns();
     for (size_t i = 0; i != num_columns; ++i)
     {
+        /// Full, as the rows are materialized as they are inserted.
+        if (merged_columns[i]->isSparse())
+            merged_columns[i] = IColumn::mutate(merged_columns[i]->convertToFullColumnIfSparse());
         if (is_replicated[i] && !merged_columns[i]->isReplicated())
             merged_columns[i] = ColumnReplicated::create(std::move(merged_columns[i]));
     }

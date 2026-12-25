@@ -34,6 +34,8 @@ public:
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
     /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
+    /// A sparse sort key is materialized. With a `limit`, a sparse payload is materialized for the rows copied to the
+    /// result only; without one, for every row beforehand.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const SortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,

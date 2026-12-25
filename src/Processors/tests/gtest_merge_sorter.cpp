@@ -4,14 +4,20 @@
 #include <bit>
 #include <functional>
 #include <limits>
+#include <thread>
 #include <tuple>
 #include <vector>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
+#include <Common/scope_guard_safe.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -447,4 +453,201 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
             MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), rows, not_counted),
             counted ? expected : not_counted);
     }
+}
+
+namespace
+{
+
+using PayloadRow = std::pair<UInt64, std::string>;
+
+/// A `FixedString` pads its value with zeros to the length: the value as it was inserted.
+std::string_view unpadded(std::string_view data)
+{
+    while (!data.empty() && data.back() == '\0')
+        data.remove_suffix(1);
+    return data;
+}
+
+/// A chunk sorted by `key`, with a `FixedString(4)` payload: sparse, or full.
+Chunk makePayloadChunk(const std::vector<PayloadRow> & rows, bool sparse)
+{
+    auto key = ColumnUInt64::create();
+    /// Appends the rows: a default payload row, or a value.
+    const auto append = [&](IColumn & payload)
+    {
+        for (const auto & [k, value] : rows)
+        {
+            key->insertValue(k);
+            if (value.empty())
+                payload.insertDefault();
+            else
+                payload.insert(value);
+        }
+    };
+    ColumnPtr payload;
+    if (sparse)
+    {
+        auto column = ColumnSparse::create(ColumnFixedString::create(4));
+        append(*column);
+        payload = std::move(column);
+    }
+    else
+    {
+        auto column = ColumnFixedString::create(4);
+        append(*column);
+        payload = std::move(column);
+    }
+    return Chunk(Columns{std::move(key), std::move(payload)}, rows.size());
+}
+
+}
+
+TEST(MergeSorter, SparsePayloadIsMaterializedForTheRowsCopied)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(4), "payload")});
+
+    /// Sorted by `key`; the chunk order decides between equal keys.
+    const std::vector<std::vector<PayloadRow>> input{
+        {{1, "a"}, {3, ""}, {5, "b"}, {9, ""}},
+        {{2, ""}, {3, "c"}, {4, ""}, {8, "d"}},
+        {{0, "e"}, {6, ""}, {7, "f"}},
+        {{7, "g"}, {10, "h"}}};
+    const std::vector<PayloadRow> merged{
+        {0, "e"}, {1, "a"}, {2, ""}, {3, ""}, {3, "c"}, {4, ""}, {5, "b"}, {6, ""}, {7, "f"}, {7, "g"}, {8, "d"}, {9, ""}, {10, "h"}};
+    const auto first = [&](size_t rows)
+    { return rows < merged.size() ? std::vector<PayloadRow>(merged.begin(), merged.begin() + rows) : merged; };
+    /// The second row of each of the keys 3 and 7 is left out by a group limit of one.
+    const std::vector<PayloadRow> one_row_of_a_key{
+        {0, "e"}, {1, "a"}, {2, ""}, {3, ""}, {4, ""}, {5, "b"}, {6, ""}, {7, "f"}, {8, "d"}, {9, ""}, {10, "h"}};
+
+    struct Case
+    {
+        MergeSorter::Mode mode;
+        size_t group_limit;
+        UInt64 limit;
+        std::vector<PayloadRow> expected;
+    };
+    const std::vector<Case> cases{
+        {MergeSorter::Mode::PreserveRows, 1, 0, merged},
+        {MergeSorter::Mode::PreserveRows, 1, 1, first(1)},
+        {MergeSorter::Mode::PreserveRows, 1, 4, first(4)},
+        {MergeSorter::Mode::PreserveRows, 1, 100, merged},
+        /// After four rows the last key is 3: its second row follows.
+        {MergeSorter::Mode::WithTies, 1, 4, first(5)},
+        {MergeSorter::Mode::WithTies, 1, 9, first(10)},
+        {MergeSorter::Mode::LimitGroupRows, 1, 0, one_row_of_a_key},
+        {MergeSorter::Mode::LimitGroupRows, 2, 0, merged},
+        {MergeSorter::Mode::LimitGroupRows, 2, 5, first(5)},
+    };
+
+    for (const bool sparse_first : {true, false})
+    for (const size_t block_size : {1, 3, 100})
+    for (const auto & [mode, group_limit, limit, expected] : cases)
+    {
+        SCOPED_TRACE(::testing::Message()
+            << "sparse_first=" << sparse_first << ", block_size=" << block_size << ", mode=" << static_cast<int>(mode)
+            << ", group_limit=" << group_limit << ", limit=" << limit);
+        Chunks chunks;
+        for (size_t i = 0; i < input.size(); ++i)
+            chunks.push_back(makePayloadChunk(input[i], (i % 2 == 0) == sparse_first));
+
+        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit, mode, 0, group_limit);
+        std::vector<PayloadRow> rows;
+        while (auto chunk = sorter.read())
+        {
+            EXPECT_LE(chunk.getNumRows(), block_size);
+            for (const auto & column : chunk.getColumns())
+                EXPECT_FALSE(column->isSparse());
+            for (size_t row = 0; row < chunk.getNumRows(); ++row)
+                rows.emplace_back(chunk.getColumns()[0]->getUInt(row), unpadded(chunk.getColumns()[1]->getDataAt(row)));
+        }
+        EXPECT_FALSE(sorter.read());
+        EXPECT_EQ(rows, expected);
+    }
+
+    /// One chunk within the limit is returned as it is, its columns full; past it, cut by the merge.
+    Chunks single_chunks;
+    single_chunks.push_back(makePayloadChunk(input[2], true));
+    MergeSorter single(header, std::move(single_chunks), ascending(), 100, 3);
+    const auto chunk = single.read();
+    ASSERT_EQ(chunk.getNumRows(), 3);
+    EXPECT_FALSE(chunk.getColumns()[1]->isSparse());
+    EXPECT_EQ(unpadded(chunk.getColumns()[1]->getDataAt(2)), "f");
+    EXPECT_FALSE(single.read());
+
+    Chunks longer_chunks;
+    longer_chunks.push_back(makePayloadChunk(input[0], true));
+    MergeSorter longer(header, std::move(longer_chunks), ascending(), 100, 2);
+    const auto cut_chunk = longer.read();
+    ASSERT_EQ(cut_chunk.getNumRows(), 2);
+    EXPECT_FALSE(cut_chunk.getColumns()[1]->isSparse());
+    EXPECT_EQ(unpadded(cut_chunk.getColumns()[1]->getDataAt(1)), "");
+    EXPECT_EQ(cut_chunk.getColumns()[0]->getUInt(1), 3);
+    EXPECT_FALSE(longer.read());
+
+    /// A sparse row is counted as the merge materializes it: at least its bytes, at most 8 bytes more.
+    for (const bool sparse_first : {true, false})
+    {
+        Chunks chunks;
+        for (size_t i = 0; i < input.size(); ++i)
+            chunks.push_back(makePayloadChunk(input[i], (i % 2 == 0) == sparse_first));
+        const size_t bytes = MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), 4, 1 << 20);
+        EXPECT_GE(bytes, 4 * (8 + 4));
+        EXPECT_LE(bytes, 4 * (8 + 4) + 4 * 8);
+    }
+}
+
+TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
+{
+    /// Materialized, the payload of the chunks would take 256 MiB; the lookup counts its rows by `IColumn::byteSizeAt`.
+    /// In a thread of its own, so that only the chunks and the lookup are charged to the tracker.
+    constexpr size_t chunks_number = 32;
+    constexpr size_t rows_in_chunk = 8192;
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(1024), "payload")});
+
+    std::thread measured([&]
+    {
+        ThreadStatus thread_status;
+        auto & thread_tracker = CurrentThread::get().memory_tracker;
+        /// An own tracker between the thread and the total one.
+        MemoryTracker scope_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor=*/false);
+        MemoryTracker * prev_parent = thread_tracker.getParent();
+        Int64 prev_untracked_limit = CurrentThread::get().untracked_memory_limit;
+        CurrentThread::flushUntrackedMemory();
+        SCOPE_EXIT_SAFE({
+            CurrentThread::flushUntrackedMemory();
+            CurrentThread::get().untracked_memory_limit = prev_untracked_limit;
+            thread_tracker.setParent(prev_parent);
+        });
+        /// Without this the allocations are batched below the 4 MiB default and never reach the tracker.
+        CurrentThread::get().untracked_memory_limit = 1;
+        thread_tracker.setParent(&scope_tracker);
+
+        {
+            Chunks chunks;
+            for (size_t number = 0; number < chunks_number; ++number)
+            {
+                auto key = ColumnUInt64::create();
+                auto payload = ColumnSparse::create(ColumnFixedString::create(1024));
+                for (size_t row = 0; row < rows_in_chunk; ++row)
+                {
+                    key->insertValue(number * rows_in_chunk + row);
+                    if (row % 1000 == 0)
+                        payload->insert(std::string(1024, 'x'));
+                    else
+                        payload->insertDefault();
+                }
+                chunks.emplace_back(Columns{std::move(key), std::move(payload)}, rows_in_chunk);
+            }
+            /// The first chunk's first 1000 rows: 8 bytes of the key, 1024 of the payload, 8 of the offset of the one value.
+            EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), 1000, 1 << 30), 1000 * (8 + 1024) + 8);
+        }
+        CurrentThread::flushUntrackedMemory();
+        EXPECT_LT(scope_tracker.getPeak(), 16 << 20);
+    });
+    measured.join();
 }
