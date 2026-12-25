@@ -64,7 +64,7 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
     bool with_primary_key = false, bool with_replica_identity_index = false, const Strings & columns = {});
 
 template<typename T>
-std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schema);
+std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schema, bool with_schema_name = false);
 
 }
 
