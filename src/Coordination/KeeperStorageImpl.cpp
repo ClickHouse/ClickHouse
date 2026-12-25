@@ -12,6 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ProfiledLocks.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/StringUtils.h>
@@ -51,6 +52,8 @@ namespace ProfileEvents
     extern const Event KeeperCheckWatchRequest;
     extern const Event KeeperRemoveWatchRequest;
     extern const Event KeeperAddWatchRequest;
+    extern const Event KeeperNodesStorageCommitLockWaitMicroseconds;
+    extern const Event KeeperNodesStorageReadLockWaitMicroseconds;
 }
 
 namespace DB
@@ -741,7 +744,8 @@ static Coordination::Error preprocess(
 
     KeeperNodeStats new_parent_stats = parent_node->stats;
 
-    Coordination::Error error = Coordination::Error::ZNOTEMPTY;
+    /// The visit order differs between replicas, so the result must depend only on the subtree size and its set of nodes.
+    bool has_node_without_delete_permission = false;
     std::deque<std::pair<std::string, typename Storage::UncommittedNodeRef>> nodes_to_remove;
     bool visited_all = storage.nodes.visitUncommittedRecursive(zk_request.path, zk_request.remove_nodes_limit,
             [&](std::string_view path, typename Storage::UncommittedNodeRef && uncommitted_ref)
@@ -752,16 +756,17 @@ static Coordination::Error preprocess(
                 ///  to defer these calls until after unlocking the mutex.)
 
                 if (check_acl && !storage.checkACL(uncommitted_ref.get()->stats.acl_id, Coordination::ACL::Delete, session_id, /*committed=*/false))
-                {
-                    error = Coordination::Error::ZNOAUTH;
-                    return false;
-                }
-                nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
+                    has_node_without_delete_permission = true;
+                else
+                    nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
                 return true;
             });
 
     if (!visited_all)
-        return error;
+        return Coordination::Error::ZNOTEMPTY;
+
+    if (has_node_without_delete_permission)
+        return Coordination::Error::ZNOAUTH;
 
     if (nodes_to_remove.empty())
         /// The node doesn't exist. Don't update parent.
@@ -873,7 +878,7 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperL
 /// EXISTS Request ///
 template <typename Storage>
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t /*session_id*/, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t session_id, bool check_acl)
 {
     ProfileEvents::increment(ProfileEvents::KeeperExistsRequest);
     auto response = std::make_shared<Coordination::ZooKeeperExistsResponse>();
@@ -886,6 +891,12 @@ processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & 
     }
     else
     {
+        if (check_acl && !storage.checkACL(node->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+        {
+            response->error = Coordination::Error::ZNOAUTH;
+            return response;
+        }
+
         node->stats.setResponseStat(response->stat);
         response->error = Coordination::Error::ZOK;
     }
@@ -980,12 +991,14 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 
 /// CHECK WATCHES Request ///
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t /*session_id*/, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t session_id, bool /*check_acl*/)
 {
     ProfileEvents::increment(ProfileEvents::KeeperCheckWatchRequest);
     auto response = zk_request.makeResponse();
 
-    if (!storage.containsWatch(zk_request.getPath(), zk_request.type))
+    if (!magic_enum::enum_contains(zk_request.type))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type, session_id))
         response->error = Coordination::Error::ZNOWATCHER;
     return response;
 }
@@ -1004,7 +1017,9 @@ processLocal(const Coordination::ZooKeeperRemoveWatchRequest & zk_request, Keepe
     ProfileEvents::increment(ProfileEvents::KeeperRemoveWatchRequest);
     auto response = zk_request.makeResponse();
 
-    if (!storage.removePersistentWatch(zk_request.path, zk_request.type, session_id))
+    if (!magic_enum::enum_contains(zk_request.type))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else if (!storage.removePersistentWatch(zk_request.path, zk_request.type, session_id))
         response->error = Coordination::Error::ZNOWATCHER;
 
     return response;
@@ -1024,7 +1039,10 @@ processLocal(const Coordination::ZooKeeperAddWatchRequest & zk_request, KeeperSt
     ProfileEvents::increment(ProfileEvents::KeeperAddWatchRequest);
     auto response = zk_request.makeResponse();
 
-    storage.addPersistentWatch(zk_request.path, zk_request.mode, session_id);
+    if (!magic_enum::enum_contains(zk_request.mode))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else
+        storage.addPersistentWatch(zk_request.path, zk_request.mode, session_id);
     return response;
 }
 
@@ -1597,6 +1615,15 @@ process(const Coordination::ZooKeeperCloseRequest & /* zk_request */, KeeperStor
 /// CLOSE Request ///
 
 /// SETACL Request ///
+static std::pair<KeeperResponsesForSessions, Int64> processWatches(
+    const Coordination::ZooKeeperSetACLRequest & zk_request,
+    KeeperStorage::DeltaRange /*deltas*/,
+    KeeperStorage & storage,
+    int64_t /*session_id*/)
+{
+    return storage.processACLChangeWatchesImpl(zk_request.getPath());
+}
+
 template <typename Storage>
 static Coordination::Error preprocess(
     const Coordination::ZooKeeperSetACLRequest & zk_request,
@@ -1880,6 +1907,54 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
 /// ========== End of request implementations ==========
 
+/// Appends the paths whose nodes the `preprocess` of `request` looks up. Paths that `preprocess` computes (the name of
+/// a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; `preprocess` looks them up.
+static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<std::string_view> & out)
+{
+    switch (request.getOpNum())
+    {
+        case Coordination::OpNum::Create:
+        case Coordination::OpNum::Create2:
+        case Coordination::OpNum::CreateContainer:
+        case Coordination::OpNum::CreateIfNotExists:
+        case Coordination::OpNum::CreateTTL:
+        {
+            const auto & create_request = static_cast<const Coordination::ZooKeeperCreateRequest &>(request);
+            out.push_back(Coordination::parentNodePath(create_request.path));
+            if (!create_request.is_sequential)
+                out.push_back(create_request.path);
+            break;
+        }
+        case Coordination::OpNum::Remove:
+        case Coordination::OpNum::TryRemove:
+        {
+            const auto & remove_request = static_cast<const Coordination::ZooKeeperRemoveRequest &>(request);
+            out.push_back(Coordination::parentNodePath(remove_request.path));
+            out.push_back(remove_request.path);
+            break;
+        }
+        case Coordination::OpNum::Set:
+        {
+            const auto & set_request = static_cast<const Coordination::ZooKeeperSetRequest &>(request);
+            out.push_back(set_request.path);
+            if (set_request.path != "/")
+                out.push_back(Coordination::parentNodePath(set_request.path));
+            break;
+        }
+        case Coordination::OpNum::Check:
+        case Coordination::OpNum::CheckNotExists:
+        case Coordination::OpNum::CheckStat:
+            out.push_back(static_cast<const Coordination::ZooKeeperCheckRequest &>(request).path);
+            break;
+        case Coordination::OpNum::Multi:
+            for (const auto & subrequest : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)
+                collectPrefetchPaths(*subrequest, out);
+            break;
+        default:
+            break;
+    }
+}
+
 template <typename NS>
 std::optional<KeeperDigest> KeeperStorageImpl<NS>::preprocessBatch(const KeeperRequestBatch & batch, bool check_acl)
 {
@@ -2065,6 +2140,16 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
         return true;
     }
 
+    SCOPE_EXIT({
+        if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+            nodes.clearPrefetched();
+    });
+    if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+    {
+        collectPrefetchPaths(*zk_request, nodes.prefetch_paths);
+        nodes.prefetchCommittedNodes();
+    }
+
     Coordination::Error error = Coordination::Error::ZOK;
     const auto preprocess_request = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(const T & concrete_zk_request)
     {
@@ -2147,8 +2232,13 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
 
     KeeperResponsesForSessions results;
 
+    /// Do not use `operator[]` here: it would insert the session with zero timeout if it is unknown
+    /// (e.g. already closed), resurrecting a ghost session that is immediately expired.
     if (session_id >= 0)
-        session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
+    {
+        if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
+            session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
+    }
 
     if (zk_request->getOpNum() == Coordination::OpNum::Close) /// Close request is special
     {
@@ -2163,7 +2253,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
         }
 
         {
-            std::lock_guard lock(storage_mutex);
+            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
             commit(deltas_range);
         }
         {
@@ -2190,7 +2280,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
     {
         Coordination::ZooKeeperResponsePtr response = nullptr;
         {
-            std::lock_guard lock(storage_mutex);
+            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
             response = process(dynamic_cast<const Coordination::ZooKeeperHeartbeatRequest &>(*zk_request), *this, deltas_range, session_id);
         }
         if (produce_response)
@@ -2207,7 +2297,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
             Coordination::ZooKeeperResponsePtr response;
 
             {
-                std::lock_guard lock(storage_mutex);
+                ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
                 response = process(concrete_zk_request, *this, deltas_range, session_id);
             }
 
@@ -2336,7 +2426,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
             else
                 *static_cast<Coordination::ZooKeeperResponsePtr *>(response) = std::move(r);
         }
-        const Coordination::Response * getResponse() const
+        [[nodiscard]] const Coordination::Response * getResponse() const
         {
             if (is_base_response_type)
                 return static_cast<Coordination::ResponsePtr *>(response)->get();
@@ -2356,9 +2446,16 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         results[request_idx] = KeeperResponseForSession{session_id, nullptr, zk_request};
 
         /// Bump session expiry times along the way.
+        /// Only known sessions are bumped: local requests do not go through Raft, so they must not
+        /// add entries to `session_and_timeout` (e.g. for a session that is not yet committed on a
+        /// lagging follower, or one that is already closed).
         if (session_id != prev_session_id)
         {
-            session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
+            if (session_id >= 0)
+            {
+                if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
+                    session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
+            }
             prev_session_id = session_id;
         }
 
@@ -2402,6 +2499,35 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         }
     }
 
+    /// One `keeper.read.process` span and one `keeper_read_process_time_milliseconds` sample per client
+    /// request (a `MultiRead` counts once, not once per subrequest). They are recorded on this thread
+    /// after the batch is processed or fails, not on the pool threads: there `Metric::observe` would contend on shared
+    /// atomics.
+    /// All requests of the batch get the same interval: from the batch start to the end of its processing.
+    /// Iterate over `requests` and not over `tasks`: a `MultiRead` without subrequests has no task.
+    const auto record_read_process_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
+    {
+        const UInt64 finish_time_us = ZooKeeperOpentelemetrySpans::now();
+        for (const auto & request_for_session : requests)
+        {
+            const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
+            ZooKeeperOpentelemetrySpans::record(
+                KeeperSpan::ReadProcess,
+                zk_request->tracing_context.get(),
+                start_time_us,
+                [&]
+                {
+                    return std::vector<OpenTelemetry::SpanAttribute>{
+                        {"keeper.operation", Coordination::opNumToString(zk_request->getOpNum())},
+                        {"keeper.xid", std::to_string(zk_request->xid)},
+                    };
+                },
+                status,
+                error_message,
+                finish_time_us);
+        }
+    };
+
     /// Phase 1: Execute reads.
     /// This is the parallelizable part — each request reads committed storage state
     /// under shared_lock(storage_mutex) and writes to its own slot in `results`.
@@ -2412,26 +2538,6 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         chassert(zk_request->isReadRequest());
         Coordination::ZooKeeperResponsePtr response;
 
-        const auto maybe_log_opentelemetry_span = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
-        {
-            zk_request->spans.maybeInitialize(
-                KeeperSpan::ReadProcess,
-                zk_request->tracing_context.get(),
-                start_time_us);
-
-            zk_request->spans.maybeFinalize(
-                KeeperSpan::ReadProcess,
-                [&]
-                {
-                    return std::vector<OpenTelemetry::SpanAttribute>{
-                        {"keeper.operation", Coordination::opNumToString(zk_request->getOpNum())},
-                        {"keeper.xid", std::to_string(zk_request->xid)},
-                    };
-                },
-                status,
-                error_message);
-        };
-
         const auto process_request = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
         {
             if constexpr (std::same_as<T, Coordination::ZooKeeperListWithOptionsRequest>)
@@ -2440,69 +2546,70 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 response = processLocal(concrete_zk_request, *this, task.session_id, check_acl);
         };
 
-        try
-        {
-            callOnConcreteRequestType(*zk_request, process_request);
-        }
-        catch (...)
-        {
-            maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
-            throw;
-        }
-
-        maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::OK, "");
+        callOnConcreteRequestType(*zk_request, process_request);
 
         response->xid = zk_request->xid;
         response->zxid = current_zxid;
         task.setResponse(std::move(response));
     };
 
-    {
-        std::shared_lock lock(storage_mutex);
-        read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
-            [&](size_t begin, size_t end)
-            {
-                for (size_t task_idx = begin; task_idx < end; ++task_idx)
-                {
-                    if (tasks[task_idx].thread_safe)
-                        run_task(task_idx);
-                }
-            });
-    }
-
-    /// Phase 2 (sequential): session expiry, watch registration, processWatches.
-    /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
-    /// and must run single-threaded.
     std::vector<std::pair</*request_idx*/ size_t, KeeperResponsesForSessions>> additional_responses;
-    for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
+    try
     {
-        Task & task = tasks[task_idx];
-        const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
-
-        /// If we didn't process the request above, process it now.
-        if (!task.thread_safe)
         {
-            std::shared_lock lock(storage_mutex);
-            run_task(task_idx);
+            ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
+            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
+                [&](size_t begin, size_t end)
+                {
+                    for (size_t task_idx = begin; task_idx < end; ++task_idx)
+                    {
+                        if (tasks[task_idx].thread_safe)
+                            run_task(task_idx);
+                    }
+                });
         }
 
-        updateWatches(zk_request, task.getResponse(), task.session_id);
-
-        /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
-        /// Other read requests return {} from the default processWatches template.
-        const auto op = zk_request->getOpNum();
-        if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
+        /// Phase 2 (sequential): session expiry, watch registration, processWatches.
+        /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
+        /// and must run single-threaded.
+        for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
         {
-            const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
+            Task & task = tasks[task_idx];
+            const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
+
+            /// If we didn't process the request above, process it now.
+            if (!task.thread_safe)
             {
-                auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
-                total_watches_count -= removed_count;
-                if (!watch_responses.empty())
-                    additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
-            };
-            callOnConcreteRequestType(*zk_request, run_process_watches);
+                ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
+                run_task(task_idx);
+            }
+
+            updateWatches(zk_request, task.getResponse(), task.session_id);
+
+            /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
+            /// Other read requests return {} from the default processWatches template.
+            const auto op = zk_request->getOpNum();
+            if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
+            {
+                const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
+                {
+                    auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
+                    total_watches_count -= removed_count;
+                    if (!watch_responses.empty())
+                        additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
+                };
+                callOnConcreteRequestType(*zk_request, run_process_watches);
+            }
         }
     }
+    catch (...)
+    {
+        /// No request of the batch gets a response.
+        record_read_process_spans(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
+        throw;
+    }
+
+    record_read_process_spans(OpenTelemetry::SpanStatus::OK, "");
 
     if (!additional_responses.empty())
     {

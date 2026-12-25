@@ -109,6 +109,7 @@ std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<bool>::Task>> schedule
     std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<bool>::Task>> running_replications;
     try
     {
+        running_replications.reserve(blobs_to_replicate.size());
         for (const auto & [blob, from_location, to_location] : blobs_to_replicate)
             running_replications.push_back(replication_tasks_runner.enqueueAndGiveOwnership([&blob, &from_location, &to_location, &object_storages, &read_settings, &write_settings, &log]()
             {
@@ -190,7 +191,7 @@ BlobCopierThread::BlobCopierThread(
     ClusterConfigurationPtr cluster_,
     MetadataStoragePtr metadata_storage_,
     ObjectStorageRouterPtr object_storages_)
-    : disk_name(disk_name_)
+    : disk_name(std::move(disk_name_))
     , cluster(std::move(cluster_))
     , metadata_storage(std::move(metadata_storage_))
     , object_storages(std::move(object_storages_))
