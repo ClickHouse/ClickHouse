@@ -2081,7 +2081,7 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
 
     LOG_WARNING(log, "Local table metadata does not match the metadata committed in {}, and queue entry {} "
                 "(ALTER_METADATA, alter_version {}) is still queued (not acknowledged). Applying that metadata in "
-                "memory once the queue is loaded, so that startup can proceed; the queue will persist it.",
+                "memory as the last step of the startup; the queue will persist it.",
                 replica_path, pending_alter->znode_name, pending_alter->alter_version);
 
     auto columns_from_entry = ColumnsDescription::parse(pending_alter->columns_str);

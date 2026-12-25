@@ -500,15 +500,15 @@ def test_later_attach_failure_keeps_local_metadata(start_cluster):
 
 
 @pytest.mark.parametrize(
-    "alter, row_after",
+    "alter, result_after",
     [
         # The new column is not in the part: it is read as 0 unless the rename is applied to the read.
-        pytest.param("RENAME COLUMN y TO z", "1\t10\n", id="rename"),
+        pytest.param("RENAME COLUMN y TO z", "x\tz\n1\t10\n", id="rename"),
         # The old column is read as 0 if the drop is applied to the read already.
-        pytest.param("DROP COLUMN y", "1\n", id="drop"),
+        pytest.param("DROP COLUMN y", "x\n1\n", id="drop"),
     ],
 )
-def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
+def test_startup_failure_keeps_local_metadata(start_cluster, alter, result_after):
     """A startup attempt that fails after the attach checks passed leaves the table readonly but readable, and
     the restarting thread retries it, dropping the loaded mutations first. Until an attempt gets through, the parts
     must keep being read with the local metadata they match; after that, the adopted metadata is read with the
@@ -568,7 +568,7 @@ def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
             "0\n",
         )
         assert count_queue_entries(table) >= 1
-        assert node.query(f"SELECT * FROM {table}") == row_after
+        assert node.query(f"SELECT * FROM {table} FORMAT TSVWithNames") == result_after
     finally:
         if zk.exists(quorum_status_path):
             zk.delete(quorum_status_path)
