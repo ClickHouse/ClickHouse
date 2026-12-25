@@ -404,6 +404,12 @@ void Aggregator::spillAdaptiveTable(
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
 
+    /// The keys of a table aggregated by dictionary indexes are meaningful only with the dictionary of their part,
+    /// while the records partition and merge groups by the hashes of their values. So the table is re-keyed by
+    /// values first, and the producer goes on with the value keys.
+    if (table.isSingleLowCardinalityDictionary())
+        normalizeSingleLowCardinalityDictionary(table);
+
     /// The merge uses the ranks recorded here to prune groups without reading them back.
     adaptive.ensureTopKBins();
     accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
