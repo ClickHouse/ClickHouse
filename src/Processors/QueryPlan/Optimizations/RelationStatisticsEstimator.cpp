@@ -36,6 +36,7 @@
 #include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeDistinctValuesFromMetadata.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
@@ -77,12 +78,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     for (const auto & key : aggregator_params.keys)
     {
         auto key_stats = input_stats.column_stats.find(key);
-        /// A number of distinct values estimated from the metadata of the data is an effective one, for the selectivity
-        /// of an equality: a column with one frequent value and 10000 rare ones has about 1, and still 10001 groups.
-        /// It is not the number of groups, so the key is taken as one without statistics, also in the output, where
-        /// every key value takes one row whatever its frequency in the input.
-        if (key_stats == input_stats.column_stats.end()
-            || (key_stats->second.num_distinct_values > 0 && !key_stats->second.numberOfValues()))
+        if (key_stats == input_stats.column_stats.end())
         {
             /// Cannot calculate total number of groups if we don't know NDV of any of the aggregation columns.
             /// The estimate then falls back to the input row count (an over-count of groups), so it is no longer
@@ -105,13 +101,13 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
             *total_number_of_distinct_values *= static_cast<Float64>(key_number_of_distinct_values);
     }
 
-    if (total_number_of_distinct_values && input_stats.estimated_rows)
-        total_number_of_distinct_values = std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows));
+    /// A global aggregation emits one row even on empty input by default.
+    if (aggregator_params.keys.empty() && !is_grouping_sets && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+        aggregation_stats.estimated_rows = 1;
+    else if (total_number_of_distinct_values && input_stats.estimated_rows)
+        aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
-        total_number_of_distinct_values = input_stats.estimated_rows;
-
-    if (total_number_of_distinct_values)
-        aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+        aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
     aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
         && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
@@ -292,54 +288,6 @@ std::vector<RPNBuilderTreeNode> getConditionsToEstimate(const SourceStepWithFilt
 
 }
 
-namespace
-{
-
-/// Sets the numbers of distinct values estimated from the metadata of the parts for the columns of the read that have
-/// none measured by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator
-/// takes a fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`.
-///
-/// The metadata describes all rows of the parts, and a filter keeps at most as many distinct values as rows, so the row
-/// estimate of the read bounds these numbers. A read without a row estimate, whose filter is estimated neither by the
-/// index nor by statistics, gets none: nothing bounds a number from before the filter, and the readers of the column
-/// statistics would take it as that of the rows the filter keeps.
-void addDistinctValuesFromMetadata(
-    const ReadFromMergeTree & reading,
-    const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
-    const ConditionSelectivityEstimator * estimator,
-    RelationStats & stats)
-{
-    if (!stats.estimated_rows)
-        return;
-
-    const auto & settings = reading.getContext()->getSettingsRef();
-    if (!settings[Setting::use_statistics] || !settings[Setting::estimate_distinct_values_from_metadata])
-        return;
-
-    Names column_names;
-    for (const auto & column_name : reading.getAllColumnNames())
-        if (!stats.column_stats.contains(column_name) || (estimator && !estimator->hasCardinality(column_name)))
-            column_names.push_back(column_name);
-    if (column_names.empty())
-        return;
-
-    for (const auto & [column_name, distinct_values] : reading.estimateDistinctValuesFromMetadata(column_names, analyzed_result))
-    {
-        auto & column_stats = stats.column_stats[column_name];
-        column_stats.num_distinct_values = std::clamp<UInt64>(distinct_values, 1, std::max<UInt64>(*stats.estimated_rows, 1));
-        column_stats.ndv_provenance = {.origin = ColumnStatsOrigin::EstimatedFromMetadata};
-    }
-}
-
-void markDistinctValuesFromMetadata(const DataLakeReadEstimate & estimate, RelationStats & stats)
-{
-    for (const auto & column_name : estimate.distinct_values_from_metadata)
-        if (auto it = stats.column_stats.find(column_name); it != stats.column_stats.end())
-            it->second.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
-}
-
-}
-
 std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step, RelationStats input_stats)
 {
     switch (classifyUnaryStepStats(step))
@@ -357,6 +305,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         {
             const auto & expression_step = static_cast<const ExpressionStep &>(step);
             remapColumnStats(input_stats.column_stats, expression_step.getExpression());
+            remapDistinctValuesFromMetadata(input_stats.distinct_values_from_metadata.columns, expression_step.getExpression());
             return input_stats;
         }
         case UnaryStepStatsKind::ArrayJoin: {
@@ -570,6 +519,62 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     };
 }
 
+/// Lets the effective numbers of distinct values be estimated from the metadata of the parts
+/// (`RelationStats::distinct_values_from_metadata`) for the columns of the read that have no distinct count measured
+/// by statistics: without statistics at all, or with statistics without `uniq`, for which the estimator takes a
+/// fixed fraction of the rows. See the setting `estimate_distinct_values_from_metadata`. Nothing is estimated here:
+/// the estimate of a column reads the beginnings of its data files, so it is made when a join asks for the column.
+///
+/// The metadata describes the values stored in all rows of the parts, so only a read that returns exactly those
+/// gets the numbers. A read that may drop rows gets none: a filter, also one that the primary key index or
+/// statistics estimate, can keep the rows whose values differ from those of most rows (10000 unique keys behind
+/// 990000 rows of one key are a column of about one value, and a filter that selects them leaves a unique key);
+/// so can a lightweight `DELETE`, a `LIMIT`, sampling or `FINAL`. Neither does a read that may return other values
+/// than the stored ones: with patch parts or mutations applied on the fly (a lightweight `UPDATE` can make a
+/// constant column unique while its patch is pending), with a masking policy or with a pending `RENAME COLUMN`.
+/// See `ReadCoverage`.
+void addDistinctValuesFromMetadata(
+    const ReadFromMergeTree & reading,
+    const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
+    const ConditionSelectivityEstimator * estimator,
+    const ReadCoverage & coverage,
+    UInt64 selected_rows,
+    RelationStats & stats)
+{
+    if (!stats.estimated_rows || coverage.may_rewrite_values || coverage.mayDropRows(selected_rows))
+        return;
+
+    const auto & settings = reading.getContext()->getSettingsRef();
+    if (!settings[Setting::use_statistics] || !settings[Setting::estimate_distinct_values_from_metadata])
+        return;
+
+    Names column_names;
+    for (const auto & column_name : reading.getAllColumnNames())
+        if (!stats.column_stats.contains(column_name) || (estimator && !estimator->hasCardinality(column_name)))
+            column_names.push_back(column_name);
+    if (column_names.empty())
+        return;
+
+    /// The estimator keeps the data parts themselves, not the read or its analysis: the statistics can outlive the
+    /// step, and the read moves the parts out of its analysis when it builds the pipeline.
+    const auto & parts_with_ranges = analyzed_result ? analyzed_result->parts_with_ranges : reading.getParts();
+    auto data_parts = std::make_shared<DataPartsVector>();
+    data_parts->reserve(parts_with_ranges.size());
+    for (const auto & part : parts_with_ranges)
+        data_parts->push_back(part.data_part);
+    stats.distinct_values_from_metadata.set(
+        column_names,
+        [parts = std::move(data_parts), metadata = reading.getStorageMetadata(), rows = std::max<UInt64>(*stats.estimated_rows, 1)](
+            const String & column_name) -> std::optional<UInt64>
+        {
+            const auto distinct_values = estimateDistinctValuesFromMetadata(*parts, metadata, {column_name});
+            const auto it = distinct_values.find(column_name);
+            if (it == distinct_values.end())
+                return std::nullopt;
+            return std::clamp<UInt64>(it->second, 1, rows);
+        });
+}
+
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
 /// already optimized logical join. Returns `std::nullopt` for every other step.
 std::optional<RelationStats>
@@ -694,7 +699,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                     .table_name = table_display_name,
                     .rows_exact = !coverage.mayDropRows(relation_profile.rows),
                     .source = RowEstimateSource::Statistics};
-                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), stats);
+                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), coverage, relation_profile.rows, stats);
                 coverage.recordIn(stats, relation_profile.rows);
                 LOG_TRACE(getLogger("optimizeJoin"), "estimate statistics {}", dumpRelationStatsForLogs(stats));
                 return stats;
@@ -720,8 +725,9 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
                 .source = RowEstimateSource::PrimaryIndex};
 
-        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, stats);
-        coverage.recordIn(stats, analyzed_result ? analyzed_result->selected_rows : 0);
+        const UInt64 selected_rows = analyzed_result ? analyzed_result->selected_rows : 0;
+        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, coverage, selected_rows, stats);
+        coverage.recordIn(stats, selected_rows);
         return stats;
     }
 
@@ -759,7 +765,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 if (rows != 0)
                     floorReadWithRows(profile);
                 stats.column_stats = std::move(profile.column_stats);
-                markDistinctValuesFromMetadata(*estimate, stats);
                 coverage.recordIn(stats, rows);
             }
             /// Without conditions, the rows of the remaining files, imprecise with delete files, also when they leave 0 rows.
@@ -774,7 +779,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             floorReadWithRows(filtered);
             stats.estimated_rows = filtered.rows;
             stats.column_stats = std::move(filtered.column_stats);
-            markDistinctValuesFromMetadata(*estimate, stats);
             coverage.recordIn(stats, rows);
             return stats;
         }

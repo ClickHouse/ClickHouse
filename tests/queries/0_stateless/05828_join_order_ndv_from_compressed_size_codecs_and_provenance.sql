@@ -1,7 +1,10 @@
 -- The estimate of the number of distinct values from the compressed size of a column (`estimate_distinct_values_from_metadata`):
 -- it takes the effective codec of a column without one (the default codec of the table), it is not made for adaptive
--- codecs and columns of the sorting key, and a key with this estimate keeps its provenance through joins, also in the
--- Cascades optimizer.
+-- codecs and columns of the sorting key, and it is used only for the join of the read itself: a join above another
+-- join does not take it for the rows that the first join returns, also in the Cascades optimizer.
+-- The local disk is set explicitly: on a remote disk no part tells the codec that its files were written with.
+
+SET estimate_distinct_values_from_metadata = 1;
 
 SET use_statistics = 1;
 SET materialize_statistics_on_insert = 1;
@@ -23,7 +26,7 @@ DROP TABLE IF EXISTS measured;
 -- `k` has 16 equally frequent values in random order, compressed by the default codec of the table.
 CREATE TABLE t_zstd (id UInt32 CODEC(LZ4), k UInt32)
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'ZSTD(1)', enable_adaptive_codec_selection = 0,
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'ZSTD(1)', enable_adaptive_codec_selection = 0,
     index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 INSERT INTO t_zstd SELECT number, intHash32(number) % 16 FROM numbers(100000);
 
@@ -70,7 +73,7 @@ FROM (EXPLAIN SELECT count() FROM t_sorted AS a JOIN t_sorted AS b ON a.k = b.k)
 -- `fk` is a foreign key into `dim`: 90% of the rows have the key 0, so it compresses well and gets a small estimate.
 CREATE TABLE facts (id UInt32 CODEC(LZ4), fk UInt32 CODEC(LZ4))
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0,
+SETTINGS storage_policy = 'default', auto_statistics_types = '', min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0,
     index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 INSERT INTO facts SELECT number, if(number % 10 = 0, intHash32(number) % 100000, 0) FROM numbers(100000);
 
@@ -87,7 +90,7 @@ SETTINGS auto_statistics_types = 'uniq', min_bytes_for_wide_part = 0, enable_ada
     index_granularity = 8192, index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576;
 INSERT INTO measured SELECT number, toString(intHash64(number)) FROM numbers(100000);
 
-SELECT 'The key of a nested join takes the estimate of the foreign key: the outer join stays as large as the foreign key side.';
+SELECT 'A join above the join of the foreign key does not take the estimate of the foreign key: the outer join stays as large as the foreign key side.';
 SELECT extract(arrayStringConcat(groupArray(explain), '\n'), 'Output rows: estimated ([^\n]+)') LIKE '% thousand'
 FROM
 (

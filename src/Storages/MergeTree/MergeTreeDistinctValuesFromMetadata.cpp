@@ -2,7 +2,6 @@
 
 #include <Compression/ICompressionCodec.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -33,15 +32,22 @@ namespace
 
 /// The compressed size tells the number of distinct values only for the values themselves: not for `Array`, `Map` or
 /// `Tuple`, whose sizes add up their elements, and not for JSON or `Dynamic` with their own streams.
+///
+/// Not for a `Nullable` column either. Its size takes the NULLs for one more value that repeats, while an equality
+/// between join keys does not match a NULL with a NULL, and the size does not tell how many NULLs there are: a
+/// column of NULLs would be a constant, and its self-join a cross product instead of no rows.
 bool hasScalarValues(const DataTypePtr & type)
 {
-    const auto nested = removeNullable(removeLowCardinality(type));
+    const auto nested = removeLowCardinality(type);
+    if (nested->isNullable())
+        return false;
     return nested->isValueRepresentedByNumber() || isStringOrFixedString(nested) || isUUID(nested) || isIPv6(nested);
 }
 
 /// Whether every codec of `codec` (a `CODEC(...)` description) is a general purpose one. `Delta`, `DoubleDelta`,
 /// `Gorilla`, `T64`, `GCD`, `FPC` and the like compress by the order of the values rather than by their repetition,
-/// so the compressed size says nothing about the number of distinct values. `Default` stands for the default codec
+/// so the compressed size says nothing about the number of distinct values, and neither does the size of a column
+/// that is not compressed at all (`NONE`). `Default` stands for the default codec
 /// of the part, which can be a specialized one as well (`default_compression_codec`); `uses_default` tells whether it
 /// is among the codecs.
 bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
@@ -63,7 +69,7 @@ bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
         name = Poco::toUpper(name);
         if (name == "DEFAULT")
             uses_default = true;
-        else if (name != "NONE" && name != "LZ4" && name != "LZ4HC" && name != "ZSTD")
+        else if (name != "LZ4" && name != "LZ4HC" && name != "ZSTD")
             return false;
     }
     return true;
@@ -95,6 +101,8 @@ bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
 /// To bound the work of planning on large tables, at most `max_sampled_marks` marks are taken, each with its next
 /// mark: one from every `stride` consecutive marks of a part, at a position that varies from one interval to the next
 /// (see `sampledMark`). Only the index that is already in memory is used.
+std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(const DataPartsVector & parts);
+
 /// The mark sampled from the `interval`-th `stride` consecutive marks. The position within the interval is a hash of
 /// its number rather than a fixed one: with a fixed position, runs of a length that divides `stride` granules would
 /// be sampled at the same place in every run, e.g. always inside a run, and no change would ever be seen. It is the
@@ -104,7 +112,7 @@ size_t sampledMark(size_t interval, size_t stride)
     return interval * stride + intHash64(interval) % stride;
 }
 
-std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(const RangesInDataParts & parts)
+std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(const DataPartsVector & parts)
 {
     static constexpr size_t max_sampled_marks = 4096;
 
@@ -115,9 +123,8 @@ std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(con
 
     UInt64 total_rows = 0;
     size_t total_granules = 0;
-    for (const auto & part : parts)
+    for (const auto & data_part : parts)
     {
-        const auto & data_part = part.data_part;
         /// The index is not in memory: it is not worth reading from disk for an estimate.
         auto index = data_part->getIndexIfInMemory();
         if (!index)
@@ -145,7 +152,7 @@ std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(con
     UInt64 rows_without_estimate = 0;
     for (size_t part_index = 0; part_index < parts.size(); ++part_index)
     {
-        const auto & data_part = parts[part_index].data_part;
+        const auto & data_part = parts[part_index];
         const size_t marks = data_part->index_granularity->getMarksCount();
         const size_t granules = data_part->index_granularity->getMarksCountWithoutFinal();
         const auto & index = indexes[part_index];
@@ -232,30 +239,37 @@ bool hasGeneralPurposeDefaultCodec(const IMergeTreeDataPart & part)
     return hasOnlyGeneralPurposeCodecs(part.default_codec->getFullCodecDescription(), uses_default) && !uses_default;
 }
 
-/// Whether the column of the part is stored by general purpose codecs. The codec declared for the column is the
-/// current one, while a codec-only `ALTER` leaves the parts as they were written: a part written with
-/// `CODEC(Delta, ZSTD)` keeps it under a column altered to `CODEC(ZSTD)`. So the codec is taken from the data files of
-/// the column, which costs a small read per file, once for a part.
-///
-/// On a remote disk that is a request per file of every part, too much for the planning of a query, so there the
-/// declaration is taken instead. A replicated table tells whether a part was written with the current metadata, and
-/// a part written with another one leaves the column without an estimate. The metadata version of other tables does
-/// not change, so on a remote disk their parts are taken as declared: a codec-only `ALTER` is not noticed there.
-bool isStoredWithGeneralPurposeCodecs(const IMergeTreeDataPart & part, const String & column_name, const StorageInMemoryMetadata & metadata)
+/// The sizes of the columns of the part if they can tell the numbers of distinct values, nullptr if they cannot. A
+/// Compact part does not keep the sizes of its columns. A projection part holds the rows of the projection in the
+/// order of its own sorting key, which compresses the columns of that key by their runs of equal values (the sorting
+/// key of the table is excluded for the same reason). The files of a part on a remote disk do not tell the codec
+/// they were written with: reading it from them, as for a part on a local disk (see
+/// `IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`), is a request per file of every part, too much for
+/// the planning of a query, and the declared codec is the current one, while a codec-only `ALTER` leaves the parts as
+/// they were written. The metadata version of a part does not tell it either: a mutation of another column gives the
+/// new part the current version and keeps the files of this column, and so does `ATTACH PARTITION FROM` a table with
+/// other codecs.
+IMergeTreeDataPart::ColumnSizeByNameConstPtr getColumnSizesIfUsable(const IMergeTreeDataPart & part)
 {
-    if (!part.isStoredOnRemoteDisk())
-        return part.isColumnStoredWithGeneralPurposeCodecs(column_name);
+    if (part.getType() != MergeTreeDataPartType::Wide || part.isProjectionPart() || part.isStoredOnRemoteDisk())
+        return nullptr;
+    return part.getColumnSizes();
+}
 
-    if (!part.storage.supportsReplication())
-        return true;
-
-    return !part.old_part_with_no_metadata_version_on_disk && part.getMetadataVersion() == metadata.getMetadataVersion();
+/// The compressed size of the column in `part_sizes`, 0 if there is none: without `part_sizes`, or for a part without
+/// the column (added by `ALTER` and not materialized).
+UInt64 getCompressedSize(const IMergeTreeDataPart::ColumnSizeByNameConstPtr & part_sizes, const String & column_name)
+{
+    if (!part_sizes)
+        return 0;
+    const auto it = part_sizes->find(column_name);
+    return it == part_sizes->end() ? 0 : it->second.data_compressed;
 }
 
 }
 
 UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadata(
-    const RangesInDataParts & parts, const StorageMetadataPtr & metadata, const Names & column_names)
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata, const Names & column_names)
 {
     const auto & columns = metadata->getColumns();
 
@@ -265,28 +279,46 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
     UnorderedMapWithMemoryTracking<String, UInt64> result;
 
     /// The first column of the primary key is sorted in every part, so the marks of the primary key index tell its
-    /// number of distinct values. Its compressed size does not (see below).
+    /// number of distinct values. Its compressed size does not (see below). A `Nullable` column gets no estimate, as
+    /// an equality between join keys does not match its NULLs, which the marks take for a value.
     if (metadata->hasPrimaryKey() && !metadata->getPrimaryKey().column_names.empty())
     {
         const String & first_key_column = metadata->getPrimaryKey().column_names.front();
+        const auto * column = columns.tryGet(first_key_column);
         /// Only a column of the key itself, not an expression.
-        if (std::ranges::find(column_names, first_key_column) != column_names.end() && columns.hasPhysical(first_key_column))
+        if (std::ranges::find(column_names, first_key_column) != column_names.end() && columns.hasPhysical(first_key_column)
+            && column && !removeLowCardinality(column->type)->isNullable())
             if (auto distinct_values = estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(parts))
                 result.emplace(first_key_column, *distinct_values);
     }
 
     /// Adaptive codec selection compresses the columns with the default codec by a specialized codec where it is
-    /// smaller, and the parts do not tell for which blocks it did. Only the current setting of the table is known,
-    /// not the one each part was written with.
-    const bool adaptive_default_codec = (*parts.front().data_part->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection];
+    /// smaller, block by block, and the parts do not tell for which blocks it did. The declared codec of a column
+    /// does not tell that it was not written so either: a codec-only `ALTER` leaves the parts as they were. So a
+    /// table with the setting gets no estimate for any column.
+    ///
+    /// Only the current setting of the table is known, not the one each part was written with. A part written with
+    /// it stays as it is after the setting is switched off. It is noticed by its first block, when that is stored by
+    /// a specialized codec or without compression (see `IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs`),
+    /// but not when the default codec was the smallest for that block: telling it apart from a part written without
+    /// the setting would take the codec of every block of the file.
+    if ((*parts.front()->storage.getSettings())[MergeTreeSetting::enable_adaptive_codec_selection])
+        return result;
 
-    /// The rows and the compressed bytes of a column in the parts that keep the sizes of their columns.
+    /// The rows and the compressed bytes of a column in the parts whose size of the column tells its number of
+    /// distinct values, and the rows of the other parts, which can hold any values.
     struct CompressedSize
     {
         UInt64 rows = 0;
         UInt64 compressed_bytes = 0;
+        UInt64 rows_without_size = 0;
         /// The column is compressed by the default codec of each part (without a codec, or with `CODEC(Default)`).
         bool uses_default_codec = false;
+
+        [[nodiscard]] std::optional<UInt64> estimateDistinctValues() const
+        {
+            return estimateDistinctValuesFromCompressedSize(rows, compressed_bytes, rows_without_size);
+        }
     };
     /// The codec compresses the sequence of the values, so a column in the order of the sorting key compresses by
     /// its runs of equal values rather than by their number: 5000 values repeated 20 times each take less than a bit
@@ -309,53 +341,60 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
         bool uses_default_codec = !column->codec;
         if (column->codec && !hasOnlyGeneralPurposeCodecs(column->codec, uses_default_codec))
             continue;
-        if (uses_default_codec && adaptive_default_codec)
-            continue;
         sizes.emplace(column_name, CompressedSize{.uses_default_codec = uses_default_codec});
     }
 
-    for (const auto & part : parts)
+    for (const auto & data_part : parts)
     {
-        const auto & data_part = part.data_part;
-        if (data_part->getType() != MergeTreeDataPartType::Wide)
-            continue;
+        const auto part_sizes = getColumnSizesIfUsable(*data_part);
 
         /// The default codec of a part is the one of the table (`default_compression_codec`), of the `<compression>`
         /// configuration of the server, or of a `TTL ... RECOMPRESS`. When it is specialized or unknown in any part,
         /// the columns that it compresses get no estimate.
-        if (!hasGeneralPurposeDefaultCodec(*data_part))
+        if (part_sizes && !hasGeneralPurposeDefaultCodec(*data_part))
             std::erase_if(sizes, [](const auto & column) { return column.second.uses_default_codec; });
 
         if (sizes.empty())
             return result;
 
-        const auto part_sizes = data_part->getColumnSizes();
-        for (auto it = sizes.begin(); it != sizes.end();)
+        for (auto & [column_name, size] : sizes)
         {
-            auto & [column_name, size] = *it;
-            /// A part without the column (added by `ALTER` and not materialized) keeps no size for it.
-            const auto size_it = part_sizes->find(column_name);
-            if (size_it == part_sizes->end() || size_it->second.data_compressed == 0)
+            if (const UInt64 compressed_bytes = getCompressedSize(part_sizes, column_name))
             {
-                ++it;
-                continue;
+                size.rows += data_part->rows_count;
+                size.compressed_bytes += compressed_bytes;
             }
-
-            /// A part that stores the column by another codec than the declared one leaves it without an estimate.
-            if (!isStoredWithGeneralPurposeCodecs(*data_part, column_name, *metadata))
+            else
             {
-                it = sizes.erase(it);
-                continue;
+                size.rows_without_size += data_part->rows_count;
             }
+        }
+    }
 
-            size.rows += data_part->rows_count;
-            size.compressed_bytes += size_it->second.data_compressed;
-            ++it;
+    /// A part that stores the column by another codec than the declared one (after a codec-only `ALTER`) tells nothing
+    /// by its size either, so its rows have no size. That is checked only for the columns with an estimate by their
+    /// sizes, as it reads the beginning of each data file of the column in every part.
+    std::erase_if(sizes, [](const auto & column) { return !column.second.estimateDistinctValues(); });
+    for (const auto & data_part : parts)
+    {
+        if (sizes.empty())
+            return result;
+
+        const auto part_sizes = getColumnSizesIfUsable(*data_part);
+        for (auto & [column_name, size] : sizes)
+        {
+            const UInt64 compressed_bytes = getCompressedSize(part_sizes, column_name);
+            if (compressed_bytes == 0 || data_part->isColumnStoredWithGeneralPurposeCodecs(column_name))
+                continue;
+
+            size.rows -= data_part->rows_count;
+            size.compressed_bytes -= compressed_bytes;
+            size.rows_without_size += data_part->rows_count;
         }
     }
 
     for (const auto & [column_name, size] : sizes)
-        if (auto distinct_values = estimateDistinctValuesFromCompressedSize(size.rows, size.compressed_bytes))
+        if (auto distinct_values = size.estimateDistinctValues())
             result.emplace(column_name, *distinct_values);
     return result;
 }
