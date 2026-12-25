@@ -133,6 +133,7 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
 
@@ -235,6 +236,8 @@ struct FormatSettings : FormatSettingsEnums
         bool read_json_as_string = false;
         bool write_json_as_string = false;
         bool read_bool_field_as_int = false;
+        /// Map a Bool byte other than 0 and 1 to 1 in the row-wise decode. Set by RowBinary input only.
+        bool read_nonzero_bool_as_true = false;
         UInt64 max_object_size = 100000;
         /// Max number of type nodes when decoding binary types. 0 == unlimited. The guard applies only to
         /// untrusted input: FormatFactory populates this from input_format_binary_max_type_complexity for real
@@ -552,6 +555,9 @@ struct FormatSettings : FormatSettingsEnums
         bool accurate_types_of_literals = true;
         bool allow_data_after_semicolon = false;
         bool escape_quote_with_quote = false;
+        /// Not a setting: `StorageMySQL` sets it for the values it sends to MySQL. Strings are written as
+        /// MySQL string literals (`writeQuotedStringMySQL`), whatever `escape_quote_with_quote` is.
+        bool mysql_string_literals = false;
     } values{};
 
     struct
