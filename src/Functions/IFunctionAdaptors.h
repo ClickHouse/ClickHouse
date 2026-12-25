@@ -42,6 +42,7 @@ protected:
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return function->getArgumentsThatAreAlwaysConstant(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override { return function->canBeExecutedOnDefaultArguments(arguments); }
+    [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override { return function->isResultIndependentOfArgumentValues(arguments); }
     /// TODO: most functions still answer this through `isSuitableForShortCircuitArgumentsExecution`
     /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
     /// should become the conservative `true` instead of that approximation.
@@ -125,6 +126,7 @@ public:
     bool isStateful() const override { return function->isStateful(); }
     bool hasObservableSideEffects() const override { return function->hasObservableSideEffects(); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
+    bool isBooleanValued() const override { return function->isBooleanValued(); }
 
 
     bool isVolumeReducing() const override { return function->isVolumeReducing(); }
@@ -144,6 +146,9 @@ public:
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
+    bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
+
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
         return function->isShortCircuitForArgumentTypes(settings, arguments);
@@ -157,6 +162,12 @@ public:
     bool canThrow(const DataTypesWithConstInfo & args) const override { return function->canThrowIfKnown(args).value_or(true); }
 
     bool isNameInsensitive() const override { return function->isNameInsensitive(); }
+
+    bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments_, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const override
+    {
+        return function->hasSameResultFor(arguments_, result_type, other_arguments, other_result_type);
+    }
 
     bool hasInformationAboutMonotonicity() const override { return function->hasInformationAboutMonotonicity(); }
 
@@ -185,7 +196,7 @@ private:
 
 /// Following class implement IFunctionOverloadResolver via IFunction.
 
-class FunctionToOverloadResolverAdaptor final : public IFunctionOverloadResolver
+class FunctionToOverloadResolverAdaptor : public IFunctionOverloadResolver
 {
 public:
     explicit FunctionToOverloadResolverAdaptor(std::shared_ptr<IFunction> function_) : function(std::move(function_)) {}
@@ -194,6 +205,7 @@ public:
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
     bool isInjective(const ColumnsWithTypeAndName & columns) const override { return function->isInjective(columns); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
+    bool isBooleanValued() const override { return function->isBooleanValued(); }
     bool isExpensive() const override { return function->isExpensive(); }
 
     String getName() const override { return function->getName(); }

@@ -7,7 +7,23 @@ Nullable fixed-width keys	results match: 1	fewer records: 1
 serialized keys	results match: 1	fewer records: 1
 long serialized keys: results match	1
 staged records on disk	results match: 1	fewer records: 1	written to disk: 1
+two groups, fixed-size arguments	results match: 1	fewer records: 1
+two groups, String arguments	results match: 1	fewer records: 1
+two groups, String key	results match: 1	fewer records: 1
+two groups, packed String key	results match: 1	fewer records: 1
+nine groups, fixed-size arguments	results match: 1	fewer records: 1
+four groups, Array arguments	results match: 1	fewer records: 1
+four groups, String key	results match: 1	fewer records: 1
+four groups, serialized keys	results match: 1	fewer records: 1
+four groups, staged records on disk	results match: 1	fewer records: 1	written to disk: 1
+two sets of two groups	results match: 1	fewer records: 1
+five groups of their own columns	results match: 1	fewer records: 1
+any beside groups of their own columns	results match: 1	fewer records: 1
+ten groups	results match: 1	fewer records: 0
 blocks of one key	results match: 1	fewer records: 1
 blocks of one key without count	results match: 1	fewer records: 1
+two groups, blocks of one key	results match: 1	fewer records: 1
 serialization of ts	Sparse
 Sparse ordering column	results match: 1	fewer records: 1
+two groups, Sparse ordering column	results match: 1	fewer records: 1
+two groups, Sparse and full ordering column	results match: 1	fewer records: 1

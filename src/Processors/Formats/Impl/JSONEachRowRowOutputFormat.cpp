@@ -16,11 +16,11 @@ JSONEachRowRowOutputFormat::JSONEachRowRowOutputFormat(
     const FormatSettings & settings_,
     bool pretty_json_)
     : RowOutputFormatWithExceptionHandlerAdaptor<RowOutputFormatWithUTF8ValidationAdaptor, bool>(
-        header_, out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
+        std::move(header_), out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
     , pretty_json(pretty_json_)
     , settings(settings_)
 {
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    ostr = format_buffers.top();
     fields = JSONUtils::makeNamesValidJSONStrings(getPort(PortKind::Main).getHeader().getNames(), settings, settings.json.validate_utf8);
 }
 
@@ -107,8 +107,8 @@ void JSONEachRowRowOutputFormat::writeSuffix()
 
 void JSONEachRowRowOutputFormat::resetFormatterImpl()
 {
-    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    format_buffers.reset();
+    ostr = format_buffers.top();
 }
 
 void registerOutputFormatJSONEachRow(FormatFactory & factory);

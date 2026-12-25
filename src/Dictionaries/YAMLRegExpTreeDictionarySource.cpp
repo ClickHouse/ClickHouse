@@ -43,6 +43,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
@@ -64,14 +65,14 @@ namespace ErrorCodes
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory);
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 {
-    auto create_table_source = [=]([[maybe_unused]] const String & name,
-                                   [[maybe_unused]] const DictionaryStructure & dict_struct,
-                                   [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
-                                   [[maybe_unused]] const String & config_prefix,
+    auto create_table_source = [=](const String & /* name */,
+                                   const DictionaryStructure & dict_struct,
+                                   const Poco::Util::AbstractConfiguration & config,
+                                   const String & config_prefix,
                                    Block & ,
-                                   [[maybe_unused]] ContextPtr global_context,
+                                   ContextPtr global_context,
                                    const String &,
-                                   [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr
+                                   bool created_from_ddl) -> DictionarySourcePtr
     {
 #if USE_YAML_CPP
         if (dict_struct.has_expressions)
@@ -93,6 +94,7 @@ void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 
         return std::make_unique<YAMLRegExpTreeDictionarySource>(filepath, dict_struct, context, created_from_ddl);
 #else
+        UNUSED(dict_struct, config, config_prefix, global_context, created_from_ddl);
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `{}` is disabled because ClickHouse was built without yaml_cpp support",
@@ -135,7 +137,7 @@ Setting fields:
 
 | Setting | Description |
 |---------|-------------|
-| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. |
+| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. Since version 26.12, creating it also needs the `READ ON FILE` grant. |
 
 ## YAML file structure {#yaml-file-structure}
 
@@ -329,6 +331,8 @@ static void parseMatchNode(UInt64 parent_id, UInt64 & id, const YAML::Node & nod
 
 void parseMatchList(UInt64 parent_id, UInt64 & id, const YAML::Node & node, ResultColumns & names_to_attributes, const String & key_name, const DictionaryStructure & structure)
 {
+    checkStackSize();
+
     if (!node.IsSequence())
     {
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Configuration must be a yaml list of match rules");

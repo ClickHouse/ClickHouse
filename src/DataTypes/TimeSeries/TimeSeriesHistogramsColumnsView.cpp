@@ -5,6 +5,8 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -61,7 +63,7 @@ namespace
 
         [[nodiscard]] auto & timestamps() const { return tuple.getColumn(Registry::getTimestampPosition()); }
         [[nodiscard]] auto & element(Element element) const { return tuple.getColumn(Registry::getTuplePosition(element)); }
-        static const ColumnArray::Offsets * outerOffsets() { return nullptr; }
+        static std::optional<ColumnArray::OffsetsView> outerOffsets() { return {}; }
     };
 
     template <typename Tuple>
@@ -77,7 +79,7 @@ namespace
 
         [[nodiscard]] const IColumn & timestamps() const { return tuple.timestamps(); }
         [[nodiscard]] const IColumn & element(Element element) const { return tuple.element(element); }
-        [[nodiscard]] const ColumnArray::Offsets * outerOffsets() const { return &array.getOffsets(); }
+        [[nodiscard]] std::optional<ColumnArray::OffsetsView> outerOffsets() const { return array.getOffsets(); }
 
     private:
         static const ColumnTuple & getTuple(const ColumnArray & array)
@@ -98,7 +100,7 @@ namespace
 
         [[nodiscard]] IColumn & timestamps() const { return *timestamps_column; }
         [[nodiscard]] IColumn & element(Element element) const { return *payload[static_cast<size_t>(element)]; }
-        static const ColumnArray::Offsets * outerOffsets() { return nullptr; }
+        static std::optional<ColumnArray::OffsetsView> outerOffsets() { return {}; }
     };
 
     /// The columns of a mutable view, for its read-only counterpart; `timestamps` and `outerOffsets` only for a view with timestamps.
@@ -109,7 +111,7 @@ namespace
 
         [[nodiscard]] IColumn & timestamps() const { return view.timestamps; }
         [[nodiscard]] IColumn & element(Element element) const { return view.getPayloadColumn(element); }
-        [[nodiscard]] const ColumnArray::Offsets * outerOffsets() const { return view.outer_offsets; }
+        [[nodiscard]] std::optional<ColumnArray::OffsetsView> outerOffsets() const { return view.outer_offsets; }
     };
 
     template <typename View>

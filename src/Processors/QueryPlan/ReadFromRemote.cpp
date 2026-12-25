@@ -44,6 +44,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/thread_local_rng.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Client/ConnectionPool.h>
@@ -57,6 +58,8 @@
 
 #include <fmt/format.h>
 #include <Common/StackWithMemoryTracking.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -196,14 +199,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN` and `system.query_log`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     ast->format(buf, ast_format_settings);
     return buf.str();
 }
@@ -244,12 +253,13 @@ ReadFromRemote::ReadFromRemote(
 
 void ReadFromRemote::enableMemoryBoundMerging()
 {
-    DB::enableMemoryBoundMerging(stage, &shards, *context);
+    DB::enableMemoryBoundMerging(stage, aggregation_in_order_enforced ? nullptr : &shards, *context);
 }
 
 void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, aggregation_in_order_enforced ? nullptr : &shards, sort_description, use_explicit_sorting, *context);
+    aggregation_in_order_enforced = true;
 }
 
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
@@ -566,7 +576,8 @@ static bool addFilters(
         return false;
 
     const auto & settings = rewrite_context->getSettingsRef();
-    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
+    /// A filter pushed from an enclosing scope may have been built with other settings than the remote query runs with.
+    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries] || rewrite_context->settingsDifferFromEnclosingScope())
         return false;
 
     /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.
@@ -1059,6 +1070,23 @@ void ReadFromRemote::initializePipeline(QueryPipelineBuilder & pipeline, const B
     if (context->canUseOffsetParallelReplicas() && !allow_reading_shard_from_several_replicas)
         LOG_DEBUG(log, "Reading every shard from one replica, the consumers of the read may depend on the order of its streams");
 
+    /// A shard gets its remote query only when its source first runs, and a query that fails is cancelled
+    /// before the shards that have not got it yet. With the sources in the order of the cluster definition,
+    /// the first shards also run the remote queries of every distributed query that fails later, and they
+    /// get overloaded while the last shards are idle. Creating the sources in random order spreads that work.
+    ///
+    /// Whole shards are shuffled, not the resulting pipes: with a custom key for parallel replicas, `addPipe`
+    /// adds several pipes for one shard. So the order of the streams of one shard, which the memory efficient
+    /// merge of two-level aggregation and the aggregation in order rely on, does not change.
+    ///
+    /// With totals, the order of the shards is kept: `uniteTotals` in `Pipe.cpp` returns the totals of the
+    /// first shard that has any instead of combining them.
+    if (shards.size() > 1 && !hasTotals())
+    {
+        std::shuffle(shards.begin(), shards.end(), thread_local_rng);
+        LOG_TRACE(log, "Reading from {} shards in random order", shards.size());
+    }
+
     Pipes pipes = addPipes(shards, output_header, unavailable_shard_tracker);
 
     /// One pipe per executor, so the built pipes are this query's complete unit count.
@@ -1131,7 +1159,7 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
 
 void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
-    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
 
     for (const auto & shard : shards)
@@ -1154,7 +1182,7 @@ void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const Ex
 void ReadFromRemote::describeDistributedPipeline(FormatSettings & settings, bool distributed)
 {
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
 
     for (const auto & shard : shards)
@@ -1222,8 +1250,8 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     , context(context_)
     , filter_rewrite_context(std::move(filter_rewrite_context_))
     , throttler(throttler_)
-    , scalars(scalars_)
-    , external_tables{external_tables_}
+    , scalars(std::move(scalars_))
+    , external_tables{std::move(external_tables_)}
     , storage_limits(std::move(storage_limits_))
     , log(log_)
     , pools_to_use(std::move(pools_to_use_))
@@ -1244,7 +1272,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
         replicas.push_back(pools_to_use[i]->getAddress());
     }
 
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
@@ -1389,7 +1417,7 @@ Pipe ReadFromParallelRemoteReplicasStep::createPipeForSingeReplica(
 void ReadFromParallelRemoteReplicasStep::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
 
     if (query_plan)
     {
@@ -1410,7 +1438,7 @@ void ReadFromParallelRemoteReplicasStep::describeDistributedPipeline(FormatSetti
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN PIPELINE distributed=1 is not supported with serialize_query_plan=1");
 
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
 
     auto explain_query = makeExplainPipeline(settings.write_header, distributed, settings.compact_repeated_processor_chains, query_ast);
     formatExplain(settings, addPipes(explain_query, header));
