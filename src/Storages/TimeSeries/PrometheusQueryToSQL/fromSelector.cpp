@@ -54,14 +54,14 @@ namespace
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
-        ///                         return_columns = 'samples', store_tags_in_context = true)
+        ///                         return_columns = 'id_samples', store_tags_in_context = true)
         /// or
         /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
-        ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
+        ///                         return_columns = 'id_timestamp_value', store_tags_in_context = true)
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
-        /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'samples' too: the table function doesn't read its histograms. For a
+        /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
         /// range of at least a bucket it also returns the rows with only histogram samples, with empty `samples`: they add no
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
@@ -114,7 +114,7 @@ namespace
             make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"})),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "id_samples" : "id_timestamp_value"})),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
         res.select_query = builder.getSelectQuery();
