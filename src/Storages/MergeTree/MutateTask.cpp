@@ -3284,7 +3284,7 @@ struct MutationContext
     /// clears under the same mutex before destroying the executor. Uses the context's own
     /// `cancel_state` copy (initialized in the constructor), which is never written again, so
     /// `cancel_state` observes the state without any synchronization.
-    void setPipelineCancelHook()
+    void setPipelineCancelHook() const
     {
         auto state = cancel_state;
         {
