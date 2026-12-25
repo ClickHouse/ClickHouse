@@ -74,8 +74,9 @@ SELECT 1, id, `n.b` FROM t_sizes_replica_1 ORDER BY id;
 SELECT 2, id, `n.b` FROM t_sizes_replica_2 ORDER BY id;
 
 SYSTEM FLUSH LOGS part_log;
-SELECT 'merges with another result', count() FROM system.part_log
-WHERE database = currentDatabase() AND table = 't_sizes_replica_2' AND event_type = 'MergeParts' AND errorCodeToName(error) = 'CHECKSUM_DOESNT_MATCH'
+SELECT 'replica 2 merged', countIf(error = 0) > 0, 'merges with another result', countIf(errorCodeToName(error) = 'CHECKSUM_DOESNT_MATCH')
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_sizes_replica_2' AND event_type = 'MergeParts'
     AND table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_sizes_replica_2');
 
 DROP TABLE t_sizes_replica_1 SYNC;

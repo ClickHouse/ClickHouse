@@ -43,10 +43,10 @@ Wide: two replicas
 1	2	[8]
 2	1	[0,0]
 2	2	[8]
-merges with another result	0
+replica 2 merged	1	merges with another result	0
 Compact: two replicas
 1	1	[0,0]
 1	2	[8]
 2	1	[0,0]
 2	2	[8]
-merges with another result	0
+replica 2 merged	1	merges with another result	0
