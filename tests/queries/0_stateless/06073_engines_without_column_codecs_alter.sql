@@ -4,6 +4,8 @@
 
 -- An engine that doesn't apply column codecs refuses a codec in ALTER as well.
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, iceberg_delete_data_on_drop = 0;
+-- The `IcebergLocal` path is computed by a subquery, which is refused in engine arguments by default.
+SET allow_nondeterministic_engine_arguments = 1;
 
 CREATE TEMPORARY TABLE iceberg_path AS
 WITH if(changed, trimBoth(value), 'user_files/') AS user_files_path
