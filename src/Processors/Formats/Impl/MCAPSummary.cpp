@@ -1,10 +1,7 @@
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <Common/Exception.h>
-#include <Formats/FormatSettings.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/SeekableReadBuffer.h>
-#include <IO/WithFileSize.h>
+#include <Processors/Formats/Impl/MCAPFile.h>
 
 #include <algorithm>
 
@@ -19,283 +16,179 @@ namespace ErrorCodes
 namespace
 {
 
+MCAPStatistics readStatistics(std::string_view record)
+{
+    MCAPRecordFields fields(record, "Statistics record");
+    MCAPStatistics statistics;
+    statistics.message_count = fields.read<UInt64>();
+    /// The numbers of schemas, channels, attachments and metadata records.
+    fields.skip(sizeof(UInt16) + 3 * sizeof(UInt32));
+    statistics.chunk_count = fields.read<UInt32>();
+    statistics.message_start_time = fields.read<UInt64>();
+    statistics.message_end_time = fields.read<UInt64>();
+
+    MCAPRecordFields counts = fields.readNested();
+    while (!counts.empty())
+    {
+        const auto channel_id = counts.read<UInt16>();
+        statistics.channel_message_counts[channel_id] = counts.read<UInt64>();
+    }
+    return statistics;
+}
+
+MCAPChunkIndex readChunkIndex(std::string_view record)
+{
+    MCAPRecordFields fields(record, "Chunk Index record");
+    MCAPChunkIndex chunk;
+    chunk.message_start_time = fields.read<UInt64>();
+    chunk.message_end_time = fields.read<UInt64>();
+    chunk.offset = fields.read<UInt64>();
+    chunk.length = fields.read<UInt64>();
+
+    MCAPRecordFields message_index_offsets = fields.readNested();
+    chunk.channel_ids.reserve(message_index_offsets.size() / (sizeof(UInt16) + sizeof(UInt64)));
+    while (!message_index_offsets.empty())
+    {
+        chunk.channel_ids.push_back(message_index_offsets.read<UInt16>());
+        message_index_offsets.skip(sizeof(UInt64));
+    }
+
+    /// The length of the message indexes.
+    fields.skip(sizeof(UInt64));
+    chunk.compression.assign(fields.readPrefixed());
+    chunk.compressed_size = fields.read<UInt64>();
+    chunk.uncompressed_size = fields.read<UInt64>();
+    return chunk;
+}
+
+MCAPAttachmentIndex readAttachmentIndex(std::string_view record)
+{
+    MCAPRecordFields fields(record, "Attachment Index record");
+    MCAPAttachmentIndex attachment;
+    attachment.offset = fields.read<UInt64>();
+    attachment.length = fields.read<UInt64>();
+    attachment.log_time = fields.read<UInt64>();
+    /// The time when the attachment was created.
+    fields.skip(sizeof(UInt64));
+    attachment.data_size = fields.read<UInt64>();
+    attachment.name.assign(fields.readPrefixed());
+    attachment.media_type.assign(fields.readPrefixed());
+    return attachment;
+}
+
+ByteRange readMetadataIndex(std::string_view record)
+{
+    MCAPRecordFields fields(record, "Metadata Index record");
+    const auto offset = fields.read<UInt64>();
+    const auto length = fields.read<UInt64>();
+    return {offset, length};
+}
+
 void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record)
 {
     switch (opcode)
     {
         case MCAPOpcode::Schema:
         {
-            summary.schemas.push_back(readMCAPSchema(record));
+            MCAPSchema schema = readMCAPSchema(record);
+            /// The specification tells readers to ignore a schema with this id, which means that a channel has no schema.
+            if (schema.id != 0)
+                summary.schemas.push_back(std::move(schema));
             break;
         }
         case MCAPOpcode::Channel:
-        {
             summary.channels.push_back(readMCAPChannel(record));
             break;
-        }
         case MCAPOpcode::Statistics:
-        {
-            MCAPRecordFields fields(record, "Statistics");
-            MCAPStatistics statistics;
-            statistics.message_count = fields.read<UInt64>();
-            /// The numbers of schemas, channels, attachments and metadata records.
-            fields.take(sizeof(UInt16) + 3 * sizeof(UInt32));
-            statistics.chunk_count = fields.read<UInt32>();
-            statistics.message_start_time = fields.read<UInt64>();
-            statistics.message_end_time = fields.read<UInt64>();
-
-            MCAPRecordFields counts(fields.readPrefixed(), "Statistics");
-            while (!counts.empty())
-            {
-                const auto channel_id = counts.read<UInt16>();
-                statistics.channel_message_counts[channel_id] = counts.read<UInt64>();
-            }
-            summary.statistics = std::move(statistics);
+            summary.statistics = readStatistics(record);
             break;
-        }
         case MCAPOpcode::ChunkIndex:
-        {
-            MCAPRecordFields fields(record, "Chunk Index");
-            MCAPChunkIndex chunk;
-            chunk.message_start_time = fields.read<UInt64>();
-            chunk.message_end_time = fields.read<UInt64>();
-            chunk.offset = fields.read<UInt64>();
-            chunk.length = fields.read<UInt64>();
-
-            MCAPRecordFields message_index_offsets(fields.readPrefixed(), "Chunk Index");
-            while (!message_index_offsets.empty())
-            {
-                chunk.channel_ids.push_back(message_index_offsets.read<UInt16>());
-                message_index_offsets.take(sizeof(UInt64));
-            }
-
-            /// The length of the message indexes of the chunk.
-            fields.take(sizeof(UInt64));
-            chunk.compression.assign(fields.readPrefixed());
-            chunk.compressed_size = fields.read<UInt64>();
-            chunk.uncompressed_size = fields.read<UInt64>();
-            summary.chunks.push_back(std::move(chunk));
+            summary.chunks.push_back(readChunkIndex(record));
             break;
-        }
         case MCAPOpcode::AttachmentIndex:
-        {
-            MCAPRecordFields fields(record, "Attachment Index");
-            MCAPAttachmentIndex attachment;
-            attachment.offset = fields.read<UInt64>();
-            attachment.length = fields.read<UInt64>();
-            attachment.log_time = fields.read<UInt64>();
-            /// The time when the attachment was created.
-            fields.take(sizeof(UInt64));
-            attachment.data_size = fields.read<UInt64>();
-            attachment.name.assign(fields.readPrefixed());
-            attachment.media_type.assign(fields.readPrefixed());
-            summary.attachments.push_back(std::move(attachment));
+            summary.attachments.push_back(readAttachmentIndex(record));
             break;
-        }
         case MCAPOpcode::MetadataIndex:
-        {
-            MCAPRecordFields fields(record, "Metadata Index");
-            MCAPMetadataIndex metadata;
-            metadata.offset = fields.read<UInt64>();
-            metadata.length = fields.read<UInt64>();
-            summary.metadata.push_back(metadata);
+            summary.metadata.push_back(readMetadataIndex(record));
             break;
-        }
         default:
             break;
     }
 }
 
-constexpr UInt32 opcodeBit(MCAPOpcode opcode)
+/// Returns the place of the Chunk Index records, which are next to each other, or an empty range if it is not known.
+ByteRange findChunkIndexes(std::string_view summary_offsets, ByteRange groups)
 {
-    return 1U << static_cast<UInt8>(opcode);
-}
-
-constexpr UInt32 summary_opcodes = opcodeBit(MCAPOpcode::Schema) | opcodeBit(MCAPOpcode::Channel) | opcodeBit(MCAPOpcode::Statistics)
-    | opcodeBit(MCAPOpcode::ChunkIndex) | opcodeBit(MCAPOpcode::AttachmentIndex) | opcodeBit(MCAPOpcode::MetadataIndex);
-
-bool hasOpcode(UInt32 opcodes, UInt8 opcode)
-{
-    return opcode < 32 && (opcodes & (1U << opcode));
-}
-
-/// Calls `add_record` for the records with one of `opcodes` and skips the other records.
-template <typename AddRecord>
-void readRecords(ReadBuffer & in, UInt64 size, UInt32 opcodes, AddRecord && add_record)
-{
-    PaddedPODArray<char> buffer;
-    while (size != 0)
+    ByteRange res;
+    forEachMCAPRecord(summary_offsets, "summary section", [&](MCAPOpcode opcode, std::string_view record)
     {
-        if (size < mcap_record_header_size)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: the summary section ends inside a record");
-        const MCAPRecordHeader header = readMCAPRecordHeader(in);
-        size -= mcap_record_header_size;
+        if (opcode != MCAPOpcode::SummaryOffset)
+            return;
 
-        if (header.size > size)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Damaged MCAP file: a record of {} bytes does not fit into the {} bytes of the summary section that are left",
-                header.size, size);
-        size -= header.size;
-
-        if (hasOpcode(opcodes, static_cast<UInt8>(header.opcode)))
-            add_record(header.opcode, readMCAPRecord(in, header.size, buffer));
-        else
-            skipMCAPRecord(in, header.size);
-    }
-}
-
-/// The summary of a file that ends before its Footer record. Such a file still starts as an MCAP file.
-MCAPSummary readTruncatedMCAPSummary(SeekableReadBuffer & in, size_t file_size)
-{
-    seekToMCAPRange(in, 0, std::min(file_size, mcap_magic.size()));
-    readMCAPMagic(in);
-    in.setReadUntilEnd();
-
-    MCAPSummary summary;
-    summary.data_end = file_size;
-    return summary;
-}
-
-/// The end of a file usually holds its whole summary section, so one read gets it.
-constexpr size_t tail_size_limit = 256 * 1024;
-
-}
-
-SeekableReadBuffer * tryGetSeekableMCAPInput(ReadBuffer & in, const FormatSettings & format_settings, size_t & file_size)
-{
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&in);
-    const auto size = tryGetFileSizeFromReadBuffer(in);
-    if (!format_settings.seekable_read || !seekable || !size || !seekable->checkIfActuallySeekable())
-        return nullptr;
-
-    file_size = *size;
-    return seekable;
-}
-
-void seekToMCAPRange(SeekableReadBuffer & in, UInt64 begin, UInt64 end)
-{
-    /// The input can be after `end`, and then a new end of the reads is an error before the seek.
-    in.setReadUntilEnd();
-    in.seek(begin, SEEK_SET);
-    in.setReadUntilPosition(end);
-}
-
-MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with_chunk_indexes, bool allow_truncated_file)
-{
-    const size_t magic_and_footer_size = mcap_footer_size + mcap_magic.size();
-    if (file_size < mcap_magic.size() + magic_and_footer_size)
-    {
-        if (allow_truncated_file)
-            return readTruncatedMCAPSummary(in, file_size);
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: it has only {} bytes", file_size);
-    }
-
-    MCAPSummary summary;
-    MCAPTail & tail = summary.tail;
-    tail.bytes.resize_exact(std::min(file_size, tail_size_limit));
-    tail.offset = file_size - tail.bytes.size();
-    in.seek(tail.offset, SEEK_SET);
-    in.readStrict(tail.bytes.data(), tail.bytes.size());
-
-    const size_t footer_offset = file_size - magic_and_footer_size;
-    const char * footer = tail.find(footer_offset, magic_and_footer_size);
-    if (std::string_view(footer + mcap_footer_size, mcap_magic.size()) != mcap_magic)
-    {
-        if (allow_truncated_file)
-            return readTruncatedMCAPSummary(in, file_size);
+        MCAPRecordFields fields(record, "Summary Offset record");
+        const auto group_opcode = static_cast<MCAPOpcode>(fields.read<UInt8>());
+        const auto offset = fields.read<UInt64>();
+        const auto length = fields.read<UInt64>();
+        if (group_opcode == MCAPOpcode::ChunkIndex)
+            res = {offset, length};
+    });
+    if (groups.intersect(res).size != res.size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Not an MCAP file: the magic bytes are wrong at the end of the file. "
-            "The setting `input_format_mcap_allow_truncated_file` reads a file that ends before its Footer record");
-    }
+            "Damaged MCAP file: a Summary Offset record refers to {} bytes at {}, which are not in the summary section", res.size, res.offset);
+    return res;
+}
 
-    const MCAPRecordHeader footer_header = parseMCAPRecordHeader({footer, mcap_record_header_size});
-    if (footer_header.opcode != MCAPOpcode::Footer || footer_header.size != mcap_footer_size - mcap_record_header_size)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not end with the Footer record");
+/// The offsets of the summary section and of its Summary Offset records, and a checksum.
+constexpr UInt64 footer_record_size = mcap_record_header_size + 2 * sizeof(UInt64) + sizeof(UInt32);
 
-    summary.data_end = footer_offset;
+bool isTruncated(MCAPFile & file)
+{
+    return file.size() < mcap_magic.size() + footer_record_size + mcap_magic.size()
+        || file.read({file.size() - mcap_magic.size(), mcap_magic.size()}) != mcap_magic;
+}
 
-    /// Zero if the file has no summary section.
-    if (const auto summary_offset = unalignedLoadLittleEndian<UInt64>(footer + mcap_record_header_size))
+}
+
+MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_truncated_file)
+{
+    MCAPSummary summary;
+    if (isTruncated(file))
     {
-        if (summary_offset < mcap_magic.size() || summary_offset > footer_offset)
+        checkMCAPMagic(file.read({0, std::min<UInt64>(file.size(), mcap_magic.size())}));
+        if (!allow_truncated_file)
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Damaged MCAP file: the summary section starts at {}, and the Footer record starts at {}", summary_offset, footer_offset);
-
-        summary.data_end = summary_offset;
-
-        auto read_records = [&](UInt64 offset, UInt64 size, UInt32 opcodes, auto && add_record)
-        {
-            if (const char * records = tail.find(offset, size))
-            {
-                ReadBufferFromMemory part_in(records, size);
-                readRecords(part_in, size, opcodes, add_record);
-                return;
-            }
-
-            seekToMCAPRange(in, offset, offset + size);
-            readRecords(in, size, opcodes, add_record);
-        };
-
-        const UInt32 opcodes = with_chunk_indexes ? summary_opcodes : (summary_opcodes & ~opcodeBit(MCAPOpcode::ChunkIndex));
-        VectorWithMemoryTracking<std::pair<UInt64, UInt64>> parts;
-
-        /// Zero if the file has no offsets of the groups of its summary section.
-        const auto groups_offset = unalignedLoadLittleEndian<UInt64>(footer + mcap_record_header_size + sizeof(UInt64));
-        if (with_chunk_indexes || !groups_offset)
-        {
-            parts.emplace_back(summary_offset, footer_offset);
-        }
-        else
-        {
-            if (groups_offset < summary_offset || groups_offset > footer_offset)
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Damaged MCAP file: the offsets of its summary section start at {}, and the summary section is from {} to {}",
-                    groups_offset, summary_offset, footer_offset);
-
-            UInt64 size_of_groups = 0;
-            read_records(groups_offset, footer_offset - groups_offset, opcodeBit(MCAPOpcode::SummaryOffset),
-                [&](MCAPOpcode, std::string_view record)
-                {
-                    MCAPRecordFields fields(record, "Summary Offset");
-                    const auto group_opcode = fields.read<UInt8>();
-                    const auto group_offset = fields.read<UInt64>();
-                    const auto group_size = fields.read<UInt64>();
-                    if (group_offset < summary_offset || group_offset > groups_offset || group_size > groups_offset - group_offset)
-                        throw Exception(ErrorCodes::INCORRECT_DATA,
-                            "Damaged MCAP file: a Summary Offset record refers to {} bytes at {}", group_size, group_offset);
-                    size_of_groups += group_size;
-                    if (group_size != 0 && hasOpcode(opcodes, group_opcode))
-                        parts.emplace_back(group_offset, group_offset + group_size);
-                });
-
-            /// The writer did not write the offset of some group, so it can be anywhere in the section.
-            if (size_of_groups != groups_offset - summary_offset)
-            {
-                parts.clear();
-                parts.emplace_back(summary_offset, groups_offset);
-            }
-
-            /// The groups that are next to each other take one read.
-            std::ranges::sort(parts);
-            size_t last = 0;
-            for (size_t i = 1; i < parts.size(); ++i)
-            {
-                if (parts[i].first < parts[last].second)
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: the groups of its summary section overlap");
-                if (parts[i].first == parts[last].second)
-                    parts[last].second = parts[i].second;
-                else
-                    parts[++last] = parts[i];
-            }
-            if (!parts.empty())
-                parts.resize(last + 1);
-        }
-
-        for (const auto & [begin, end] : parts)
-            read_records(begin, end - begin, opcodes, [&](MCAPOpcode opcode, std::string_view record) { addRecord(summary, opcode, record); });
-        in.setReadUntilEnd();
+                "The MCAP file is truncated: it does not end with the magic bytes, for example because the recording was interrupted. "
+                "Enable the setting `input_format_mcap_allow_truncated_file` to read such files");
+        return summary;
     }
 
+    const UInt64 footer_offset = file.size() - mcap_magic.size() - footer_record_size;
+    MCAPRecordFields footer(file.readRecord({footer_offset, footer_record_size}, MCAPOpcode::Footer), "Footer record");
+    const auto summary_offset = footer.read<UInt64>();
+    const auto summary_offsets_offset = footer.read<UInt64>();
+    if (summary_offset == 0)
+        return summary;
+
+    const UInt64 groups_end = summary_offsets_offset == 0 ? footer_offset : summary_offsets_offset;
+    if (summary_offset > groups_end || groups_end > footer_offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Damaged MCAP file: its summary section is from {} to {}, and its Footer record is at {}",
+            summary_offset, groups_end, footer_offset);
+
+    const ByteRange groups{summary_offset, groups_end - summary_offset};
+    ByteRange skipped;
+    if (!with_chunks)
+        skipped = findChunkIndexes(file.read({groups_end, footer_offset - groups_end}), groups);
+
+    const auto [before, after] = groups.subtract(skipped);
+    for (const ByteRange & range : {before, after})
+    {
+        forEachMCAPRecord(file.read(range), "summary section", [&](MCAPOpcode opcode, std::string_view record)
+        {
+            if (with_chunks || opcode != MCAPOpcode::ChunkIndex)
+                addRecord(summary, opcode, record);
+        });
+    }
     return summary;
 }
 
