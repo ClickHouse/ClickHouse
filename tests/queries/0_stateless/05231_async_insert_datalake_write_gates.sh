@@ -153,6 +153,7 @@ ${CLICKHOUSE_CLIENT} --allow_delta_lake_writes=0 --materialized_views_ignore_err
 echo "-- rows queued by it: $(queued_rows t_src "${QID}")"
 
 # It covers a view that cannot be resolved, and what fails behind an `Alias` while the data is written.
+# An insert that skips a view logs a warning, which is not an output of the query.
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_ignore_src (id Int32) ENGINE = Memory;
     CREATE TABLE t_ignore_gone (id Int32) ENGINE = Null;
@@ -164,7 +165,7 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE t_ignore_gone;
 "
 echo '-- errors of views ignored, a view with a dropped target and one refused behind an alias: accepted and flushed'
-out=$(${CLICKHOUSE_CLIENT} --allow_delta_lake_writes=0 --materialized_views_ignore_errors=1 --async_insert=1 --wait_for_async_insert=1 \
+out=$(${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_delta_lake_writes=0 --materialized_views_ignore_errors=1 --async_insert=1 --wait_for_async_insert=1 \
     -q "INSERT INTO t_ignore_src VALUES (1)" 2>&1); rc=$?
 echo "-- accepted and flushed: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_ignore_src"
@@ -181,13 +182,52 @@ echo 'not a Parquet file' > "${UNREADABLE}"
 
 # The metadata is loaded before the target is asked, and a failure of that is ignored.
 echo '-- errors of views ignored, writes off, one target cannot be read, the metadata of another cannot be loaded: accepted and flushed'
-out=$(${CLICKHOUSE_CLIENT} --allow_delta_lake_writes=0 --delta_lake_snapshot_version=1000 --materialized_views_ignore_errors=1 \
+out=$(${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_delta_lake_writes=0 --delta_lake_snapshot_version=1000 --materialized_views_ignore_errors=1 \
     --async_insert=1 --wait_for_async_insert=1 -q "INSERT INTO t_ignore_direct VALUES (1)" 2>&1); rc=$?
 echo "-- accepted and flushed: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_ignore_direct"
 echo '-- the same with errors of views not ignored: refused'
 ${CLICKHOUSE_CLIENT} --allow_delta_lake_writes=1 "${ASYNC_NOWAIT[@]}" -q "INSERT INTO t_ignore_direct VALUES (2)" 2>&1 \
     | grep -o -m1 'CANNOT_EXTRACT_TABLE_STRUCTURE'
+
+# A view that is skipped hides the views behind its target, whatever they would do.
+${CLICKHOUSE_CLIENT} --allow_delta_lake_create_table=1 -q "
+    CREATE TABLE t_skip_src (id Int32) ENGINE = Memory;
+    CREATE TABLE t_skip_mid (id Int32) ENGINE = DeltaLakeLocal('${ROOT}/skip', Parquet);
+    CREATE MATERIALIZED VIEW mv_skip TO t_skip_mid AS SELECT id FROM t_skip_src;
+"
+for target in t_iceberg t_skip_src; do
+    echo "-- errors of views ignored, a view into ${target} behind a view that is skipped, both insert modes: accepted"
+    ${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW mv_skip_behind TO ${target} AS SELECT id FROM t_skip_mid"
+    for mode in 0 1; do
+        out=$(${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_delta_lake_writes=1 --delta_lake_snapshot_version=1000 --allow_insert_into_iceberg=0 \
+            --materialized_views_ignore_errors=1 --async_insert=${mode} --wait_for_async_insert=1 -q "INSERT INTO t_skip_src VALUES (1)" 2>&1); rc=$?
+        echo "-- accepted: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
+    done
+    ${CLICKHOUSE_CLIENT} -q "DROP VIEW mv_skip_behind"
+done
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_skip_src"
+
+# The definer resolves the target of its view, and this one may not read files.
+UNRESOLVED_USER="unresolved_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE USER ${UNRESOLVED_USER} IDENTIFIED WITH no_password;
+    GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${UNRESOLVED_USER};
+    GRANT SELECT, INSERT ON ${URL_DATABASE}.* TO ${UNRESOLVED_USER};
+    CREATE TABLE t_unresolved_src (id Int32) ENGINE = Memory;
+"
+${CLICKHOUSE_LOCAL} -q "SELECT 1::Int32 AS id FORMAT Parquet" > "${ROOT}/unresolved.parquet"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE MATERIALIZED VIEW mv_unresolved TO ${URL_DATABASE}.\`${ROOT}/unresolved.parquet\`
+        DEFINER = ${UNRESOLVED_USER} SQL SECURITY DEFINER AS SELECT id FROM t_unresolved_src;
+"
+echo '-- errors of views ignored, a definer that cannot resolve the target of its view, both insert modes: accepted'
+for mode in 0 1; do
+    out=$(${CLICKHOUSE_CLIENT} --send_logs_level=fatal --materialized_views_ignore_errors=1 --async_insert=${mode} --wait_for_async_insert=1 \
+        -q "INSERT INTO t_unresolved_src VALUES (1)" 2>&1); rc=$?
+    echo "-- accepted: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
+done
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_unresolved_src"
 
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_gone_src (id Int32) ENGINE = Null;
@@ -443,6 +483,8 @@ ${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" -q "INSERT INTO mv_archive_column VALU
 ${CLICKHOUSE_CLIENT} -q "
     DROP VIEW mv_archive_no_insert SYNC; DROP VIEW mv_archive_column SYNC; DROP TABLE a_archive;
     DROP VIEW mv_ignore_alias; DROP VIEW mv_ignore_gone; DROP VIEW mv_ignore_direct;
+    DROP VIEW mv_unresolved SYNC; DROP TABLE t_unresolved_src; DROP USER ${UNRESOLVED_USER};
+    DROP VIEW mv_skip; DROP TABLE t_skip_src; DROP TABLE t_skip_mid;
     DROP VIEW mv_ignore_unreadable; DROP DATABASE ${URL_DATABASE};
     DROP TABLE a_delta; DROP TABLE t_ignore_src; DROP TABLE t_ignore_direct;
     DROP VIEW mv_gone_alias SYNC; DROP TABLE a_gone_src; DROP TABLE t_gone_outer;

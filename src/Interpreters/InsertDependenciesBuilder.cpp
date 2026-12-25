@@ -2414,6 +2414,25 @@ QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(c
 }
 
 
+void InsertDependenciesBuilder::checkDependentTargetsInsertIsAllowed() const
+{
+    for (const auto & [parent, views] : dependent_views)
+    {
+        for (const auto & view_id : views)
+        {
+            const auto & target = storages.at(inner_tables.at(view_id));
+            const auto & insert_context = insert_contexts.at(view_id);
+            /// The insert that an `Alias` starts runs while the data is written, so its errors are ignored with those of the view.
+            if (const auto * alias = dynamic_cast<const StorageAlias *>(target.get());
+                alias && materialized_views_ignore_errors && StorageIDMaybeEmpty(view_id) != root_view)
+                alias->getTargetTable(StorageAlias::TargetAccess{insert_context, AccessType::INSERT});
+            else
+                target->checkInsertIsAllowed(insert_context);
+        }
+    }
+}
+
+
 bool InsertDependenciesBuilder::isViewsInvolved() const
 {
     return isView(init_table_id) || !dependent_views.at(root_view).empty();

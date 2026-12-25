@@ -40,6 +40,17 @@ SUPPORT_IS_DISABLED
 1
 -- the same with errors of views not ignored: refused
 CANNOT_EXTRACT_TABLE_STRUCTURE
+-- errors of views ignored, a view into t_iceberg behind a view that is skipped, both insert modes: accepted
+-- accepted: rc=0 output_lines=0
+-- accepted: rc=0 output_lines=0
+-- errors of views ignored, a view into t_skip_src behind a view that is skipped, both insert modes: accepted
+-- accepted: rc=0 output_lines=0
+-- accepted: rc=0 output_lines=0
+4
+-- errors of views ignored, a definer that cannot resolve the target of its view, both insert modes: accepted
+-- accepted: rc=0 output_lines=0
+-- accepted: rc=0 output_lines=0
+2
 -- a view whose target is dropped, asynchronous insert that does not wait: refused, as the flush would
 UNKNOWN_TABLE
 -- the same with ignore_materialized_views_with_dropped_target_table: still accepted on the initiator
