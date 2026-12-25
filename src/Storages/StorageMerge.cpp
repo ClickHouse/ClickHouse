@@ -3,6 +3,7 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -157,10 +158,18 @@ extern const int PARAMETER_OUT_OF_BOUND;
 extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
+extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
 {
+
+/// Names no table: the walks also reach source tables that the user cannot see.
+[[noreturn]] void throwMergeTableCycle()
+{
+    throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+        "A Merge table reads from itself through its source tables, for example through two Merge tables that match each other");
+}
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
 {
@@ -191,6 +200,12 @@ StoragePtr tableForRead(const DatabasePtr & database, const String & table_name,
         return table;
 
     return database->getTableForRead(table_name, table, local_context);
+}
+
+NameAndTypePair getSmallestColumnToRead(const StorageSnapshotPtr & snapshot, const ContextPtr & context)
+{
+    return ExpressionActions::getSmallestColumn(
+        snapshot->storage.removeUnreadableColumns(snapshot->metadata->getColumns().getAllPhysical(), context));
 }
 
 /// The planner bounds-checks only `max_streams * max_streams_to_max_threads_ratio`, so the product
@@ -408,6 +423,12 @@ StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
 {
+    /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
+    if (ignore_self && !tables_in_walk.insert(ignore_self).second)
+        throwMergeTableCycle();
+    SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
+
     auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
 
     for (auto & iterator : database_table_iterators)
@@ -989,6 +1010,11 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// And for this we need to return FetchColumns.
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
+
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
+    if (!tables_in_walk.insert(this).second)
+        throwMergeTableCycle();
+    SCOPE_EXIT({ tables_in_walk.erase(this); });
 
     auto stage_in_source_tables = QueryProcessingStage::FetchColumns;
 
@@ -1824,7 +1850,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 if (!missing_column_defaults.empty())
                     modified_query_info.query_tree_already_optimized = true;
 
-                if (can_cache)
+                if (can_cache && !is_smallest_column_requested)
                 {
                     /// Store a deep clone of the AST in the cache so that subsequent in-place
                     /// mutation by `createPlanForTable` (e.g. `modified_select.setFinal`) on
@@ -2223,7 +2249,7 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
 SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & modified_context,
     const StorageWithLockAndName & storage_with_lock_and_name,
     const StorageSnapshotPtr & storage_snapshot_,
-    Names required_column_names,
+    const Names & required_column_names,
     Names & column_names_as_aliases,
     bool & is_smallest_column_requested,
     Aliases & aliases,
@@ -2495,7 +2521,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             column_names_as_aliases = filter_actions_dag->getRequiredColumnsNames();
             if (column_names_as_aliases.empty())
             {
-                column_names_as_aliases.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
+                column_names_as_aliases.push_back(getSmallestColumnToRead(storage_snapshot_, modified_context).name);
                 is_smallest_column_requested = true;
             }
         }
@@ -2693,7 +2719,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         Names real_column_names = real_column_names_read_from_the_source_table;
         if (real_column_names.empty())
         {
-            real_column_names.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
+            real_column_names.push_back(getSmallestColumnToRead(storage_snapshot_, modified_context).name);
             is_smallest_column_requested = true;
         }
 
@@ -3611,7 +3637,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         return expected;
     };
 
-    String smallest_column_name = ExpressionActions::getSmallestColumn(snapshot->metadata->getColumns().getAllPhysical()).name;
+    String smallest_column_name;
+    if (is_smallest_column_requested)
+        smallest_column_name = getSmallestColumnToRead(snapshot, local_context).name;
 
     /// A column the child reads only for itself (its row policy or ALIAS columns) makes this a by-name read.
     const NameSet column_names_read_set(column_names_read.begin(), column_names_read.end());
@@ -4044,6 +4072,21 @@ IStorage::ColumnSizeByName StorageMerge::getColumnSizes(const Names & columns, b
     return column_sizes;
 }
 
+NameSet StorageMerge::getUnreadableColumns(const ContextPtr & query_context) const
+{
+    NameSet unreadable;
+
+    traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
+    {
+        auto table_unreadable = table->getUnreadableColumns(query_context);
+        unreadable.insert(table_unreadable.begin(), table_unreadable.end());
+        /// Always continue to the next table.
+        return false;
+    });
+
+    return unreadable;
+}
+
 std::optional<IStorage::ColumnSizeByName> StorageMerge::tryGetColumnSizes(const ContextPtr & query_context) const
 {
     try
@@ -4113,14 +4156,7 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
         if (!has_select_access)
         {
             const auto metadata = table->getInMemoryMetadataPtr(ctx, false);
-            for (const auto & column : metadata->getColumns())
-            {
-                if (access->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
-                {
-                    has_select_access = true;
-                    break;
-                }
-            }
+            has_select_access = !getColumnsSelectableByTrivialQuery(table, id, metadata->getColumns(), ctx).empty();
         }
 
         return !has_select_access || !table->supportsTrivialCountOptimization(nullptr, ctx) || getEffectiveRowPolicyFilter(*table, ctx);
