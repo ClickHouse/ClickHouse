@@ -5,6 +5,7 @@
 -- An insert into an Iceberg table with a text data file format used `ParallelFormattingOutputFormat`, whose thread
 -- writes to the file while the insert reads the file size to decide where to cut it (a data race under TSan).
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 SET output_format_parallel_formatting = 1, max_threads = 4, max_insert_threads = 1, max_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0;
 SET iceberg_insert_max_bytes_in_data_file = 100000;
