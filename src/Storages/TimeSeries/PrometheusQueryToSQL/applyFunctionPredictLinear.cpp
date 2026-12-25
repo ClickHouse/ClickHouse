@@ -5,7 +5,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
@@ -207,7 +207,7 @@ SQLQueryPiece applyFunctionPredictLinear(
     res.step = step;
 
     /// `predict_linear` always drops the metric name (PromQL: function outputs have no `__name__`).
-    return dropMetricName(std::move(res), context);
+    return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 }
 
 }

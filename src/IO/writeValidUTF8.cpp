@@ -107,7 +107,7 @@ void writeValidUTF8(const char * begin, const char * end, WriteBuffer & out)
             ++p;
             valid_start = p;
         }
-        else if (p + len > end)
+        else if (static_cast<size_t>(end - p) < len)
         {
             /// Sequence was not fully written to this buffer.
             break;
