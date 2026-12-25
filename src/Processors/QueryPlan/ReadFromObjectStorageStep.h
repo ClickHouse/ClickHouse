@@ -13,6 +13,7 @@ class LazilyReadFromObjectStorage;
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
 struct ObjectStorageTopKQueryConditionCacheKey;
+struct DeferredObjectSplit;
 
 class ReadFromObjectStorageStep : public SourceStepWithFilter
 {
@@ -47,6 +48,13 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
+
+    /// Removes only the PREWHERE inputs that the steps above do not use, and never for a data lake.
+    /// A file that gets its PREWHERE after the format (a format without PREWHERE) still reads them:
+    /// `StorageObjectStorageSource::createReader` adds the inputs of such a PREWHERE to the header of the format.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file. Whether a particular file may
@@ -158,6 +166,8 @@ private:
 #endif
 
     void createIterator();
+    /// Returns the iterator that splits a single object into buckets for `num_sources` sources on the first read, or nullptr.
+    std::shared_ptr<DeferredObjectSplit> tryDeferSplitSingleObject(const FormatFilterInfoPtr & format_filter_info, size_t num_sources);
 
     std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> makeTopKQueryConditionCacheKey() const;
 

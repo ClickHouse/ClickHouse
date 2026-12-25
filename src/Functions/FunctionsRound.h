@@ -3,18 +3,23 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnVector.h>
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
 #include <Functions/IFunction.h>
 #include <Common/intExp.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Core/Defines.h>
 #include <cmath>
 #include <type_traits>
@@ -473,12 +478,13 @@ private:
     using Op = FloatRoundingComputation<T, rounding_mode, scale_mode>;
     using LargeScaleOp = FloatRoundingLargeScale<rounding_mode, scale_mode>;
     using Container = typename ColumnVector<T>::Container;
+    using ContainerView = typename ColumnVector<T>::ContainerView;
 
     /// `intExp10` is exact up to 10^19.
     static constexpr int max_exact_digits = std::numeric_limits<UInt64>::digits10;
 
 public:
-    static NO_INLINE void apply(const Container & in, int digits, Container & out)
+    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
     {
         const size_t size = in.size();
         const T * __restrict p_in = in.data();
@@ -521,6 +527,7 @@ struct IntegerRoundingImpl
 private:
     using Op = IntegerRoundingComputation<T, rounding_mode, scale_mode, tie_breaking_mode>;
     using Container = typename ColumnVector<T>::Container;
+    using ContainerView = typename ColumnVector<T>::ContainerView;
 
     /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76 (at 10^153 for the 512-bit
     /// integers), `UInt256` also holds 10^77 (and `UInt512` holds 10^154).
@@ -532,7 +539,7 @@ private:
         return intExp10OfSize<T>(digits);
     }
 
-    static NO_INLINE void applyRuntimeScale(const Container & in, T scale, Container & out)
+    static NO_INLINE void applyRuntimeScale(ContainerView in, T scale, Container & out)
     {
         for (size_t i = 0; i < in.size(); ++i)
             Op::compute(&in[i], scale, &out[i]);
@@ -540,7 +547,7 @@ private:
 
 public:
     template <size_t scale>
-    static NO_INLINE void applyImpl(const Container & in, Container & out)
+    static NO_INLINE void applyImpl(ContainerView in, Container & out)
     {
         const T * end_in = in.data() + in.size();
 
@@ -571,7 +578,7 @@ public:
         }
     }
 
-    static NO_INLINE void apply(const Container & in, int digits, Container & out)
+    static NO_INLINE void apply(ContainerView in, int digits, Container & out)
     {
         if constexpr (scale_mode != ScaleMode::Negative)
         {
@@ -652,10 +659,11 @@ private:
     using NativeType = typename T::NativeType;
     using Op = IntegerRoundingComputation<NativeType, rounding_mode, ScaleMode::Negative, tie_breaking_mode>;
     using Container = typename ColumnDecimal<T>::Container;
+    using ContainerView = typename ColumnDecimal<T>::ContainerView;
 
 public:
     NO_SANITIZE_UNSIGNED_OVERFLOW
-    static NO_INLINE void apply(const Container & in, UInt32 in_scale, Container & out, Scale scale_arg)
+    static NO_INLINE void apply(ContainerView in, UInt32 in_scale, Container & out, Scale scale_arg)
     {
         const Int32 digits = static_cast<Int32>(in_scale) - scale_arg;
         if (digits <= 0)
@@ -797,7 +805,7 @@ public:
         const auto * value_col_typed = checkAndGetColumn<ColumnDecimal<T>>(value_col);
         if (value_col_typed)
         {
-            const typename ColumnDecimal<T>::Container & vec_src = value_col_typed->getData();
+            typename ColumnDecimal<T>::ContainerView vec_src = value_col_typed->getData();
 
             auto col_res = ColumnDecimal<T>::create(vec_src.size(), value_col_typed->getScale());
             auto & vec_res = col_res->getData();
@@ -898,15 +906,77 @@ public:
         return res;
     }
 
+    /// Rounding of a native number cannot throw: an integer that does not fit its type wraps around or stops at the
+    /// largest multiple of the scale, and a scale beyond the digits of the type gives zero. But a scale that is not
+    /// a value of `Scale` throws (see `getRoundingScales`), so the scale has to be a constant that is known to be one.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.empty() || arguments.size() > 2 || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
+            return {};
+
+        if (arguments.size() == 2)
+        {
+            if (!arguments[1].column)
+                return {};
+
+            const Field scale = arguments[1].column->getField();
+            if ((scale.getType() != Field::Types::Int64 && scale.getType() != Field::Types::UInt64)
+                || !accurateLessOrEqual(Field(Int64(std::numeric_limits<Scale>::min())), scale)
+                || !accurateLessOrEqual(scale, Field(Int64(std::numeric_limits<Scale>::max()))))
+                return {};
+        }
+        return false;
+    }
+
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
         return true;
     }
 
-    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         if (isNaNField(left) || isNaNField(right))
             return {};
+
+        /** A signed integer is rounded in its own type, and with a negative scale the result can be outside of the
+          * type. Then it wraps around: `round(toInt8(-128), -1)` is 126, and `ceil(toInt8(121), -1)` is -126.
+          * So these functions are not monotonic over all the values of a signed integer, only away from its limits:
+          * `floor` away from the minimum, `ceil` away from the maximum, `round` away from both. `trunc` rounds
+          * towards zero, so its result is always in the type.
+          *
+          * The scale is not known here. For every scale, the result is in the type for the values up to the largest
+          * multiple of the largest power of ten of the type (100 for `Int8`, 30000 for `Int16`): it is a multiple
+          * of every smaller power of ten as well, and for a larger scale the result is zero.
+          *
+          * An unsigned integer does not wrap around: its result is the largest multiple of the scale instead.
+          */
+        const IDataType * nested_type = &type;
+        if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(nested_type))
+            nested_type = low_cardinality_type->getDictionaryType().get();
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(nested_type))
+            nested_type = nullable_type->getNestedType().get();
+
+        const WhichDataType which(*nested_type);
+        if (which.isInt() && rounding_mode != RoundingMode::Trunc)
+        {
+            if (!which.isNativeInt())
+                return {};
+
+            const Int64 max_value = std::numeric_limits<Int64>::max() >> (8 * (sizeof(Int64) - nested_type->getSizeOfValueInMemory()));
+            Int64 power_of_ten = 1;
+            while (power_of_ten <= max_value / 10)
+                power_of_ten *= 10;
+            const Int64 largest_multiple = max_value / power_of_ten * power_of_ten;
+
+            const bool can_wrap_at_minimum = rounding_mode != RoundingMode::Ceil;
+            const bool can_wrap_at_maximum = rounding_mode != RoundingMode::Floor;
+            if (can_wrap_at_minimum && (left.isNull() || !accurateLessOrEqual(Field(-largest_multiple), left)))
+                return {};
+            if (can_wrap_at_maximum && (right.isNull() || !accurateLessOrEqual(right, Field(largest_multiple))))
+                return {};
+            return { .is_monotonic = true };
+        }
+
         return { .is_monotonic = true, .is_always_monotonic = true };
     }
 };
@@ -973,7 +1043,7 @@ public:
             in_column = castColumn(arguments[0], return_type);
 
         if (!array_type->equals(*return_type))
-            array_column = castColumn(arguments[1], std::make_shared<DataTypeArray>(return_type));
+            array_column = castColumn(arguments[1], make_intrusive<DataTypeArray>(return_type));
 
         const auto * in = in_column.get();
         auto boundaries = typeid_cast<const ColumnConst &>(*array_column).getValue<Array>();
@@ -1029,7 +1099,7 @@ private:
     }
 
     template <typename Container>
-    void NO_INLINE executeImplNumToNum(const Container & src, Container & dst, const Array & boundaries) const
+    void NO_INLINE executeImplNumToNum(PaddedSpan<const typename Container::value_type> src, Container & dst, const Array & boundaries) const
     {
         using ValueType = typename Container::value_type;
         VectorWithMemoryTracking<ValueType> boundary_values;

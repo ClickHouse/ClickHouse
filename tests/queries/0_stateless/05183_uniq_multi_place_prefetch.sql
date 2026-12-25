@@ -4,6 +4,10 @@ SET max_threads = 1;
 SET group_by_two_level_threshold = 0;
 SET group_by_two_level_threshold_bytes = 0;
 SET max_block_size = 1009;
+-- A state that was spilled to disk and merged back holds the same set in another order as well,
+-- so the serialized states compared below are equal only when the aggregation stays in memory.
+SET max_bytes_before_external_group_by = 0;
+SET max_bytes_ratio_before_external_group_by = 0;
 
 CREATE TABLE uniq_multi_place
 (

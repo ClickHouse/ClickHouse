@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreePartsMover.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Common/FailPoint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
@@ -99,6 +100,53 @@ private:
     }
 };
 
+/// Bytes of the parts that any table is moving off each disk, by disk name.
+struct PartsMovingOffDisks
+{
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, UInt64> bytes TSA_GUARDED_BY(mutex);
+};
+
+PartsMovingOffDisks & partsMovingOffDisks()
+{
+    static PartsMovingOffDisks instance;
+    return instance;
+}
+
+void countPartsMovingOffDisksUnlocked(MergeTreeMovingParts & parts_to_move, size_t from, PartsMovingOffDisks & moving_off)
+    TSA_REQUIRES(moving_off.mutex)
+{
+    for (size_t i = from; i < parts_to_move.size(); ++i)
+    {
+        auto & entry = parts_to_move[i];
+        String disk_name = entry.part->getDataPartStorage().getDiskName();
+        UInt64 bytes = entry.part->getBytesOnDisk();
+
+        UInt64 & counted = moving_off.bytes[disk_name];
+        scope_guard release = [disk_name, bytes]
+        {
+            auto & moving_off_disks = partsMovingOffDisks();
+            std::lock_guard lock(moving_off_disks.mutex);
+            auto it = moving_off_disks.bytes.find(disk_name);
+            chassert(it != moving_off_disks.bytes.end() && it->second >= bytes);
+            if (it == moving_off_disks.bytes.end())
+                return;
+            it->second -= std::min(it->second, bytes);
+            if (it->second == 0)
+                moving_off_disks.bytes.erase(it);
+        };
+        counted += bytes;
+        entry.moving_off_disk = std::move(release);
+    }
+}
+
+}
+
+void MergeTreePartsMover::countPartsMovingOffDisks(MergeTreeMovingParts & parts_to_move)
+{
+    auto & moving_off = partsMovingOffDisks();
+    std::lock_guard lock(moving_off.mutex);
+    countPartsMovingOffDisksUnlocked(parts_to_move, 0, moving_off);
 }
 
 bool MergeTreePartsMover::selectPartsForMove(
@@ -109,11 +157,15 @@ bool MergeTreePartsMover::selectPartsForMove(
     unsigned parts_to_move_by_policy_rules = 0;
     unsigned parts_to_move_by_ttl_rules = 0;
     double parts_to_move_total_size_bytes = 0.0;
+    size_t first_new_entry = parts_to_move.size();
 
     MergeTreeData::DataPartsVector data_parts = data->getDataPartsVectorForInternalUsage();
 
     if (data_parts.empty())
         return false;
+
+    auto & moving_off = partsMovingOffDisks();
+    std::lock_guard moving_off_lock(moving_off.mutex);
 
     std::unordered_map<DiskPtr, LargestPartsWithRequiredSize> need_to_move;
     const auto policy = data->getStoragePolicy();
@@ -132,8 +184,11 @@ bool MergeTreePartsMover::selectPartsForMove(
                 {
                     UInt64 required_maximum_available_space = static_cast<UInt64>(static_cast<double>(*total_space) * policy->getMoveFactor());
 
-                    if (*unreserved_space < required_maximum_available_space && !disk->isBroken())
-                        need_to_move.emplace(disk, required_maximum_available_space - *unreserved_space);
+                    auto moving_off_it = moving_off.bytes.find(disk->getName());
+                    UInt64 free_after_moves = *unreserved_space + (moving_off_it != moving_off.bytes.end() ? moving_off_it->second : 0);
+
+                    if (free_after_moves < required_maximum_available_space && !disk->isBroken())
+                        need_to_move.emplace(disk, required_maximum_available_space - free_after_moves);
                 }
             }
         }
@@ -212,6 +267,8 @@ bool MergeTreePartsMover::selectPartsForMove(
             parts_to_move_total_size_bytes += static_cast<double>(part->getBytesOnDisk());
         }
     }
+
+    countPartsMovingOffDisksUnlocked(parts_to_move, first_new_entry, moving_off);
 
     if (!parts_to_move.empty())
     {
@@ -347,6 +404,16 @@ void MergeTreePartsMover::swapClonedPart(TemporaryClonedPart & cloned_part) cons
             cloned_part.part->name,
             active_part ? active_part->name : "doesn't exist",
             cloned_part.part->getDataPartStorage().getFullPath(),
+            data->allowRemoveStaleMovingParts() ? "will be removed" : "will remain intact (set <allow_remove_stale_moving_parts> in config.xml, exercise caution when using)");
+        return;
+    }
+
+    /// A copy made while a transaction was removing the part has that transaction's `removal_tid`, but not its lock
+    if (const auto removal_tid = cloned_part.part->version->getInfo().removal_tid; !removal_tid.isEmpty())
+    {
+        LOG_INFO(log,
+            "Failed to swap {}. It was copied while transaction {} was removing it. Part on path '{}' {}",
+            cloned_part.part->name, removal_tid, cloned_part.part->getDataPartStorage().getFullPath(),
             data->allowRemoveStaleMovingParts() ? "will be removed" : "will remain intact (set <allow_remove_stale_moving_parts> in config.xml, exercise caution when using)");
         return;
     }

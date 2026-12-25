@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Functions for Working with Dictionaries'
 sidebarTitle: 'Dictionaries'
-slug: /sql-reference/functions/ext-dict-functions
 title: 'Functions for Working with Dictionaries'
 doc_type: 'reference'
 ---
@@ -727,7 +726,7 @@ Returns the descendants for the key. [`Array(UInt64)`](/reference/data-types/arr
 
 **Examples**
 
-**Get the first-level children of a dictionary**
+**Get the second-level descendants of a key**
 
 ```sql title=Query
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;

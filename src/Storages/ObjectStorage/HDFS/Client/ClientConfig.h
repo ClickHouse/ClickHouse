@@ -5,6 +5,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Poco/Timespan.h>
 
+#include <optional>
+#include <utility>
+
+
+namespace DB
+{
+class RemoteHostFilter;
+}
 
 namespace DB::HDFS
 {
@@ -31,11 +39,29 @@ private:
     MapWithMemoryTracking<String, String> values;
 };
 
+/// How the client checks the addresses of the datanodes, which the namenode returns, with `remote_url_allow_hosts`.
+struct DatanodeHostFilter
+{
+    /// Null: the addresses are not checked. There is no configuration of the server (in the tools), or the client is
+    /// of a disk of the server configuration, whose endpoint is not checked with the list either.
+    const RemoteHostFilter * filter = nullptr;
+
+    /// The host and the port of the endpoint of a disk that was created with SQL, as its URI has them. The endpoint
+    /// was checked with the list when the disk was created, and the disk is kept if the list excludes the endpoint later
+    /// (see `RemoteHostFilterCheck`), so the datanodes of the disk are checked while the list allows its endpoint.
+    /// Not set for a table, a table function and a database: their datanodes are always checked.
+    std::optional<std::pair<String, UInt16>> disk_endpoint;
+};
+
 /// The settings of the client, parsed from the configuration once.
 /// The defaults are the ones of libhdfs3.
 struct ClientSettings
 {
-    explicit ClientSettings(const Configuration & config);
+    explicit ClientSettings(const Configuration & config, DatanodeHostFilter datanode_host_filter_ = {});
+
+    /// The addresses of the datanodes come from the namenode, and the client connects to them, so they are checked
+    /// with `remote_url_allow_hosts`, see `DatanodeHostFilter`. Throws `UNACCEPTABLE_URL`.
+    void checkDatanodeAddress(const String & host, UInt32 port) const;
 
     /// `hadoop.security.authentication`: `simple` or `kerberos`.
     bool use_kerberos = false;
@@ -92,6 +118,7 @@ struct ClientSettings
     [[nodiscard]] VectorWithMemoryTracking<String> getNameNodesOfNameService(const String & name) const;
 
     const Configuration config;
+    const DatanodeHostFilter datanode_host_filter;
 };
 
 }
