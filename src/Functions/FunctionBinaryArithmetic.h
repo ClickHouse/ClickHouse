@@ -59,9 +59,8 @@
 #include <Core/AccurateComparison.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
-
-#include <absl/container/inlined_vector.h>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -527,7 +526,7 @@ private:
 
         const size_t b_repeated_size = N + 15;
 
-        absl::InlinedVector<UInt8, 64> b_repeated(b_repeated_size);
+        InlinedVectorWithMemoryTracking<UInt8, 64> b_repeated(b_repeated_size);
 
         for (size_t i = 0; i < b_repeated_size; ++i)
             b_repeated[i] = b[i % N];
@@ -2724,6 +2723,12 @@ public:
         /// divideOrNull, intDivOrNull, moduloOrNull or positiveModuloOrNull, because it will return
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
+    }
+
+    /// A `Nullable` divisor is handled by the function itself only to avoid a division by zero in the rows with NULL.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
+    {
+        return (useDefaultImplementationForNulls() || division_by_nullable) && useDefaultImplementationForLowCardinalityColumns();
     }
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
