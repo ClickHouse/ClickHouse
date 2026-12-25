@@ -94,7 +94,11 @@ public:
         chassert(!has_default || attributes_to_fetch_size == attributes_to_fetch_default_values_columns->size());
 
         for (size_t i = 0; i < attributes_to_fetch_size; ++i)
+        {
+            /// The dictionary may have been replaced by one without this attribute after the analysis of the query.
+            std::ignore = structure.getAttribute(attributes_to_fetch_names[i]);
             attributes_to_fetch_name_to_index.emplace(attributes_to_fetch_names[i], i);
+        }
 
         if (attributes_to_fetch_name_to_index.size() != attributes_to_fetch_name_to_index.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Attribute names to fetch should be unique");
