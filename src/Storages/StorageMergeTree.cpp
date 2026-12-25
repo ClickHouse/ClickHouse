@@ -5416,9 +5416,12 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
             /// empty part is dropped right away, as before: keeping it active until the
             /// covered parts are gone would change the long-standing visible behavior of
             /// ordinary tables (an extra active part lingering after TRUNCATE or DETACH).
-            if (hasCoveredRetiredParts(part, parts_lock))
+            /// The outdated parts that are still being loaded after a restart are not known yet, as in `grabOldParts`:
+            /// a covered part among them would become active again on a follower that has loaded this part as
+            /// `Outdated` before (`loadNewlyAppearedParts` looks below an outdated covering part).
+            if (!outdated_data_parts_loading_finished.load() || hasCoveredRetiredParts(part, parts_lock))
             {
-                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part->name);
+                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed or not loaded yet", part->name);
                 return Verdict::Skip;
             }
         }
