@@ -176,11 +176,8 @@ MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_trunca
             summary_offset, groups_end, footer_offset);
 
     const ByteRange groups{summary_offset, groups_end - summary_offset};
-    ByteRange skipped;
-    if (!with_chunks)
-        skipped = findChunkIndexes(file.read({groups_end, footer_offset - groups_end}), groups);
-
-    const auto [before, after] = groups.subtract(skipped);
+    const ByteRange chunk_indexes = findChunkIndexes(file.read({groups_end, footer_offset - groups_end}), groups);
+    const auto [before, after] = groups.subtract(with_chunks ? ByteRange{} : chunk_indexes);
     for (const ByteRange & range : {before, after})
     {
         forEachMCAPRecord(file.read(range), "summary section", [&](MCAPOpcode opcode, std::string_view record)
