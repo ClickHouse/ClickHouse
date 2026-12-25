@@ -23,7 +23,9 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Common/quoteString.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/MutationCommands.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
@@ -41,7 +43,6 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
-#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -79,12 +80,14 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_size_bytes;
+    extern const TimeSeriesSettingsMap tags_to_columns;
     extern const TimeSeriesSettingsUInt64 version;
 }
 
 namespace ErrorCodes
 {
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_UPDATE_COLUMN;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -102,7 +105,7 @@ namespace
     /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
     /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
     /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
-    /// found here stay usable while the mutex is held. Only their names and targets are read under the mutex.
+    /// found here stay usable while the mutex is held. Only their names, targets and settings are read under the mutex.
     struct InnerTargetOwners
     {
         std::mutex mutex;
@@ -125,12 +128,11 @@ namespace
     }
 
     /// Only the settings which don't affect the stored data can be altered
-    /// (`id_generator` and `filter_by_min_time_and_max_time` apply to tables of earlier versions, `native_histogram_bucket_limit` to tables
+    /// (`filter_by_min_time_and_max_time` applies to tables of earlier versions, `native_histogram_bucket_limit` to tables
     /// storing histogram samples, see checkTimeSeriesSettings).
     void checkSettingCanBeAltered(std::string_view setting_name, std::string_view storage_name)
     {
-        if ((setting_name != "id_generator")
-            && (setting_name != "filter_by_min_time_and_max_time")
+        if ((setting_name != "filter_by_min_time_and_max_time")
             && (setting_name != "native_histogram_bucket_limit")
             && (setting_name != "metric_families_deduplication_cache_size_bytes")
             && (setting_name != "metric_families_deduplication_cache_expiration_seconds")
@@ -642,7 +644,18 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
     }
 }
 
-bool StorageTimeSeries::isInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context)
+NameSet StorageTimeSeries::getIdentifyingColumnsOfTagsTable() const
+{
+    NameSet columns{TimeSeriesColumnNames::ID, TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags};
+    auto settings = getStorageSettings();
+    const Map & tags_to_columns = (*settings)[TimeSeriesSetting::tags_to_columns];
+    for (const auto & tag_name_and_column_name : tags_to_columns)
+        columns.insert(tag_name_and_column_name.safeGet<Tuple>().at(1).safeGet<String>());
+    return columns;
+}
+
+std::optional<NameSet>
+StorageTimeSeries::tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context)
 {
     if (table_id.hasUUID())
     {
@@ -653,17 +666,20 @@ bool StorageTimeSeries::isInnerTagsTable(const StorageID & table_id, const Conte
         {
             const auto * target = it->second->tryGetTarget(ViewTarget::Tags);
             if (target && target->is_inner_table && target->table_id.uuid == table_id.uuid)
-                return true;
+                return it->second->getIdentifyingColumnsOfTagsTable();
         }
     }
 
     /// In a database without UUIDs an inner table is known by its name.
     auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
     if (!database)
-        return false;
+        return std::nullopt;
 
     auto owner = castStorage<StorageTimeSeries>(tryGetOwnerStorage(database, table_id.table_name, local_context), DeferredTable::Skip);
-    return owner && owner->isInnerTable(ViewTarget::Tags) && owner->tryGetTargetTableID(ViewTarget::Tags, local_context) == table_id;
+    if (!owner || !owner->isInnerTable(ViewTarget::Tags) || owner->tryGetTargetTableID(ViewTarget::Tags, local_context) != table_id)
+        return std::nullopt;
+
+    return owner->getIdentifyingColumnsOfTagsTable();
 }
 
 void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
@@ -677,54 +693,88 @@ void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
     if (!id_column)
         return;
 
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table_id, local_context);
+    if (!identifying_columns)
+        return;
+
     const auto & id_default = id_column->default_desc;
 
     auto changes_id_default = [&](const AlterCommand & command)
     {
-        if (command.ignore)
+        if (command.type != AlterCommand::MODIFY_COLUMN || command.column_name != TimeSeriesColumnNames::ID)
             return false;
-
-        const bool is_id = command.column_name == TimeSeriesColumnNames::ID;
-
-        if (command.type == AlterCommand::MODIFY_COLUMN)
-        {
-            if (!is_id)
-                return false;
-            if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
-                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
-                || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
-                return true;
-            if (!command.default_expression)
-                return false;
-            ColumnDefault new_default;
-            new_default.kind = command.default_kind;
-            new_default.expression = command.default_expression;
-            return !(new_default == id_default);
-        }
-
-        if (command.type == AlterCommand::DROP_COLUMN)
-            return is_id && !command.clear && !command.partition;
-
-        if (command.type == AlterCommand::RENAME_COLUMN)
-        {
-            if (is_id)
-                return true;
-            /// The new name of the column is written to the expression.
-            IdentifierNameSet names;
-            if (id_default.expression)
-                id_default.expression->collectIdentifierNames(names);
-            return names.contains(command.column_name);
-        }
-
-        return false;
+        if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+            || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+            || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+            return true;
+        if (!command.default_expression)
+            return false;
+        ColumnDefault new_default;
+        new_default.kind = command.default_kind;
+        new_default.expression = command.default_expression;
+        return !(new_default == id_default);
     };
 
-    if (std::ranges::none_of(commands, changes_id_default) || !isInnerTagsTable(table_id, local_context))
+    auto removes_identifying_column = [&](const AlterCommand & command)
+    {
+        if (command.type != AlterCommand::DROP_COLUMN && command.type != AlterCommand::RENAME_COLUMN)
+            return false;
+        if (identifying_columns->contains(command.column_name))
+            return true;
+        if (command.type != AlterCommand::RENAME_COLUMN || !id_default.expression)
+            return false;
+        /// The new name of the column is written to the `DEFAULT` expression of `id`.
+        IdentifierNameSet names;
+        id_default.expression->collectIdentifierNames(names);
+        return names.contains(command.column_name);
+    };
+
+    for (const auto & command : commands)
+    {
+        if (command.ignore)
+            continue;
+
+        if (changes_id_default(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot change or remove the DEFAULT expression of column `id` of the inner tags table of a TimeSeries table: "
+                "the same time series would get another identifier");
+
+        if (removes_identifying_column(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot clear, drop or rename column {} of the inner tags table of a TimeSeries table: "
+                "the identifiers and the labels of the stored time series can't be changed",
+                backQuote(command.column_name));
+    }
+}
+
+void StorageTimeSeries::checkMutationOfInnerTableIsPossible(
+    const StorageID & table_id, const MutationCommands & commands, const ContextPtr & local_context)
+{
+    /// A replica must apply what its initiator has already committed.
+    if (isSecondaryDDLReplay(local_context))
         return;
 
-    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-        "Cannot change or remove the DEFAULT expression of column `id` of the inner tags table of a TimeSeries table: "
-        "the same time series would get another identifier");
+    auto changed_columns = commands.getAllUpdatedColumns();
+    for (const auto & command : commands)
+    {
+        if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+            changed_columns.insert(command.column_name);
+    }
+    if (changed_columns.empty())
+        return;
+
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table_id, local_context);
+    if (!identifying_columns)
+        return;
+
+    for (const auto & column_name : changed_columns)
+    {
+        if (identifying_columns->contains(column_name))
+            throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
+                "Cannot update or materialize column {} of the inner tags table of a TimeSeries table: "
+                "the identifiers and the labels of the stored time series can't be changed",
+                backQuote(column_name));
+    }
 }
 
 
@@ -939,11 +989,19 @@ bool StorageTimeSeries::optimize(
 }
 
 
-void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, ContextPtr) const
+void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// A server must not alter the definition of a table with a version it doesn't support:
     /// it would rewrite the stored definition according to its own schema.
     checkTimeSeriesVersionIsSupported(*this);
+
+    auto check_setting = [&](std::string_view setting_name)
+    {
+        /// An older initiator could alter `id_generator`, and a replica must apply what its initiator has already committed.
+        if (setting_name == "id_generator" && isSecondaryDDLReplay(local_context))
+            return;
+        checkSettingCanBeAltered(setting_name, getName());
+    };
 
     for (const auto & command : commands)
     {
@@ -952,13 +1010,13 @@ void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, Con
         if (command.type == AlterCommand::MODIFY_SETTING)
         {
             for (const auto & change : command.settings_changes)
-                checkSettingCanBeAltered(change.name, getName());
+                check_setting(change.name);
             continue;
         }
         if (command.type == AlterCommand::RESET_SETTING)
         {
             for (const auto & name : command.settings_resets)
-                checkSettingCanBeAltered(name, getName());
+                check_setting(name);
             continue;
         }
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, getName());
@@ -1792,8 +1850,11 @@ CREATE TABLE my_table ENGINE=TimeSeries
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))
 ```
 
-The `DEFAULT` expression can't be changed later, because the same time series would get another identifier.
-Since version 27.1, an `ALTER` of the inner tags table which changes or removes this expression is refused.
+The identifiers can't be changed after the table is created.
+Since version 27.1, the following statements on the inner tags table are refused:
+
+- an `ALTER` which changes or removes the `DEFAULT` expression of the `id` column, because the same time series would get another identifier;
+- a statement which updates, materializes, clears, drops or renames `id`, `metric_name`, `tags`, or a column from the `tags_to_columns` setting.
 
 The `id` column can be of any comparable non-Nullable type. The `id` types declared in the samples and tags inner tables must match.
 
@@ -1921,10 +1982,11 @@ Changing `native_histogram_bucket_limit` applies to the inserts started after th
 checked again.
 
 <Note>
-Tables of earlier [versions](#schema-versioning) can also change the settings of those versions which don't affect the stored data:
-`id_generator` (version 9 or earlier) and `filter_by_min_time_and_max_time` (version 7 or earlier).
-Changing `id_generator` while data is already in the tags table can produce different IDs for the same metric+tag combination — old rows keep their old IDs, new rows use the new generator.
-After such a change the Prometheus HTTP API endpoints `/api/v1/series`, `/api/v1/labels` and `/api/v1/label/<name>/values`
+Tables of [version](#schema-versioning) 7 or earlier can also change the `filter_by_min_time_and_max_time` setting.
+
+Since version 27.1, the `id_generator` setting (tables of version 9 or earlier) can't be changed.
+Before that it could be changed, so a table changed earlier can contain two identifiers for the same metric name and tags.
+For such a table the Prometheus HTTP API endpoints `/api/v1/series`, `/api/v1/labels` and `/api/v1/label/<name>/values`
 may return the time series written with the previous generator even if they have no samples in the requested time range.
 </Note>
 

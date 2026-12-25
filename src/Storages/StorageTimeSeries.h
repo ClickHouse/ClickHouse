@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
@@ -7,6 +8,7 @@
 #include <base/defines.h>
 #include <array>
 #include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -86,10 +88,15 @@ public:
     /// a `TimeSeries` table, its target, or a table behind that target.
     static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
 
-    /// Throws if the ALTER changes or removes the `DEFAULT` of the column `id` of the inner tags table of a `TimeSeries` table:
-    /// the stored identifiers were calculated with that expression.
+    /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER changes or removes the `DEFAULT` of its
+    /// column `id`, or clears, drops or renames a column which identifies a time series: the stored identifiers were calculated
+    /// with that expression from these columns.
     static void checkAlterOfInnerTableIsPossible(
         const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
+
+    /// The same for mutations: throws if they update or materialize a column which identifies a time series.
+    static void checkMutationOfInnerTableIsPossible(
+        const StorageID & table_id, const MutationCommands & commands, const ContextPtr & local_context);
 
     void readImpl(
         QueryPlan & query_plan,
@@ -175,8 +182,10 @@ private:
     void registerInnerTargets();
     void unregisterInnerTargets();
 
-    /// Whether the table is the inner tags table of a `TimeSeries` table of this server, whatever its name is now.
-    static bool isInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context);
+    /// The columns which identify a time series in the inner tags table of a `TimeSeries` table of this server, whatever the name of
+    /// the inner table is now. Returns nullopt if the table isn't such an inner table.
+    static std::optional<NameSet> tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context);
+    NameSet getIdentifyingColumnsOfTagsTable() const;
 
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;

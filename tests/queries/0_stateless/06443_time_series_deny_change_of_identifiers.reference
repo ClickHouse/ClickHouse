@@ -1,0 +1,87 @@
+-- the DEFAULT is changed or removed
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id REMOVE DEFAULT: refused, same
+MODIFY COLUMN id UInt64 MATERIALIZED cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 MATERIALIZED sipHash64(tags): refused, same
+RENAME COLUMN tags TO labels: refused, same
+ADD COLUMN x UInt8, MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+-- the DEFAULT stays
+MODIFY COLUMN id CODEC(ZSTD(3)): accepted, same
+COMMENT COLUMN id 'The identifier': accepted, same
+CODEC(ZSTD(3))	The identifier
+MODIFY COLUMN id UInt64: accepted, same
+MODIFY COLUMN id UInt64 DEFAULT sipHash64(tags): accepted, same
+MODIFY COLUMN IF EXISTS no_such_column DEFAULT 1: accepted, same
+ADD COLUMN extra UInt8: accepted, same
+RENAME COLUMN extra TO renamed_extra: accepted, same
+-- through an alias
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id CODEC(ZSTD(1)): accepted, same
+CODEC(ZSTD(1))
+UPDATE tags = map() WHERE 1: refused
+-- the inner table is renamed
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+UPDATE tags = map() WHERE 1: refused
+-- the labels
+UPDATE tags = map() WHERE 1: refused
+UPDATE b = '3' WHERE 1: refused
+ADD COLUMN extra UInt8: accepted
+UPDATE extra = 1, tags = map() WHERE 1: refused
+CLEAR COLUMN tags: refused
+CLEAR COLUMN b: refused
+CLEAR COLUMN b IN PARTITION ID '202601': refused
+DROP COLUMN b, ADD COLUMN b String: refused
+RENAME COLUMN b TO c: refused
+1	m	{'__name__':'m','a':'1','b':'2'}	2	0
+UPDATE extra = 1 WHERE 1: accepted
+1	m	{'__name__':'m','a':'1','b':'2'}	2	1
+CLEAR COLUMN extra: accepted
+DROP COLUMN extra: accepted
+DELETE WHERE 0: accepted
+-- id is not in the sorting key
+MODIFY COLUMN id UInt64 ALIAS cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 EPHEMERAL: refused, same
+RENAME COLUMN id TO identifier: refused, same
+CLEAR COLUMN id: refused, same
+DROP COLUMN id: refused, same
+UPDATE id = 1 WHERE 1: refused
+MATERIALIZE COLUMN id: refused
+-- lightweight updates
+ADD COLUMN extra UInt8: accepted
+UPDATE ... SET tags = map(): refused
+UPDATE tags = map() WHERE 1 SETTINGS alter_update_mode = 'lightweight_force': refused
+UPDATE ... SET extra = 1: accepted
+UPDATE extra = 1 WHERE 1 SETTINGS alter_update_mode = 'lightweight_force': accepted
+UPDATE ... SET tags = map(): refused
+UPDATE tags = map() WHERE 1 SETTINGS alter_update_mode = 'lightweight_force': refused
+UPDATE ... SET extra = 1: accepted
+UPDATE extra = 1 WHERE 1 SETTINGS alter_update_mode = 'lightweight_force': accepted
+-- the generated DEFAULT
+MODIFY COLUMN id <generated type and DEFAULT>: accepted, same
+MODIFY COLUMN id REMOVE DEFAULT: refused, same
+-- the DEFAULT of a table of version 0 reads the column all_tags
+RENAME COLUMN all_tags TO labels: refused, same
+-- a database without UUIDs
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id CODEC(ZSTD(3)): accepted, same
+UPDATE tags = map() WHERE 1: refused
+-- an ordinary table
+MODIFY COLUMN id DEFAULT cityHash64(tags): accepted, changed
+MODIFY COLUMN id REMOVE DEFAULT: accepted, changed
+UPDATE tags = map() WHERE 1: accepted
+CLEAR COLUMN tags: accepted
+-- an external tags table
+MODIFY COLUMN id DEFAULT cityHash64(tags): accepted, changed
+UPDATE tags = map() WHERE 1: accepted
+-- the setting id_generator of earlier versions
+ts_inner
+MODIFY SETTING id_generator = 'cityHash64(tags)': refused
+RESET SETTING id_generator: refused
+MODIFY SETTING tags_deduplication_cache_size_bytes = 1000000: accepted
+id_generator = 'sipHash64(tags)'	tags_deduplication_cache_size_bytes = 1000000
+ts_external
+MODIFY SETTING id_generator = 'cityHash64(tags)': refused
+RESET SETTING id_generator: refused
+MODIFY SETTING tags_deduplication_cache_size_bytes = 1000000: accepted
+id_generator = 'sipHash64(tags)'	tags_deduplication_cache_size_bytes = 1000000

@@ -607,6 +607,8 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
 
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(table->getStorageID(), mutation_commands, context);
+
     BlockIO res;
     res.pipeline = table->updateLightweight(mutation_commands, context);
     res.pipeline.addStorageHolder(table);
@@ -720,6 +722,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 }
                 const StoragePtr & mutated_table = mutation_chain.back();
                 mutated_table->checkMutationIsPossible(*mutation_commands, settings);
+                StorageTimeSeries::checkMutationOfInnerTableIsPossible(mutated_table->getStorageID(), *mutation_commands, context);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
                 auto metadata_snapshot = mutated_table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a

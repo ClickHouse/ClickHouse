@@ -667,6 +667,7 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
         local_context->getInitialQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(target_storage->getStorageID(), commands, local_context);
     auto pipeline = target_storage->updateLightweight(commands, local_context);
 
     /// The caller locks the alias, not the target, so the target needs its own share lock held

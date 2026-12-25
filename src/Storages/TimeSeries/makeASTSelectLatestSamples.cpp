@@ -112,7 +112,7 @@ ASTPtr makeASTSelectLatestSamples(
         makeASTFunction("toDateTime64", latest_sample_of("timeSeriesTimestampOfLastToGrid"), make_intrusive<ASTLiteral>(UInt64{3})));
     builder.select_list.back()->setAlias(LAST_TIMESTAMP_COLUMN);
 
-    /// The same tags can come from different identifiers (e.g. after a change of `id_generator`), they are one series.
+    /// The same tags can come from different identifiers (e.g. earlier versions allowed to change `id_generator`), they are one series.
     builder.group_by.push_back(make_intrusive<ASTIdentifier>(GROUP_COLUMN));
 
     /// Skips the series whose latest sample is a stale marker (and the ones without samples, whose value is NULL).

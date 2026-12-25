@@ -1282,7 +1282,7 @@ namespace
     /// 2. The samples table physically stores `id` with exactly the type the range is made for.
     /// 3. A probe query on the tags table (and the time ranges table if any) finds NO time-eligible series of the metric that either
     ///    fails the matchers other than the one on `__name__` (the selector does not select the whole metric) or has an id outside
-    ///    the range (rows written before an `ALTER ... MODIFY SETTING id_generator`).
+    ///    the range (rows written before an `ALTER ... MODIFY SETTING id_generator`, which earlier versions allowed).
     ASTPtr tryMakeWholeMetricIDRangeConditions(
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
         const PrometheusQueryTree::MatcherList & matchers,
