@@ -48,7 +48,6 @@ public:
                 arguments[0].type->getName());
 
         ColumnWithTypeAndName element{nullptr, array_type->getNestedType(), "element"};
-        /// Validate the comparison independently of the replacement's type.
         equals_resolver->build({element, arguments[1]});
 
         auto selection = if_resolver->build({{nullptr, make_intrusive<DataTypeUInt8>(), "matches"}, arguments[2], element});
@@ -66,7 +65,6 @@ public:
         const auto & result_element_type = assert_cast<const DataTypeArray &>(*result_type).getNestedType();
         const size_t elements_count = array.getData().size();
 
-        /// Empty arrays can have element type `Nothing`; no comparison or selection is needed.
         if (elements_count == 0)
             return ColumnArray::create(result_element_type->createColumn(), array.getOffsetsPtr());
 
@@ -76,7 +74,6 @@ public:
         auto comparison = equals_resolver->build(comparison_arguments);
         auto matches = comparison->execute(comparison_arguments, comparison->getResultType(), elements_count, false);
 
-        /// Compare the original elements before `if` converts the result to a common type.
         ColumnsWithTypeAndName selection_arguments{
             {matches, comparison->getResultType(), "matches"},
             {arguments[2].column->replicate(array.getOffsets()), arguments[2].type, "new_value"},
