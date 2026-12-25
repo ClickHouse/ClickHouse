@@ -28,6 +28,18 @@ SUPPORT_IS_DISABLED
 -- delta through a view on the target of an alias, writes off, asynchronous insert that does not wait
 SUPPORT_IS_DISABLED
 -- rows queued by it: 0
+-- delta through a view on the source, writes off, errors of views ignored, both insert modes: refused
+SUPPORT_IS_DISABLED
+SUPPORT_IS_DISABLED
+-- rows queued by it: 0
+-- errors of views ignored, a view with a dropped target and one refused behind an alias: accepted and flushed
+-- accepted and flushed: rc=0 output_lines=0
+1
+-- errors of views ignored, writes off, one target cannot be read, the metadata of another cannot be loaded: accepted and flushed
+-- accepted and flushed: rc=0 output_lines=0
+1
+-- the same with errors of views not ignored: refused
+CANNOT_EXTRACT_TABLE_STRUCTURE
 -- a view whose target is dropped, asynchronous insert that does not wait: refused, as the flush would
 UNKNOWN_TABLE
 -- the same with ignore_materialized_views_with_dropped_target_table: still accepted on the initiator
@@ -54,6 +66,11 @@ SUPPORT_IS_DISABLED
 agree
 agree
 -- a view that writes into its own source through an alias, both insert modes: refused
+TOO_DEEP_RECURSION
+TOO_DEEP_RECURSION
+-- two views that write into the source of each other, both insert modes, also with errors of views ignored: refused
+TOO_DEEP_RECURSION
+TOO_DEEP_RECURSION
 TOO_DEEP_RECURSION
 TOO_DEEP_RECURSION
 -- delta through a refreshable view on the source, writes off: still accepted on the initiator
