@@ -2320,6 +2320,8 @@ void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
     context->setSetting("query_plan_optimize_lazy_final", false);
     context->setSetting("cascades_aggregation_pushdown", false);
     context->setSetting("query_plan_fuse_filter_into_array_join", false);
+    /// The read would return the distances from the index in a column that a read without the index does not fill.
+    context->setSetting("query_plan_try_use_vector_search", false);
     /// The server reads from the text index again when it runs the document.
     context->setSetting("query_plan_direct_read_from_text_index", false);
 }
