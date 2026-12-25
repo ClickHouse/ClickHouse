@@ -4619,16 +4619,29 @@ DataTypePtr IMergeTreeDataPart::tryGetRecordedColumnType(const String & column_n
     return missing && !missing->type_name.empty() ? getStoredDataType(missing->type_name) : nullptr;
 }
 
-bool IMergeTreeDataPart::hasProjectionOfRetypedColumns(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+bool IMergeTreeDataPart::hasProjectionOfRetypedColumns(
+    const ProjectionDescription & projection,
+    const ColumnsDescription & table_columns,
+    const AlterConversionsPtr & alter_conversions) const
 {
     auto it = projection_parts.find(projection.name);
     return it != projection_parts.end() && !it->second->is_broken
-        && isProjectionPartOfRetypedColumns(projection, *it->second, table_columns);
+        && isProjectionPartOfRetypedColumns(projection, *it->second, table_columns, alter_conversions);
 }
 
 bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
-    const ProjectionDescription & projection, const IMergeTreeDataPart & projection_part, const ColumnsDescription & table_columns) const
+    const ProjectionDescription & projection,
+    const IMergeTreeDataPart & projection_part,
+    const ColumnsDescription & table_columns,
+    const AlterConversionsPtr & alter_conversions) const
 {
+    auto get_name_in_part = [&](const String & column_name)
+    {
+        return alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
+    };
+
     auto is_extended_enum = [](const DataTypePtr & from, const DataTypePtr & to)
     {
         auto from_enum = removeNullable(from);
@@ -4675,7 +4688,8 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
         for (const auto & column : projection.sample_block)
         {
             auto name_in_storage = get_name_in_storage(column.name);
-            if (!getColumnPosition(name_in_storage) && projection_part.tryGetRecordedColumnType(name_in_storage))
+            auto name_in_part = get_name_in_part(name_in_storage);
+            if (!getColumnPosition(name_in_part) && projection_part.tryGetRecordedColumnType(name_in_part))
                 add_column(name_in_storage);
         }
 
@@ -4684,7 +4698,7 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
             /// The order by a column itself is kept when only the meaning of the stored values changes.
             if (const auto * identifier = key->as<ASTIdentifier>())
             {
-                auto type = tryGetRecordedColumnType(identifier->name());
+                auto type = tryGetRecordedColumnType(get_name_in_part(identifier->name()));
                 auto table_column = table_columns.tryGetPhysical(identifier->name());
                 if (type && table_column && isRepresentationPreservingConversion(type.get(), table_column->type.get()))
                     continue;
@@ -4708,14 +4722,15 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
 
         if (auto table_column = table_columns.tryGetPhysical(column_name))
         {
-            auto type_in_this_part = tryGetRecordedColumnType(column_name);
-            auto recorded_type = type_in_this_part ? type_in_this_part : projection_part.tryGetRecordedColumnType(column_name);
+            auto name_in_part = get_name_in_part(column_name);
+            auto type_in_this_part = tryGetRecordedColumnType(name_in_part);
+            auto recorded_type = type_in_this_part ? type_in_this_part : projection_part.tryGetRecordedColumnType(name_in_part);
 
             /// `equals` ignores a time zone and a custom name, the names of the types do not. The values that this part stores for
             /// an `Enum` stay what they were when it gets more of them, but its default is the smallest one.
             if (recorded_type
                 && (!recorded_type->equals(*table_column->type) || recorded_type->getName() != table_column->type->getName())
-                && !(getColumnPosition(column_name) && is_extended_enum(recorded_type, table_column->type)))
+                && !(getColumnPosition(name_in_part) && is_extended_enum(recorded_type, table_column->type)))
                 return true;
 
             if (type_in_this_part)

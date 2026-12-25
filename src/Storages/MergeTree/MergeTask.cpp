@@ -1990,13 +1990,15 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
-        for (const auto & part : global_ctx->future_part->parts)
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
+            const auto & part = global_ctx->future_part->parts[part_num];
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
                 projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
-                projection_part_has_old_types |= part->hasProjectionOfRetypedColumns(projection, parent_table_columns);
+                projection_part_has_old_types |= part->hasProjectionOfRetypedColumns(
+                    projection, parent_table_columns, global_ctx->alter_conversions[part_num]);
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))

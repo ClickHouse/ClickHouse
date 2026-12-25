@@ -1391,7 +1391,7 @@ static void splitAndModifyMutationCommands(
                 const auto & projections = metadata_snapshot->getProjections();
                 if (command.type == MutationCommand::Type::MATERIALIZE_PROJECTION && projections.has(command.projection_name)
                     && (!part->hasProjection(command.projection_name)
-                        || part->hasProjectionOfRetypedColumns(projections.get(command.projection_name), table_columns)))
+                        || part->hasProjectionOfRetypedColumns(projections.get(command.projection_name), table_columns, alter_conversions)))
                 {
                     for (const auto & column : projections.get(command.projection_name).required_columns)
                     {
@@ -3169,6 +3169,7 @@ struct MutationContext
 
     FutureMergedMutatedPartPtr future_part;
     MergeTreeData::DataPartPtr source_part;
+    AlterConversionsPtr alter_conversions;
     StorageMetadataPtr metadata_snapshot;
     StorageSnapshotPtr storage_snapshot;
     DiskPtr disk;
@@ -4134,7 +4135,7 @@ private:
 
             bool need_recalculate =
                 (ctx->materialized_projections.contains(projection.name)
-                || ctx->source_part->hasProjectionOfRetypedColumns(projection, ctx->metadata_snapshot->getColumns())
+                || ctx->source_part->hasProjectionOfRetypedColumns(projection, ctx->metadata_snapshot->getColumns(), ctx->alter_conversions)
                 || (!is_per_file_compatible_part_storage
                     && (ctx->source_part->hasProjection(projection.name) || ctx->source_part->hasUnloadedProjection(projection.name))
                     && !ctx->source_part->hasBrokenProjection(projection.name)))
@@ -5566,6 +5567,7 @@ bool MutateTask::prepare()
         , nullptr
 #endif
     );
+    ctx->alter_conversions = alter_conversions;
     auto context_for_reading = Context::createCopy(ctx->context);
 
     /// Allow mutations to work when force_index_by_date or force_primary_key is on.
@@ -6125,9 +6127,9 @@ bool MutateTask::prepare()
             const auto & table_columns = ctx->metadata_snapshot->getColumns();
             for (const auto & projection : ctx->metadata_snapshot->getProjections())
             {
-                if (ctx->source_part->hasProjectionOfRetypedColumns(projection, table_columns)
+                if (ctx->source_part->hasProjectionOfRetypedColumns(projection, table_columns, alter_conversions)
                     && !ctx->new_data_part->isProjectionPartOfRetypedColumns(
-                        projection, *ctx->source_part->getProjectionParts().at(projection.name), table_columns))
+                        projection, *ctx->source_part->getProjectionParts().at(projection.name), table_columns, /*alter_conversions=*/ nullptr))
                     ctx->files_to_skip.insert(projection.getDirectoryName());
             }
         }

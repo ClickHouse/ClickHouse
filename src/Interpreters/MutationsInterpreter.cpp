@@ -804,7 +804,7 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
 
 bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
 {
-    if (!part || (!part->hasStaleProjection(projection, table_columns) && !part->hasProjectionOfRetypedColumns(projection, table_columns)))
+    if (!part || (!part->hasStaleProjection(projection, table_columns) && !part->hasProjectionOfRetypedColumns(projection, table_columns, alter_conversions)))
         return false;
 
     /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.

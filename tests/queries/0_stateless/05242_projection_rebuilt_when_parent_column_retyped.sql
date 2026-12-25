@@ -355,6 +355,28 @@ SELECT 'L3 check';
 CHECK TABLE t_carry_lazy_nested SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_carry_lazy_nested;
 
+SELECT '-- L4. a time zone changed, then the column renamed by a mutation that writes the whole part again';
+DROP TABLE IF EXISTS t_carry_rename;
+CREATE TABLE t_carry_rename (id UInt64, dt DateTime('UTC'), h UInt64 DEFAULT toHour(dt), PROJECTION p (SELECT h, count() GROUP BY h))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_carry_rename SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR, 77 FROM numbers(3);
+-- the projection is computed again from the DEFAULT, and the part does not store `h`
+ALTER TABLE t_carry_rename CLEAR COLUMN h SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L4 control, projection answers before the change', groupArray(h) FROM (SELECT h, count() FROM t_carry_rename GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE t_carry_rename MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_carry_rename RENAME COLUMN dt TO x SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L4 recorded type', type FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_carry_rename' AND active AND column = 'x';
+SELECT 'L4 authoritative', groupArray(h) FROM (SELECT h, count() FROM t_carry_rename GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 0;
+SELECT 'L4 projection after the mutation', groupArray(h) FROM (SELECT h, count() FROM t_carry_rename GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'L4 check';
+CHECK TABLE t_carry_rename SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_rename;
+
 SELECT '-- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column';
 DROP TABLE IF EXISTS t_materialize;
 CREATE TABLE t_materialize

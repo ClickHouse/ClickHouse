@@ -557,3 +557,35 @@ SETTINGS optimize_use_projections = 1;
 SELECT h, count() FROM t_retype_lambda GROUP BY h
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 DROP TABLE t_retype_lambda;
+
+SELECT '-- AA. columns renamed after their type changed: until the rename is applied, the part records the old type under the old name';
+DROP TABLE IF EXISTS t_retype_rename;
+CREATE TABLE t_retype_rename (id UInt64, dt DateTime('UTC'), other DateTime('UTC'), `n.dt` Array(DateTime('UTC')))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_retype_rename SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR AS t, t, [t] FROM numbers(3);
+ALTER TABLE t_retype_rename ADD COLUMN h UInt64 DEFAULT toHour(dt), ADD COLUMN h_other UInt64 DEFAULT toHour(other),
+    ADD COLUMN h_nested UInt64 DEFAULT arraySum(t -> toHour(t), `n.dt`);
+ALTER TABLE t_retype_rename ADD PROJECTION p (SELECT h, count() GROUP BY h);
+ALTER TABLE t_retype_rename ADD PROJECTION p_other (SELECT h_other, count() GROUP BY h_other);
+ALTER TABLE t_retype_rename ADD PROJECTION p_nested (SELECT h_nested, count() GROUP BY h_nested);
+ALTER TABLE t_retype_rename MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_retype_rename MATERIALIZE PROJECTION p_other SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_retype_rename MATERIALIZE PROJECTION p_nested SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_retype_rename MODIFY COLUMN dt DateTime('Asia/Tokyo'), MODIFY COLUMN `n.dt` Array(DateTime('Asia/Tokyo'))
+SETTINGS mutations_sync = 2, alter_sync = 2;
+SYSTEM STOP MERGES t_retype_rename;
+ALTER TABLE t_retype_rename RENAME COLUMN dt TO x, RENAME COLUMN other TO y, RENAME COLUMN `n.dt` TO `n.x` SETTINGS mutations_sync = 0, alter_sync = 0;
+SELECT 'AA stored columns', groupArray(column) FROM (SELECT column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_retype_rename' AND active AND NOT startsWith(column, '_') ORDER BY column);
+SELECT 'AA authoritative', groupArray(h) FROM (SELECT h, count() FROM t_retype_rename GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 0;
+SELECT 'AA with projections', groupArray(h) FROM (SELECT h, count() FROM t_retype_rename GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1;
+SELECT 'AA Nested, authoritative', groupArray(h_nested) FROM (SELECT h_nested, count() FROM t_retype_rename GROUP BY h_nested ORDER BY h_nested)
+SETTINGS optimize_use_projections = 0;
+SELECT 'AA Nested, with projections', groupArray(h_nested) FROM (SELECT h_nested, count() FROM t_retype_rename GROUP BY h_nested ORDER BY h_nested)
+SETTINGS optimize_use_projections = 1;
+SELECT 'AA control, projection answers when the column is only renamed', groupArray(h_other) FROM (SELECT h_other, count() FROM t_retype_rename GROUP BY h_other ORDER BY h_other)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_other';
+DROP TABLE t_retype_rename;

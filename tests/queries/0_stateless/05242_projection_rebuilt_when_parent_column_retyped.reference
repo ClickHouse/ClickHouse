@@ -93,6 +93,13 @@ L3 authoritative	[9,10,11]
 L3 projection after the merge	[9,10,11]
 L3 check
 1
+-- L4. a time zone changed, then the column renamed by a mutation that writes the whole part again
+L4 control, projection answers before the change	[0,1,2]
+L4 recorded type	DateTime(\'Asia/Tokyo\')
+L4 authoritative	[9,10,11]
+L4 projection after the mutation	[9,10,11]
+L4 check
+1
 -- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column
 M1 recorded type	DateTime(\'Asia/Tokyo\')
 M1 after	[9,10,11]
