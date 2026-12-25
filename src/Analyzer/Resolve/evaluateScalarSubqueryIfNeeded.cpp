@@ -19,6 +19,7 @@
 
 #include <Core/Settings.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -253,7 +254,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 /// In case of many columns, do not check it cause tuple can't be nullable.
                 if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
                 {
-                    column.type = makeNullableOrLowCardinalityNullable(column.type);
+                    column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
                     column.column = makeNullableOrLowCardinalityNullable(column.column);
                 }
             } else
@@ -374,7 +375,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                                 "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                 type->getName());
 
-                        type = makeNullableOrLowCardinalityNullable(type);
+                        type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
                     }
                 }
 

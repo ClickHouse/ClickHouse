@@ -354,8 +354,8 @@ public:
 
     JoinActionRef unite(JoinActionRef a, JoinActionRef b)
     {
-        JoinActionRef root_a = findOrAdd(a);
-        JoinActionRef root_b = findOrAdd(b);
+        JoinActionRef root_a = findOrAdd(std::move(a));
+        JoinActionRef root_b = findOrAdd(std::move(b));
 
         if (root_a == root_b)
             return root_a;
@@ -376,7 +376,7 @@ public:
 
     bool connected(JoinActionRef a, JoinActionRef b)
     {
-        return findOrAdd(a) == findOrAdd(b);
+        return findOrAdd(std::move(a)) == findOrAdd(std::move(b));
     }
 
     UnorderedMapWithMemoryTracking<JoinActionRef, VectorWithMemoryTracking<JoinActionRef>> getClasses()
@@ -390,7 +390,7 @@ public:
     VectorWithMemoryTracking<JoinActionRef> getClass(JoinActionRef ref)
     {
         VectorWithMemoryTracking<JoinActionRef> res;
-        JoinActionRef root = findOrAdd(ref);
+        JoinActionRef root = findOrAdd(std::move(ref));
         for (auto & [other_ref, _] : parent)
         {
             if (findOrAdd(other_ref) == root)
@@ -982,6 +982,12 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     {
         const auto & lhs_original_name = lhs.getColumnName();
         const auto & rhs_original_name = rhs.getColumnName();
+
+        /// Each direction substitutes the opposite side's key into the pushed filter, so it is that side's key
+        /// which has to survive being evaluated a second time.
+        const bool can_substitute_rhs = canComputeJoinKeyTwice(rhs);
+        const bool can_substitute_lhs = canComputeJoinKeyTwice(lhs);
+
         /* If we originally had an OUTER join with join_use_nulls, which altered the types of the inner joined side,
          * and then converted it to INNER because of WHERE conditions that filter out NULLs, we still should preserve nullability.
          *
@@ -1030,9 +1036,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             equivalent_expressions_alias[rhs] = alias;
         }
 
-        if (!changes_left_type)
+        if (!changes_left_type && can_substitute_rhs)
             equivalent_left_stream_column_to_right_stream_column[lhs_original_name] = rhs_column;
-        if (!changes_right_type)
+        if (!changes_right_type && can_substitute_lhs)
             equivalent_right_stream_column_to_left_stream_column[rhs_original_name] = lhs_column;
     }
 
@@ -1098,7 +1104,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
                 return;
             const auto & target_type = replaced->type;
             if (!areTypesIdentical(*target_type, *supertype)
-                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(supertype)))
+                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(supertype))))
                 return;
 
             if (!canSubstituteJoinKey(*supertype))

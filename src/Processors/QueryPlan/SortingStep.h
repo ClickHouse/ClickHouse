@@ -110,6 +110,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] UInt64 getLimit() const { return limit; }
+    [[nodiscard]] UInt64 getLimitWithTies() const { return limit_with_ties; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
     /// the step above needs only the first rows and the rows equal to the last of them
@@ -118,6 +119,10 @@ public:
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+
+    [[nodiscard]] bool canRemoveUnusedColumns() const override { return type == Type::Full; }
+    [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
