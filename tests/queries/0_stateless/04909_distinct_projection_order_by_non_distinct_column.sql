@@ -24,7 +24,9 @@ CREATE TABLE t_distinct_proj
 )
 ENGINE = MergeTree ORDER BY v;
 
-INSERT INTO t_distinct_proj SELECT number, number % 3 FROM numbers(10);
+-- Every value repeats, so the projection has fewer rows than the table and never reads more marks than it,
+-- whatever `index_granularity` and key direction the test runner picks.
+INSERT INTO t_distinct_proj SELECT number % 10, number % 3 FROM numbers(100);
 
 -- ORDER BY a column the DISTINCT output does not carry.
 SELECT
