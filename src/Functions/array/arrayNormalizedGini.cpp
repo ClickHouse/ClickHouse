@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <pdqsort.h>
 #include <Common/iota.h>
 
@@ -154,6 +153,14 @@ private:
         Float64 correction = 0;
     };
 
+    /// Tied predictions get the average rank of their group, so the result does not depend on the order of the records.
+    ///
+    /// With `n` labels summing to `T`, where the label `j` is included in `w_j` of the `n` cumulative gains,
+    /// the coefficient is `(n + 1) / (2 n) - sum(w_j * label_j) / (n T)`. Since the labels sum to `T`, it equals
+    /// `sum((w_mean - w_j) * label_j) / (n T)` with `w_mean = (n + 1) / 2`, and `w_mean - w_j` is `(begin + end - n) / 2`
+    /// for a group of records `[begin, end)` in the sort order. Every term of this sum is bounded by the label itself,
+    /// and the sum is divided by `T` only once, so large signed labels that cancel each other in `T` or in a cumulative
+    /// gain do not overflow intermediate values. Compensated summation keeps small terms that remain after cancellation.
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
         PaddedSpan<const T1> array1, size_t offset,
@@ -169,90 +176,58 @@ private:
         for (size_t i = 0; i < array_size; ++i)
             has_nan_prediction |= isNaN(array1[offset + i]);
 
-        Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
-        Float64 label_scale = 1;
-        Float64 cumulative_gain_scale = 1;
-        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
+        Float64 max_abs_label = 0;
+        for (T2 label : array2)
+            max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
 
-        Float64 pred_gini = nan;
+        /// Scaling all labels by the same power of two preserves the result and leaves room for the sum of the labels.
+        constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
+        const Float64 label_scale = max_abs_label > std::numeric_limits<Float64>::max() * scale ? scale : 1.0;
+        const auto label_at = [&](size_t index) { return static_cast<Float64>(array2[index]) * label_scale; };
+
+        const auto n = static_cast<Float64>(array_size);
+        const auto signed_size = static_cast<ssize_t>(array_size);
+
+        CompensatedSum pred_weighted_sum;
         if (!has_nan_prediction)
         {
             auto sort_idx = sortIndexes(array1, offset, array2, array_size);
-            const auto same_prediction = [&](size_t lhs, size_t rhs) { return array1[offset + lhs] == array1[offset + rhs]; };
-
-            bool use_compensated_sum = false;
-            if (std::adjacent_find(sort_idx.begin(), sort_idx.end(), same_prediction) != sort_idx.end())
-            {
-                Float64 max_abs_label = 0;
-                for (T2 label : array2)
-                    max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
-
-                if (std::isfinite(max_abs_label))
-                {
-                    /// Scaling all labels by the same power of two preserves the ratios and leaves room for the sum.
-                    constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
-                    if (max_abs_label > std::numeric_limits<Float64>::max() * scale)
-                    {
-                        label_scale = scale;
-                        /// Average the cumulative gains before summing to leave room for large signed ratios.
-                        cumulative_gain_scale = 1.0 / static_cast<Float64>(array_size);
-                    }
-
-                    /// Use the same summation order for every permutation of the tied labels.
-                    CompensatedSum sum;
-                    for (size_t index : sort_idx)
-                        sum.add(static_cast<Float64>(array2[index]) * label_scale);
-                    total_sum = sum.get();
-                    use_compensated_sum = true;
-                }
-            }
-
-            Float64 pred_cumsum = 0;
-            Float64 accumulate_pred_ratio = 0;
             for (size_t begin = 0; begin < array_size;)
             {
                 size_t end = begin + 1;
-                while (end < array_size && same_prediction(sort_idx[begin], sort_idx[end]))
+                while (end < array_size && array1[offset + sort_idx[begin]] == array1[offset + sort_idx[end]])
                     ++end;
 
-                Float64 group_ratio = 0;
-                if (use_compensated_sum && end - begin > 1)
-                {
-                    CompensatedSum sum;
-                    for (size_t i = begin; i < end; ++i)
-                        sum.add(static_cast<Float64>(array2[sort_idx[i]]) * label_scale);
-                    group_ratio = sum.get() / total_sum;
-                }
-                else
-                {
-                    for (size_t i = begin; i < end; ++i)
-                        group_ratio += (static_cast<Float64>(array2[sort_idx[i]]) * label_scale) / total_sum;
-                }
-
-                /// The average rank of a tie group gives a linear segment of the cumulative gain curve.
-                const auto group_size = static_cast<Float64>(end - begin);
-                accumulate_pred_ratio += (group_size * cumulative_gain_scale) * pred_cumsum
-                    + ((group_size + 1) * 0.5 * cumulative_gain_scale) * group_ratio;
-                pred_cumsum += group_ratio;
+                const auto weight = static_cast<Float64>(static_cast<ssize_t>(begin + end) - signed_size);
+                for (size_t i = begin; i < end; ++i)
+                    pred_weighted_sum.add(label_at(sort_idx[i]) * weight / (2 * n));
                 begin = end;
             }
-
-            pred_gini = (random_gain_cumsum_ratio * cumulative_gain_scale - accumulate_pred_ratio)
-                / (static_cast<Float64>(array_size) * cumulative_gain_scale);
         }
 
+        /// Equal labels are interchangeable, so the sorted labels do not need average ranks.
         pdqsort(array2.begin(), array2.end());
-        Float64 accumulate_ltv_ratio = 0;
 
-        Float64 ltv_cumsum = 0;
+        /// The sum is taken in the sort order, which is the same for every permutation of the records.
+        CompensatedSum total;
+        CompensatedSum labels_weighted_sum;
         for (size_t i = 0; i < array_size; ++i)
         {
-            ltv_cumsum += (static_cast<Float64>(array2[i]) * label_scale) / total_sum;
-            accumulate_ltv_ratio += ltv_cumsum * cumulative_gain_scale;
+            total.add(label_at(i));
+            const auto weight = static_cast<Float64>(2 * static_cast<ssize_t>(i) + 1 - signed_size);
+            labels_weighted_sum.add(label_at(i) * weight / (2 * n));
         }
+        const Float64 total_sum = total.get();
 
-        Float64 gini_labels = (random_gain_cumsum_ratio * cumulative_gain_scale - accumulate_ltv_ratio)
-            / (static_cast<Float64>(array_size) * cumulative_gain_scale);
+        /// Avoid a negative zero for a negative sum of the labels.
+        const auto finalize = [&](const CompensatedSum & weighted_sum)
+        {
+            const Float64 gini = weighted_sum.get() / total_sum;
+            return gini == 0 ? 0.0 : gini;
+        };
+
+        const Float64 pred_gini = has_nan_prediction ? nan : finalize(pred_weighted_sum);
+        const Float64 gini_labels = finalize(labels_weighted_sum);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
     }

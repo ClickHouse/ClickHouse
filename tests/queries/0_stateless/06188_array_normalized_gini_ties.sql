@@ -29,3 +29,18 @@ FROM
 (
     SELECT arrayNormalizedGini([0, 0, 1, 1], arrayJoin([[-1e308, 1., 1e308, 0.], [1., -1e308, 0., 1e308]])) AS gini
 );
+
+-- A small sum of the labels left after cancellation of large unscaled labels.
+WITH arrayNormalizedGini([0, 0, 1], [-1e300, 1e-5, 1e300]) AS gini
+SELECT round(gini.1 / 1e305, 9), round(gini.2 / 1e305, 9), round(gini.3, 9);
+
+-- Large labels that are rescaled together, with a negative sum.
+WITH arrayNormalizedGini([0, 0, 1, 1], [1e308, 1e308, -1e308, -1.5e308]) AS gini
+SELECT round(gini.1, 9), round(gini.2, 9), round(gini.3, 9);
+
+-- A cumulative gain that overflows before the labels cancel.
+WITH arrayNormalizedGini([0, 1, 2, 2], [1e308, 1e308, -1e308, -0.5e308]) AS gini
+SELECT round(gini.1, 9), round(gini.2, 9), round(gini.3, 9);
+
+-- Without ties, the sum of the labels must not lose a small term that remains after cancellation.
+SELECT round(arrayNormalizedGini([0, 1, 2], [1., -1e16, 1e16]).3, 12), round(arrayNormalizedGini([2, 1, 0], [1e16, -1e16, 1.]).3, 12);
