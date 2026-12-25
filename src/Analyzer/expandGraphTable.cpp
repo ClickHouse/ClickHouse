@@ -489,10 +489,14 @@ ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const AST
             }
             else
             {
+                /// On a single edge, `PREWHERE` can evaluate both `IN` checks on the entire
+                /// block. Semi joins let the edge scan apply the key predicate before either
+                /// lookup and propagate the predicate to the corresponding vertex table.
+                const bool filter_edge_first = pattern.size() == 3 && selective;
                 for (const auto & [variable, key] : keys)
                 {
                     const auto & source = *bindings.at(variable);
-                    if (use_set && !sparse)
+                    if (use_set && !sparse && !filter_edge_first)
                         predicates.push_back(makeASTFunction("in", columnRef(key.variable, key.column), vertexSet(source, "__pgq_vertex")));
                     else
                         addTable(joins, make_intrusive<ASTTableIdentifier>(source.database, source.table), variable,
