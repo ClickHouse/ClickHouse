@@ -1063,6 +1063,7 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
 {
     const auto size = dict_struct.attributes.size();
     attributes.reserve(size);
+    String dictionary_name = getFullName();
 
     for (const auto & dictionary_attribute : dict_struct.attributes)
     {
@@ -1070,6 +1071,8 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
         attribute.type = dictionary_attribute.underlying_type;
         if (dictionary_attribute.is_nullable)
             attribute.is_nullable_sets.emplace(configuration.shards);
+
+        std::string_view hash_table_name;
 
         /// Only what depends on the type of the attribute is done here, the rest is the same for all types.
         auto type_call = [&, this](const auto & dictionary_attribute_type)
@@ -1088,12 +1091,12 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
                     shards.emplace_back(dictionary_attribute);
             }
 
-            LOG_TRACE(log, "Using {} for {} attribute of {}",
-                HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<ValueType>, StoredType<ValueType>>::name,
-                dictionary_attribute.name, dictionary_name);
+            hash_table_name = HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<ValueType>, StoredType<ValueType>>::name;
         };
 
         callOnDictionaryAttributeType(dictionary_attribute.underlying_type, type_call);
+
+        LOG_TRACE(log, "Using {} for {} attribute of {}", hash_table_name, dictionary_attribute.name, dictionary_name);
     }
 
     if (unlikely(attributes.size()) == 0)
