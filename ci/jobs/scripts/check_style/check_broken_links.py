@@ -176,14 +176,38 @@ def split_lines(text):
     return [line.removesuffix("\r") for line in text.split("\n")]
 
 
+def _diff_path(target):
+    """The repo-relative path from a `+++ b/<path>` diff header, undoing git's C-style
+    quoting of a path with special characters, e.g. `"b/docs/caf\\303\\251.mdx"`."""
+    if len(target) >= 2 and target[0] == '"' and target[-1] == '"':
+        try:
+            target = (
+                target[1:-1]
+                .encode("latin-1", "backslashreplace")
+                .decode("unicode_escape")
+                .encode("latin-1")
+                .decode("utf-8")
+            )
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            target = target[1:-1]
+    return target[2:] if target[:2] in ("a/", "b/") else None
+
+
 def added_lines_from_unified_diff(text):
-    """Yield (path, line) for every added line of a `git diff` output."""
+    """Yield (path, line) for every added line of a `git diff` output. Tracks hunk
+    boundaries so a `+++ b/<path>` file header is not confused with an added line whose
+    content begins with `++ ` (which appears as `+++ ` inside a hunk)."""
     path = None
+    in_hunk = False
     for line in split_lines(text):
-        if line.startswith("+++ "):
-            target = line[4:]
-            path = target[2:] if target.startswith("b/") else None
-        elif line.startswith("+") and path is not None:
+        if line.startswith("diff --git "):
+            in_hunk = False
+            path = None
+        elif line.startswith("@@ "):
+            in_hunk = True
+        elif not in_hunk and line.startswith("+++ "):
+            path = _diff_path(line[4:])
+        elif in_hunk and line.startswith("+") and path is not None:
             yield path, line[1:]
 
 
