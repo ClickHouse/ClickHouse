@@ -1902,6 +1902,13 @@ void NativeORCBlockInputFormat::prepareFileReader()
         return it == top_level_fields_by_read_name.end() ? std::nullopt : std::make_optional(it->second);
     };
 
+    /// A dotted top-level field added after the file was written has no matching ORC field.
+    auto is_iceberg_top_level_field = [&](const String & name)
+    {
+        const auto * parent = column_mapper->getIcebergStructPath(name);
+        return parent && parent->empty();
+    };
+
     UnorderedSetWithMemoryTracking<UInt64> include_typeids;
     VectorWithMemoryTracking<const ORC::Type *> requested_structs;
     /// A same-named field of an absent column has another field id: it is not read. The filter push-down resolves the
@@ -1940,6 +1947,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     column.name);
                 continue;
             }
+            if (is_iceberg_top_level_field(column.name))
+                continue;
             const String nested_table_name = Nested::extractTableName(column.name);
             if (auto field = find_top_level_field(nested_table_name); field && nested_table_name != column.name)
             {
@@ -1950,8 +1959,11 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     if (!nested_table_type_hints.contains(nested_table_name))
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
+                        /// Keep absent subcolumns for their defaults, but exclude independent dotted fields.
                         for (const auto & name_and_type : header.getNamesAndTypesList())
-                            if (name_and_type.name.starts_with(nested_table_name + "."))
+                            if (name_and_type.name.starts_with(nested_table_name + ".")
+                                && !is_iceberg_top_level_field(name_and_type.name)
+                                && (absent_columns.contains(name_and_type.name) || !find_top_level_field(name_and_type.name)))
                                 subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
                         auto nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
