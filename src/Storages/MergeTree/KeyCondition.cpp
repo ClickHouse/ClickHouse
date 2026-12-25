@@ -3239,6 +3239,22 @@ static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & colum
 }
 
 
+/// Casts a constant with `castColumn`, which saturates some values that do not fit. Returns Null if the cast throws.
+static Field tryCastConstant(const Field & value, const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    try
+    {
+        return (*castColumn({from_type->createColumnConst(1, value), from_type, ""}, to_type))[0];
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return {};
+    }
+}
+
+
 /// Where `CAST` has no conversion (`Int128` into a `Decimal`, an `Enum` or `IPv4`), `accurateOrNull` writes NULL for
 /// every value instead of throwing; an accurate cast of no rows throws only then.
 static bool castConversionExists(const DataTypePtr & from_type, const DataTypePtr & to_type)
@@ -7071,10 +7087,10 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 if (!const_type->equals(*common_type))
                 {
                     /// An unrepresentable constant cannot supply a comparison bound.
+                    Field converted = tryConvertFieldToType(const_value, *common_type, const_type.get(), {});
                     /// `convertFieldToType` keeps an `Object` as is; typed paths hold `Bool` as `UInt64`, dynamic ones as `Bool`.
-                    Field converted = containsObjectType(*common_type)
-                        ? (*castColumn({const_type->createColumnConst(1, const_value), const_type, ""}, common_type))[0]
-                        : tryConvertFieldToType(const_value, *common_type, const_type.get(), {});
+                    if (!converted.isNull() && containsObjectType(*common_type))
+                        converted = tryCastConstant(const_value, const_type, common_type);
                     if (converted.isNull())
                         return std::nullopt;
 

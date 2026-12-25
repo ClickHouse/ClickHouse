@@ -184,4 +184,28 @@ SELECT 'whatif dynamic', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_dyna
 SELECT 'whatif dynamic typed constant', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_dynamic WHERE j <= '{"a": false}'::JSON(a Bool)) WHERE explain LIKE '%skip_ratio%';
 SELECT 'whatif bool', trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM w_bool WHERE j <= '{"a": false}') WHERE explain LIKE '%skip_ratio%';
 
-DROP TABLE t_bool, t_nullable, t_array, t_tuple, t_map, t_nested, t_mixed, t_array_of_json, t_tuple_of_json, t_map_of_json, t_dynamic, t_shared, t_uint8, t_int, t_low_cardinality, t_simple_aggregate, t_nullable_json, p_bool, p_dynamic, p_simple_aggregate, p_merge, w_dynamic, w_bool;
+-- A constant that does not fit the common type gives no bound: the query neither fails nor loses rows.
+CREATE TABLE c_decimal (id UInt64, j Tuple(JSON, Decimal64(18)), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree PARTITION BY length(toString(j)) ORDER BY id
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO c_decimal SELECT 1, tuple('{"a": false}'::JSON, toDecimal64(0, 18));
+SELECT 'decimal overflow no pruning', count() FROM c_decimal WHERE j < tuple('{"a": false}'::JSON, toDecimal64(1000000000, 0)) SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
+SELECT 'decimal overflow skip index', count() FROM c_decimal WHERE j < tuple('{"a": false}'::JSON, toDecimal64(1000000000, 0)) SETTINGS use_partition_pruning = 0;
+SELECT 'decimal overflow partition', count() FROM c_decimal WHERE j < tuple('{"a": false}'::JSON, toDecimal64(1000000000, 0)) SETTINGS use_skip_indexes = 0;
+SELECT 'decimal fits', count() FROM c_decimal WHERE j < tuple('{"a": false}'::JSON(a Bool), toDecimal64(1, 0));
+SELECT 'decimal fits prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT id FROM c_decimal WHERE j > tuple('{"a": false}'::JSON(a Bool), toDecimal64(1, 0))) WHERE explain LIKE '%Parts: 0/1%';
+
+-- The cast to DateTime64(9) saturates to the stored value.
+CREATE TABLE c_datetime (id UInt64, j Tuple(JSON, DateTime64(9, 'UTC')), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree PARTITION BY length(toString(j)) ORDER BY id
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO c_datetime SELECT 1, tuple('{"a": false}'::JSON, toDateTime64('2262-04-11 23:47:16.854775807', 9, 'UTC'));
+SELECT 'datetime saturation no pruning', count() FROM c_datetime WHERE j < tuple('{"a": false}'::JSON, toDateTime64('2290-01-01 00:00:00', 0, 'UTC')) SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
+SELECT 'datetime saturation skip index', count() FROM c_datetime WHERE j < tuple('{"a": false}'::JSON, toDateTime64('2290-01-01 00:00:00', 0, 'UTC')) SETTINGS use_partition_pruning = 0;
+SELECT 'datetime saturation partition', count() FROM c_datetime WHERE j < tuple('{"a": false}'::JSON, toDateTime64('2290-01-01 00:00:00', 0, 'UTC')) SETTINGS use_skip_indexes = 0;
+
+-- The argument of indexHint is never evaluated, so only the index analysis can fail here.
+CREATE TABLE c_path (id UInt64, j JSON(d Decimal64(18)), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO c_path SELECT 1, '{"d": 0}'::JSON(d Decimal64(18));
+SELECT 'typed path overflow', count() FROM c_path WHERE indexHint(j < '{"d": 1000000000}'::JSON(d Decimal64(0)));
+
+DROP TABLE t_bool, t_nullable, t_array, t_tuple, t_map, t_nested, t_mixed, t_array_of_json, t_tuple_of_json, t_map_of_json, t_dynamic, t_shared, t_uint8, t_int, t_low_cardinality, t_simple_aggregate, t_nullable_json, p_bool, p_dynamic, p_simple_aggregate, p_merge, w_dynamic, w_bool, c_decimal, c_datetime, c_path;

@@ -47,3 +47,12 @@ partition merged reloaded =	3	6
 whatif dynamic	skip_ratio:   50.0%
 whatif dynamic typed constant	skip_ratio:   50.0%
 whatif bool	skip_ratio:   50.0%
+decimal overflow no pruning	1
+decimal overflow skip index	1
+decimal overflow partition	1
+decimal fits	1
+decimal fits prunes	1
+datetime saturation no pruning	1
+datetime saturation skip index	1
+datetime saturation partition	1
+typed path overflow	1
