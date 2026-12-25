@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <limits>
 #include <random>
@@ -456,12 +455,12 @@ void checkRadixFloat(std::mt19937_64 & rng)
         std::vector<F> actual = input;
         RadixSort<Traits>::executeLSD(actual.data(), actual.size());
         for (size_t i = 0; i < n; ++i)
-            ASSERT_EQ(std::memcmp(&actual[i], &expected[i], sizeof(F)), 0) << "Float LSD asc size=" << n << " i=" << i;
+            ASSERT_EQ(bit_cast<Bits>(actual[i]), bit_cast<Bits>(expected[i])) << "Float LSD asc size=" << n << " i=" << i;
 
         std::vector<F> actual_desc = input;
         RadixSort<Traits>::executeLSD(actual_desc.data(), actual_desc.size(), /*reverse=*/true);
         for (size_t i = 0; i < n; ++i)
-            ASSERT_EQ(std::memcmp(&actual_desc[i], &expected[n - 1 - i], sizeof(F)), 0) << "Float LSD desc size=" << n << " i=" << i;
+            ASSERT_EQ(bit_cast<Bits>(actual_desc[i]), bit_cast<Bits>(expected[n - 1 - i])) << "Float LSD desc size=" << n << " i=" << i;
     }
 }
 
@@ -497,7 +496,7 @@ void checkRadixValueWithIndex(std::mt19937_64 & rng)
         RadixSort<Traits>::executeLSD(inplace.data(), inplace.size());
         for (size_t i = 0; i < n; ++i)
         {
-            ASSERT_EQ(std::memcmp(&inplace[i].value, &expected[i].value, sizeof(T)), 0);
+            ASSERT_EQ(bit_cast<Bits>(inplace[i].value), bit_cast<Bits>(expected[i].value));
             ASSERT_EQ(inplace[i].index, expected[i].index) << "not stable size=" << n << " i=" << i;
         }
 
