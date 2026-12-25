@@ -393,7 +393,7 @@ void DatabasePostgreSQL::createTable(ContextPtr local_context, const String & ta
 {
     const auto & create = create_query->as<ASTCreateQuery>();
 
-    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+    if (!create->attach)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "PostgreSQL database engine does not support create table");
 
     attachTable(local_context, table_name, storage, {});
@@ -731,10 +731,8 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
-            configuration = StoragePostgreSQL::processNamedCollectionResult(
-                *named_collection, &postgresql_settings, args.context,
-                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
+            configuration = StoragePostgreSQL::processNamedCollectionResult(*named_collection, &postgresql_settings, args.context, /*require_table=*/ false);
+            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
         }
         else
         {
@@ -756,8 +754,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
             const auto & host_port = safeGetLiteralValue<String>(positional_arguments[0], engine_name);
             size_t max_addresses = args.context->getSettingsRef()[Setting::glob_expansion_max_elements];
 
-            configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-                host_port, max_addresses, 5432, globCaller(fmt::format("Database engine '{}'", engine_name)));
+            configuration.addresses = parseRemoteDescriptionForExternalDatabase(host_port, max_addresses, 5432);
             configuration.database = safeGetLiteralValue<String>(positional_arguments[1], engine_name);
             configuration.username = safeGetLiteralValue<String>(positional_arguments[2], engine_name);
             configuration.password = safeGetLiteralValue<String>(positional_arguments[3], engine_name);
@@ -792,7 +789,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         /// that cannot boot. The loader flag, not `internal`, is the discriminator: wrappers such as
         /// `PARALLEL WITH` run user statements as internal ones, and a user-issued `ATTACH DATABASE`
         /// is not a replay and stays fail-closed, otherwise it would be a direct bypass of the policy.
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
         if (!is_internal_metadata_replay)
         {
             for (const auto & address : configuration.addresses)
@@ -824,7 +821,6 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
-        .named_collection_argument = true,
     }, Documentation{
         .description = R"DOCS_MD(
 Allows to connect to databases on a remote [PostgreSQL](https://www.postgresql.org) server. Supports read and write operations (`SELECT` and `INSERT` queries) to exchange data between ClickHouse and PostgreSQL.

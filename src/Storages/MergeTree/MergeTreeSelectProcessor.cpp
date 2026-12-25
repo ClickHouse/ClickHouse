@@ -172,14 +172,54 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
+{
+    for (const auto & part : parts)
+    {
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
+    }
+}
+
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+    auto & remaining_marks = part_remaining_marks.at(part_index).value;
+    /// When the last task of the part is done with the marks it reads, the result of the part, if any, is released.
+    const size_t task_marks = task.getNumMarksToRead();
+    const auto release_task_marks = [&]
+    {
+        if (remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks)
+            index_reader_pool->clear(part_index);
+    };
+
+    bool evaluate_for_task = evaluate_skip_indexes_per_task;
+    if (evaluate_for_task && min_marks_to_evaluate_skip_indexes_per_task)
+    {
+        auto & part = *parts_evaluated_per_task.at(part_index);
+        std::call_once(part.decided, [&] { part.per_task = task_marks >= min_marks_to_evaluate_skip_indexes_per_task; });
+        evaluate_for_task = part.per_task;
+    }
+
+    if (evaluate_for_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        auto result = index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns(),
+            task.getSkipIndexReaders());
+        release_task_marks();
+        return result;
+    }
+
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;
-    auto & remaining_marks = part_remaining_marks.at(part_index).value;
 
     auto storage_snapshot = task.getMainReader().getStorageSnapshot();
     const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
@@ -190,11 +230,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     /// Atomically subtract the number of marks this task will read from the total remaining marks. If the
     /// remaining marks after subtraction reach zero, this is the last task for the part, and we can trigger
     /// cleanup of any per-part cached resources (e.g., skip index read result or projection index bitmaps).
-    size_t task_marks = task.getNumMarksToRead();
-    bool part_last_task = remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks;
-
-    if (part_last_task)
-        index_reader_pool->clear(part_index);
+    release_task_marks();
 
     return index_read_result;
 }
@@ -331,14 +367,6 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
                 }
                 break;
             }
-        }
-
-        /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
-        if (!prewhere_condition_for_query_condition_cache && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
-            && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
-        {
-            prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
-            prewhere_query_condition_cache_records_dropped_marks = true;
         }
     }
 
@@ -541,13 +569,16 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             /// Some rows survived PREWHERE, but individual granules within this batch may
             /// still have been fully filtered out. Record those granules immediately so that
             /// future queries can skip them without waiting for an entire batch to be zero.
-            const auto & unmatched_marks
-                = prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.unmatched_mark_ranges;
-            if (prewhere_info && !unmatched_marks.empty()
+            if (prewhere_info
                 && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                 && !current_task.appliesMutationsBeforePrewhere()
                 && !row_level_filter)
-                current_task.addPrewhereUnmatchedMarks(unmatched_marks);
+            {
+                if (!res.unmatched_mark_ranges.empty())
+                    current_task.addPrewhereUnmatchedMarks(res.unmatched_mark_ranges);
+                if (!res.query_condition_cache_attributable_marks.empty())
+                    current_task.addQueryConditionCacheAttributableMarks(res.query_condition_cache_attributable_marks);
+            }
         }
 
         return ChunkAndProgress{
@@ -568,8 +599,11 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
         && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
         && !current_task.appliesMutationsBeforePrewhere()
         && !row_level_filter)
-        current_task.addPrewhereUnmatchedMarks(
-            prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.read_mark_ranges);
+    {
+        current_task.addPrewhereUnmatchedMarks(res.read_mark_ranges);
+        /// Not `read_mark_ranges`: the steps after the attribution boundary may be what emptied them.
+        current_task.addQueryConditionCacheAttributableMarks(res.query_condition_cache_attributable_marks);
+    }
 
     return {Chunk(), res.num_read_rows, res.num_read_bytes, false, std::move(res.read_mark_ranges)};
 }
@@ -654,28 +688,39 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                 /// only on the query PREWHERE hash, so a mark hidden by a row policy must not be attributed
                 /// to the PREWHERE predicate (a later query without the policy would skip rows it should see).
                 if (reader_settings.use_query_condition_cache && task && prewhere_info
-                    && prewhere_condition_for_query_condition_cache
                     && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                     && !task->appliesMutationsBeforePrewhere()
                     && !row_level_filter
                     /// QueryConditionCache needs the concrete part's storage UUID; skip for borrowed parts.
                     && task->getInfo().data_part_info->getDataPart())
                 {
-                    auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
                     const auto & data_part_info = task->getInfo().data_part_info;
+                    auto write_to_query_condition_cache = [&](UInt64 condition_hash, const String & condition, const MarkRanges & marks)
+                    {
+                        String part_name = data_part_info->isProjectionPart()
+                            ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName())
+                            : data_part_info->getPartName();
+                        Context::getGlobalContextInstance()->getQueryConditionCache()->write(
+                            /// QueryConditionCache is a coordinator feature; concrete part present here.
+                            data_part_info->getDataPart()->storage.getStorageID().uuid,
+                            part_name,
+                            condition_hash,
+                            condition,
+                            marks,
+                            data_part_info->getIndexGranularity().getMarksCount(),
+                            data_part_info->getIndexGranularity().hasFinalMark());
+                    };
 
-                    String part_name = data_part_info->isProjectionPart()
-                        ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName())
-                        : data_part_info->getPartName();
-                    query_condition_cache->write(
-                        /// QueryConditionCache is a coordinator feature; concrete part present here.
-                        data_part_info->getDataPart()->storage.getStorageID().uuid,
-                        part_name,
-                        prewhere_condition_for_query_condition_cache->first,
-                        prewhere_condition_for_query_condition_cache->second,
-                        task->getPrewhereUnmatchedMarks(),
-                        data_part_info->getIndexGranularity().getMarksCount(),
-                        data_part_info->getIndexGranularity().hasFinalMark());
+                    if (prewhere_condition_for_query_condition_cache)
+                        write_to_query_condition_cache(
+                            prewhere_condition_for_query_condition_cache->first,
+                            prewhere_condition_for_query_condition_cache->second,
+                            task->getPrewhereUnmatchedMarks());
+
+                    /// An empty write would still create an entry.
+                    const auto & attribution = prewhere_info->query_condition_cache_attribution;
+                    if (attribution && !task->getQueryConditionCacheAttributableMarks().empty())
+                        write_to_query_condition_cache(attribution->key, attribution->condition, task->getQueryConditionCacheAttributableMarks());
                 }
 
                 task = algorithm->getNewTask(*pool, task.get());

@@ -501,7 +501,8 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
 
 #elif defined(__aarch64__) && defined(__ARM_NEON)
 
-/// NEON, through the helpers of base/simd.h.
+#    include <arm_neon.h>
+#      pragma clang diagnostic ignored "-Wreserved-identifier"
 
 template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char * b, size_t b_size)
@@ -513,7 +514,8 @@ inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char 
 
     for (size_t offset = 0; offset < min_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
+        uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
         mask = ~mask;
 
         if (mask)
@@ -540,7 +542,8 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 
     for (size_t offset = 0; offset < min_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
+        uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
         mask = ~mask;
 
         if (mask)
@@ -581,7 +584,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 
     for (size_t offset = min_size; offset < max_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqualZero(simdLoad16(longest + offset)));
+        uint64_t mask = getNibbleMask(vceqzq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(longest + offset))));
         mask = ~mask;
 
         if (mask)
@@ -605,7 +608,8 @@ inline int memcmpSmallAllowOverflow15(const Char * a, const Char * b, size_t siz
 
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
+        uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
         mask = ~mask;
 
         if (mask)
@@ -633,7 +637,8 @@ inline bool memequalSmallAllowOverflow15(const Char * a, size_t a_size, const Ch
 
     for (size_t offset = 0; offset < a_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
+        uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
         mask = ~mask;
 
         if (mask)
@@ -651,7 +656,8 @@ inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 {
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
+        uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
         mask = ~mask;
 
         if (mask)
@@ -667,7 +673,8 @@ inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 inline bool memequal16(const void * a, const void * b)
 {
     return 0xFFFFFFFFFFFFFFFFull
-        == getNibbleMask(simdEqual(simdLoad16(a), simdLoad16(b)));
+        == getNibbleMask(
+               vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(a)), vld1q_u8(reinterpret_cast<const unsigned char *>(b))));
 }
 
 inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
@@ -675,7 +682,7 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
     __msan_unpoison_overflow_15(reinterpret_cast<const char *>(data), size);
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(simdEqualZero(simdLoad16(reinterpret_cast<const unsigned char *>(data) + offset)));
+        uint64_t mask = getNibbleMask(vceqzq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(data) + offset)));
         mask = ~mask;
 
         if (mask)

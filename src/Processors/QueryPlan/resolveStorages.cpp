@@ -75,9 +75,7 @@ Identifier parseTableIdentifier(const std::string & str, const ContextPtr & cont
 
 std::shared_ptr<TableNode> resolveTable(const Identifier & identifier, const ContextPtr & context)
 {
-    /// The plan names a resolved table: `db`.`table` is read as written, not as a table path in the current database.
-    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(
-        identifier, context, /*allow_compound_table_identifier_qualification=*/ false);
+    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(identifier, context);
     if (!resolve_result)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
 
@@ -212,6 +210,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
+    if (select_query_info.table_expression_modifiers)
+        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
+
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
@@ -266,20 +267,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     {
         SelectQueryOptions options(QueryProcessingStage::FetchColumns);
         options.ignore_rename_columns = true;
-        /// The synthesized query names a resolved table: it is read as written, like in `resolveTable`. A table function is user-written.
-        ContextPtr analysis_context = context;
-        if (reading_from_table)
-        {
-            auto as_written_context = Context::createCopy(context);
-            as_written_context->setAllowCompoundTableIdentifierQualification(false);
-            analysis_context = std::move(as_written_context);
-        }
-
-        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), analysis_context, options);
+        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), context, options);
         reading_plan = std::move(interpreter).extractQueryPlan();
         reading_plan.addInterpreterContext(context);
-        if (analysis_context != context)
-            reading_plan.addInterpreterContext(analysis_context);
     }
     else
     {

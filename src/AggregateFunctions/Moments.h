@@ -11,7 +11,6 @@
 #include <boost/math/distributions/students_t.hpp>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/sanitizer_defs.h>
 #include <Common/NaNUtils.h>
 
 namespace DB
@@ -30,7 +29,6 @@ namespace ErrorCodes
 /// flag, this keeps NaN/Inf values in discarded rows from poisoning the accumulators.
 /// Unlike a branch or a ternary select, it is if-converted and vectorized.
 template <typename T>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 inline T ALWAYS_INLINE maskFloatingPoint(T x, bool keep)
 {
     using EquivalentInteger = std::conditional_t<sizeof(T) == 4, UInt32, UInt64>;
@@ -666,10 +664,11 @@ struct TTestMoments
         return std::sqrt(sx2 / nx + sy2 / ny);
     }
 
-    [[nodiscard]] std::pair<Float64, Float64> getConfidenceIntervals(Float64 confidence_level, Float64 degrees_of_freedom, Float64 se) const
+    [[nodiscard]] std::pair<Float64, Float64> getConfidenceIntervals(Float64 confidence_level, Float64 degrees_of_freedom) const
     {
         Float64 mean_x = getMeanX();
         Float64 mean_y = getMeanY();
+        Float64 se = getStandardError();
 
         boost::math::students_t dist(degrees_of_freedom);
         Float64 t = boost::math::quantile(boost::math::complement(dist, (1.0 - confidence_level) / 2.0));

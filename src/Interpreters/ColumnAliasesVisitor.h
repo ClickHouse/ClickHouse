@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/Names.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/IAST_fwd.h>
@@ -12,6 +11,7 @@ namespace DB
 class IDataType;
 class ASTFunction;
 class ASTIdentifier;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 /// Visits AST node to rewrite alias columns in query
 /// Currently works only 3 kind ways below

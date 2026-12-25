@@ -3740,17 +3740,14 @@ TEST(PostingListCursorTest, TextIndexHeaderWriteInitialVersionOmitsCodec)
         .codec_type = IPostingListCodec::Type::None,
         .has_positions = true,
         .positions_codec = static_cast<UInt8>(TextIndexPositionCodec::Encoding::BlockedPfor),
-        .position_increment_gap = 63,
         .sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr()),
     };
 
     WriteBufferFromOwnString out_with_positions;
     TextIndexSerialization::serializeHeader(header_with_positions, out_with_positions);
 
-    /// Positions add the flag, codec and gap bytes and the block size.
-    EXPECT_EQ(
-        out_with_codec.str().size() + 3 + getLengthOfVarUInt(TextIndexBlockedPositionsCodec::BLOCK_SIZE),
-        out_with_positions.str().size());
+    /// A positional `WithPositions` header adds the positions flag and the positions codec byte.
+    EXPECT_EQ(out_with_codec.str().size() + 2, out_with_positions.str().size());
 
     /// Without positions the codec byte is omitted, so the header costs only the flag. This keeps a
     /// non-positional part the same size as before positions existed.
@@ -3783,8 +3780,6 @@ TEST(PostingListCursorTest, TextIndexHeaderWriteInitialVersionOmitsCodec)
 
     EXPECT_EQ(with_positions_data.version, MergeTreeTextIndexSerializationVersion::V2_WithPositions);
     EXPECT_TRUE(with_positions_data.has_positions);
-    EXPECT_EQ(static_cast<UInt64>(with_positions_data.position_increment_gap), 63u);
-    EXPECT_EQ(with_positions_data.positions_block_size, TextIndexBlockedPositionsCodec::BLOCK_SIZE);
 }
 
 // Section: row_offset beyond UInt32::max must throw — doc IDs are 32-bit, and
@@ -3941,5 +3936,41 @@ TEST(PostingListCursorTest, RankCursorRejectsEmptyPostingList)
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
+    }
+}
+
+/// A packed block whose decoded row ids do not strictly increase is rejected on decode, although it ends at the row id
+/// of its Index Section entry. The encoder stores whatever deltas it gets, so it produces such blocks from unordered input.
+/// The row ids are not consecutive, so the dense shortcuts do not skip decoding.
+TEST(PostingListCursorTest, UnorderedBlockRejected)
+{
+    const auto sorted = generateRange(1000, 300, 3);
+
+    auto beyond_block = sorted;
+    beyond_block[10] = sorted.back() + 10;
+
+    auto swapped = sorted;
+    std::swap(swapped[10], swapped[11]);
+
+    auto duplicate_inside_block = sorted;
+    duplicate_inside_block[50] = duplicate_inside_block[49];
+
+    auto duplicate_across_blocks = sorted;
+    duplicate_across_blocks[128] = duplicate_across_blocks[127];
+
+    for (auto codec_type : {IPostingListCodec::Type::Bitpacking, IPostingListCodec::Type::PFor})
+    {
+        {
+            auto data = makeMultiBlockData({sorted}, codec_type);
+            EXPECT_EQ(linearOrToDocIds(makeMultiBlockCursor(data), 1000, 1000), sorted);
+        }
+
+        for (const auto & unordered : {beyond_block, swapped, duplicate_inside_block, duplicate_across_blocks})
+        {
+            auto data = makeMultiBlockData({unordered}, codec_type);
+            std::vector<UInt8> buf(1000, 0);
+            EXPECT_THROW(makeMultiBlockCursor(data)->linearOr(buf.data(), 1000, buf.size()), Exception);
+            EXPECT_THROW(advanceAndDrainCursor(makeMultiBlockCursor(data), 1000), Exception);
+        }
     }
 }

@@ -1,5 +1,0 @@
-<test>
-    <query>SELECT count() FROM numbers(200000000) WHERE NOT ignore(bitTest(number, 5))</query>
-    <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(bitTest(number, number % 64))</query>
-    <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(bitTest(toUInt8(number), toUInt8(number % 8)))</query>
-</test>

@@ -4,6 +4,7 @@
 #include <Formats/BSONTypes.h>
 
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -182,12 +183,6 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         {
             return size + sizeof(BSONSizeT) + 1 + sizeof(UInt256); // Size of a binary + binary subtype + 32 bytes of value
         }
-        case TypeIndex::Int512: [[fallthrough]];
-        case TypeIndex::UInt512: [[fallthrough]];
-        case TypeIndex::Decimal512:
-        {
-            return size + sizeof(BSONSizeT) + 1 + sizeof(UInt512); // Size of a binary + binary subtype + 64 bytes of value
-        }
         case TypeIndex::String:
         {
             const auto & string_column = assert_cast<const ColumnString &>(column);
@@ -224,13 +219,14 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
-            ColumnArray::OffsetsView offsets = column_array.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            const ColumnArray::Offsets & offsets = column_array.getOffsets();
+            size_t offset = offsets[row_num - 1];
             size_t array_size = offsets[row_num] - offset;
 
             size_t document_index = nested_document_sizes.size();
@@ -244,6 +240,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(data_type.get());
@@ -266,6 +263,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
@@ -278,7 +276,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             const auto & key_column = key_value_columns[0];
             const auto & value_column = key_value_columns[1];
             const auto & offsets = nested_column.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            size_t offset = offsets[row_num - 1];
             size_t map_size = offsets[row_num] - offset;
 
             WriteBufferFromOwnString buf;
@@ -383,16 +381,6 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONBigInteger<ColumnUInt256>(column, row_num, name, out);
             break;
         }
-        case TypeIndex::Int512:
-        {
-            writeBSONBigInteger<ColumnInt512>(column, row_num, name, out);
-            break;
-        }
-        case TypeIndex::UInt512:
-        {
-            writeBSONBigInteger<ColumnUInt512>(column, row_num, name, out);
-            break;
-        }
         case TypeIndex::Decimal32:
         {
             writeBSONNumber<ColumnDecimal<Decimal32>, Decimal32>(BSONType::INT32, column, row_num, name, out);
@@ -416,11 +404,6 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
         case TypeIndex::Decimal256:
         {
             writeBSONBigInteger<ColumnDecimal<Decimal256>>(column, row_num, name, out);
-            break;
-        }
-        case TypeIndex::Decimal512:
-        {
-            writeBSONBigInteger<ColumnDecimal<Decimal512>>(column, row_num, name, out);
             break;
         }
         case TypeIndex::String:
@@ -478,8 +461,8 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             const auto & nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
-            ColumnArray::OffsetsView offsets = column_array.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            const ColumnArray::Offsets & offsets = column_array.getOffsets();
+            size_t offset = offsets[row_num - 1];
             size_t array_size = offsets[row_num] - offset;
 
             writeBSONTypeAndKeyName(BSONType::ARRAY, name, out);
@@ -521,7 +504,7 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             const auto & key_column = key_value_columns[0];
             const auto & value_column = key_value_columns[1];
             const auto & offsets = nested_column.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            size_t offset = offsets[row_num - 1];
             size_t map_size = offsets[row_num] - offset;
 
             writeBSONTypeAndKeyName(BSONType::DOCUMENT, name, out);

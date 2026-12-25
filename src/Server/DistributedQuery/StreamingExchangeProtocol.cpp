@@ -120,16 +120,11 @@ size_t writeDataPacket(
 
     if (chunk.getNumColumns() > 0)
     {
-        /// A chunk can be much smaller than the default buffer of 1 MiB, and a task can send thousands of such chunks.
-        /// The buffer starts at the size of the chunk plus room for the block header (the names and types of the columns),
-        /// so a chunk that fits is one compressed frame. The buffer grows if the serialized chunk is larger.
-        const size_t initial_buffer_size = chunk.bytes() + DBMS_DEFAULT_INITIAL_ADAPTIVE_BUFFER_SIZE;
         /// Every compressed frame names its codec, so the receiver decodes whatever codec the sender chose.
-        CompressedWriteBuffer compressed_buf(
-            out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
+        CompressedWriteBuffer compressed_buf(out, codec);
         try
         {
-            NativeWriter writer(compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, header, /*format_settings_=*/ std::nullopt,
+            NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header, /*format_settings_=*/ std::nullopt,
                 /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
@@ -189,7 +184,7 @@ void finishDataPacket(char * packet, size_t packet_bytes)
 const SharedHeader & packetStreamHeader()
 {
     static const SharedHeader header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "__streaming_exchange_packet")});
+        Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "__streaming_exchange_packet")});
     return header;
 }
 
@@ -251,7 +246,7 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
-        NativeReader reader(compressed_buf, header, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, /*format_settings_=*/ std::nullopt,
+        NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());

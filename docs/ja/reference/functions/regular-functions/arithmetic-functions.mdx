@@ -305,8 +305,8 @@ inf
 
 導入バージョン: v22.12.0
 
-2 つの Decimal に対して除算を行います。結果の値の型は [Decimal256](/ja/reference/data-types/decimal) です。ただし、引数のいずれかが `Decimal512` の場合は [Decimal512](/ja/reference/data-types/decimal) になります。
-結果の 小数点以下の桁数 は `result_scale` 引数 (範囲 `[0, 76]` の定数 Integer。結果が `Decimal512` の場合は `[0, 153]`) で明示的に指定できます。指定しない場合、結果の 小数点以下の桁数 は指定された引数の最大 小数点以下の桁数 になります。
+2 つの Decimal に対して除算を行います。結果の値の型は [Decimal256](/ja/reference/data-types/decimal) です。
+結果の scale は `result_scale` 引数 (範囲 `[0, 76]` の定数 Integer) で明示的に指定できます。指定しない場合、結果の scale は指定された引数の最大 scale になります。
 
 <Note>
   この関数は通常の `divide` より大幅に低速です。
@@ -321,11 +321,11 @@ divideDecimal(x, y[, result_scale])
 
 **引数**
 
-* `x` — 最初の値: [Decimal](/ja/reference/data-types/decimal). - `y` — 2 番目の値: [Decimal](/ja/reference/data-types/decimal). - `result_scale` — 結果の小数点以下の桁数。型は [Int/UInt](/ja/reference/data-types/int-uint)。
+* `x` — 最初の値: [Decimal](/ja/reference/data-types/decimal). - `y` — 2 番目の値: [Decimal](/ja/reference/data-types/decimal). - `result_scale` — 結果のスケール。型は [Int/UInt](/ja/reference/data-types/int-uint)。
 
 **戻り値**
 
-指定した小数点以下の桁数での除算結果です。[`Decimal256`](/ja/reference/data-types/decimal) または [`Decimal512`](/ja/reference/data-types/decimal)
+指定したスケールでの除算結果です。[`Decimal256`](/ja/reference/data-types/decimal)
 
 **例**
 
@@ -1471,8 +1471,8 @@ SELECT multiply(5,5)
 
 導入バージョン: v22.12.0
 
-2 つの 固定小数点数 に対して乗算を行います。結果の値の型は [Decimal256](/ja/reference/data-types/decimal) です。ただし、引数のいずれかが `Decimal512` の場合は [Decimal512](/ja/reference/data-types/decimal) になります。
-結果のスケールは、`result_scale` 引数 (範囲 `[0, 76]` の定数 整数。結果が `Decimal512` の場合は `[0, 153]`) で明示的に指定できます。指定しない場合、結果のスケールは指定された引数のスケールの最大値になります。
+2 つの Decimal に対して乗算を行います。結果の値の型は [Decimal256](/ja/reference/data-types/decimal) です。
+結果のスケールは、`result_scale` 引数 (範囲 `[0, 76]` の定数 Integer) で明示的に指定できます。指定しない場合、結果のスケールは指定された引数のスケールの最大値になります。
 
 <Note>
   これらの関数は通常の `multiply` と比べて大幅に低速です。
@@ -1493,7 +1493,7 @@ multiplyDecimal(a, b[, result_scale])
 
 **戻り値**
 
-指定したスケールでの乗算結果。型: [`Decimal256`](/ja/reference/data-types/decimal) または [`Decimal512`](/ja/reference/data-types/decimal)
+指定したスケールでの乗算結果。型: [`Decimal256`](/ja/reference/data-types/decimal)
 
 **例**
 

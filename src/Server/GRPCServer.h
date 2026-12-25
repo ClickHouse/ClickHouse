@@ -43,6 +43,8 @@ public:
     /// Returns the number of current threads.
     [[nodiscard]] size_t currentThreads() const override { return currentConnections(); }
 
+    [[nodiscard]] size_t refusedConnections() const override;
+
 private:
     using GRPCService = clickhouse::grpc::ClickHouse::AsyncService;
     class Runner;

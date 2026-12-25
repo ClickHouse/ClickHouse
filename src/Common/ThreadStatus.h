@@ -71,6 +71,8 @@ using ThrowIfQueryCanceledPredicate = std::function<void()>;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
+class MemorySpillScheduler;
+using MemorySpillSchedulerPtr = std::shared_ptr<MemorySpillScheduler>;
 
 class ThreadGroup
 {
@@ -105,6 +107,7 @@ public:
 
     const Int32 os_threads_nice_value;
 
+    MemorySpillSchedulerPtr memory_spill_scheduler;
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 
@@ -160,6 +163,11 @@ public:
     static ThreadGroupPtr createForMaterializedView(ContextPtr context);
     static ThreadGroupPtr createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group);
     static ThreadGroupPtr createForExplainAnalyze(ThreadGroupPtr parent_thread_group);
+
+    /// For work that a query does with another query context, whose settings the threads of the group read (for example, the
+    /// context of a background operation whose result the query calculates again). The memory and the counters are accounted to
+    /// the query of `parent_thread_group`.
+    static ThreadGroupPtr createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
 
     /// For work a query only triggers but that outlives it (e.g. loading a dictionary): memory is accounted in the
     /// server total, in every thread of the group, unlike `MemoryTrackerBlockerInThread`.
@@ -288,13 +296,8 @@ protected:
     TimePoint thread_attach_time{};
 
     // CPU and Real time query profilers
-#if !defined(OS_WINDOWS)
-    /// The sampling profilers are POSIX-timer and signal based; see Common/QueryProfiler.h,
-    /// which is not built on Windows. A `unique_ptr` to an incomplete type cannot be destroyed,
-    /// so the members go with it rather than lingering as unusable nulls.
     std::unique_ptr<QueryProfilerReal> query_profiler_real;
     std::unique_ptr<QueryProfilerCPU> query_profiler_cpu;
-#endif
 
     /// Use ptr not to add extra dependencies in the header
     std::unique_ptr<RUsageCounters> last_rusage;
@@ -311,10 +314,10 @@ protected:
 private:
     explicit ThreadStatus(UInt64 thread_id_);
 
-public:
     /// Whether this ThreadStatus owns a dedicated OS thread (as opposed to a fiber).
     bool boundToOSThread() const { return thread_id != NO_OS_THREAD; }
 
+public:
     struct NoOSThreadTag {};
 
     ThreadStatus();
@@ -435,11 +438,9 @@ private:
 
     void initPerformanceCounters();
 
-#if !defined(OS_WINDOWS)
     void initQueryProfiler();
 
     void finalizeQueryProfiler();
-#endif
 
     void logToQueryThreadLog(QueryThreadLog & thread_log, const String & current_database);
 

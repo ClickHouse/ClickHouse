@@ -268,13 +268,14 @@ void applyQueryLevelSettings(
     /// `readonly`, `CONST` or `MIN` / `MAX` constraint that the same clause could not escape by writing
     /// the value out. The top-level path throws (`checkSettingsConstraintsForSettingsReset` in
     /// `InterpreterSetQuery`); here a forbidden reset is dropped, and a reset past a bound becomes an
-    /// assignment of the clamped value. The node keeps the resets as written.
+    /// assignment of the clamped value. The node records the resets that are not refused, and a clamped one as the
+    /// assignment it became.
     ///
     /// The sequence is shared with `ApplyWithSubqueryVisitor` and the query result cache check
     /// (`Context::applyNestedQuerySettingsClamped`).
-    auto effective_changes = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
-    settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
-    default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
+    auto effective = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    settings_changes.insert(settings_changes.end(), effective.changes.begin(), effective.changes.end());
+    default_settings.insert(default_settings.end(), effective.default_settings.begin(), effective.default_settings.end());
 
     if (!set_query.query_parameters.empty())
     {
@@ -972,7 +973,6 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
     auto & table_function_expression = table_function->as<ASTFunction &>();
 
     auto node = std::make_shared<TableFunctionNode>(table_function_expression.name);
-    node->setIsCompoundName(table_function_expression.isCompoundName());
 
     if (table_function_expression.arguments)
     {
@@ -1067,7 +1067,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings->unordered = ast_stream_settings.unordered;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
-                    stream_settings->window = ast_stream_settings.window;
                 }
 
                 table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));

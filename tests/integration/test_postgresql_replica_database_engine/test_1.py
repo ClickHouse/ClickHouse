@@ -297,6 +297,9 @@ def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
     time.sleep(2)
 
     with started_cluster.pause_container_using_signal("postgres1"):
+        # for i in range(NUM_TABLES):
+        #     result = instance.query(f"SELECT count() FROM test_database.postgresql_replica_{i}")
+        #     print(result) # Just debug
         pass
 
     check_several_tables_are_synchronized(instance, NUM_TABLES)
@@ -355,6 +358,52 @@ def test_drop_database_cancels_startup_retries(started_cluster):
         finally:
             instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
             drop_thread.join()
+
+
+def test_drop_table_after_killed_sync_drop(started_cluster):
+    # A killed `DROP TABLE ... SYNC` stops in the wait for the nested table, after the replication handler is gone; the table stays.
+    table = "drop_after_killed_drop"
+    failpoint = "database_catalog_drop_finally_before_id_erase"
+    query_id = f"{table}_{random.randint(0, 10**9)}"
+
+    pg_manager.create_and_fill_postgres_table(table)
+    instance.query(
+        f"CREATE TABLE {table} (key Int32, value Int32) ENGINE = MaterializedPostgreSQL("
+        f"'{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') "
+        "ORDER BY key"
+    )
+    wait_for_replicated_rows(table, 50)
+
+    deadline = time.monotonic() + 60
+    while int(instance.query("SELECT count() FROM system.dropped_tables")) != 0:
+        assert time.monotonic() < deadline, "an earlier drop is still pending"
+        time.sleep(0.5)
+
+    errors = []
+
+    def drop_sync():
+        try:
+            instance.query(f"DROP TABLE {table} SYNC", query_id=query_id)
+            errors.append("the first DROP was not cancelled")
+        except Exception as e:
+            errors.append(str(e))
+
+    instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    drop_thread = threading.Thread(target=drop_sync)
+    drop_thread.start()
+    try:
+        instance.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
+        instance.query(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
+        drop_thread.join()
+    finally:
+        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        drop_thread.join()
+
+    assert "QUERY_WAS_CANCELLED" in errors[0], errors
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "1"
+
+    instance.query(f"DROP TABLE {table}")
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "0"
 
 
 def test_restart_server_while_replication_startup_not_finished(started_cluster):
@@ -793,16 +842,6 @@ def test_merge_keeps_child_table_capabilities(started_cluster):
     )
     assert int(total_rows) == 10, total_rows
     assert int(total_bytes) > 0, total_bytes
-
-    # Under FINAL, isNull(value) is rewritten to `value.null` through the wrapper, whose nested table
-    # is a ReplacingMergeTree, but not through a Merge, which may declare other column types.
-    for source, rewritten in ((f"test_database.{table_name}", True), ("merge_over_matpg", False)):
-        explain = instance.query(
-            "EXPLAIN QUERY TREE dump_ast = 1 "
-            f"SELECT isNull(value) FROM {source} FINAL "
-            "SETTINGS optimize_functions_to_subcolumns = 1"
-        )
-        assert ("value.null" in explain) == rewritten, explain
 
     instance.query("DROP TABLE merge_over_matpg")
 

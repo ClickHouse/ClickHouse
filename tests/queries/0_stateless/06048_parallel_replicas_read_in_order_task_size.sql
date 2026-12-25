@@ -7,8 +7,10 @@ DROP TABLE IF EXISTS t_read_in_order_task_size;
 CREATE TABLE t_read_in_order_task_size (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 16, index_granularity_bytes = '10M';
 
-INSERT INTO t_read_in_order_task_size SELECT number, number FROM numbers(65536);
-OPTIMIZE TABLE t_read_in_order_task_size FINAL;
+-- Insert one part at once: rewriting it with `OPTIMIZE FINAL` takes minutes with remote disks and sanitizers.
+INSERT INTO t_read_in_order_task_size SELECT number, number FROM numbers(65536)
+SETTINGS max_insert_threads = 1, max_block_size = 65536, max_insert_block_size = 65536,
+    min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 0;
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, parallel_replicas_local_plan = 1,
     parallel_replicas_index_analysis_only_on_coordinator = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -31,7 +33,7 @@ SYSTEM FLUSH LOGS query_log;
 -- ceil(1024 / 113) = 10 more, so 4 * 10 is a lower bound; without the bound a stream would take them in one.
 SELECT ProfileEvents['ParallelReplicasNumRequests'] >= 4 * 10 AS many_requests
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
     AND log_comment = '06048_bounded' AND type = 'QueryFinish';
 
 DROP TABLE t_read_in_order_task_size;

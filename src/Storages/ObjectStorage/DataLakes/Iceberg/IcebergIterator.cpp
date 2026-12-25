@@ -3,17 +3,12 @@
 
 #include <cstddef>
 #include <memory>
-#include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatFilterInfo.h>
-#include <Interpreters/ProcessList.h>
-#include <Interpreters/convertFieldToType.h>
-#include <Processors/TopKThresholdTracker.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/String.h>
 #include <Common/Exception.h>
 
 
@@ -41,7 +36,6 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDeletionVectorReader.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
@@ -55,7 +49,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/UniqueLock.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 #include <Interpreters/IcebergMetadataLog.h>
@@ -73,7 +66,6 @@ extern const Event IcebergMinMaxPrunedDeleteFiles;
 extern const Event IcebergPartitionPrunedFiles;
 extern const Event IcebergPartitionPrunedManifestFiles;
 extern const Event IcebergRuntimeFilterPrunedFiles;
-extern const Event IcebergTopKPrunedFiles;
 };
 
 
@@ -90,7 +82,6 @@ extern const SettingsBool use_iceberg_partition_pruning;
 extern const SettingsBool use_iceberg_manifest_list_partition_pruning;
 extern const SettingsBool enable_join_runtime_filters_index_analysis;
 extern const SettingsBool use_join_runtime_filters_for_iceberg_pruning;
-extern const SettingsBool use_iceberg_top_k_file_pruning;
 };
 
 namespace Iceberg
@@ -105,13 +96,11 @@ public:
         std::shared_ptr<const RuntimeFilterPruningPredicate> predicate_,
         ContextPtr context_,
         const IcebergSchemaProcessor & schema_processor_,
-        Int32 table_schema_id_,
-        IcebergNameMappingPtr name_mapping_)
+        Int32 table_schema_id_)
         : predicate(std::move(predicate_))
         , context(std::move(context_))
         , schema_processor(schema_processor_)
         , table_schema_id(table_schema_id_)
-        , name_mapping(std::move(name_mapping_))
     {
     }
 
@@ -144,7 +133,6 @@ private:
                 predicate_dag->get(),
                 /*partition_key_=*/nullptr,
                 PartitionSpecification{},
-                name_mapping.get(),
                 context);
         return pruner.get();
     }
@@ -154,7 +142,6 @@ private:
     const ContextPtr context;
     const IcebergSchemaProcessor & schema_processor;
     const Int32 table_schema_id;
-    const IcebergNameMappingPtr name_mapping;
 
     std::mutex mutex;
     /// Never erased, so the pruner `getPruner` returns stays valid after the lock is released.
@@ -188,94 +175,6 @@ std::shared_ptr<const ActionsDAG> makeManifestFilterDag(const ActionsDAG * filte
 
 }
 
-/// The data files of the single data manifest of the read, all taken first, then handed out by their bound of the first sort column.
-struct IcebergIterator::TopKFileOrder
-{
-    struct File
-    {
-        Iceberg::ProcessedManifestFileEntryPtr entry;
-        /// A value of the sort column in the read block; Null if the manifest has no bound that can be used.
-        Field bound;
-        /// The file may hold NULLs of the sort column, which its bounds do not cover.
-        bool may_have_nulls = true;
-    };
-
-    std::shared_ptr<const FormatTopKFilterInfo> filter;
-    Int32 field_id = 0;
-    DataTypePtr column_type;
-    /// `Field::operator<` orders by the Field type first, so a bound is used only if it has the type of the values.
-    Field::Types::Which expected_field_type = Field::Types::Null;
-    bool ascending = true;
-    /// NULLs come before every value in the order of the TopN.
-    bool nulls_first = false;
-    bool sort_column_is_nullable = false;
-    QueryStatusPtr query_status;
-
-    /// Guards the members below.
-    std::mutex mutex;
-    std::condition_variable all_taken;
-    VectorWithMemoryTracking<File> files;
-    size_t next_file = 0;
-    /// Threads taking a file from the manifest.
-    size_t takers = 0;
-    bool manifests_exhausted = false;
-    /// The gather is over, so `files` are handed out.
-    bool gathered = false;
-    /// More files than `MAX_OBJECTS`: `files` keep the manifest order, and the rest of the manifest is read after them.
-    bool overflow = false;
-    /// The time limit is reached with `timeout_overflow_mode = 'break'`: the read ends.
-    bool stopped = false;
-    std::exception_ptr exception;
-
-    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
-    {
-        File file{std::move(entry), Field(), true};
-        /// The statistics of a file matched by unconfirmed names may describe other columns.
-        if (file.entry->matched_by_unconfirmed_names)
-            return file;
-        /// The value read for an identity partition column is the partition value, whatever the file stores.
-        if (file.entry->common_partition_specification)
-            for (const auto & partition_field : *file.entry->common_partition_specification)
-                if (partition_field.source_id == field_id && Poco::toLower(partition_field.transform_name) == "identity")
-                    return file;
-        const auto & parsed_entry = *file.entry->parsed_entry;
-        if (auto info = parsed_entry.columns_infos.find(field_id); info != parsed_entry.columns_infos.end())
-            file.may_have_nulls = !info->second.nulls_count.has_value() || *info->second.nulls_count != 0;
-        const auto bounds = Iceberg::getDataFileHyperrectangles(
-            *file.entry, {{field_id, column_type}}, Iceberg::IcebergPathFromMetadata::deserialize(file.entry->manifest_file_path));
-        auto it = bounds.find(field_id);
-        if (it == bounds.end())
-            return file;
-        const Field & bound = ascending ? it->second.left : it->second.right;
-        if (bound.isNull())
-            return file;
-        Field converted = tryConvertFieldToType(bound, *filter->threshold_tracker->getDataType(), nullptr, {}, /*strict=*/ true);
-        if (!converted.isNull() && converted.getType() == expected_field_type)
-            file.bound = std::move(converted);
-        return file;
-    }
-
-    [[nodiscard]] bool canBeSkipped(const File & file) const
-    {
-        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
-            return false;
-        const auto & tracker = *filter->threshold_tracker;
-        /// A value equal to the threshold may still enter the heap by the other sort columns.
-        return tracker.isSet() && !tracker.isValueInsideThreshold(file.bound);
-    }
-
-    /// Files without a bound first: they are read anyway. Otherwise the order of the manifest.
-    void order()
-    {
-        std::stable_sort(files.begin(), files.end(), [this](const File & lhs, const File & rhs)
-        {
-            if (lhs.bound.isNull() || rhs.bound.isNull())
-                return lhs.bound.isNull() && !rhs.bound.isNull();
-            return ascending ? lhs.bound < rhs.bound : rhs.bound < lhs.bound;
-        });
-    }
-};
-
 IcebergIterator::IcebergIterator(
     ObjectStoragePtr object_storage_,
     ContextPtr local_context_,
@@ -298,12 +197,8 @@ IcebergIterator::IcebergIterator(
     /// Every manifest entry is logged when the trace is requested, so the manifests cannot be skipped then.
     const bool per_entry_trace_requested
         = getIcebergMetadataLogLevel(local_context) >= DB::IcebergMetadataLogLevel::ManifestFileEntry;
-    /// A manifest is skipped before it is opened, so before it is known whether its data files are read with the legacy
-    /// schema and must not be skipped by partition values (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
-    const bool may_match_by_unconfirmed_names = data_snapshot && data_snapshot->legacy_schema_scope
-        && !data_snapshot->legacy_schema_scope->namesAreConfirmedByMapping();
     const bool manifest_list_pruning_enabled = manifest_filter_dag && data_snapshot && table_state_snapshot
-        && data_snapshot->partition_specs && !per_entry_trace_requested && !may_match_by_unconfirmed_names
+        && data_snapshot->partition_specs && !per_entry_trace_requested
         && local_context->getSettingsRef()[Setting::use_iceberg_partition_pruning]
         && local_context->getSettingsRef()[Setting::use_iceberg_manifest_list_partition_pruning];
 
@@ -321,9 +216,7 @@ IcebergIterator::IcebergIterator(
             table_state_snapshot->schema_id,
             data_snapshot->schema_id_on_snapshot_commit,
             data_snapshot->partition_specs,
-            data_snapshot->manifest_list_entries,
             manifest_filter_dag.get(),
-            data_snapshot->name_mapping.get(),
             local_context);
 
     ManifestFileCacheKeys delete_manifest_keys;
@@ -351,12 +244,6 @@ IcebergIterator::IcebergIterator(
         }
     }
 
-    data_manifests_count = data_manifest_keys.size();
-    if (data_manifests_count == 1)
-    {
-        single_data_manifest_files = data_manifest_keys[0].live_files_count;
-        single_data_manifest_entries = data_manifest_keys[0].entries_count;
-    }
     delete_manifests_left = delete_manifest_keys.size();
     ManifestFileCacheKeys manifest_keys = std::move(delete_manifest_keys);
     manifest_keys.insert(
@@ -374,11 +261,7 @@ void IcebergIterator::setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterP
 
     LOG_DEBUG(logger, "Data files are pruned by {} JOIN runtime filter(s) once they are built", predicate->getDescriptors().size());
     runtime_filter_pruning = std::make_unique<Iceberg::RuntimeFilterFilePruning>(
-        std::move(predicate),
-        local_context,
-        *persistent_components.schema_processor,
-        table_state_snapshot->schema_id,
-        data_snapshot ? data_snapshot->name_mapping : nullptr);
+        std::move(predicate), local_context, *persistent_components.schema_processor, table_state_snapshot->schema_id);
 }
 
 void IcebergIterator::ensureDeletesReady()
@@ -405,20 +288,6 @@ void IcebergIterator::ensureDeletesReady()
             LOG_DEBUG(logger, "Taken {} position deletes file and {} equality deletes files in iceberg iterator", position_deletes_files.size(), equality_deletes_files.size());
             std::sort(equality_deletes_files.begin(), equality_deletes_files.end());
             std::sort(position_deletes_files.begin(), position_deletes_files.end());
-            const auto & path_resolver = persistent_components.path_resolver;
-            position_deletes_by_data_file = Iceberg::groupPositionDeletesByDataFile(position_deletes_files, path_resolver);
-            const auto & other_position_deletes = position_deletes_by_data_file.other;
-            std::vector<std::pair<Iceberg::PositionDeleteMatchKey, Iceberg::PositionDeleteMatchKey>> bound_keys;
-            bound_keys.reserve(other_position_deletes.size());
-            for (const auto & position_delete : other_position_deletes)
-            {
-                const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
-                const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-                auto lower_key = lower ? path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
-                auto upper_key = upper == lower ? lower_key : (upper ? path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{});
-                bound_keys.emplace_back(std::move(lower_key), std::move(upper_key));
-            }
-            position_delete_bound_keys = std::move(bound_keys);
             deletes_ready = true;
             delete_manifest_parsed.notify_all();
             break;
@@ -500,9 +369,6 @@ void IcebergIterator::ensureDeletesReady()
 Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
     const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const
 {
-    /// The manifests are the entries of the manifest list of `data_snapshot`, so it is set whenever a manifest is opened.
-    if (!data_snapshot)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "An Iceberg manifest is opened without a data snapshot");
     return Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
         manifest_list_entry.manifest_file_path,
@@ -511,50 +377,9 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_list_entry.added_sequence_number,
         manifest_list_entry.added_snapshot_id,
         manifest_list_entry.first_row_id,
-        manifest_list_entry.partition_spec_id,
         local_context,
         manifest_filter_dag,
-        table_state_snapshot->schema_id,
-        data_snapshot->format_version,
-        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
-        data_snapshot ? data_snapshot->name_mapping : nullptr);
-}
-
-struct IcebergIterator::PuffinFooterOnce
-{
-    std::once_flag read;
-    std::shared_ptr<const Iceberg::PuffinBlobDescriptors> descriptors;
-};
-
-void IcebergIterator::checkDeletionVectorBlob(
-    const Iceberg::DeletionVectorObject & deletion_vector,
-    const Iceberg::IcebergPathFromMetadata & puffin_file,
-    const Iceberg::IcebergPathFromMetadata & data_file)
-{
-    /// A Puffin file starts with its magic, so a vector at offset 0 is a bare blob without a footer.
-    if (deletion_vector.content_offset == 0)
-        return;
-
-    std::shared_ptr<PuffinFooterOnce> footer;
-    {
-        std::lock_guard lock(puffin_footers_mutex);
-        auto & slot = puffin_footers[deletion_vector.file_path];
-        if (!slot)
-            slot = std::make_shared<PuffinFooterOnce>();
-        footer = slot;
-    }
-    std::call_once(
-        footer->read,
-        [&]
-        { footer->descriptors = Iceberg::readPuffinBlobDescriptors(deletion_vector.file_path, object_storage, local_context, logger); });
-
-    Iceberg::checkIcebergDeletionVectorBlob(
-        *footer->descriptors,
-        deletion_vector.content_offset,
-        deletion_vector.content_size_in_bytes,
-        data_file,
-        puffin_file,
-        persistent_components.path_resolver);
+        table_state_snapshot->schema_id);
 }
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
@@ -640,163 +465,11 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
     }
 }
 
-void IcebergIterator::setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter)
-{
-    if (!top_k_filter || !top_k_filter->threshold_tracker || !table_state_snapshot || top_k_file_order
-        || !local_context->getSettingsRef()[Setting::use_iceberg_top_k_file_pruning])
-        return;
-
-    if (data_manifests_count != 1 || single_data_manifest_files < 2 || single_data_manifest_entries < 0
-        || single_data_manifest_entries > static_cast<Int64>(ObjectIteratorListingAllForTopKQueryConditionCache::MAX_OBJECTS))
-        return;
-
-    const auto & tracker = *top_k_filter->threshold_tracker;
-    /// The bounds are in the byte order of the values, while a collation orders strings otherwise.
-    if (tracker.getCollator())
-        return;
-
-    const auto & schema_processor = *persistent_components.schema_processor;
-    const auto field_id = schema_processor.tryGetColumnIDByName(table_state_snapshot->schema_id, top_k_filter->column_name);
-    if (!field_id)
-        return;
-    const auto field = schema_processor.tryGetFieldCharacteristics(table_state_snapshot->schema_id, *field_id);
-    if (!field)
-        return;
-    /// The bounds are compared with the threshold, a value of the sort column in the read block. They do not cover NaN.
-    if (!field->type->equals(*tracker.getDataType()) || WhichDataType(removeNullable(field->type)).isFloat())
-        return;
-
-    auto order = std::make_unique<TopKFileOrder>();
-    order->filter = std::move(top_k_filter);
-    order->field_id = *field_id;
-    order->column_type = field->type;
-    order->expected_field_type = removeNullable(tracker.getDataType())->getDefault().getType();
-    order->ascending = tracker.getDirection() == 1;
-    order->nulls_first = tracker.getNullsDirection() != tracker.getDirection();
-    order->sort_column_is_nullable = tracker.getDataType()->isNullable();
-    order->query_status = local_context->getProcessListElement();
-    LOG_DEBUG(logger, "Data files are read in the order of their manifest bounds of column {} (field id {}) for TopN",
-        order->filter->column_name, *field_id);
-    top_k_file_order = std::move(order);
-}
-
-Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKOrder()
-{
-    auto & order = *top_k_file_order;
-    std::unique_lock lock(order.mutex);
-    while (!order.gathered)
-    {
-        if (order.exception)
-            std::rethrow_exception(copyMutableException(order.exception));
-        if (order.stopped)
-            return nullptr;
-        if (order.manifests_exhausted)
-        {
-            if (order.takers != 0)
-            {
-                order.all_taken.wait(lock);
-                continue;
-            }
-            try
-            {
-                if (!order.overflow)
-                    order.order();
-                LOG_DEBUG(logger, "{} data files {} for TopN, {} without a bound", order.files.size(),
-                    order.overflow ? "taken in manifest order" : "ordered",
-                    std::ranges::count_if(order.files, [](const auto & file) { return file.bound.isNull(); }));
-            }
-            catch (...)
-            {
-                if (!order.exception)
-                    order.exception = std::current_exception();
-                order.all_taken.notify_all();
-                std::rethrow_exception(copyMutableException(order.exception));
-            }
-            order.gathered = true;
-            order.all_taken.notify_all();
-            break;
-        }
-        /// One manifest is read by one thread at a time, so more takers would only wait for each other.
-        if (order.takers != 0)
-        {
-            order.all_taken.wait(lock);
-            continue;
-        }
-
-        ++order.takers;
-        lock.unlock();
-        std::optional<TopKFileOrder::File> file;
-        bool time_limit_reached = false;
-        std::exception_ptr error;
-        try
-        {
-            if (order.query_status && !order.query_status->checkTimeLimit())
-                time_limit_reached = true;
-            else if (auto entry = nextDataFileEntry())
-                file = order.makeFile(std::move(entry));
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-        }
-        lock.lock();
-        --order.takers;
-        if (!error && file)
-        {
-            try
-            {
-                order.files.push_back(std::move(*file));
-            }
-            catch (...)
-            {
-                error = std::current_exception();
-            }
-        }
-        if (error)
-        {
-            /// The files taken so far are not all files: nobody may hand them out.
-            if (!order.exception)
-                order.exception = error;
-            order.all_taken.notify_all();
-            std::rethrow_exception(copyMutableException(order.exception));
-        }
-        if (time_limit_reached)
-        {
-            order.stopped = true;
-            order.all_taken.notify_all();
-            return nullptr;
-        }
-        if (!file)
-            order.manifests_exhausted = true;
-        else if (order.files.size() > ObjectIteratorListingAllForTopKQueryConditionCache::MAX_OBJECTS)
-        {
-            order.overflow = true;
-            order.manifests_exhausted = true;
-        }
-    }
-
-    while (order.next_file < order.files.size())
-    {
-        auto & file = order.files[order.next_file++];
-        if (order.canBeSkipped(file))
-        {
-            ProfileEvents::increment(ProfileEvents::IcebergTopKPrunedFiles);
-            file.entry.reset();
-            continue;
-        }
-        return std::move(file.entry);
-    }
-    if (!order.overflow)
-        return nullptr;
-    lock.unlock();
-    return nextDataFileEntry();
-}
-
 ObjectInfoPtr IcebergIterator::next(size_t)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergMetadataReadWaitTimeMicroseconds);
     ensureDeletesReady();
-    while (auto manifest_file_entry = top_k_file_order ? nextDataFileEntryInTopKOrder() : nextDataFileEntry())
+    while (auto manifest_file_entry = nextDataFileEntry())
     {
         if (runtime_filter_pruning && runtime_filter_pruning->canBePruned(manifest_file_entry))
         {
@@ -809,71 +482,46 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 persistent_components.path_resolver.resolve(manifest_file_entry->parsed_entry->file_path_key),
                 table_state_snapshot->schema_id,
                 Iceberg::getIdentityPartitionColumnValues(*manifest_file_entry, *persistent_components.schema_processor));
-        const auto & data_file_path = object_info->info.data_object_file_path_key;
-        const size_t suitable_position_deletes
-            = defineDeletesSpan(manifest_file_entry, position_deletes_files, /* is_equality_delete */ false, logger).size();
-        size_t applied_position_deletes = 0;
-        auto apply_position_delete = [&](const Iceberg::ProcessedManifestFileEntryPtr & position_delete, Iceberg::PositionDeleteScope scope)
+        for (const auto & position_delete :
+             defineDeletesSpan(manifest_file_entry, position_deletes_files, /* is_equality_delete */ false, logger))
         {
+            const auto & data_file_path = object_info->info.data_object_file_path_key;
             const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
             const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-            LOG_TEST(
-                logger,
-                "Processing position delete file `{}` for data file `{}` with reference data file bounds: "
-                "(lower bound: `{}`, upper bound: `{}`)",
-                position_delete->parsed_entry->file_path_key,
-                data_file_path,
-                lower.has_value() ? lower->serialize() : "[no lower bound]",
-                upper.has_value() ? upper->serialize() : "[no upper bound]");
-            const auto resolved_delete_path = persistent_components.path_resolver.resolve(position_delete->parsed_entry->file_path_key);
-            if (position_delete->parsed_entry->isDeletionVector())
+            bool can_contain_data_file_deletes
+                = (!lower.has_value() || *lower <= data_file_path)
+                && (!upper.has_value() || *upper >= data_file_path);
+            /// Skip position deletes that do not match the data file path.
+            if (!can_contain_data_file_deletes)
             {
-                object_info->addDeletionVector(position_delete, resolved_delete_path);
-                checkDeletionVectorBlob(
-                    *object_info->info.deletion_vector, position_delete->parsed_entry->file_path_key, data_file_path);
+                ProfileEvents::increment(ProfileEvents::IcebergMinMaxPrunedDeleteFiles);
+                LOG_TEST(
+                    logger,
+                    "Skipping position delete file `{}` for data file `{}` because position delete has out of bounds reference data file "
+                    "bounds: "
+                    "(lower bound: `{}`, upper bound: `{}`)",
+                    position_delete->parsed_entry->file_path_key,
+                    data_file_path,
+                    lower.has_value() ? lower->serialize() : "[no lower bound]",
+                    upper.has_value() ? upper->serialize() : "[no upper bound]");
             }
             else
-                object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == Iceberg::PositionDeleteScope::ThisFile);
-            ++applied_position_deletes;
-        };
-        if (suitable_position_deletes != 0)
-        {
-            const auto & path_resolver = persistent_components.path_resolver;
-            const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
-            /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
-            const auto & single_data_file = position_deletes_by_data_file.single_data_file;
-            if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();
-                it != single_data_file.end())
             {
-                for (const auto & position_delete : defineDeletesSpan(manifest_file_entry, it->second, /* is_equality_delete */ false, logger))
-                    apply_position_delete(position_delete, Iceberg::PositionDeleteScope::ThisFile);
+                ProfileEvents::increment(ProfileEvents::IcebergMinMaxNonPrunedDeleteFiles);
+                LOG_TEST(
+                    logger,
+                    "Processing position delete file `{}` for data file `{}` with reference data file bounds: "
+                    "(lower bound: `{}`, upper bound: `{}`)",
+                    position_delete->parsed_entry->file_path_key,
+                    data_file_path,
+                    lower.has_value() ? lower->serialize() : "[no lower bound]",
+                    upper.has_value() ? upper->serialize() : "[no upper bound]");
+                const auto resolved_delete_path = persistent_components.path_resolver.resolve(position_delete->parsed_entry->file_path_key);
+                if (position_delete->parsed_entry->isDeletionVector())
+                    object_info->addDeletionVector(position_delete, resolved_delete_path);
+                else
+                    object_info->addPositionDeleteFile(position_delete, resolved_delete_path);
             }
-            const auto & other = position_deletes_by_data_file.other;
-            for (const auto & position_delete : defineDeletesSpan(manifest_file_entry, other, /* is_equality_delete */ false, logger))
-            {
-                const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
-                const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-                const auto & [lower_key, upper_key] = position_delete_bound_keys[static_cast<size_t>(&position_delete - other.data())];
-                const auto scope = path_resolver.matchPositionDeleteBounds(lower, lower_key, upper, upper_key, data_file_path, data_file_key);
-                /// Skip position deletes that do not match the data file path.
-                if (scope == Iceberg::PositionDeleteScope::None)
-                {
-                    LOG_TEST(
-                        logger,
-                        "Skipping position delete file `{}` for data file `{}` because position delete has out of bounds reference data file "
-                        "bounds: "
-                        "(lower bound: `{}`, upper bound: `{}`)",
-                        position_delete->parsed_entry->file_path_key,
-                        data_file_path,
-                        lower.has_value() ? lower->serialize() : "[no lower bound]",
-                        upper.has_value() ? upper->serialize() : "[no upper bound]");
-                    continue;
-                }
-                apply_position_delete(position_delete, scope);
-            }
-            /// Includes the delete files of other data files, which the lookup never visits.
-            ProfileEvents::increment(ProfileEvents::IcebergMinMaxPrunedDeleteFiles, suitable_position_deletes - applied_position_deletes);
-            ProfileEvents::increment(ProfileEvents::IcebergMinMaxNonPrunedDeleteFiles, applied_position_deletes);
         }
 
         if (object_info->info.hasPositionDeletes())

@@ -125,6 +125,9 @@ public:
     /// Returns all the flags related to a source.
     static AccessFlags allSourceFlags();
 
+    /// Returns the flags of the deprecated source access types (`FILE`, ..., `SOURCES`) granted on `*.*`.
+    static AccessFlags allDeprecatedSourceFlags();
+
     /// Returns all the flags which could be granted on the global level.
     /// The same as allFlags().
     static AccessFlags allFlagsGrantableOnGlobalLevel();

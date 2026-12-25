@@ -7,7 +7,6 @@
 #include <memory>
 #include <optional>
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <Disks/WriteMode.h>
 #include <IO/WriteSettings.h>
@@ -32,6 +31,7 @@ public:
     virtual ~IBackup() = default;
 
     /// Name of the backup.
+    //virtual const String & getName() const = 0;
     virtual const String & getNameForLogging() const = 0;
 
     enum class OpenMode : uint8_t
@@ -56,6 +56,10 @@ public:
     /// The backup's operation id (the `id` setting, else the UUID), as recorded in the manifest.
     /// Empty for backups written before this field existed.
     virtual const String & getBackupId() const = 0;
+
+    /// The SHA-256 of the metadata (`.backup`) of a backup opened for reading, in lowercase hex. The metadata holds
+    /// the UUIDs, the base backup and every file, so a backup with other contents has another digest even with the same UUID.
+    virtual const String & getMetadataSHA256() const = 0;
 
     /// Returns the base backup or null if there is no base backup.
     virtual std::shared_ptr<const IBackup> getBaseBackup() const = 0;
@@ -169,12 +173,6 @@ public:
 
     /// Puts a new entry to the backup.
     virtual void writeFile(const BackupFileInfo & file_info, BackupEntryPtr entry) = 0;
-
-    /// Writes one pack object bundling several small data files.
-    /// `members` are the pack's unique data files (already deduplicated); each writes its physical suffix.
-    /// Called once per pack; calls for different packs and per-entry `writeFile` calls may run concurrently.
-    using PackMembers = VectorWithMemoryTracking<std::pair<const BackupFileInfo *, BackupEntryPtr>>;
-    virtual void writeFilePack(size_t pack_id, const PackMembers & members) = 0;
 
     virtual void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept = 0;
 

@@ -132,7 +132,6 @@ ManifestFilesPruner::ManifestFilesPruner(
     const DB::ActionsDAG * filter_dag,
     const DB::KeyDescription * partition_key_,
     const PartitionSpecification & partition_specification,
-    const DB::IcebergNameMapping * name_mapping,
     DB::ContextPtr context,
     bool require_ready_sets)
     : schema_processor(schema_processor_)
@@ -180,10 +179,6 @@ ManifestFilesPruner::ManifestFilesPruner(
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
     }
 
-    UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
-    if (name_mapping)
-        unbound_field_ids = schema_processor.getFieldIdsUnboundByNameMapping(*name_mapping, initial_schema_id);
-
     for (Int32 used_column_id : used_columns_in_filter)
     {
         std::optional<NameAndTypePair> name_and_type;
@@ -199,10 +194,6 @@ ManifestFilesPruner::ManifestFilesPruner(
 
             min_max_column_types.emplace(used_column_id, name_and_type->type);
             name_and_type->name = DB::backQuote(DB::toString(used_column_id));
-
-            /// The manifest metadata of a data file without field ids may describe a column the mapping does not bind to this id.
-            if (unbound_field_ids.contains(used_column_id))
-                columns_with_unreliable_statistics.insert(used_column_id);
         }
 
         ExpressionActionsPtr expression
@@ -481,22 +472,9 @@ std::optional<Range> rangeOfPartitionValue(const String & transform_name, const 
 PruningReturnStatus ManifestFilesPruner::canBePruned(
     const ProcessedManifestFileEntryPtr & entry, const std::unordered_map<Int32, DB::Range> & entry_hyperrectangles) const
 {
-    /// The partition values and the statistics of the entry are kept by field ids, and the file may be matched by names
-    /// that are not known to be the names of those fields in it.
-    if (entry->matched_by_unconfirmed_names)
-        return PruningReturnStatus::NOT_PRUNED;
-
     const auto & partition_value = entry->normalized_partition_key_value;
 
-    bool partition_values_reliable = true;
-    if (!columns_with_unreliable_statistics.empty() && entry->common_partition_specification)
-    {
-        for (const auto & partition_field : *entry->common_partition_specification)
-            if (columns_with_unreliable_statistics.contains(partition_field.source_id))
-                partition_values_reliable = false;
-    }
-
-    if (partition_key_condition.has_value() && partition_values_reliable)
+    if (partition_key_condition.has_value())
     {
         /// The stripped key drops a set's NULL elements, so a tuple holding NULL (+inf) needs the Nullable key.
         bool holds_null = false;
@@ -548,9 +526,6 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
 
     for (const auto & [column_id, key_condition] : min_max_key_conditions)
     {
-        if (columns_with_unreliable_statistics.contains(column_id))
-            continue;
-
         DataTypePtr column_type;
         bool has_no_nulls = true;
         bool has_no_nans = true;

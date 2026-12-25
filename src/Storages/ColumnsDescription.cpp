@@ -399,23 +399,15 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
+    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
     WhichDataType nested = array_type ? WhichDataType(array_type->getNestedType()) : WhichDataType(column.type);
-    const bool is_byte_vector = nested.isInt8() || (nested.isUInt8() && array_type && !isBool(array_type->getNestedType()));
-    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16() || is_byte_vector))
+    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16()))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64), "
-            "Array(BFloat16), Array(Int8) or Array(UInt8) columns, but its type is {}", column.name, column.type->getName());
-
-    /// Quantizing one-byte elements to one-byte `Int8` codes saves nothing.
-    if (is_byte_vector && (params->method == "int8" || params->method == "prefix_int8"))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} of type {} has a Quantized codec with method '{}', which is not supported for Array(Int8) and "
-            "Array(UInt8) columns", column.name, column.type->getName(),
-            params->method == "int8" ? "int8" : "prefix' with format 'int8");
+            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64) or "
+            "Array(BFloat16) columns, but its type is {}", column.name, column.type->getName());
 
     auto custom_serialization = std::make_shared<SerializationQuantizedVector>(column.type->getDefaultSerialization(), *params);
     column.type->setCustomization(std::make_unique<DataTypeCustomDesc>(nullptr, std::move(custom_serialization)));
@@ -595,7 +587,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
+            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -891,6 +883,15 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
     NameSet seen;
     std::shared_ptr<const AccessRights> access_rights;
     String database;
+    String table;
+    auto init_access_rights = [&]
+    {
+        if (access_rights)
+            return;
+        access_rights = context->getAccess()->getAccessRightsWithImplicit();
+        database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
+        table = table_id.getTableName();
+    };
     for (const auto & name : column_names)
     {
         /// Map `name` to the storage column that identifier resolution actually reads from, so the
@@ -915,22 +916,43 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
             /// precedence, so the subcolumn name is checked as is when such an entry changes what the name inherits.
-            if (!access_rights)
-            {
-                access_rights = context->getAccess()->getAccessRightsWithImplicit();
-                database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
-            }
-            const auto & table = table_id.getTableName();
+            init_access_rights();
             const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
                 != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
             if (!has_explicit_entry)
                 name_to_check = column->getNameInStorage();
         }
 
+        /// A `REVOKE` on the name of a flattened `Nested` structure applies to its columns that have no grant or revoke of their own.
+        if (auto nested_names = getFlattenedNestedNames(name_to_check); !nested_names.empty())
+        {
+            init_access_rights();
+            if (access_rights->isGranted(AccessType::SELECT, database, table, name_to_check)
+                && access_rights->isGrantedInherited(AccessType::SELECT, database, table, name_to_check))
+            {
+                auto denied = std::ranges::find_if(
+                    nested_names,
+                    [&](const String & nested_name) { return !access_rights->isGranted(AccessType::SELECT, database, table, nested_name); });
+                if (denied != nested_names.end())
+                    name_to_check = std::move(*denied);
+            }
+        }
+
         if (seen.insert(name_to_check).second)
             result.push_back(std::move(name_to_check));
     }
 
+    return result;
+}
+
+Names ColumnsDescription::getFlattenedNestedNames(const String & column_name) const
+{
+    Names result;
+    if (auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), column_name); column && !isArray(column->type))
+        return result;
+    for (auto [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        if (String name(nested_name); !tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), name))
+            result.push_back(std::move(name));
     return result;
 }
 
@@ -1596,8 +1618,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     }
 
     auto execution_context = Context::createCopy(context);
-    /// Column defaults are stored SQL: read table names in them as written.
-    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());
@@ -1660,7 +1680,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},

@@ -82,14 +82,12 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64  | 8     | Little-endian                               |
 | UInt128 | 16    | Little-endian                               |
 | UInt256 | 32    | Little-endian                               |
-| UInt512 | 64    | Little-endian                               |
 | Int8    | 1     | Byte sin procesar, complemento a dos        |
 | Int16   | 2     | Little-endian, complemento a dos            |
 | Int32   | 4     | Little-endian, complemento a dos            |
 | Int64   | 8     | Little-endian, complemento a dos            |
 | Int128  | 16    | Little-endian, complemento a dos            |
 | Int256  | 32    | Little-endian, complemento a dos            |
-| Int512  | 64    | Little-endian, complemento a dos            |
 | Float32 | 4     | IEEE 754 de precisión simple, little-endian |
 | Float64 | 8     | IEEE 754 de precisión doble, little-endian  |
 
@@ -178,16 +176,16 @@ Un decodificador decide cómo procesar cada columna en función de la cadena `ty
 
 El byte `kind_stack` enumera una serialización por columna no predeterminada:
 
-| Byte   | Nombre                       | Significado                                                                                 | Impacto wire en `data`                                                                     |
-| ------ | ---------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `0x00` | DEFAULT                      | Serialización predeterminada                                                                | Idéntico a `has_custom = 0`                                                                |
-| `0x01` | SPARSE                       | Serialización dispersa (v54465+)                                                            | Stream de desplazamientos + valores no predeterminados; véase más abajo                    |
+| Byte   | Nombre                       | Significado                                                                               | Impacto wire en `data`                                                                     |
+| ------ | ---------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `0x00` | DEFAULT                      | Serialización predeterminada                                                              | Idéntico a `has_custom = 0`                                                                |
+| `0x01` | SPARSE                       | Serialización dispersa (v54465+)                                                          | Stream de desplazamientos + valores no predeterminados; véase más abajo                             |
 | `0x02` | DETACHED                     | Columna envuelta en un `ColumnBLOB` mediante la serialización paralela de bloques (v54478+) | Blob preserializado: `VarUInt size` + esa cantidad de bytes; véase más abajo               |
-| `0x03` | DETACHED&#95;OVER&#95;SPARSE | Una columna dispersa envuelta en un `ColumnBLOB`                                            | Misma carga útil de blob que `DETACHED`; véase más abajo                                   |
-| `0x04` | REPLICATED                   | Forma de diccionario para valores repetidos (v54482+)                                       | Stream de índices + valores densos de los elementos; véase más abajo                       |
-| `0x05` | COMBINATION                  | Stack de varios tipos                                                                        | Seguido de un VarUInt `count` y `count` bytes de tipo adicionales; véase la nota más abajo |
+| `0x03` | DETACHED&#95;OVER&#95;SPARSE | Una columna dispersa envuelta en un `ColumnBLOB`                                          | Misma carga útil de blob que `DETACHED`; véase más abajo                                   |
+| `0x04` | REPLICATED                   | Forma de diccionario para valores repetidos (v54482+)                                     | Stream de índices + valores densos de los elementos; véase más abajo                        |
+| `0x05` | COMBINATION                  | Pila de varios tipos                                                                      | Seguido de un VarUInt `count` y `count` bytes de tipo adicionales; véase la nota más abajo |
 
-**La carga útil de `COMBINATION` usa un enum diferente.** Las cinco filas anteriores son códigos *compactos* de un byte. `COMBINATION` (`0x05`) es el mecanismo de escape general para cualquier stack que no cubran: va seguido de un `VarUInt` `count` y, a continuación, de `count` entradas de un byte. Esas entradas **no** son los códigos compactos de la tabla, sino los valores sin procesar de `ISerialization::Kind`:
+**La carga útil de `COMBINATION` usa un enum diferente.** Las cinco filas anteriores son códigos *compactos* de un byte. `COMBINATION` (`0x05`) es el mecanismo de escape general para cualquier pila que no cubran: va seguido de un `VarUInt` `count` y, a continuación, de `count` entradas de un byte. Esas entradas **no** son los códigos compactos de la tabla, sino los valores sin procesar de `ISerialization::Kind`:
 
 | Byte   | `Kind` anidado |
 | ------ | -------------- |
@@ -198,19 +196,18 @@ El byte `kind_stack` enumera una serialización por columna no predeterminada:
 
 Los valores de byte no coinciden con los códigos compactos: `REPLICATED` es `0x03` en este enum anidado, pero `0x04` como código compacto, y no existe ninguna entrada `DETACHED_OVER_SPARSE`; esa combinación aparece como dos entradas consecutivas, `SPARSE` y `DETACHED`. Un decodificador que siga usando la tabla compacta para los bytes anidados asignará mal `0x03`/`0x04` y perderá la sincronización.
 
-`count` es la longitud total del stack, **incluida la entrada `DEFAULT` inicial** con la que comienza todo stack. Los códigos compactos ya cubren todos los stacks de una y dos entradas, por lo que un `COMBINATION` siempre tiene un `count` de al menos tres.
+`count` es la longitud total de la pila, **incluida la entrada `DEFAULT` inicial** con la que comienza toda pila. Los códigos compactos ya cubren todas las pilas de una y dos entradas, por lo que un `COMBINATION` siempre tiene un `count` de al menos tres.
 
-**Validez del stack de tipos.** Un decodificador rechaza un stack mal formado con `INCORRECT_DATA` en lugar de construir la serialización que describe:
+**Validez de la pila de tipos.** Un decodificador rechaza una pila mal formada con `INCORRECT_DATA` en lugar de construir la serialización que describe:
 
-* el stack comienza con `DEFAULT`;
-* el stack es una subsecuencia de `DEFAULT`, `SPARSE`, `REPLICATED`, `DETACHED`, que es el orden en que los tipos se envuelven entre sí. `SPARSE` puede estar dentro de `REPLICATED`, pero no al revés, y `DETACHED` siempre va al final porque un `ColumnBLOB` contiene la forma serializada de todo lo que hay por debajo. Esto también implica que ningún tipo aparece dos veces, por lo que `count` no puede superar el número de tipos.
+* la pila comienza con `DEFAULT`;
+* la pila es una subsecuencia de `DEFAULT`, `SPARSE`, `REPLICATED`, `DETACHED`, que es el orden en que los tipos se envuelven entre sí. `SPARSE` puede estar dentro de `REPLICATED`, pero no al revés, y `DETACHED` siempre va al final porque un `ColumnBLOB` contiene la forma serializada de todo lo que hay por debajo. Esto también implica que ningún tipo aparece dos veces, por lo que `count` no puede superar el número de tipos.
 
-Tenga en cuenta que este orden no coincide con el de los valores de byte de tipo indicados arriba. Cualquier otro stack describe una disposición de columna que ningún escritor genera y que ningún paso de materialización vuelve a desenvolver en una columna completa del tipo declarado; por ejemplo, un `ColumnSparse` cuya columna de valores sea a su vez dispersa o replicada permanece envuelto.
+Tenga en cuenta que este orden no coincide con el de los valores de byte de tipo indicados arriba. Cualquier otra pila describe una disposición de columna que ningún escritor genera y que ningún paso de materialización vuelve a desenvolver en una columna completa del tipo declarado; por ejemplo, un `ColumnSparse` cuya columna de valores sea a su vez dispersa o replicada permanece envuelto.
 
-**`kind_stack` recursivo para columnas `Tuple`.** La carga útil `kind_stack` anterior es el byte (o la secuencia `COMBINATION`) correspondiente a la información de serialización propia de una columna. Un `Tuple` incluye un `SerializationInfoTuple`, que primero escribe la carga útil de stack de tipos *propia* de la tupla y después una carga útil completa de stack de tipos para *cada* elemento, en orden; un decodificador lee esa misma estructura recursiva. Así, para `Tuple(A, B, C)` los bytes del campo 4 son `[tuple_kind][A_kind][B_kind][C_kind]`, y la carga útil de cada elemento es a su vez recursiva si dicho elemento también es un tipo compuesto. El byte `has_custom_serialization` (campo 3) se activa siempre que la información propia de la tupla *o la de cualquiera de sus elementos* no sea la predeterminada, de modo que un `Tuple` cuyo único elemento especial sea disperso también activa la carga útil de stack de tipos. Un decodificador que lea únicamente el byte de enum inicial de un `Tuple` se detendrá antes de tiempo e interpretará erróneamente los bytes de tipo de los elementos restantes como datos de columna.
-El stack de un elemento nunca contiene `REPLICATED` ni `DETACHED`: ambos envuelven únicamente una columna top-level completa, y un decodificador rechaza cualquiera de ellos en el stack de un elemento con `INCORRECT_DATA`.
+**`kind_stack` recursivo para columnas `Tuple`.** La carga útil `kind_stack` anterior es el byte (o la secuencia `COMBINATION`) correspondiente a la información de serialización propia de una columna. Un `Tuple` incluye un `SerializationInfoTuple`, que primero escribe la carga útil de pila de tipos *propia* de la tupla y después una carga útil completa de pila de tipos para *cada* elemento, en orden; un decodificador lee esa misma estructura recursiva. Así, para `Tuple(A, B, C)` los bytes del campo 4 son `[tuple_kind][A_kind][B_kind][C_kind]`, y la carga útil de cada elemento es a su vez recursiva si dicho elemento también es un tipo compuesto. El byte `has_custom_serialization` (campo 3) se activa siempre que la información propia de la tupla *o la de cualquiera de sus elementos* no sea la predeterminada, de modo que un `Tuple` cuyo único elemento especial sea disperso o replicado también activa la carga útil de pila de tipos. Un decodificador que lea únicamente el byte de enum inicial de un `Tuple` se detendrá antes de tiempo e interpretará erróneamente los bytes de tipo de los elementos restantes como datos de columna.
 
-**Formato wire disperso.** Cuando `kind_stack = 0x01`, el `data` de la columna consta de dos streams escritos uno tras otro en el único stream TCP compartido:
+**Formato wire disperso.** Cuando `kind_stack = 0x01`, el `data` de la columna consiste en dos streams escritos uno tras otro dentro del único stream TCP compartido:
 
 1. **Stream de desplazamientos** — una secuencia de `VarUInt`s. Cada valor `v` es uno de los siguientes:
    * `v` con el bit alto en la posición 62 sin activar: `(v & 0x3FFFFFFFFFFFFFFF)` = el número de posiciones con valor predeterminado antes del siguiente valor explícito no predeterminado. Esa posición no predeterminada es `cursor + group_size`, donde `cursor` es la posición actual; a continuación, `cursor` avanza `group_size + 1` posiciones.
@@ -237,51 +234,22 @@ Un decodificador reconstruye una columna densa seleccionando `elements[indexes[i
 **Formato wire separado.** `DETACHED` (`0x02`) y `DETACHED_OVER_SPARSE` (`0x03`) *sí* aparecen en la transmisión por red: no son puramente internos. En la ruta TCP, cuando la compresión está habilitada y la revisión negociada es igual o superior a `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING` (v54478), la columna pasa por tres pasos:
 
 1. Cada columna apta (no `const`, no `Tuple`, en un bloque con más de una fila) se envuelve en un `ColumnBLOB` que contiene la columna ya serializada y comprimida fuera del thread principal.
-2. Se añade `DETACHED` al final del stack de tipos de la columna envuelta.
+2. Se añade `DETACHED` al final de la pila de tipos de la columna envuelta.
 3. Los `data` de la columna se escriben como un tamaño de blob `VarUInt`, seguido exactamente de esa cantidad de bytes del blob.
 
-Si la columna envuelta era dispersa, su stack es `{DEFAULT, SPARSE, DETACHED}`, que se serializa como `DETACHED_OVER_SPARSE`. Un Client que decodifica una columna de este tipo lee la longitud y los bytes del blob y, a continuación, descomprime el blob para recuperar la carga útil de la columna interna (consulte la [nota sobre `ColumnBLOB`](#compression-negotiation) en la sección de compresión).
+Si la columna envuelta era dispersa, su pila es `{DEFAULT, SPARSE, DETACHED}`, que se serializa como `DETACHED_OVER_SPARSE`. Un Client que decodifica una columna de este tipo lee la longitud y los bytes del blob y, a continuación, descomprime el blob para recuperar la carga útil de la columna interna (consulte la [nota sobre `ColumnBLOB`](#compression-negotiation) en la sección de compresión).
 
-`DETACHED` es direccional: solo puede aparecer en los bloques de resultados que envía un servidor, y únicamente para una columna top-level completa, nunca como uno de los tipos de elemento de un `Tuple`. A diferencia de los demás tipos, hace que la columna en tiempo de ejecución sea un `ColumnBLOB` en lugar de una columna del tipo declarado, por lo que un receptor solo lo acepta si su propia canalización vuelve a convertir el blob.
-
-**Tipos en los bloques enviados a un servidor.** Todo tipo distinto del predeterminado es direccional: solo aparece en los bloques de resultados que envía un servidor.
-Un bloque enviado a un servidor (datos de inserción, los datos de la función de tabla `input`, datos de tablas externas y escalares, tanto si procede de un client como de otro servidor) solo contiene stacks `DEFAULT`: los emisores convierten las columnas en columnas completas antes de enviarlas, y el servidor rechaza con `INCORRECT_DATA` cualquier otro tipo que aparezca en un bloque así.
+`DETACHED` es direccional: solo puede aparecer en los bloques de resultados que envía un servidor, y únicamente para una columna de nivel superior completa, nunca como uno de los tipos de elemento de un `Tuple`. A diferencia de los demás tipos, hace que la columna en tiempo de ejecución sea un `ColumnBLOB` en lugar de una columna del tipo declarado, por lo que un receptor solo lo acepta si su propia canalización vuelve a convertir el blob. Por eso, un servidor rechaza con `INCORRECT_DATA` cualquier bloque enviado por un Client que contenga `DETACHED`, ya sean datos de tablas externas, escalares o datos de inserción.
 
 ### Variantes de bloque {#block-variants}
 
-Todos los paquetes de la familia Data comparten el mismo formato wire de Bloque. Las variantes solo se diferencian en su número de columnas y de filas:
+Todos los paquetes de la familia Data comparten el mismo formato wire de Block. Las variantes solo se diferencian en el recuento de columnas y de filas:
 
-| Variante                     | num&#95;columns | num&#95;rows | Propósito                                                                                                                                                                |
-| ---------------------------- | --------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Bloque de cabecera           | N &gt; 0        | 0            | Anuncia el esquema del resultado (nombres de columnas + tipos).                                                                                                          |
-| Bloque de resultados         | N &gt; 0        | M &gt; 0     | Filas de resultados reales.                                                                                                                                              |
-| Bloque vacío                 | 0               | 0            | Centinela: fin de la entrada en el lado del Client; marcador de contorno en el lado del servidor.                                                                       |
-| Bloque de filas sin columnas | 0               | M &gt; 0     | Filas que no contienen valores: el resultado es únicamente su número. Se escribe a partir de la revisión `54498` (`DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`). |
-
-`num_rows` se escribe de forma independiente de `num_columns`, por lo que un bloque puede declarar filas sin
-contener ninguna columna. No es una contradicción: una consulta puede pedir a un servidor un número de filas y nada
-más —la parte de `SELECT count() OVER () FROM distributed_table WHERE x > 0` que calculan los segmentos,
-donde la función de ventana se evalúa en el initiator y no recibe argumentos— y, en ese caso, ninguna fila de
-la respuesta contiene valores. Un lector debe obtener el número de filas de un bloque así a partir de `num_rows`: al no haber columnas que
-contar, no dispone de otra fuente, y el número no puede recuperarse de la carga útil (vacía). Como el
-número de filas es lo único que hay, un bloque sin columnas con `num_rows > 0` no contiene entradas de columna, exactamente
-igual que las demás variantes con `num_columns = 0`.
-
-Estas filas solo existen en un resultado intermedio: en la etapa `Complete`, un resultado siempre tiene columnas. Por tanto,
-la variante solo es válida en el resultado de una consulta enviada con una etapa anterior a `Complete`. En cualquier otro caso
-—en el resultado de una consulta `Complete`, en los datos que un Client envía al servidor, en los paquetes `Log` y
-`ProfileEvents`— un lector la trata como datos mal formados (`INCORRECT_DATA`) en todas las revisiones, de modo que
-el consumidor de un resultado ordinario nunca recibe un bloque con filas y sin columnas.
-
-Un lector con una revisión inferior a `54498` rechaza esta variante (`INCORRECT_DATA`), por lo que un escritor solo la emite cuando
-la revisión negociada es igual o superior a esa. Por debajo de ella, el escritor rechaza dicho bloque con un error
-(`NOT_IMPLEMENTED`) en lugar de escribir un bloque vacío que perdería sus filas, y un initiator que
-espera un resultado sin columnas rechaza del mismo modo a un par con una revisión inferior. El error del escritor
-llega antes que cualquier dato, por lo que un initiator más antiguo que se ejecute con
-`skip_unavailable_shards_mode = 'unavailable_or_exception_before_processing'` lo trata como cualquier otro
-segmento que falla antes del procesamiento: omite el segmento, tal como indica ese modo, y registra el error. Esto también evita que esta variante aparezca en un
-archivo `Native` —escrito en la revisión `0`—, donde un número de filas declarado sin
-columnas sigue siendo señal de un stream truncado o corrupto.
+| Variante             | num&#95;columns | num&#95;rows | Propósito                                                                                                            |
+| -------------------- | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Bloque de encabezado | N &gt; 0        | 0            | Anuncia el esquema del resultado (nombres y tipos de las columnas).                                                  |
+| Bloque de resultado  | N &gt; 0        | M &gt; 0     | Filas de resultado propiamente dichas.                                                                               |
+| Bloque vacío         | 0               | 0            | Centinela: marca el fin de la entrada en el lado del Client y actúa como marcador de límite en el lado del servidor. |
 
 ### Ejemplos a nivel de bytes {#byte-level-examples}
 
@@ -354,7 +322,6 @@ Cada funcionalidad depende de un umbral `DBMS_MIN_REVISION_WITH_*`. El escritor 
 | `LowCardinality` en el wire                           | `DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE`                      | `54405`  | Caso especial: **no** sigue la regla simple del umbral. `LowCardinality(T)` se reduce al tipo base `T` solo cuando la revisión es *distinta de cero* e inferior a `54405`, o cuando la reducción se fuerza por separado. Con la revisión `0` se conserva. Consulte la nota a continuación.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Serialización V2 de `Dynamic` / `JSON`                | `DBMS_MIN_REVISION_WITH_V2_DYNAMIC_AND_JSON_SERIALIZATION`         | `54473`  | `Dynamic` y `JSON`/`Object` usan la serialización V1 (con el parámetro `max_dynamic_*`) en lugar de la V2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Serialización de `String` con desplazamientos         | `DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION`     | `54492`  | Por debajo del umbral, los datos de columnas `String` usan la disposición por valor (prefijo de longitud `VarUInt` + bytes sin procesar por fila) en lugar de la [disposición de desplazamientos](#string-type) (desplazamientos de bytes acumulados como `UInt64`, seguidos de todos los datos concatenados). Depende únicamente de la revisión, sin ningún marcador por columna en el wire. A partir del umbral, la disposición de desplazamientos también se aplica a los `String` anidados dentro de tipos compuestos (`Array`, `Nullable`, `Map`, `Tuple`, `Variant`, `Dynamic`, `JSON`), pero **no** al diccionario de una columna `LowCardinality`: un diccionario `LowCardinality` siempre se escribe con la serialización anidada predeterminada, por lo que sus valores `String` conservan la disposición por valor (esto incluye `LowCardinality(String)` y `LowCardinality(Nullable(String))`). El formato `Buffers` no forma parte del protocolo y siempre usa la disposición por valor. |
-| Número de filas de un bloque sin columnas             | `DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`               | `54498`  | Un bloque sin columnas siempre declara `num_rows = 0`, por lo que no es posible enviar filas que no contengan valores (consulte [variantes de bloque](#block-variants)). Por debajo del umbral, un lector que no recibe ningún encabezado interpreta `num_columns = 0` con `num_rows > 0` como datos corruptos y lanza `INCORRECT_DATA`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Control de versiones de funciones de agregación       | `DBMS_MIN_REVISION_WITH_AGGREGATE_FUNCTIONS_VERSIONING`            | `54452`  | El estado de `AggregateFunction` se escribe sin una versión incrustada.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `skip_degree` en el estado de `quantileDeterministic` | `DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE`        | `54491`  | Los estados de `AggregateFunction(quantileDeterministic, ...)` (y las variantes `quantiles`/`median` de la misma función) se escriben con la versión de estado `0`, sin el `UInt8 skip_degree` final. Consulte la nota en [alias de tipos](#type-aliases).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Muestra de hashes de 64 bits en el estado de `uniq`   | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1`                      | `54493`  | Los estados de `AggregateFunction(uniq, ...)` se escriben con la versión de estado `0`: sin el byte de indicadores inicial ni la muestra final de hashes de 64 bits. Consulte la nota en [alias de tipos](#type-aliases).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -434,45 +401,43 @@ Esta sección documenta la codificación wire de los tipos que el formato Native
 
 Cada valor ocupa un número constante de bytes. Una columna de `M` filas ocupa exactamente `bytes_per_row × M` bytes en el wire, concatenados sin separadores ni relleno.
 
-| Cadena de tipo      | Bytes por valor      | Valor lógico                                                                                                            | Codificación wire                                                           |
-| ------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `UInt8`             | 1                    | Integer sin signo de 8 bits                                                                                             | Byte sin procesar                                                           |
-| `UInt16`            | 2                    | Integer sin signo de 16 bits                                                                                            | Little-endian                                                               |
-| `UInt32`            | 4                    | Integer sin signo de 32 bits                                                                                            | Little-endian                                                               |
-| `UInt64`            | 8                    | Integer sin signo de 64 bits                                                                                            | Little-endian                                                               |
-| `UInt128`           | 16                   | Integer sin signo de 128 bits                                                                                           | Little-endian                                                               |
-| `UInt256`           | 32                   | Integer sin signo de 256 bits                                                                                           | Little-endian                                                               |
-| `UInt512`           | 64                   | Integer sin signo de 512 bits                                                                                           | Little-endian                                                               |
-| `Int8`              | 1                    | Con signo de 8 bits, en complemento a dos                                                                               | Byte sin procesar                                                           |
-| `Int16`             | 2                    | Con signo de 16 bits, en complemento a dos                                                                              | Little-endian                                                               |
-| `Int32`             | 4                    | Con signo de 32 bits, en complemento a dos                                                                              | Little-endian                                                               |
-| `Int64`             | 8                    | Con signo de 64 bits, en complemento a dos                                                                              | Little-endian                                                               |
-| `Int128`            | 16                   | Con signo de 128 bits, en complemento a dos                                                                             | Little-endian                                                               |
-| `Int256`            | 32                   | Con signo de 256 bits, en complemento a dos                                                                             | Little-endian                                                               |
-| `Int512`            | 64                   | Con signo de 512 bits, en complemento a dos                                                                             | Little-endian                                                               |
-| `Float32`           | 4                    | IEEE 754 de precisión simple                                                                                            | Little-endian                                                               |
-| `Float64`           | 8                    | IEEE 754 de precisión doble                                                                                             | Little-endian                                                               |
-| `BFloat16`          | 2                    | 16 bits más significativos de un `Float32` IEEE 754                                                                     | Little-endian                                                               |
-| `Bool`              | 1                    | `0x00` = false, `0x01` = true                                                                                           | Byte sin procesar                                                           |
-| `Date`              | 2                    | Días desde `1970-01-01`                                                                                                 | UInt16 little-endian                                                        |
-| `Date32`            | 4                    | Días desde `1970-01-01` (con signo; admite fechas anteriores a 1970)                                                    | Int32 little-endian                                                         |
-| `DateTime`          | 4                    | Marca de tiempo Unix en segundos                                                                                        | UInt32 little-endian                                                        |
-| `DateTime(tz)`      | 4                    | Igual que `DateTime`; la zona horaria es metadata                                                                       | UInt32 little-endian                                                        |
-| `DateTime64(s)`     | 8                    | Ticks en la escala `s` (10^-s segundos desde la época Unix)                                                             | Int64 little-endian                                                         |
-| `DateTime64(s, tz)` | 8                    | Igual que `DateTime64(s)`; la zona horaria es metadata                                                                  | Int64 little-endian                                                         |
-| `Time`              | 4                    | Duración de reloj con signo, en segundos                                                                                | Int32 little-endian                                                         |
-| `Time64(s)`         | 8                    | Duración de reloj con signo, en ticks en la escala `s`                                                                  | Int64 little-endian                                                         |
-| `Interval<Unit>`    | 8                    | Recuento con signo; la unidad se indica en la cadena de tipo                                                            | Int64 little-endian                                                         |
-| `UUID`              | 16                   | Identificador de 128 bits                                                                                               | Dos mitades UInt64 LE con los bytes intercambiados (consulte [UUID](#uuid)) |
-| `IPv4`              | 4                    | Dirección IPv4                                                                                                          | UInt32 little-endian                                                        |
-| `IPv6`              | 16                   | Dirección IPv6                                                                                                          | Orden de bytes de red, sin intercambio                                      |
-| `Enum8`             | 1                    | Con signo de 8 bits (índice de variante)                                                                                | Byte sin procesar                                                           |
-| `Enum16`            | 2                    | Con signo de 16 bits (índice de variante)                                                                               | Little-endian                                                               |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S` como integer con signo; el ancho depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | Integer con signo little-endian                                             |
+| Cadena de tipo      | Bytes por valor | Valor lógico                                                                                               | Codificación wire                                                           |
+| ------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `UInt8`             | 1               | Integer sin signo de 8 bits                                                                                | Byte sin procesar                                                           |
+| `UInt16`            | 2               | Integer sin signo de 16 bits                                                                               | Little-endian                                                               |
+| `UInt32`            | 4               | Integer sin signo de 32 bits                                                                               | Little-endian                                                               |
+| `UInt64`            | 8               | Integer sin signo de 64 bits                                                                               | Little-endian                                                               |
+| `UInt128`           | 16              | Integer sin signo de 128 bits                                                                              | Little-endian                                                               |
+| `UInt256`           | 32              | Integer sin signo de 256 bits                                                                              | Little-endian                                                               |
+| `Int8`              | 1               | Con signo de 8 bits, en complemento a dos                                                                  | Byte sin procesar                                                           |
+| `Int16`             | 2               | Con signo de 16 bits, en complemento a dos                                                                 | Little-endian                                                               |
+| `Int32`             | 4               | Con signo de 32 bits, en complemento a dos                                                                 | Little-endian                                                               |
+| `Int64`             | 8               | Con signo de 64 bits, en complemento a dos                                                                 | Little-endian                                                               |
+| `Int128`            | 16              | Con signo de 128 bits, en complemento a dos                                                                | Little-endian                                                               |
+| `Int256`            | 32              | Con signo de 256 bits, en complemento a dos                                                                | Little-endian                                                               |
+| `Float32`           | 4               | IEEE 754 de precisión simple                                                                               | Little-endian                                                               |
+| `Float64`           | 8               | IEEE 754 de precisión doble                                                                                | Little-endian                                                               |
+| `BFloat16`          | 2               | 16 bits más significativos de un `Float32` IEEE 754                                                        | Little-endian                                                               |
+| `Bool`              | 1               | `0x00` = false, `0x01` = true                                                                              | Byte sin procesar                                                           |
+| `Date`              | 2               | Días desde `1970-01-01`                                                                                    | UInt16 little-endian                                                        |
+| `Date32`            | 4               | Días desde `1970-01-01` (con signo; admite fechas anteriores a 1970)                                       | Int32 little-endian                                                         |
+| `DateTime`          | 4               | Marca de tiempo Unix en segundos                                                                           | UInt32 little-endian                                                        |
+| `DateTime(tz)`      | 4               | Igual que `DateTime`; la zona horaria es metadata                                                          | UInt32 little-endian                                                        |
+| `DateTime64(s)`     | 8               | Ticks en la escala `s` (10^-s segundos desde la época Unix)                                                | Int64 little-endian                                                         |
+| `DateTime64(s, tz)` | 8               | Igual que `DateTime64(s)`; la zona horaria es metadata                                                     | Int64 little-endian                                                         |
+| `Time`              | 4               | Duración de reloj con signo, en segundos                                                                   | Int32 little-endian                                                         |
+| `Time64(s)`         | 8               | Duración de reloj con signo, en ticks en la escala `s`                                                     | Int64 little-endian                                                         |
+| `Interval<Unit>`    | 8               | Recuento con signo; la unidad se indica en la cadena de tipo                                               | Int64 little-endian                                                         |
+| `UUID`              | 16              | Identificador de 128 bits                                                                                  | Dos mitades UInt64 LE con los bytes intercambiados (consulte [UUID](#uuid)) |
+| `IPv4`              | 4               | Dirección IPv4                                                                                             | UInt32 little-endian                                                        |
+| `IPv6`              | 16              | Dirección IPv6                                                                                             | Orden de bytes de red, sin intercambio                                      |
+| `Enum8`             | 1               | Con signo de 8 bits (índice de variante)                                                                   | Byte sin procesar                                                           |
+| `Enum16`            | 2               | Con signo de 16 bits (índice de variante)                                                                  | Little-endian                                                               |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S` como integer con signo; el ancho depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | Integer con signo little-endian                                             |
 
 #### Tipos integer {#integer-types}
 
-`UInt8`–`UInt512` e `Int8`–`Int512` son codificaciones binarias directas de valores integer. Un decodificador lee `bytes_per_row × num_rows` bytes y los interpreta según el tipo.
+`UInt8`–`UInt256` e `Int8`–`Int256` son codificaciones binarias directas de valores integer. Un decodificador lee `bytes_per_row × num_rows` bytes y los interpreta según el tipo.
 
 Una columna `UInt32` con los valores `[1, 256, 65536]`:
 
@@ -482,7 +447,7 @@ Una columna `UInt32` con los valores `[1, 256, 65536]`:
 00 00 01 00              row 2: 65536
 ```
 
-Una columna `Int32` que contiene `[-1, 42]`:
+Una columna `Int8` que contiene `[-1, 42]`:
 
 ```text
 FF FF FF FF              row 0: -1
@@ -600,7 +565,7 @@ Valor `Time64(3)` de `45296789` ticks (`12:34:56.789`):
 ```
 
 <Note>
-  `Time` y `Time64` están habilitados de forma predeterminada desde la versión 25.12. En servidores con versiones de la 25.6 a la 25.11, requieren el parámetro de configuración `enable_time_time64_type = 1`.
+  `Time` y `Time64` son experimentales y requieren `allow_experimental_time_time64_type = 1` en el servidor.
 </Note>
 
 #### Interval {#interval}
@@ -690,11 +655,10 @@ Un integer con signo escalado por una potencia de 10. El ancho en bytes del inte
 | 10 ≤ P ≤ 18   | Int64              | 8     |
 | 19 ≤ P ≤ 38   | Int128             | 16    |
 | 39 ≤ P ≤ 76   | Int256             | 32    |
-| 77 ≤ P ≤ 153  | Int512             | 64    |
 
 La codificación wire es el integer subyacente en complemento a dos little-endian, y el valor decimal lógico es `wire_integer × 10^(-S)`.
 
-ClickHouse siempre emite `Decimal(P, S)`, independientemente de cómo se haya declarado el tipo. `Decimal32(S)`, `Decimal64(S)`, etc., se normalizan todos a `Decimal(P, S)` en el formato de transmisión (con `P` fijado en el máximo natural para cada ancho: 9, 18, 38, 76, 153). Un decodificador que solo reconozca `Decimal(P, S)` cubre todas las variantes que emite el servidor.
+ClickHouse siempre emite `Decimal(P, S)`, independientemente de cómo se haya declarado el tipo. `Decimal32(S)`, `Decimal64(S)`, etc., se normalizan todos a `Decimal(P, S)` en el wire (con `P` fijado en el máximo natural para cada ancho: 9, 18, 38, 76). Un decodificador que solo reconozca `Decimal(P, S)` cubre todas las variantes que emite el servidor.
 
 El valor `123.4567` de tipo `Decimal(9, 4)` → integer subyacente `1234567`:
 
@@ -1479,60 +1443,30 @@ Los tres bytes de método anteriores (`NONE`/`LZ4`/`ZSTD`) son los únicos que *
 
 Cuando el indicador `0x80` no está activado, la carga útil es un stream `.pco` independiente, compatible byte a byte con la implementación de referencia de pcodec, que describe por sí mismo su tipo numérico; la forma almacenada (indicador activado) solo se utiliza cuando la compresión no reduciría el tamaño del bloque, lo que limita la salida al tamaño de la entrada más los dos bytes de encabezado. `PCO` necesita el tipo de columna para comprimir, pero puede decodificar sin él: basta con el ancho de elemento `W` y el tipo numérico incluido en el stream `.pco`. Si un decodificador conoce el tipo de columna esperado, además rechaza cualquier bloque cuyo `W` —o, en la forma comprimida, cuyo tipo numérico integrado— no coincida con ese tipo, en lugar de reinterpretar los valores.
 
-`0xa1` (GDeflate) contiene un cuerpo escrito por el códec `GDeflate`. Los bytes sin comprimir se dividen en bloques de 65536 bytes (el último puede ser más corto) y cada bloque se comprime en una página GDeflate independiente, la variante de Deflate con 32 subflujos intercalados que nvcomp y DirectStorage descomprimen en una GPU:
-
-```text
-[4 bytes:  N LE u32]                       ← number of chunks = ceil(uncompressed_size / 65536)
-[4 bytes × N: compressed chunk size LE u32]
-[chunk × N]                                ← each a GDeflate page, followed by zero bytes up to a multiple of 4
-```
-
-El bloque `i` se expande a los bytes `[i × 65536, min((i + 1) × 65536, uncompressed_size))` del bloque. El primer bloque comienza justo después de los tamaños, y cada bloque comienza en un múltiplo de 4 desde el inicio del cuerpo.
-
 El byte de método también codifica los [códecs a nivel de columna](/es/reference/statements/create/table/codec). Estos se aplican por columna en las rutas en disco de MergeTree y no al enmarcado de stream completo, pero la ruta de entrada HTTP con `decompress=1` toma el códec del byte de método de cada trama, por lo que cualquiera de estos bytes puede aparecer legítimamente en la entrada. Por tanto, un decodificador conforme debe reconocer todo el espacio asignado y rechazar los bytes que no implemente, en lugar de interpretar erróneamente el cuerpo. Sus cuerpos son específicos de cada códec y quedan fuera de este contrato genérico de trama:
 
-| Byte   | Método                                                                         |
-| ------ | ------------------------------------------------------------------------------ |
-| `0x91` | `Multiple` (un códec compuesto que encapsula una secuencia de códecs anidados) |
-| `0x92` | `Delta`                                                                        |
-| `0x93` | `T64`                                                                          |
-| `0x94` | `DoubleDelta`                                                                  |
-| `0x95` | `Gorilla`                                                                      |
-| `0x96` | `AES_128_GCM_SIV` (cifrado)                                                    |
-| `0x97` | `AES_256_GCM_SIV` (cifrado)                                                    |
-| `0x98` | `FPC`                                                                          |
-| `0x9a` | `GCD`                                                                          |
-| `0x9c` | `ALP`                                                                          |
-| `0x9d` | `SZ3`                                                                          |
-| `0x9e` | `Quantized`                                                                    |
-| `0x9f` | `ZXC`                                                                          |
-| `0xa0` | `PCO` (consulte [Tramas de códec por columna](#per-column-codec-frames))       |
-| `0xa1` | `GDeflate` (consulte [Tramas de códec por columna](#per-column-codec-frames))  |
-| `0xa2` | `Wallaby`                                                                      |
-| `0xa3` | `MinLZ`                                                                        |
-| `0xa4` | `MISA77`                                                                       |
+| Byte   | Método                                                                        |
+| ------ | ----------------------------------------------------------------------------- |
+| `0x91` | `Multiple` (un códec compuesto que envuelve una secuencia de códecs anidados) |
+| `0x92` | `Delta`                                                                       |
+| `0x93` | `T64`                                                                         |
+| `0x94` | `DoubleDelta`                                                                 |
+| `0x95` | `Gorilla`                                                                     |
+| `0x96` | `AES_128_GCM_SIV` (cifrado)                                                   |
+| `0x97` | `AES_256_GCM_SIV` (cifrado)                                                   |
+| `0x98` | `FPC`                                                                         |
+| `0x9a` | `GCD`                                                                         |
+| `0x9c` | `ALP`                                                                         |
+| `0x9d` | `SZ3`                                                                         |
+| `0x9e` | `Quantized`                                                                   |
+| `0x9f` | `ZXC`                                                                         |
+| `0xa0` | `PCO` (consulte [Tramas de códec por columna](#per-column-codec-frames))      |
 
-`DoubleDelta` (`0x94`) almacena las segundas diferencias como bits de prefijo/signo/magnitud con el MSB primero. La decodificación basada en palabras conserva esta codificación, el número de elementos y el relleno del último byte.
+`DoubleDelta` (`0x94`) almacena las segundas diferencias como bits de prefijo/signo/magnitud, empezando por el MSB. La decodificación basada en palabras conserva esta codificación, el número de elementos y el relleno del último byte.
 
-Los bytes `0x99` (`DeflateQpl`) y `0x9b` (`ZSTD_QPL`) se asignaron a códecs que ya se han eliminado; están reservados y no se reutilizan.
-
-`0x9c` (`ALP`) es un códec sin pérdida para `Float32` y `Float64` (compresión adaptativa sin pérdida de coma flotante).
-
-`0x9d` (`SZ3`) es un códec *con pérdida* **experimental** y con error acotado para `Float32`, `Float64` y `Array` de esos tipos. Solo se puede crear una tabla con `CODEC(SZ3)` cuando el ajuste `enable_sz3_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
+`0x9c` (`ALP`) es un códec sin pérdida en **beta** para `Float32` y `Float64` (compresión adaptativa sin pérdida de coma flotante). Solo se puede crear una tabla con `CODEC(ALP)` cuando el ajuste `enable_alp_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. `0x9d` (`SZ3`) es un códec *con pérdida* **experimental** y con error acotado para `Float32`, `Float64` y `Array` de esos tipos. Solo se puede crear una tabla con `CODEC(SZ3)` cuando el ajuste `enable_sz3_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. `0x9f` (`ZXC`) es un códec LZ asimétrico **experimental**: lento al comprimir, pero muy rápido al descomprimir, con una tasa de compresión intermedia entre `LZ4` y `ZSTD`. Solo se puede crear una tabla con `CODEC(ZXC)` cuando el ajuste `enable_zxc_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. `0xa0` (`PCO`) es un códec sin pérdida en **beta** para columnas numéricas de ancho fijo, implementado mediante la biblioteca de Rust pcodec. Solo se puede crear una tabla con `CODEC(PCO)` cuando el ajuste `enable_pco_codec` está activado. En las compilaciones que incluyen la biblioteca, el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. Un servidor compilado sin ella (sin Rust o con `ENABLE_PCO=OFF`) no registra el códec y rechaza las tramas `0xa0` con `UNKNOWN_CODEC`. Los bytes `0x99` (`DeflateQpl`) y `0x9b` (`ZSTD_QPL`) se asignaron a códecs que ya se han eliminado; están reservados y no se reutilizan.
 
 `0x9e` (`Quantized`) es un códec de columna **experimental** para columnas de vectores densos (`Array(Float32)` y similares). Al igual que `NONE`, es de paso directo (el cuerpo de precisión completa se almacena tal cual), pero su presencia asocia una serialización que escribe un stream complementario, compacto y cuantizado, que se utiliza para acelerar la búsqueda vectorial. Solo se puede crear una tabla con `CODEC(Quantized(...))` cuando el ajuste `enable_quantized_codec` está activado, y el byte de método siempre se acepta al descomprimir.
-
-`0x9f` (`ZXC`) es un códec LZ asimétrico en **beta**: lento al comprimir, pero muy rápido al descomprimir, con una tasa de compresión intermedia entre `LZ4` y `ZSTD`. Solo se puede crear una tabla con `CODEC(ZXC)` cuando el ajuste `enable_zxc_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
-
-`0xa0` (`PCO`) es un códec sin pérdida en **beta** para columnas numéricas de ancho fijo, implementado mediante la biblioteca de Rust pcodec. Solo se puede crear una tabla con `CODEC(PCO)` cuando el ajuste `enable_pco_codec` está activado. En las compilaciones que incluyen la biblioteca, el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. Un servidor compilado sin ella (sin Rust o con `ENABLE_PCO=OFF`) no registra el códec y rechaza las tramas `0xa0` con `UNKNOWN_CODEC`.
-
-`0xa1` (`GDeflate`) es una variante **experimental** de Deflate cuyos bloques puede expandir una GPU en paralelo. Solo se puede crear una tabla con `CODEC(GDeflate)` cuando el ajuste `enable_gdeflate_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
-
-`0xa2` (`Wallaby`) es un códec sin pérdida **experimental** para columnas `Float32` y `Float64` que convierte los valores de cada bloque de hasta 16384 valores en enteros (numeradores de un denominador común, múltiplos de una constante o patrones de bits), los predice a partir de los anteriores y codifica los residuos con un codificador de entropía (tANS) cuyo alfabeto se ajusta a cada bloque; el bloque comienza con un byte que contiene la versión del formato y el ancho del tipo de coma flotante. Solo se puede crear una tabla con `CODEC(Wallaby)` cuando el ajuste `enable_wallaby_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
-
-`0xa3` (`MinLZ`) es un códec LZ **experimental**: de la misma clase que `LZ4` en los niveles -1, 1 y 2, y con codificación de entropía en los niveles 4 a 7. El cuerpo consta de uno o varios bloques del [formato MinLZ](https://github.com/minio/minlz/blob/main/SPEC.md): los datos sin comprimir se dividen en bloques de 8 MiB (8388608 bytes), el último de los cuales contiene el resto, y cada bloque constituye un bloque MinLZ. El primer byte de un bloque es `0x00`, y el encabezado que le sigue indica el tipo de bloque: datos almacenados tal cual, un bloque de la primera versión del formato o un bloque con codificación de entropía (un [bloque SIMD](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md), tipo de bloque 1). Los niveles 4 a 7 escriben bloques de los tres tipos, los demás niveles escriben los dos primeros, y un lector acepta los tres, sea cual sea el nivel. Cada bloque, excepto el último, va precedido de su tamaño en bytes como `UInt32` little-endian; el último bloque ocupa el resto del cuerpo. Así, un cuerpo que contiene como máximo 8 MiB de datos es exactamente un bloque MinLZ, y unos datos de cero bytes se representan con un único byte `0x00`. Solo se puede crear una tabla con `CODEC(MinLZ)` cuando el ajuste `enable_minlz_codec` está activado, pero el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles.
-
-`0xa4` (`MISA77`) es un códec LZ **experimental** para datos que se escriben una vez y se leen muchas veces: lento al comprimir y muy rápido al descomprimir. El cuerpo es un único stream: un tamaño sin comprimir de 56 bits en little-endian, un byte de indicadores y los datos en el formato que estos seleccionan. El valor de indicadores `0x80` selecciona el formato light2 de ClickHouse, que es el que escriben los niveles 1 a 5: el formato light de la biblioteca misa77, modificado para admitir coincidencias de cualquier longitud, distancias a partir de 16 bytes, registros de control de tres bytes y un stream propio para las longitudes que no caben en un registro de control. Se describe en `contrib/misa77-cmake/light2/light2_format.h`. Cualquier otro valor de los indicadores corresponde a un stream de la biblioteca misa77, versión 0.9, en el que los dos bits inferiores seleccionan el formato: heavy (1, el nivel 6) o entropy (2, los niveles 11 a 13). El formato light de la biblioteca (0) nunca se escribe y se rechaza al descomprimir. Solo se puede crear una tabla con `CODEC(MISA77)` cuando el ajuste `enable_misa77_codec` está activado. En las compilaciones que incluyen la biblioteca, el byte de método siempre se acepta al descomprimir para que los datos escritos previamente sigan siendo legibles. Un servidor compilado sin ella (`ENABLE_MISA77=OFF` o un destino big-endian) no registra el códec y rechaza las tramas `0xa4` con `UNKNOWN_CODEC`.
 
 ### Suma de comprobación {#checksum}
 

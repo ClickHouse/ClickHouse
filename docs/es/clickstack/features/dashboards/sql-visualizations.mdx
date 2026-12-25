@@ -11,38 +11,42 @@ ClickStack admite visualizaciones basadas en consultas SQL directas. Esto te da 
 
 Las visualizaciones basadas en SQL son útiles cuando necesitas ir más allá del Chart Explorer integrado; por ejemplo, para hacer join entre tablas o crear agregaciones complejas que el chart builder no admite.
 
-## Creación de una visualización basada en SQL {#creating-a-raw-sql-chart}
+<div id="creating-a-raw-sql-chart">
+  ## Creación de una visualización basada en SQL
+</div>
 
-Para crear una visualización basada en SQL, abra el editor de bloque de un dashboard y seleccione la pestaña **SQL**.
+Para crear una visualización basada en SQL, abra el editor de tile de un dashboard y seleccione la pestaña **SQL**.
 
 <div className="ch-image-lg">
-  <Frame>
-    ![Botón de Editor SQL](/images/use-cases/observability/sql-editor-button.webp)
-  </Frame>
+
+<Frame>
+
+![Botón de SQL Editor](/images/use-cases/observability/sql-editor-button.webp)
+
+</Frame>
+
 </div>
 
 Desde allí:
 
 1. Seleccione una **conexión de ClickHouse** en la que ejecutar la consulta.
-2. De forma opcional, seleccione una **fuente** — esto permite aplicar filtros del dashboard a su gráfico mediante la macro `$__filters` y que la consulta utilice `$__sourceTable`.
+2. De forma opcional, seleccione una **Source** — esto permite aplicar filtros del dashboard a su gráfico mediante la macro `$__filters`.
 3. Escriba su consulta SQL en el editor, usando parámetros de consulta y macros para integrarla con el intervalo de tiempo, los filtros y las variables del dashboard.
 4. Haga clic en el botón **play** para obtener una vista previa de los resultados y, a continuación, en **Save**.
 
-La conexión y la fuente también pueden ser una [variable de conexión o una variable de fuente de datos](/es/clickstack/features/dashboards/overview#source-connection-variables), de modo que sea el usuario que visualiza el dashboard quien elija qué conexión o fuente consulta el bloque.
-
 <div id="query-parameters">
-  ## Parámetros de consulta {#query-parameters}
+  ## Parámetros de consulta
 </div>
 
 Los [parámetros de consulta](/es/reference/syntax#defining-and-using-query-parameters) permiten que su SQL haga referencia al intervalo de tiempo y a la granularidad actuales del dashboard. Utilizan la sintaxis de consultas parametrizadas de ClickHouse: `{paramName:Type}`.
 
 <div id="available-parameters">
-  ### Parámetros disponibles {#available-parameters}
+  ### Parámetros disponibles
 </div>
 
 Los parámetros disponibles dependen del tipo de gráfico:
 
-**Gráficos de serie temporal (incluidos los de barras apiladas y líneas apiladas):**
+**Gráficos de líneas y barras apiladas:**
 
 | Parámetro                       | Tipo  | Descripción                                                                 |
 | ------------------------------- | ----- | --------------------------------------------------------------------------- |
@@ -59,13 +63,13 @@ Los parámetros disponibles dependen del tipo de gráfico:
 | `{endDateMilliseconds:Int64}`   | Int64 | Fin del rango de fechas del dashboard (milisegundos desde la época Unix)    |
 
 <div id="macros">
-  ## Macros {#macros}
+  ## Macros
 </div>
 
 Las macros son atajos que se expanden en expresiones habituales de ClickHouse SQL. Llevan el prefijo `$__` y se sustituyen antes de enviar la consulta a ClickHouse.
 
 <div id="time-boundary-macros">
-  ### Macros de límites temporales {#time-boundary-macros}
+  ### Macros de límites temporales
 </div>
 
 Estas macros devuelven una expresión de ClickHouse que representa la hora de inicio o de fin del dashboard. No aceptan argumentos.
@@ -79,7 +83,7 @@ Estas macros devuelven una expresión de ClickHouse que representa la hora de in
 | `$__interval_s`  | `{intervalSeconds:Int64}`                                             | Int64           |
 
 <div id="time-filter-macros">
-  ### Macros de filtro de tiempo {#time-filter-macros}
+  ### Macros de filtro de tiempo
 </div>
 
 Estas macros generan un fragmento de cláusula `WHERE` que filtra una columna según el intervalo de tiempo del dashboard.
@@ -99,9 +103,11 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-### Macros de intervalos de tiempo {#time-interval-macros}
+<div id="time-interval-macros">
+  ### Macros de intervalos de tiempo
+</div>
 
-Estas macros agrupan una columna de marca de tiempo en intervalos que coinciden con la granularidad del dashboard. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` para gráficos de series temporales. Solo están disponibles para las visualizaciones **serie temporal**, incluidas las barras apiladas y las líneas apiladas.
+Estas macros agrupan una columna de marca de tiempo en intervalos que coinciden con la granularidad del dashboard. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` para gráficos de series temporales. Solo están disponibles para las visualizaciones Line y Stacked-bar.
 
 | Macro                        | Descripción                                                             |
 | ---------------------------- | ----------------------------------------------------------------------- |
@@ -115,23 +121,22 @@ toStartOfInterval(toDateTime(TimestampTime), INTERVAL {intervalSeconds:Int64} se
 ```
 
 <div id="dashboard-filter-macro">
-  ### Macro de filtro del dashboard {#dashboard-filter-macro}
+  ### Macro de filtro del dashboard
 </div>
 
-| Macro            | Descripción                                                                                                                                                                                                                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$__filters`     | Se sustituye por las condiciones de filtro a nivel de dashboard (requiere que haya una fuente seleccionada)                                                                                                                                                                                                   |
-| `$__sourceTable` | Se sustituye por la tabla de la fuente seleccionada, con su nombre completo, como `default.otel_logs`. Para fuentes de métricas, use `$__sourceTable(<metric type>)`, donde el tipo de métrica es `gauge`, `histogram`, `sum`, `summary` o `exponential histogram`. Requiere que haya una fuente seleccionada |
+| Macro        | Descripción                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------- |
+| `$__filters` | Se sustituye por las condiciones de filtro a nivel de dashboard (requiere que haya una Source seleccionada) |
 
-Cuando se selecciona una **fuente** en el gráfico y los filtros del dashboard están activos, `$__filters` se expande a las condiciones `WHERE` de SQL correspondientes. Cuando no hay ninguna fuente seleccionada o no se aplica ningún filtro, se expande a `(1=1)`, por lo que siempre es seguro incluirlo en una cláusula `WHERE`.
+Cuando se selecciona una **Source** en el gráfico y los filtros del dashboard están activos, `$__filters` se expande a las condiciones `WHERE` de SQL correspondientes. Cuando no hay ninguna Source seleccionada o no se aplica ningún filtro, se expande a `(1=1)`, por lo que siempre es seguro incluirlo en una cláusula `WHERE`.
 
-`$__filters` aplica las selecciones de los filtros de valores de expresiones SQL que tienen habilitada la **condición de filtro de difusión**, así como las condiciones de los [filtros ad hoc](/es/clickstack/features/dashboards/overview#adhoc-filters) que se aplican a la fuente del bloque. Los filtros expuestos como variables se referencian explícitamente, como se describe a continuación.
+`$__filters` solo aplica los filtros que tienen habilitada la **condición de filtro de difusión**. Los filtros expuestos como variables se referencian explícitamente, como se describe a continuación.
 
 <div id="dashboard-variables">
-  ### Macros de variables de dashboard {#dashboard-variables}
+  ### Macros de variables de dashboard
 </div>
 
-Cuando un filtro de dashboard está [disponible como variable](/es/clickstack/features/dashboards/overview#dashboard-variables) —un filtro de valores de expresión SQL con **Available as variable** habilitado, o cualquier filtro de valores estáticos, valores de consulta SQL o valores de etiqueta de PromQL—, se puede hacer referencia a los valores seleccionados en cualquier parte de la consulta. Estas macros solo están disponibles en los bloques que pertenecen a un dashboard que declara al menos una variable.
+Cuando un filtro de dashboard está [disponible como variable](/es/clickstack/features/dashboards/overview#dashboard-variables), se puede hacer referencia a los valores seleccionados en cualquier parte de la consulta. Estas macros solo están disponibles en los tiles que pertenecen a un dashboard que declara al menos una variable.
 
 | Macro                                         | Descripción                                                                                                                             |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -142,23 +147,23 @@ Cuando un filtro de dashboard está [disponible como variable](/es/clickstack/fe
 Los valores de una variable también se pueden interpolar directamente como `$name` o `${name}`, con un formato opcional: `${name:sqlstring}` (el predeterminado), `${name:csv}` o `${name:regex}`. En el formato predeterminado, una referencia directa se muestra como `NULL` antes de seleccionar cualquier valor, por lo que se recomienda usar las macros anteriores donde se espere un predicado.
 
 <div id="how-results-are-plotted">
-  ## Cómo se representan los resultados de la consulta {#how-results-are-plotted}
+  ## Cómo se representan los resultados de la consulta
 </div>
 
 ClickStack asigna automáticamente las columnas del resultado a los elementos del gráfico en función de los tipos de columna. Las reglas de asignación varían según el tipo de gráfico.
 
 <div id="line-and-stacked-bar-charts">
-  ### Gráficos de series temporales {#line-and-stacked-bar-charts}
+  ### Gráficos de líneas y de barras apiladas
 </div>
 
 | Rol                   | Tipo de columna                     | Descripción                                                                                     |
 | --------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------- |
-| **Marca de tiempo**         | Primera columna `Date` o `DateTime` | Se utiliza como eje X.                                                                          |
+| **Timestamp**         | Primera columna `Date` o `DateTime` | Se utiliza como eje X.                                                                          |
 | **Valor de la serie** | Todas las columnas numéricas        | Cada columna numérica se representa como una serie independiente. Suelen ser valores agregados. |
 | **Nombres de grupo**  | Columnas String, Map o Array        | Opcional. Las filas con distintos valores de grupo se representan como series independientes.   |
 
 <div id="pie-chart">
-  ### Gráfico circular {#pie-chart}
+  ### Gráfico circular
 </div>
 
 | Función                 | Tipo de columna              | Descripción                                                   |
@@ -167,7 +172,7 @@ ClickStack asigna automáticamente las columnas del resultado a los elementos de
 | **Etiqueta del sector** | Columnas String, Map o Array | Opcional. Cada valor único pasa a ser una etiqueta de sector. |
 
 <div id="number-chart">
-  ### Gráfico numérico {#number-chart}
+  ### Gráfico numérico
 </div>
 
 | Función    | Tipo de columna          | Descripción                                                            |
@@ -175,13 +180,13 @@ ClickStack asigna automáticamente las columnas del resultado a los elementos de
 | **Número** | Primera columna numérica | Se muestra el valor de la primera fila de la primera columna numérica. |
 
 <div id="table-chart">
-  ### Gráfico de tabla {#table-chart}
+  ### Gráfico de tabla
 </div>
 
 Todas las columnas del resultado se muestran directamente como columnas de la tabla.
 
 <div id="examples">
-  ## Ejemplos {#examples}
+  ## Ejemplos
 </div>
 
 <Info>
@@ -191,7 +196,7 @@ Todas las columnas del resultado se muestran directamente como columnas de la ta
 </Info>
 
 <div id="example-line-chart">
-  ### Gráfico de líneas — recuento de logs a lo largo del tiempo por servicio {#example-line-chart}
+  ### Gráfico de líneas — recuento de logs a lo largo del tiempo por servicio
 </div>
 
 Esta consulta cuenta los eventos de log por servicio, agrupándolos en intervalos de tiempo que se ajustan a la granularidad del dashboard.
@@ -214,7 +219,7 @@ ORDER BY ts ASC
 * `ServiceName` (cadena) crea una línea independiente para cada servicio.
 
 <div id="example-line-chart-macros">
-  ### Gráfico de líneas — uso de macros {#example-line-chart-macros}
+  ### Gráfico de líneas — uso de macros
 </div>
 
 La misma consulta, escrita con macros para mayor brevedad:
@@ -232,7 +237,7 @@ ORDER BY ts ASC
 ```
 
 <div id="example-line-chart-variables">
-  ### Gráfico de líneas — uso de variables del dashboard {#example-line-chart-variables}
+  ### Gráfico de líneas — uso de variables del dashboard
 </div>
 
 Dado un dashboard con una variable `service` para `ServiceName` y una variable `severity` para `SeverityText`, esta consulta limita el gráfico a la selección actual del servicio y excluye las severidades seleccionadas. Ambas macros se expanden a `1=1` cuando su variable no tiene ninguna selección, por lo que el gráfico se muestra sin filtrar hasta que el Viewer selecciona un valor.
@@ -250,7 +255,7 @@ ORDER BY ts ASC
 ```
 
 <div id="example-stacked-bar">
-  ### Gráfico de barras apiladas — recuento de errores por severidad {#example-stacked-bar}
+  ### Gráfico de barras apiladas — recuento de errores por severidad
 </div>
 
 ```sql
@@ -267,7 +272,7 @@ ORDER BY ts ASC
 ```
 
 <div id="example-table">
-  ### Gráfico de tabla — los 10 endpoints más lentos {#example-table}
+  ### Gráfico de tabla — los 10 endpoints más lentos
 </div>
 
 ```sql
@@ -284,7 +289,7 @@ LIMIT 10
 ```
 
 <div id="example-pie">
-  ### Gráfico circular — distribución de solicitudes por servicio {#example-pie}
+  ### Gráfico circular — distribución de solicitudes por servicio
 </div>
 
 ```sql
@@ -301,7 +306,7 @@ GROUP BY ServiceName
 * `ServiceName` (cadena) identifica cada segmento.
 
 <div id="example-number">
-  ### Gráfico numérico — recuento total de errores {#example-number}
+  ### Gráfico numérico — recuento total de errores
 </div>
 
 ```sql
@@ -316,7 +321,7 @@ WHERE $__timeFilter(TimestampTime)
 Se muestra el valor numérico único `total_errors` de la primera fila.
 
 <div id="notes">
-  ## Notas {#notes}
+  ## Notas
 </div>
 
 * Las visualizaciones basadas en SQL se ejecutan con el modo `readonly` activado; solo se permiten consultas `SELECT`.

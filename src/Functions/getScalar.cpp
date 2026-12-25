@@ -137,7 +137,7 @@ public:
             if (context_->getQueryContext()->hasScalar(scalar_name_))
                 return context_->getQueryContext()->getScalar(scalar_name_).getByPosition(0);
         }
-        return {DataTypeUInt32().createColumnConst(1, 0), make_intrusive<DataTypeUInt32>(), scalar_name_};
+        return {DataTypeUInt32().createColumnConst(1, 0), std::make_shared<DataTypeUInt32>(), scalar_name_};
     }
 
     FunctionGetSpecialScalar(ContextPtr context_, const char * function_name_, const char * scalar_name_)
