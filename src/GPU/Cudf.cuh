@@ -55,8 +55,6 @@ __host__ cudf::column_view columnViewOf(const DeviceVariableColumn & column);
 
 __host__ void checkNoNulls(const cudf::column_view & column);
 
-__host__ DeviceFixedColumn deviceViewOf(const cudf::column_view & column, GPUElementType expected_type);
-
 /// cuDF sums unsigned integers into signed ones.
 __host__ DeviceFixedColumn deviceViewByBits(const cudf::column_view & column, GPUElementType type);
 
