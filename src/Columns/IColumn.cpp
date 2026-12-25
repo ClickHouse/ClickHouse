@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] > 1)
+        if (counts[i] != 0)
             columns[i]->reserve(counts[i]);
     }
 
@@ -921,7 +921,11 @@ ALWAYS_INLINE char * IColumnHelper<Derived, Parent>::serializeValueIntoMemory(si
 
     const auto & self = static_cast<const Derived &>(*this);
     auto raw_data = self.getDataAt(n);
-    memcpy(memory, raw_data.data(), raw_data.size());
+    if constexpr (std::endian::native != std::endian::little && EndianSerialization<Derived>)
+        reverseMemcpy(memory, raw_data.data(), raw_data.size());
+    else
+        memcpy(memory, raw_data.data(), raw_data.size());
+
     return memory + raw_data.size();
 }
 

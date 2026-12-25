@@ -4,6 +4,7 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
+#include <Common/memcpySmall.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/typeid_cast.h>
@@ -827,11 +828,15 @@ ColumnPtr tokenizeToArray(
     auto tokens_offsets = ColumnArray::ColumnOffsets::create();
     tokens_offsets->reserve(rows);
 
-    /// Reserve token character storage to avoid repeated reallocations of the chars buffer as tokens are appended.
+    auto & chars = tokens_data->getChars();
+    auto & offsets = tokens_data->getOffsets();
+    size_t chars_size = 0;
+
+    /// Allocate the characters once. Only overlapping tokens (e.g. n-grams) take more space than the text.
     if (const auto * col_string = typeid_cast<const ColumnString *>(&input))
     {
         const auto & str_offsets = col_string->getOffsets();
-        tokens_data->getChars().reserve(str_offsets[static_cast<ssize_t>(from + rows) - 1] - str_offsets[static_cast<ssize_t>(from) - 1]);
+        chars.resize(str_offsets[static_cast<ssize_t>(from + rows) - 1] - str_offsets[static_cast<ssize_t>(from) - 1]);
     }
 
     auto tokenize = [&](std::string_view doc)
@@ -839,7 +844,13 @@ ColumnPtr tokenizeToArray(
         forEachToken(tokenizer, doc.data(), doc.size(),
             [&](const char * token_start, size_t token_length)
             {
-                tokens_data->insertData(token_start, token_length);
+                if (chars_size + token_length > chars.size())
+                    chars.resize(2 * (chars_size + token_length));
+
+                /// Cheaper than `insertData` for short tokens. A token is a part of `doc`, which is padded (see `forEachToken`).
+                memcpySmallAllowReadWriteOverflow15(chars.data() + chars_size, token_start, token_length);
+                chars_size += token_length;
+                offsets.push_back(chars_size);
                 return false;
             });
     };
@@ -875,6 +886,7 @@ ColumnPtr tokenizeToArray(
         }
     }
 
+    chars.resize(chars_size);
     return ColumnArray::create(std::move(tokens_data), std::move(tokens_offsets));
 }
 

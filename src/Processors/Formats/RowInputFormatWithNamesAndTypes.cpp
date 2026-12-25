@@ -21,6 +21,7 @@
 #include <Processors/Formats/Impl/TabSeparatedRowInputFormat.h>
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 
+#include <algorithm>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -634,8 +635,15 @@ void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracki
 
     const auto & [first_row_values, first_row_types] = *first_row;
 
-    /// The first row contains non String elements, it cannot be a header.
-    if (!checkIfAllTypesAreString(first_row_types))
+    /// A literal empty TSV field can infer String, but using it as a name would drop the column.
+    const auto rule = format_reader->getEscapingRule();
+    const bool has_empty_field = (rule == FormatSettings::EscapingRule::Escaped || rule == FormatSettings::EscapingRule::Raw)
+        && std::ranges::any_of(first_row_values, [](const auto & field) { return field.empty(); });
+    /// With the JSON escaping rule, unquoted values (objects, big integers) can be inferred as String, but they cannot be column names.
+    const bool has_unquoted_json = rule == FormatSettings::EscapingRule::JSON
+        && std::ranges::any_of(first_row_values, [](const String & value) { return !value.starts_with('"'); });
+
+    if (has_empty_field || has_unquoted_json || !checkIfAllTypesAreString(first_row_types))
     {
         buffered_types = first_row_types;
         return;
@@ -739,7 +747,7 @@ VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesF
     for (const auto & field : fields)
     {
         ReadBufferFromString field_buf(field);
-        names.emplace_back(readStringByEscapingRule(field_buf, escaping_rule, format_settings));
+        names.emplace_back(readStringOrFieldByEscapingRule(field_buf, escaping_rule, format_settings));
     }
     return names;
 }

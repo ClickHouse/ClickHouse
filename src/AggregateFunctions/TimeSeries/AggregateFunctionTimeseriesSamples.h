@@ -769,8 +769,8 @@ private:
         void append(Sample sample)
         {
             reserveCurrentChunk();
-            current_chunk.data()[current_chunk.size()] = sample;
             current_chunk.resize_assume_reserved(current_chunk.size() + 1);
+            current_chunk.back() = sample;
             flushFullChunk();
         }
 
@@ -779,9 +779,10 @@ private:
             while (!samples.empty())
             {
                 reserveCurrentChunk();
-                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - current_chunk.size());
-                std::copy_n(samples.data(), count, current_chunk.data() + current_chunk.size());
-                current_chunk.resize_assume_reserved(current_chunk.size() + count);
+                const size_t old_size = current_chunk.size();
+                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - old_size);
+                current_chunk.resize_assume_reserved(old_size + count);
+                std::copy_n(samples.data(), count, current_chunk.data() + old_size);
                 samples = samples.subspan(count);
                 flushFullChunk();
             }

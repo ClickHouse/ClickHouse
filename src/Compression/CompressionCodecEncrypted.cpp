@@ -288,8 +288,11 @@ inline char* writeNonce(const String& nonce, char* dest)
 /// Firstly, read a byte, which shows if the nonce will be put in text (if it was defined in config)
 /// Secondly, read nonce in text (this step depends from first step)
 /// return new position to read
-inline const char * readNonce(String & nonce, const char * source)
+inline const char * readNonce(String & nonce, const char * source, const char * end, int error_code)
 {
+    if (source == end)
+        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce flag");
+
     /// If first is zero byte: move source and set zero-bytes nonce
     if (!*source)
     {
@@ -299,6 +302,9 @@ inline const char * readNonce(String & nonce, const char * source)
     }
     /// Move to next byte. Nonce will begin from there
     ++source;
+
+    if (static_cast<size_t>(end - source) < actual_nonce_size)
+        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce");
 
     /// Otherwise, use data from source in nonce
     nonce = {source, actual_nonce_size};
@@ -556,15 +562,18 @@ UInt32 CompressionCodecEncrypted::doDecompressData(const char * source, UInt32 s
     SecretString key = Configuration::instance().getKey(encryption_method, key_id);
 
     /// try to read nonce from file (if it was set while encrypting)
-    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce);
+    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce, source + source_size, decompression_error_code);
 
     /// Size of text should be decreased by nonce_size, because nonce_size bytes were not participating in encryption process.
     UInt64 nonce_size = ciphertext - ciphertext_with_nonce;
 
     /// Count text size (nonce and key_id was read from source)
     size_t ciphertext_size = source_size - keyid_size - nonce_size;
+    if (ciphertext_size < tag_size)
+        throw Exception(decompression_error_code, "Can't decrypt data, the block is too short to hold the tag");
+
     if (ciphertext_size != uncompressed_size + tag_size)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
+        throw Exception(decompression_error_code, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
                         uncompressed_size, ciphertext_size - tag_size);
 
 

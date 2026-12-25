@@ -539,7 +539,7 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
                     dst += 16;
                     src += 16;
                     copy16(dst, src);
-                } while (dst + 16 < end);
+                } while (end - dst > 16);
             }
             return;
         }

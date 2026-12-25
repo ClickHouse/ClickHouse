@@ -884,7 +884,7 @@ DynamicEntries getDynamicEntries(const std::string & path)
     };
 
     DynamicEntries entries;
-    for (const char * entry_pos = dynamic->begin(); entry_pos + sizeof(ElfDyn) <= dynamic->end(); entry_pos += sizeof(ElfDyn))
+    for (const char * entry_pos = dynamic->begin(); static_cast<size_t>(dynamic->end() - entry_pos) >= sizeof(ElfDyn); entry_pos += sizeof(ElfDyn))
     {
         ElfDyn entry{};
         memcpy(&entry, entry_pos, sizeof(entry));

@@ -16,11 +16,11 @@
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/HashTablesStatistics.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -520,22 +520,6 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     if (!final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0)
         return "two-level aggregation is disabled for a partial aggregation";
 
-    /// The verdict of a prior run found the staged streams repeat-dominated (see
-    /// `Aggregator::adaptiveStagingVerdict`): freezing cannot pay for this query, so do not engage it again.
-    /// The verdict lives in the hash-table statistics; a run without it takes the ordinary path with the
-    /// statistics-driven initialization, exactly as if the feature were off. A run that may not thaw does not
-    /// ask: the verdict is the thaw's. A run with the top-K pruning by a count asks for the verdict of its own runs,
-    /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
-    /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
-    /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
-    /// `AggregationEntry`).
-    if (params.stats_collecting_params.isCollectionAndUseEnabled() && params.adaptiveMayThaw())
-    {
-        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
-        if (hint && hint->adaptiveStagingRepeatDominated(/*lone_producer=*/pipeline.getNumStreams() == 1))
-            return "a prior run measured the staged streams as repeat-dominated";
-    }
-
     /// TODO (nihalzp): Support LowCardinality keys.
     for (const auto & key : params.keys)
     {
@@ -572,7 +556,8 @@ void AggregatingStep::buildRadixUniqExact(
     const AggregatingTransformParamsPtr & transform_params,
     size_t max_threads,
     size_t new_temporary_data_merge_threads,
-    const StatsCollectingParams & stats_collecting_params) const
+    const StatsCollectingParams & stats_collecting_params,
+    bool spill_on_request) const
 {
     const auto & aggregator_params = transform_params->params;
     const auto & aggregate = aggregator_params.aggregates[0];
@@ -591,7 +576,8 @@ void AggregatingStep::buildRadixUniqExact(
         {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
          .min_bytes = aggregator_params.min_bytes_before_external_group_by,
          .min_free_disk_space = aggregator_params.min_free_disk_space,
-         .tmp_data_scope = aggregator_params.tmp_data_scope});
+         .tmp_data_scope = aggregator_params.tmp_data_scope,
+         .spill_on_request = spill_on_request});
 
     const size_t key_position = input_header.getPositionByName(argument.name);
     auto result_header = std::make_shared<const Block>(output_header);
@@ -607,7 +593,7 @@ void AggregatingStep::buildRadixUniqExact(
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
     /// aggregation merges its temporary data with.
     size_t num_builders = std::min(max_threads, state->numBuckets());
-    if (aggregator_params.max_bytes_before_external_group_by && aggregator_params.tmp_data_scope)
+    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
         num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
     pipeline.transform([&](OutputPortRawPtrs ports)
     {
@@ -823,7 +809,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (use_radix_uniq_exact)
     {
-        buildRadixUniqExact(pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params);
+        buildRadixUniqExact(
+            pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params,
+            settings.isSchedulerSpillingEnabled());
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }
@@ -1276,8 +1264,8 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot aggregate from projection");
 
     /// The projection pipeline never runs the adaptive admission and never creates the
-    /// adaptive shared state, so the flag it receives must not claim otherwise: it would only
-    /// mis-drive the size-hint branch of `initDataVariantsWithSizeHint`.
+    /// adaptive shared state, so the flag it receives must not claim otherwise: its aggregators
+    /// would only prepare record formats that nothing stages.
     auto params_without_adaptive = params;
     params_without_adaptive.enable_adaptive_aggregator = false;
 
@@ -1866,6 +1854,26 @@ QueryPlanStepPtr AggregatingStep::clone() const
     step->uniq_exact_in_order_disjoint_streams = uniq_exact_in_order_disjoint_streams;
     step->order_decided_before_projections = order_decided_before_projections;
     return step;
+}
+
+Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const
+{
+    /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
+    const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
+    if (!final || !can_have_buckets)
+        return groups;
+
+    /// Each thread has its own hash table. In the worst case, no group is in two of them.
+    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.max_threads, 1));
+    if (!params.reachesTwoLevelThreshold(
+            QueryPlanOptimizations::toUInt64Saturating(groups_of_table),
+            QueryPlanOptimizations::toUInt64Saturating(groups * bytes_per_group)))
+        return groups;
+
+    constexpr Float64 buckets = 256;
+    if (!params.selectsBestGroups(QueryPlanOptimizations::toUInt64Saturating(groups / buckets)))
+        return groups;
+    return std::min(groups, buckets * Float64(std::max(params.bucket_top_k, params.result_bucket_top_k)));
 }
 
 void AggregatingStep::setFinal(bool new_value)

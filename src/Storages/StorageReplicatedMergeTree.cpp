@@ -7536,7 +7536,10 @@ void StorageReplicatedMergeTree::alter(
         std::map<std::string, MutationCommands> unfinished_mutations;
         for (const auto & command : commands)
         {
-            if (command.isDropOrRename())
+            const bool can_change_mutation_reads = command.type == AlterCommand::ADD_COLUMN
+                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::MODIFY_TTL
+                || command.type == AlterCommand::ADD_INDEX || command.type == AlterCommand::ADD_PROJECTION;
+            if (command.isDropOrRename() || can_change_mutation_reads)
             {
                 if (shutdown_called || partial_shutdown_called)
                     throw Exception(ErrorCodes::ABORTED, "Cannot assign alter because shutdown called");
@@ -7549,9 +7552,13 @@ void StorageReplicatedMergeTree::alter(
                     pulled_queue = true;
                 }
 
-                checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
+                if (command.isDropOrRename())
+                    checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
             }
         }
+
+        if (pulled_queue)
+            checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, *metadata_snapshot, future_metadata, query_context);
 
         /// Clear nodes from previous iteration
         alter_entry.emplace();
@@ -11254,8 +11261,18 @@ void StorageReplicatedMergeTree::onActionLockRemove(StorageActionBlockType actio
 bool StorageReplicatedMergeTree::waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::waitForProcessingQueue");
+    auto zookeeper = getZooKeeperAndAssertNotStaticStorage();
+    if (is_readonly)
+    {
+        /// Note that we need to check shutdown_prepared_called, not shutdown_called, since the table will be marked as readonly
+        /// after calling StorageReplicatedMergeTree::flushAndPrepareForShutdown().
+        if (shutdown_prepared_called)
+            throw Exception(ErrorCodes::ABORTED, "Shutdown is called for table");
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path);
+    }
+
     /// Let's fetch new log entries firstly
-    queue.pullLogsToQueue(getZooKeeperAndAssertNotReadonly(), {}, ReplicatedMergeTreeQueue::SYNC);
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
     if (sync_mode == SyncReplicaMode::PULL)
         return true;

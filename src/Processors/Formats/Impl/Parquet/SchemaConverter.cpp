@@ -613,6 +613,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
                     throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Requested column {} is part of another requested column", node.getNameForLogging());
 
                 node.requested = true;
+                node.is_requested_column = true;
                 /// Match case. Keep the name according to the parquet schema, it is used to look up
                 /// the GeoParquet metadata.
                 const String & requested_name = sample_block->getByPosition(pos.value()).name;
@@ -883,12 +884,16 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     /// Geometry (Variant) is also not Nullable-compatible.
     /// Point (Tuple) can be inside Nullable, but it is inferred as non-nullable. If `Nullable(Point)`
     /// is requested explicitly, keep the null map, otherwise NULLs would silently become (0, 0).
+    bool output_holds_null = false;
     if (typeid_cast<const DataTypeArray *>(inferred_type.get())
         || (typeid_cast<const DataTypeTuple *>(inferred_type.get()) && !output_nullable_requested)
         || typeid_cast<const DataTypeVariant *>(inferred_type.get()))
     {
         output_nullable = false;
         output_nullable_if_not_json = false;
+        /// Inside a requested tuple, a REQUIRED leaf has no NULL of its own: its null rows are NULLs of an enclosing group.
+        output_holds_null = (node.is_requested_column || node.element->repetition_type == parq::FieldRepetitionType::OPTIONAL)
+            && canContainNull(node.type_hint ? *node.type_hint : *inferred_type);
     }
 
     size_t primitive_idx = primitive_columns.size();
@@ -898,6 +903,8 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.name = node.name;
     primitive.levels = levels;
     primitive.output_nullable = output_nullable || (output_nullable_if_not_json && !typeid_cast<const DataTypeObject *>(inferred_type.get()));
+    primitive.output_holds_null = output_holds_null;
+    primitive.is_requested_column = node.is_requested_column;
     /// Leaf of a physically-nullable struct read as Nullable(Tuple(...)): its def-level null map is
     /// the group null map. Keep that null map (don't throw on the group-null rows) and fill defaults
     /// there; the group null map wraps the ColumnTuple in Reader::formOutputColumn.
@@ -2113,9 +2120,9 @@ std::optional<RequestedIntegerSpace> getRequestedIntegerSpace(const IDataType & 
 
 std::optional<GeoType> SchemaConverter::getGeoTypeFromGeospatialStatistics(size_t column_idx) const
 {
-    /// WKB (ISO) codes of 2D geometries are 1..6. With Z and/or M the code is increased by 1000,
+    /// WKB (ISO) codes of 2D geometries are 1..7 (7 is a geometry collection). With Z and/or M the code is increased by 1000,
     /// 2000 or 3000. Such geometries have no corresponding ClickHouse type and cannot be parsed.
-    auto is_2d_geometry_type = [](Int32 geospatial_type) { return geospatial_type >= 1 && geospatial_type <= 6; };
+    auto is_2d_geometry_type = [](Int32 geospatial_type) { return geospatial_type >= 1 && geospatial_type <= 7; };
 
     /// The footer is parsed without column chunks, parse the chunks of only this column.
     VectorWithMemoryTracking<FileColumnChunks> parsed;
@@ -2166,6 +2173,7 @@ std::optional<GeoType> SchemaConverter::getGeoTypeFromGeospatialStatistics(size_
         case 4: return GeoType::MultiPoint;
         case 5: return GeoType::MultiLineString;
         case 6: return GeoType::MultiPolygon;
+        case 7: return GeoType::GeometryCollection;
         default: return GeoType::Mixed;
     }
 }
@@ -2437,6 +2445,8 @@ void SchemaConverter::processPrimitiveColumn(
                 type_from_hint = GeoType::MultiLineString;
             else if (hint_name == "MultiPolygon")
                 type_from_hint = GeoType::MultiPolygon;
+            else if (hint_name == "GeometryCollection")
+                type_from_hint = GeoType::GeometryCollection;
             else if (hint_name == "Geometry")
                 type_from_hint = GeoType::Mixed;
         }
@@ -2871,6 +2881,8 @@ void SchemaConverter::processPrimitiveColumn(
         {
             size_t input_size = element.type_length;
 
+            if (input_size == 0)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet Decimal width must be positive");
             if (input_size > 64)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 64 is supported)", input_size);
 

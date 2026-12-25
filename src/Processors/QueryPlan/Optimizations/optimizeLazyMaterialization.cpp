@@ -502,6 +502,37 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
+/// The lazy half of a step reads the main branch above the whole chain, whose main halves may have consumed its inputs,
+/// so the chain is split merged. Returns a merged copy, so the plan is unchanged if not split.
+static QueryPlan::Node * mergedChainCopy(QueryPlan::Node & chain_top, QueryPlan::Nodes & copies, const Optimization::ExtraSettings & extra_settings)
+{
+    bool has_expression_below = false;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+        has_expression_below = has_expression_below || typeid_cast<const ExpressionStep *>(node->children.front()->step.get());
+
+    if (!has_expression_below)
+        return &chain_top;
+
+    QueryPlan::Node * top = nullptr;
+    QueryPlan::Node * parent = nullptr;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+    {
+        auto & copy = copies.emplace_back(QueryPlan::Node{.step = node->step->clone(), .children = node->children});
+        if (parent)
+            parent->children = {&copy};
+        else
+            top = &copy;
+        parent = &copy;
+    }
+
+    for (auto * node = top; !node->children.empty(); node = node->children.front())
+        while (tryMergeExpressions(node, copies, extra_settings))
+        {
+        }
+
+    return top;
+}
+
 /// `ActionsDAG::split` renames a computed node that reuses an input's name (`CAST(x, ...) AS x`)
 /// when the node crosses into the lazy half, and the main half's output then no longer matches the
 /// next main-branch step, which binds its inputs by name. Such a node crosses only if it is an
@@ -565,7 +596,7 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
     return true;
 }
 
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization)
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization)
 {
     if (root.children.size() != 1)
         return false;
@@ -645,6 +676,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     if (memory_reading_step && !memory_reading_step->canUseLazyMaterialization())
         return false;
 
+    QueryPlan::Nodes chain_copies;
+    chain_top_node = mergedChainCopy(*chain_top_node, chain_copies, extra_settings);
+
     if (!allExpressionsSuitableForLazyMaterialization(chain_top_node))
         return false;
 
@@ -710,14 +744,15 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))
         {
-            /// The step stays in the main plan as a whole: it repeats the row index with the other columns, and the lazy
-            /// read gives the repeated rows the same values. Each column of the input is a column of the output at the same
-            /// position, so the positions do not change. The columns that the step reads are required.
+            /// The step repeats the row index but omits sizes-only inputs from its output.
             const auto & input_header = *array_join_step->getInputHeaders().front();
+            VectorWithMemoryTracking<bool> required_inputs(input_header.columns(), false);
+            for (const auto [input, required] : std::views::zip(array_join_step->getInputPositionsOfOutputs(), required_columns))
+                required_inputs[input] = required;
             for (const auto & name : array_join_step->getReadColumns())
-                required_columns[input_header.getPositionByName(name)] = true;
-            for (const auto & name : array_join_step->getColumns())
-                array_joined_columns.insert(name);
+                required_inputs[input_header.getPositionByName(name)] = true;
+            required_columns = std::move(required_inputs);
+            array_joined_columns.insert_range(array_join_step->getColumns());
         }
         else
             return false;
@@ -863,7 +898,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step_to_split.step))
         {
-            /// The positions of the available columns do not change, see above.
+            size_t output = 0;
+            for (size_t input : array_join_step->getInputPositionsOfOutputs())
+                required_columns[output++] = required_columns[input];
+            required_columns.resize(output);
             main_steps.push_back(array_join_step->clone());
             lazy_steps.push_back(std::nullopt);
         }

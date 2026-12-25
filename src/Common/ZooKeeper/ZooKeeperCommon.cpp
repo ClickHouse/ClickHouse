@@ -568,6 +568,53 @@ size_t ZooKeeperSetResponse::sizeImpl() const
     return Coordination::size(stat);
 }
 
+void ZooKeeperIncrementRequest::writeImpl(WriteBuffer & out) const
+{
+    Coordination::write(path, out);
+    Coordination::write(delta, out);
+    Coordination::write(placeholder, out);
+    Coordination::write(acls, out);
+}
+
+size_t ZooKeeperIncrementRequest::sizeImpl() const
+{
+    return Coordination::size(path) + Coordination::size(delta) + Coordination::size(placeholder) + Coordination::size(acls);
+}
+
+void ZooKeeperIncrementRequest::readImpl(ReadBuffer & in)
+{
+    Coordination::read(path, in);
+    Coordination::read(delta, in);
+    Coordination::read(placeholder, in);
+    Coordination::read(acls, in);
+}
+
+std::string ZooKeeperIncrementRequest::toStringImpl(bool /*short_format*/) const
+{
+    return fmt::format(
+        "path = {}\n"
+        "delta = {}\n"
+        "placeholder = {}",
+        path,
+        delta,
+        placeholder);
+}
+
+void ZooKeeperIncrementResponse::readImpl(ReadBuffer & in)
+{
+    Coordination::read(value, in);
+}
+
+void ZooKeeperIncrementResponse::writeImpl(WriteBuffer & out) const
+{
+    Coordination::write(value, out);
+}
+
+size_t ZooKeeperIncrementResponse::sizeImpl() const
+{
+    return Coordination::size(value);
+}
+
 OpNum ZooKeeperListRequest::getOpNum() const
 {
     chassert(with_stat.has_value() == with_data.has_value());
@@ -1129,6 +1176,14 @@ ZooKeeperRequestPtr ZooKeeperCreateRequest::cloneForMulti(const ACLs & default_a
     return result;
 }
 
+ZooKeeperRequestPtr ZooKeeperIncrementRequest::cloneForMulti(const ACLs & default_acls) const
+{
+    auto result = std::make_shared<ZooKeeperIncrementRequest>(*this);
+    if (result->acls.empty())
+        result->acls = default_acls;
+    return result;
+}
+
 std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOperationType(OpNum op_num)
 {
     switch (op_num)
@@ -1145,6 +1200,7 @@ std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOp
         case OpNum::Check:
         case OpNum::CheckNotExists:
         case OpNum::CheckStat:
+        case OpNum::Increment:
             return OperationType::Write;
 
         case OpNum::Get:
@@ -1484,6 +1540,7 @@ ZooKeeperResponsePtr ZooKeeperRemoveRecursiveRequest::makeResponse() const { ret
 ZooKeeperResponsePtr ZooKeeperExistsRequest::makeResponse() const { return std::make_shared<ZooKeeperExistsResponse>(); }
 ZooKeeperResponsePtr ZooKeeperGetRequest::makeResponse() const { return std::make_shared<ZooKeeperGetResponse>(); }
 ZooKeeperResponsePtr ZooKeeperSetRequest::makeResponse() const { return std::make_shared<ZooKeeperSetResponse>(); }
+ZooKeeperResponsePtr ZooKeeperIncrementRequest::makeResponse() const { return std::make_shared<ZooKeeperIncrementResponse>(); }
 ZooKeeperResponsePtr ZooKeeperReconfigRequest::makeResponse() const { return std::make_shared<ZooKeeperReconfigResponse>(); }
 
 ZooKeeperResponsePtr ZooKeeperListRequest::makeResponse() const
@@ -1722,6 +1779,13 @@ void ZooKeeperSetResponse::fillLogElements(LogElements & elems, size_t idx) cons
     ZooKeeperResponse::fillLogElements(elems, idx);
     auto & elem =  elems[idx];
     elem.stat = stat;
+}
+
+void ZooKeeperIncrementResponse::fillLogElements(LogElements & elems, size_t idx) const
+{
+    ZooKeeperResponse::fillLogElements(elems, idx);
+    auto & elem =  elems[idx];
+    elem.data = std::to_string(value);
 }
 
 void ZooKeeperListResponse::fillLogElements(LogElements & elems, size_t idx) const
@@ -2012,6 +2076,7 @@ ZooKeeperRequestFactory::ZooKeeperRequestFactory()
     registerZooKeeperRequest<OpNum::Exists, ZooKeeperExistsRequest>(*this);
     registerZooKeeperRequest<OpNum::Get, ZooKeeperGetRequest>(*this);
     registerZooKeeperRequest<OpNum::Set, ZooKeeperSetRequest>(*this);
+    registerZooKeeperRequest<OpNum::Increment, ZooKeeperIncrementRequest>(*this);
     registerZooKeeperRequest<OpNum::SimpleList, ZooKeeperSimpleListRequest>(*this);
     registerZooKeeperRequest<OpNum::List, ZooKeeperListRequest>(*this);
     registerZooKeeperRequest<OpNum::Check, ZooKeeperCheckRequest>(*this);

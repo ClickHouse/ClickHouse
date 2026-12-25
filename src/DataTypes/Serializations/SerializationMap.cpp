@@ -913,10 +913,13 @@ SerializationMap::deserializeBucketsInfoStatePrefix(DeserializeBinaryBulkSetting
         UInt64 buckets = 0;
         readBinaryLittleEndian(buckets, *stream);
 
-        /// Read statistics if any.
+        /// Read statistics if any. In Wide parts they are the last data in the buckets info stream,
+        /// so skipped ones can be left unread. In other layouts they are followed by other data and must be consumed.
+        using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;
         ColumnMap::StatisticsPtr statistics;
         bool have_statistics = false;
-        if (settings.read_statistics)
+        if (settings.read_statistics == StatisticsMode::READ
+            || (settings.read_statistics == StatisticsMode::SKIP && settings.data_part_type != MergeTreeDataPartType::Wide))
             readBinary(have_statistics, *stream);
         if (have_statistics)
         {

@@ -7858,12 +7858,14 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "readWKTPolygon",
              "readWKTMultiPolygon",
              "readWKTMultiPoint",
+             "readWKTGeometryCollection",
              "readWKBPoint",
              "readWKBLineString",
              "readWKBMultiLineString",
              "readWKBPolygon",
              "readWKBMultiPolygon",
-             "readWKBMultiPoint"},
+             "readWKBMultiPoint",
+             "readWKBGeometryCollection"},
             /// Polygon set operations (polygon, polygon → polygon), Cartesian ↔ Spherical pairs
             {"polygonsIntersectionCartesian",
              "polygonsIntersectionSpherical",
@@ -11229,6 +11231,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             show_tables->clusters = !show_tables->clusters;
         if (fuzz_rand() % 10 == 0)
             show_tables->dictionaries = !show_tables->dictionaries;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->views = !show_tables->views;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->materialized = !show_tables->materialized;
         if (fuzz_rand() % 10 == 0)
             show_tables->temporary = !show_tables->temporary;
         if (fuzz_rand() % 10 == 0)

@@ -67,7 +67,7 @@ Token quotedStringWithUnicodeQuotes(const char *& pos, const char * const token_
     while (true)
     {
         pos = find_first_symbols<'\xE2'>(pos, end);
-        if (pos + 2 >= end)
+        if (end - pos <= 2)
             return Token(error_token, token_begin, end);
 
         if (pos[0] == '\xE2' && pos[1] == '\x80' && pos[2] == expected_end_byte)
@@ -116,7 +116,7 @@ Token quotedHexOrBinString(const char *& pos, const char * const token_begin, co
 Token Lexer::nextToken()
 {
     Token res = nextTokenImpl();
-    if (begin && max_query_size && res.end > begin + max_query_size)
+    if (begin && max_query_size && static_cast<size_t>(res.end - begin) > max_query_size)
         res.type = TokenType::ErrorMaxQuerySizeExceeded;
     if (res.isSignificant())
         prev_significant_token_type = res.type;
@@ -179,7 +179,7 @@ Token Lexer::nextTokenImpl()
                 bool start_of_block = false;
                 /// 0x, 0b
                 bool hex = false;
-                if (pos + 2 < end && *pos == '0' && (pos[1] == 'x' || pos[1] == 'b' || pos[1] == 'X' || pos[1] == 'B'))
+                if (end - pos > 2 && *pos == '0' && (pos[1] == 'x' || pos[1] == 'b' || pos[1] == 'X' || pos[1] == 'B'))
                 {
                     bool is_valid = false;
                     if (pos[1] == 'x' || pos[1] == 'X')
@@ -222,7 +222,7 @@ Token Lexer::nextTokenImpl()
                 }
 
                 /// exponentiation (base 10 or base 2)
-                if (pos + 1 < end && (hex ? (*pos == 'p' || *pos == 'P') : (*pos == 'e' || *pos == 'E')))
+                if (end - pos > 1 && (hex ? (*pos == 'p' || *pos == 'P') : (*pos == 'e' || *pos == 'E')))
                 {
                     start_of_block = true;
                     ++pos;
@@ -314,7 +314,7 @@ Token Lexer::nextTokenImpl()
             }
 
             /// exponentiation
-            if (pos + 1 < end && (*pos == 'e' || *pos == 'E'))
+            if (end - pos > 1 && (*pos == 'e' || *pos == 'E'))
             {
                 start_of_block = true;
                 ++pos;
@@ -372,7 +372,7 @@ Token Lexer::nextTokenImpl()
                 /// Nested multiline comments are supported according to the SQL standard.
                 size_t nesting_level = 1;
 
-                while (pos + 2 <= end)
+                while (end - pos >= 2)
                 {
                     if (pos[0] == '/' && pos[1] == '*')
                     {
@@ -450,7 +450,7 @@ Token Lexer::nextTokenImpl()
         case '<':   /// <, <=, <>, <=>
         {
             ++pos;
-            if (pos + 1 < end && *pos == '=' && *(pos + 1) == '>')
+            if (end - pos > 1 && *pos == '=' && *(pos + 1) == '>')
             {
                 pos += 2;
                 return Token(TokenType::Spaceship, token_begin, pos);
@@ -531,13 +531,13 @@ Token Lexer::nextTokenImpl()
         case '\xE2':
         {
             /// Mathematical minus symbol, UTF-8
-            if (pos + 3 <= end && pos[1] == '\x88' && pos[2] == '\x92')
+            if (end - pos >= 3 && pos[1] == '\x88' && pos[2] == '\x92')
             {
                 pos += 3;
                 return Token(TokenType::Minus, token_begin, pos);
             }
             /// Unicode quoted string, ‘Hello’ or “World”.
-            if (pos + 5 < end && pos[0] == '\xE2' && pos[1] == '\x80' && (pos[2] == '\x98' || pos[2] == '\x9C'))
+            if (end - pos > 5 && pos[0] == '\xE2' && pos[1] == '\x80' && (pos[2] == '\x98' || pos[2] == '\x9C'))
             {
                 const char expected_end_byte = pos[2] + 1;
                 TokenType success_token = pos[2] == '\x98' ? TokenType::StringLiteral : TokenType::QuotedIdentifier;
@@ -587,7 +587,7 @@ Token Lexer::nextTokenImpl()
                 }
             }
 
-            if (pos + 2 < end && pos[1] == '\'' && (*pos == 'x' || *pos == 'b' || *pos == 'X' || *pos == 'B'))
+            if (end - pos > 2 && pos[1] == '\'' && (*pos == 'x' || *pos == 'b' || *pos == 'X' || *pos == 'B'))
             {
                 return quotedHexOrBinString(pos, token_begin, end);
             }

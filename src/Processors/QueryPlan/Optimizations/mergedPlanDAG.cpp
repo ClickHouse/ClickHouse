@@ -438,6 +438,11 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
 
         auto built = std::move(children.front());
 
+        /// Sizes-only inputs are still needed below the `LIMIT`.
+        for (const auto * output : built.dag.getOutputs())
+            if (!step->getOutputHeader()->has(output->result_name))
+                built.dag.step_read_nodes.push_back(output);
+
         /// Everything below is repeated by this step, as by a join.
         auto & dag = *built.dag.expression_actions.getActionsDAG();
         built.last_node_below_top_join = lastNodeBefore(dag);
