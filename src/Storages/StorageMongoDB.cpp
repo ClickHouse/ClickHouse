@@ -1467,34 +1467,15 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
     if (query_tree.hasOrderBy())
     {
-        BSON::DocumentBuilder sort;
+        /// BSON order can change after the reader converts the values. ClickHouse must sort all rows,
+        /// so a second, unbounded sort in MongoDB would only risk exceeding its sort memory limit.
+        options.limit = 0;
         for (const auto & child : query_tree.getOrderByNode()->getChildren())
         {
-            if (const auto * sort_node = child->as<SortNode>())
-            {
-                if (sort_node->withFill() || sort_node->hasFillTo() || sort_node->hasFillFrom() || sort_node->hasFillStep())
-                    on_error(sort_node);
-
-                if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
-                {
-                    /// MongoDB sorts by BSON type first, puts a `null` and a missing field first, and may use the collection's
-                    /// collation, while the reader converts every value to the declared type (a number or a bool to a number or
-                    /// to text, a `null` to `NULL` or the default). Keep all rows for the local sort instead of truncating by
-                    /// the BSON order.
-                    options.limit = 0;
-                    sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
-                }
-                else
-                    on_error(sort_node);
-            }
-            else
-                on_error(sort_node);
-        }
-
-        if (!sort.empty())
-        {
-            options.sort = sort.build();
-            LOG_DEBUG(log, "MongoDB sort has built: '{}'", options.sort.toJSON());
+            const auto * sort_node = child->as<SortNode>();
+            if (!sort_node || sort_node->withFill() || sort_node->hasFillTo() || sort_node->hasFillFrom()
+                || sort_node->hasFillStep() || !sort_node->getExpression()->as<ColumnNode>())
+                on_error(child.get());
         }
     }
 
