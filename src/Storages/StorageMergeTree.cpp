@@ -2008,7 +2008,12 @@ void StorageMergeTree::addMergeFailure(const FutureMergedMutatedPartPtr & result
     auto max_postpone_time_ms = (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_merges_ms];
 
     for (const auto & part : result_part->parts)
+    {
         merge_backoff_policy.addPartFailure(part->name, max_postpone_time_ms);
+
+        if (max_postpone_time_ms != 0)
+            LOG_DEBUG(log, "According to exponential backoff policy, do not perform merges for the part {} yet. Put it aside.", part->name);
+    }
 }
 
 void StorageMergeTree::removeMergeFailures(const DataPartsVector & parts)

@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <base/defines.h>
-#include <Common/logger_useful.h>
 
 #include <algorithm>
 
@@ -193,14 +192,7 @@ std::expected<void, PreformattedMessage> MergeTreeMergePredicate::canUsePartInMe
         return std::unexpected(PreformattedMessage::create("Part {} currently in a merging or mutating process", part->name));
 
     if (!storage.merge_backoff_policy.partCanBeProcessed(part->name, max_postpone_time_for_failed_merges_ms))
-    {
-        auto reason = PreformattedMessage::create(
-            "According to exponential backoff policy, do not perform merges for the part {} yet. Put it aside.",
-            part->name);
-
-        LOG_DEBUG(storage.log, reason);
-        return std::unexpected(std::move(reason));
-    }
+        return std::unexpected(PreformattedMessage::create("Part {} is postponed after a failed merge", part->name));
 
     if (min_update_block && part->info.getDataVersion() >= *min_update_block)
     {

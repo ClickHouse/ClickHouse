@@ -260,8 +260,6 @@ void MergePlainMergeTreeTask::finish()
 
     write_part_log({});
 
-    storage.removeMergeFailures(future_part->parts);
-
     StorageMergeTree::incrementMergedPartsProfileEvent(new_part->getType());
 
     if (auto txn_ = txn_holder.getTransaction())
@@ -272,6 +270,8 @@ void MergePlainMergeTreeTask::finish()
         ThreadFuzzer::maybeInjectSleep();
         ThreadFuzzer::maybeInjectMemoryLimitException();
     }
+
+    storage.removeMergeFailures(future_part->parts);
 
     /// While still under the merge's tracker, which its writer buffers were charged to; before `finalize`, as in `cancel`.
     merge_task.reset();
