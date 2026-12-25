@@ -305,29 +305,37 @@ const NameSet * IMergeTreeReader::tryGetNestedSizesSourcesInPart(const String & 
         for (const auto & column : getColumns())
             requested_nested_names.insert(Nested::extractTableName(column.getNameInStorage()));
 
-        const auto & columns = storage_snapshot->metadata->getColumns();
-        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
-        const auto * conversions = data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get();
+        /// A data mutation may be older than the ALTER that converts or drops an array and still need its sizes.
+        const bool for_data_mutation = alter_conversions && alter_conversions->mayServeDataMutation();
 
-        std::map<std::optional<UInt64>, NameSet> nested_names_by_version;
-        if (settings.mutation_version || !conversions)
-            nested_names_by_version.emplace(settings.mutation_version, std::move(requested_nested_names));
-        else
-            nested_names_by_version = conversions->splitNestedByFirstRead(requested_nested_names, columns);
+        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+        auto sizes_sources = getNestedSizesSources(
+            requested_nested_names,
+            for_data_mutation ? getStoredColumns() : storage_snapshot->metadata->getColumns(),
+            data_part_info_for_read->getColumnsDescription(),
+            for_data_mutation || data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
+            (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
 
         nested_sizes_sources_in_part.emplace();
-        for (const auto & [mutation_version, nested_names] : nested_names_by_version)
-        {
-            auto sizes_sources = getNestedSizesSources(
-                nested_names,
-                columns,
-                data_part_info_for_read->getColumnsDescription(),
-                conversions,
-                (*storage_settings)[MergeTreeSetting::share_nested_offsets],
-                mutation_version);
+        for (auto & sizes_source : sizes_sources)
+            (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
 
-            for (auto & sizes_source : sizes_sources)
-                (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
+        /// In a Wide part the file with the sizes of a dropped array gives them to a member that the part never stored,
+        /// and then to all members: they share one file in the part that a merge or a mutation writes.
+        if (for_data_mutation && data_part_info_for_read->isWidePart())
+        {
+            const auto & columns = storage_snapshot->metadata->getColumns();
+            for (const auto & column : columns)
+            {
+                auto nested_name_in_table = Nested::extractTableName(column.name);
+                if (!isArray(column.type) || !requested_nested_names.contains(nested_name_in_table) || !columns.hasPhysical(column.name))
+                    continue;
+
+                const auto name_in_part
+                    = alter_conversions->isColumnRenamed(column.name) ? alter_conversions->getColumnOldName(column.name) : column.name;
+                if (!data_part_info_for_read->getColumnsDescription().hasPhysical(name_in_part))
+                    nested_sizes_sources_in_part->try_emplace(nested_name_in_table);
+            }
         }
     }
 
@@ -1335,7 +1343,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column)
 
     /// Find column that has maximal number of matching
     /// offsets columns with required_column.
-    for (const auto & part_column : Nested::convertToSubcolumns(data_part_info_for_read->getColumnsDescription().getAllPhysical()))
+    for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
         if (name_in_storage != required_name_in_storage || !sizes_sources->contains(part_column.name))

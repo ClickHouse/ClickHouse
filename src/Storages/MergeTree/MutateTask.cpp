@@ -5525,6 +5525,11 @@ bool MutateTask::prepare()
     auto max_partition_blocks = std::make_shared<PartitionIdToMaxBlock>();
     max_partition_blocks->emplace(ctx->future_part->part_info.getPartitionId(), ctx->future_part->part_info.getMutationVersion());
 
+    const bool has_data_command = std::ranges::any_of(*ctx->commands, [](const auto & command)
+    {
+        return !AlterConversions::isSupportedAlterMutation(command.type) && !AlterConversions::isSupportedMetadataMutation(command.type);
+    });
+
     MergeTreeData::IMutationsSnapshot::Params params
     {
         .metadata_version = ctx->metadata_snapshot->getMetadataVersion(),
@@ -5534,7 +5539,7 @@ bool MutateTask::prepare()
         .need_data_mutations = false,
         .need_alter_mutations = true,
         .need_patch_parts = true,
-        .need_mutation_order = true,
+        .may_serve_data_mutation = has_data_command || ctx->data->getMutationCounters().num_data > 0,
     };
 
     auto mutations_snapshot = ctx->data->getMutationsSnapshot(params);

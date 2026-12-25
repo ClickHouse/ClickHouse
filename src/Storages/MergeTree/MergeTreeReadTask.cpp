@@ -196,7 +196,7 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
 {
     Readers new_readers;
 
-    auto create_reader = [&](const NamesAndTypesList & columns_to_read, const MergeTreeReaderSettings & reader_settings, bool is_prewhere)
+    auto create_reader = [&](const NamesAndTypesList & columns_to_read, bool is_prewhere)
     {
         return createMergeTreeReader(
             read_info->data_part_info,
@@ -209,22 +209,19 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             extras.columns_cache,
             extras.mark_cache,
             is_prewhere ? nullptr : read_info->deserialization_prefixes_cache.get(),
-            reader_settings,
+            extras.reader_settings,
             extras.value_size_map,
             extras.profile_callback);
     };
 
-    new_readers.main = create_reader(read_info->task_columns.columns, extras.reader_settings, false);
+    new_readers.main = create_reader(read_info->task_columns.columns, false);
 
     bool is_vector_search = read_info->read_hints.vector_search_results.has_value();
     if (is_vector_search)
         new_readers.main->setReadHints(read_info->read_hints, read_info->task_columns.columns);
 
-    /// The steps of the mutations come first, see `getReadTaskColumns`.
-    for (size_t step = 0; step < read_info->task_columns.pre_columns.size(); ++step)
+    for (const auto & pre_columns_per_step : read_info->task_columns.pre_columns)
     {
-        const auto & pre_columns_per_step = read_info->task_columns.pre_columns[step];
-
         /// Index-read-tasks (skip-index-on-data-read) are coordinator-only, so the concrete part
         /// is present whenever the list is non-empty; skip the concrete access otherwise.
         const IndexReadTask * index_read_task = read_info->index_read_tasks.empty()
@@ -239,15 +236,9 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
                 pre_columns_per_step,
                 read_info->read_hints.index_granules));
         }
-        else if (step < read_info->mutation_steps.size() && read_info->mutation_steps[step]->mutation_version)
-        {
-            auto reader_settings = extras.reader_settings;
-            reader_settings.mutation_version = read_info->mutation_steps[step]->mutation_version;
-            new_readers.prewhere.push_back(create_reader(pre_columns_per_step, reader_settings, true));
-        }
         else
         {
-            new_readers.prewhere.push_back(create_reader(pre_columns_per_step, extras.reader_settings, true));
+            new_readers.prewhere.push_back(create_reader(pre_columns_per_step, true));
         }
 
         if (is_vector_search)

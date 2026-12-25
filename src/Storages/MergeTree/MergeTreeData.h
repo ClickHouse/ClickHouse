@@ -683,9 +683,9 @@ public:
             bool need_data_mutations = false;
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
-            /// Include the mutations that are not applied as well, see `MutationCommand::only_for_order`.
-            bool need_mutation_order = false;
             bool has_lightweight_delete_parts = false;
+            /// See `AlterConversions::mayServeDataMutation`.
+            bool may_serve_data_mutation = false;
         };
 
         static Int64 getMinPartDataVersionForPartition(const Params & params, const String & partition_id);
@@ -709,6 +709,7 @@ public:
         [[nodiscard]] virtual bool hasAlterMutations() const = 0;
         [[nodiscard]] virtual bool hasMetadataMutations() const = 0;
         [[nodiscard]] virtual bool hasLightweightDeletedMask() const = 0;
+        [[nodiscard]] virtual bool mayServeDataMutation() const = 0;
     };
 
     struct MutationsSnapshotBase : public IMutationsSnapshot
@@ -730,6 +731,7 @@ public:
         [[nodiscard]] bool hasMetadataMutations() const final { return counters.num_metadata > 0; }
         [[nodiscard]] bool hasAnyMutations() const { return hasDataMutations() || hasAlterMutations() || hasMetadataMutations(); }
         [[nodiscard]] bool hasLightweightDeletedMask() const final;
+        [[nodiscard]] bool mayServeDataMutation() const final { return params.may_serve_data_mutation; }
 
     protected:
         [[nodiscard]] NameSet getColumnsUpdatedInPatches() const;

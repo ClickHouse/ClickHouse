@@ -135,9 +135,6 @@ struct MutationCommand
     /// Required to distinguish read command used for MODIFY COLUMN.
     bool read_for_patch = false;
 
-    /// True if `AlterConversions` does not apply the command and only needs to know which pending mutations are older than it.
-    bool only_for_order = false;
-
     /// The mutation command this command is copied from, set only to count the rows it affects (see `affected_rows` in `system.mutations`).
     /// `mutation_version` is not used for this: a new stage is started for each version,
     /// so setting it would change how the mutations applied to a part together are executed.

@@ -856,6 +856,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         .need_alter_mutations = !patch_parts.empty(),
         .need_patch_parts = false,
         .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+        .may_serve_data_mutation = global_ctx->data->getMutationCounters().num_data > 0,
     };
 
     auto mutations_snapshot = global_ctx->data->getMutationsSnapshot(params);

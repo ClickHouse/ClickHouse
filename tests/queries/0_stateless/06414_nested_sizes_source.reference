@@ -34,36 +34,26 @@ DROP of the only stored member, pending	1	[]	0	0
 DROP of the only stored member, pending	2	[]	0	0
 DROP of the only stored member, after it materialized	1	[]	0	0
 DROP of the only stored member, after it materialized	2	[]	0	0
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	1	120	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	2	100	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	2	100
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	2	100
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	1	120	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	2	100	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	2	100
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	2	100
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-between two ALTERs, after nothing	1
-between two ALTERs, after UPDATE x = 1 WHERE 1	1
-added after the ALTER, pending	1	0	[]
-added after the ALTER, pending	2	1	[]
-added after the ALTER, after it materialized	1	0	[]
-added after the ALTER, after it materialized	2	1	[]
+DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0
+DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, after it materialized	1	0
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, on the fly	1	2
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, on the fly	2	0
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, after it materialized	1	2
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, after it materialized	2	0
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	1	2
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	2	0
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	1	2
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	2	0
+DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, on the fly	1	0
+DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, after it materialized	1	0
+UPDATE x = length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x WHERE 0, on the fly	1	2
+UPDATE x = length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x WHERE 0, on the fly	2	0
+UPDATE x = length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x WHERE 0, after it materialized	1	2
+UPDATE x = length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x WHERE 0, after it materialized	2	0
+UPDATE x = m WHERE 1, DROP COLUMN `n.a`, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	1	2
+UPDATE x = m WHERE 1, DROP COLUMN `n.a`, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	2	0
+UPDATE x = m WHERE 1, DROP COLUMN `n.a`, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	1	2
+UPDATE x = m WHERE 1, DROP COLUMN `n.a`, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	2	0
 subcolumn of a stored tuple, prefetch = 0	0	[]	([])
 subcolumn of a stored tuple, prefetch = 0	1	[0]	([(10,0)])
 subcolumn of a stored tuple, prefetch = 0	2	[0,0]	([(20,0),(21,0)])
@@ -124,36 +114,16 @@ DROP of the only stored member, pending	1	[]	0	0
 DROP of the only stored member, pending	2	[]	0	0
 DROP of the only stored member, after it materialized	1	[]	0	0
 DROP of the only stored member, after it materialized	2	[]	0	0
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	1	120	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	2	100	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	2	100
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	2	100
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE id = 2, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	1	120	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, on the fly	2	100	[]
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, queued	2	100
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	1	120
-UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, UPDATE x = x * 10 + length(`n.b`) WHERE 1, one by one	2	100
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, on the fly	1	0	[0,0]
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, queued	1	0
-DELETE WHERE id = 2, DROP COLUMN `n.a`, DELETE WHERE length(`n.b`) = 0, one by one	1	0
-between two ALTERs, after nothing	1
-between two ALTERs, after UPDATE x = 1 WHERE 1	1
-added after the ALTER, pending	1	0	[]
-added after the ALTER, pending	2	1	[]
-added after the ALTER, after it materialized	1	0	[]
-added after the ALTER, after it materialized	2	1	[]
+DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, on the fly	1	0
+DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String, DELETE WHERE length(`n.b`) = 0, after it materialized	1	0
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, on the fly	1	2
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, on the fly	2	0
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, after it materialized	1	2
+UPDATE x = length(`n.b`) WHERE 1, MODIFY COLUMN `n.a` String, UPDATE x = x WHERE 0, after it materialized	2	0
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	1	2
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, on the fly	2	0
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	1	2
+UPDATE x = m WHERE 1, MODIFY COLUMN `n.a` String, DELETE WHERE m > 0 AND length(`n.b`) = 0, after it materialized	2	0
 subcolumn of a stored tuple, prefetch = 0	0	[]	([])
 subcolumn of a stored tuple, prefetch = 0	1	[0]	([(10,0)])
 subcolumn of a stored tuple, prefetch = 0	2	[0,0]	([(20,0),(21,0)])

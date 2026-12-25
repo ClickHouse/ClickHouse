@@ -3434,9 +3434,6 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
                 break;
             }
 
-            if (AlterConversions::needsOtherNestedSizes(*commands, *it->second.commands, part->getColumnsDescription()))
-                break;
-
             size_t commands_size = 0;
             MutationCommands commands_for_size_validation;
             for (const auto & command : *it->second.commands)

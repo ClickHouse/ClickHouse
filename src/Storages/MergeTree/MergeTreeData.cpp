@@ -951,9 +951,6 @@ bool MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(const Para
         if (params.need_alter_mutations && AlterConversions::isSupportedAlterMutation(command.type))
             return true;
 
-        if (params.need_mutation_order && AlterConversions::isNeededForOrder(command))
-            return true;
-
         /// Metadata mutations must be included into the snapshot regardless of the parameters.
         if (AlterConversions::isSupportedMetadataMutation(command.type))
             return true;
@@ -967,9 +964,6 @@ MergeTreeData::MutationsSnapshotBase::MutationsSnapshotBase(Params params_, Muta
     , counters(std::move(counters_))
     , patches_by_partition(getPatchPartsByPartition(patches_, params.max_mutation_versions))
 {
-    /// The data mutations included only for their order are not applied.
-    if (params.need_mutation_order && !params.need_data_mutations)
-        counters.num_data = 0;
 }
 
 void MergeTreeData::MutationsSnapshotBase::addPatches(DataPartsVector patches_)
@@ -1030,12 +1024,6 @@ void MergeTreeData::MutationsSnapshotBase::addSupportedCommands(const MutationCo
         {
             auto & result_command = result_commands.emplace_back(command);
             result_command.mutation_version = mutation_version;
-        }
-        else if (params.need_mutation_order && AlterConversions::isNeededForOrder(command))
-        {
-            auto & result_command = result_commands.emplace_back(command);
-            result_command.mutation_version = mutation_version;
-            result_command.only_for_order = true;
         }
     }
 }
@@ -17194,7 +17182,8 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
         });
     }
 
-    return std::make_shared<AlterConversions>(commands, patches_for_reader, query_context, /*is_patch_part_=*/ part->info.isPatch());
+    return std::make_shared<AlterConversions>(
+        commands, patches_for_reader, query_context, /*is_patch_part_=*/ part->info.isPatch(), mutations->mayServeDataMutation());
 }
 
 #if CLICKHOUSE_CLOUD

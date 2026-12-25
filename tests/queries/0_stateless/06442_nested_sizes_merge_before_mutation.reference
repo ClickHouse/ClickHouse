@@ -1,0 +1,40 @@
+Wide, vertical = 0: DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]
+Wide, vertical = 1: DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]
+Wide, vertical = 0: DELETE WHERE length(`n.b`) = 0, CLEAR COLUMN `n.a`
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]
+Wide, vertical = 1: DELETE WHERE length(`n.b`) = 0, CLEAR COLUMN `n.a`
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]
+Wide, vertical = 0: CLEAR COLUMN `n.a`
+parts	1
+pending mutations	1
+1	[]
+3	[8]
+Wide, vertical = 1: CLEAR COLUMN `n.a`
+parts	1
+pending mutations	1
+1	[]
+3	[8]
+Compact, vertical = 0: DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]
+Compact, vertical = 1: DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String
+parts	1
+pending mutations	2
+1	[0,0]
+3	[8]

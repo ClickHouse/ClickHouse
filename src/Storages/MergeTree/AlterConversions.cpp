@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/ColumnsDescription.h>
@@ -39,11 +38,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 /// Recreates ALTER UPDATE command but with assignment
@@ -142,8 +136,10 @@ AlterConversions::AlterConversions(
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
     const ContextPtr & context,
-    bool is_patch_part_)
+    bool is_patch_part_,
+    bool may_serve_data_mutation_)
     : is_patch_part(is_patch_part_)
+    , may_serve_data_mutation(may_serve_data_mutation_)
 {
     for (const auto & command : mutation_commands_)
         addMutationCommand(command, context);
@@ -196,11 +192,6 @@ bool AlterConversions::isSupportedMetadataMutation(MutationCommand::Type type)
         || type == MutationCommand::DROP_COLUMN;
 }
 
-bool AlterConversions::isNeededForOrder(const MutationCommand & command)
-{
-    return isSupportedDataMutation(command.type) || command.type == MutationCommand::MATERIALIZE_COLUMN || command.affectsAllColumns();
-}
-
 void AlterConversions::addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns)
 {
     using enum MutationCommand::Type;
@@ -222,43 +213,9 @@ void AlterConversions::addUpdatedColumns(const MutationCommand & command, NameSe
     }
 }
 
-static NameSet getPartsOfIdentifiers(const IAST & ast)
-{
-    IdentifierNameSet identifiers;
-    ast.collectIdentifierNames(identifiers);
-
-    NameSet parts;
-    for (const auto & identifier : identifiers)
-        for (const auto part : identifier | std::views::split('.'))
-            parts.emplace(part.begin(), part.end());
-    return parts;
-}
-
-/// The columns that the command may read, with the names of their `Nested`.
-static NameSet getNamesReadByCommand(const MutationCommand & command)
-{
-    auto ast = command.ast();
-    if (!ast)
-        return {};
-
-    auto names = getPartsOfIdentifiers(*ast);
-    for (const auto & [column, _] : getColumnToUpdateExpression(*ast))
-        names.insert(Nested::extractTableName(column));
-    return names;
-}
-
 void AlterConversions::addMutationCommand(const MutationCommand & command, const ContextPtr & context)
 {
     using enum MutationCommand::Type;
-
-    if (command.affectsAllColumns() && !version_of_full_rewrite)
-        version_of_full_rewrite = command.mutation_version;
-
-    if (command.only_for_order)
-    {
-        not_applied_data_mutations.push_back(command);
-        return;
-    }
 
     if (command.type == RENAME_COLUMN)
     {
@@ -307,17 +264,10 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
 
         /// The reader returns the replacement column's defaults instead of the stored values.
         value_updated_columns.insert(dropped_column_name);
-        versions_of_lost_arrays.try_emplace(dropped_column_name, command.mutation_version.value_or(0));
         dropped_columns.emplace(std::move(dropped_column_name));
     }
     else if (command.type == READ_COLUMN)
     {
-        if (command.data_type && !isArray(command.data_type))
-        {
-            const auto & name = command.column_name;
-            versions_of_lost_arrays.try_emplace(isColumnRenamed(name) ? getColumnOldName(name) : name, command.mutation_version.value_or(0));
-        }
-
         ++number_of_alter_mutations;
         version_of_alter_mutation = command.mutation_version;
         addUpdatedColumns(command, all_updated_columns);
@@ -446,177 +396,6 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
     return false;
 }
 
-bool AlterConversions::isArrayLostBefore(const String & name, UInt64 version) const
-{
-    if (version_of_full_rewrite)
-        version = std::min(version, *version_of_full_rewrite);
-
-    auto is_lost = [&](const String & column_name)
-    {
-        auto it = versions_of_lost_arrays.find(column_name);
-        return it != versions_of_lost_arrays.end() && it->second < version;
-    };
-
-    return is_lost(name) || is_lost(Nested::extractTableName(name));
-}
-
-std::map<std::optional<UInt64>, NameSet> AlterConversions::splitNestedByFirstRead(
-    const NameSet & nested_names, const ColumnsDescription & columns) const
-{
-    std::map<std::optional<UInt64>, NameSet> result;
-    NameSet names_left = nested_names;
-
-    auto add_read_names = [&](const NameSet & read_names, const MutationCommand & command)
-    {
-        for (const auto & name : read_names)
-        {
-            if (names_left.erase(name))
-                result[command.mutation_version].insert(name);
-        }
-    };
-
-    if (!not_applied_data_mutations.empty())
-    {
-        /// Any mutation may compute a column with a default expression.
-        for (const auto & column : columns)
-        {
-            if (column.default_desc.expression)
-                add_read_names(getPartsOfIdentifiers(*column.default_desc.expression), not_applied_data_mutations.front());
-        }
-    }
-
-    for (const auto & command : not_applied_data_mutations)
-    {
-        if (names_left.empty())
-            break;
-
-        add_read_names(getNamesReadByCommand(command), command);
-    }
-
-    if (!names_left.empty())
-        result[version_of_full_rewrite].merge(names_left);
-    return result;
-}
-
-bool AlterConversions::needsOtherNestedSizes(
-    const MutationCommands & previous, const MutationCommands & next, const ColumnsDescription & part_columns)
-{
-    NameSet read_names;
-    NameSet lost_arrays;
-    NameSet nested_names;
-
-    for (const auto & command : previous)
-    {
-        if (command.type != MutationCommand::READ_COLUMN)
-        {
-            read_names.merge(getNamesReadByCommand(command));
-            continue;
-        }
-
-        const auto nested_name = Nested::extractTableName(command.column_name);
-        if (isArray(command.data_type) || nested_name == command.column_name)
-            continue;
-
-        lost_arrays.insert(command.column_name);
-        const bool has_other_array = std::ranges::any_of(part_columns, [&](const auto & column)
-        {
-            return isArray(column.type) && !lost_arrays.contains(column.name) && Nested::extractTableName(column.name) == nested_name;
-        });
-
-        if (!has_other_array && read_names.contains(nested_name))
-            nested_names.insert(nested_name);
-    }
-
-    if (nested_names.empty())
-        return false;
-
-    return std::ranges::any_of(next, [&](const MutationCommand & command)
-    {
-        const auto names = getNamesReadByCommand(command);
-        return std::ranges::any_of(nested_names, [&](const auto & name) { return names.contains(name); });
-    });
-}
-
-NameSet AlterConversions::getColumnsLosingNestedSizes(
-    const ColumnsDescription & columns,
-    const ColumnsDescription & part_columns,
-    UInt64 version,
-    std::optional<UInt64> next_version) const
-{
-    if (versions_of_lost_arrays.empty())
-        return {};
-
-    NameSet missing_columns;
-    NameSet nested_names;
-    for (const auto & column : columns)
-    {
-        const auto name_in_part = isColumnRenamed(column.name) ? getColumnOldName(column.name) : column.name;
-        if (isArray(column.type) && columns.hasPhysical(column.name) && !columns.getDefault(column.name)
-            && !Nested::splitName(column.name).second.empty()
-            && (!part_columns.hasPhysical(name_in_part) || isColumnDropped(name_in_part)))
-        {
-            missing_columns.insert(column.name);
-            nested_names.insert(Nested::extractTableName(column.name));
-        }
-    }
-
-    auto get_names_with_sizes = [&](std::optional<UInt64> mutation_version)
-    {
-        NameSet result;
-        for (const auto & source : getNestedSizesSources(
-                 nested_names, columns, part_columns, this, /*share_nested_offsets=*/ true, mutation_version))
-            result.insert(Nested::extractTableName(source.name));
-        return result;
-    };
-
-    const auto names_with_sizes = get_names_with_sizes(version);
-    const auto next_names_with_sizes = get_names_with_sizes(next_version ? next_version : version_of_full_rewrite);
-
-    std::erase_if(missing_columns, [&](const String & name)
-    {
-        const auto nested_name = Nested::extractTableName(name);
-        return !names_with_sizes.contains(nested_name) || next_names_with_sizes.contains(nested_name);
-    });
-    return missing_columns;
-}
-
-/// A column missing in the part is read once for all mutations. If its array sizes are lost between two of them, or after the
-/// last one, the actions of the earlier mutation pass empty arrays on.
-static void resetColumnsLosingNestedSizes(
-    std::vector<MutationActions> & actions_chain,
-    const AlterConversions & alter_conversions,
-    const ColumnsDescription & columns,
-    const ColumnsDescription & part_columns)
-{
-    NameSet assigned_columns;
-    for (size_t i = 0; i < actions_chain.size(); ++i)
-    {
-        auto & actions = actions_chain[i];
-        if (!actions.mutation_version)
-            continue;
-
-        std::optional<UInt64> next_version;
-        if (i + 1 < actions_chain.size())
-            next_version = actions_chain[i + 1].mutation_version;
-
-        const auto columns_to_reset
-            = alter_conversions.getColumnsLosingNestedSizes(columns, part_columns, *actions.mutation_version, next_version);
-
-        for (const auto *& output : actions.dag.getOutputs())
-        {
-            const auto & name = output->result_name;
-            if (output->type == ActionsDAG::ActionType::INPUT && columns_to_reset.contains(name) && !assigned_columns.contains(name))
-            {
-                const auto & type = output->result_type;
-                output = &actions.dag.materializeNode(actions.dag.addColumn(type->createColumnConstWithDefaultValue(1), type, name));
-            }
-
-            if (output->type != ActionsDAG::ActionType::INPUT)
-                assigned_columns.insert(output->result_name);
-        }
-    }
-}
-
 PrewhereExprSteps AlterConversions::getMutationSteps(
     const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
@@ -678,9 +457,6 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     }
 
     auto actions_chain = getMutationActions(part_info, std::move(chain), metadata_snapshot, context);
-
-    if ((*part_info.getStorageSettings())[MergeTreeSetting::share_nested_offsets])
-        resetColumnsLosingNestedSizes(actions_chain, *this, metadata_snapshot->getColumns(), part_info.getColumnsDescription());
 
     /// A mutation expression is evaluated with the sample factor its background materialization sees,
     /// which is 1 (`createMergeTreeSequentialSource`), never the reading query's factor. Only the
@@ -991,22 +767,9 @@ std::vector<NestedSizesSource> getNestedSizesSources(
     const ColumnsDescription & columns,
     const ColumnsDescription & part_columns,
     const AlterConversions * alter_conversions,
-    bool share_nested_offsets,
-    std::optional<UInt64> mutation_version)
+    bool share_nested_offsets)
 {
     std::vector<NestedSizesSource> sources;
-    if (alter_conversions && mutation_version)
-    {
-        for (const auto & column : part_columns)
-        {
-            String name = alter_conversions->columnHasNewName(column.name) ? alter_conversions->getColumnNewName(column.name) : column.name;
-            if (isArray(column.type) && nested_names.contains(Nested::extractTableName(name))
-                && !alter_conversions->isArrayLostBefore(column.name, *mutation_version))
-                sources.push_back({std::move(name), column.name});
-        }
-        return sources;
-    }
-
     for (const auto & column : columns)
     {
         if (!isArray(column.type) || !nested_names.contains(Nested::extractTableName(column.name)) || !columns.hasPhysical(column.name))

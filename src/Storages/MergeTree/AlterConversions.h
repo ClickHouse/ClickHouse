@@ -3,7 +3,6 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
-#include <map>
 
 namespace DB
 {
@@ -26,7 +25,8 @@ public:
         const MutationCommands & mutation_commands_,
         const PatchPartsForReader & patch_parts_,
         const ContextPtr & context,
-        bool is_patch_part_ = false);
+        bool is_patch_part_ = false,
+        bool may_serve_data_mutation_ = false);
 
     struct RenamePair
     {
@@ -51,32 +51,9 @@ public:
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
     [[nodiscard]] bool hasDroppedColumns() const { return !dropped_columns.empty(); }
 
-    /// Splits `nested_names` by the version of the oldest pending mutation that is not applied on the fly and may read the
-    /// `Nested`. The names that no such mutation reads have no version.
-    [[nodiscard]] std::map<std::optional<UInt64>, NameSet> splitNestedByFirstRead(
-        const NameSet & nested_names, const ColumnsDescription & columns) const;
-    /// Whether the mutation `version` finds the column `name` of the part dropped or converted from an array. An ALTER after a
-    /// mutation that rewrites all columns takes no sizes away: that mutation has stored the missing columns.
-    [[nodiscard]] bool isArrayLostBefore(const String & name, UInt64 version) const;
-    /// The arrays of `Nested` missing in the part whose sizes the part gives to the mutation `version`, but not to the mutation
-    /// `next_version` (without it, to a read after all pending mutations): an ALTER in between takes the sizes away.
-    [[nodiscard]] NameSet getColumnsLosingNestedSizes(
-        const ColumnsDescription & columns,
-        const ColumnsDescription & part_columns,
-        UInt64 version,
-        std::optional<UInt64> next_version) const;
-
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);
     static bool isSupportedMetadataMutation(MutationCommand::Type type);
-    /// Whether the order of the command among the pending mutations matters even if it is not applied on the fly: it computes
-    /// values from the columns of the part.
-    static bool isNeededForOrder(const MutationCommand & command);
-
-    /// Whether a mutation of `previous` reads the array sizes of a `Nested` that a later one takes away from the part, and `next`
-    /// reads that `Nested` too. A task reads a missing column once for all its commands, so they need different tasks.
-    static bool needsOtherNestedSizes(
-        const MutationCommands & previous, const MutationCommands & next, const ColumnsDescription & part_columns);
 
     /// Adds the columns changed on the fly by the command.
     static void addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns);
@@ -102,6 +79,8 @@ public:
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
+    /// Whether a data mutation may use the values read, now or, after a merge, later. It may be older than a pending ALTER.
+    [[nodiscard]] bool mayServeDataMutation() const { return may_serve_data_mutation || hasMutations(); }
     [[nodiscard]] bool hasLightweightDelete() const;
     /// True if a pending ALTER DELETE filters out rows on read without touching any column.
     /// Such a delete is not reflected in all_updated_columns or _row_exists, so callers that
@@ -158,18 +137,12 @@ private:
     /// The conversions are for a patch part, whose system columns are not columns of the table.
     bool is_patch_part = false;
 
+    /// See `mayServeDataMutation`.
+    bool may_serve_data_mutation = false;
+
     /// Columns that were dropped by pending mutations.
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
-
-    /// The columns of the part that a pending mutation drops or converts to a type that is not an array, with its version.
-    std::unordered_map<String, UInt64> versions_of_lost_arrays;
-
-    /// The version of the oldest pending mutation that writes all columns of the table, the ones missing in the part too.
-    std::optional<UInt64> version_of_full_rewrite;
-
-    /// The pending mutations of data that are not applied on the fly, from the oldest one.
-    MutationCommands not_applied_data_mutations;
 
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.
@@ -210,14 +183,12 @@ struct NestedSizesSource
 
 /// The members of each `Nested` of `nested_names` that give its array sizes in a part: arrays in `columns`, stored as arrays
 /// in `part_columns` (under the old name of a pending rename), not dropped by a pending mutation. In the order of `columns`.
-/// A read for the mutation `mutation_version` precedes the later ALTERs: all arrays of the part that no older ALTER takes away.
 std::vector<NestedSizesSource> getNestedSizesSources(
     const NameSet & nested_names,
     const ColumnsDescription & columns,
     const ColumnsDescription & part_columns,
     const AlterConversions * alter_conversions,
-    bool share_nested_offsets,
-    std::optional<UInt64> mutation_version = {});
+    bool share_nested_offsets);
 
 struct MutationCounters
 {

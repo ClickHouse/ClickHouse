@@ -44,8 +44,6 @@ struct MergeTreeReaderSettings
     bool checksum_on_read = true;
     /// True when the read serves a merge or a mutation rather than a query.
     bool is_merge_or_mutation = false;
-    /// The version of the mutation applied on the fly that the columns are read for.
-    std::optional<UInt64> mutation_version;
     /// True if we read in order of sorting key.
     bool read_in_order = false;
     /// Use one buffer for each column or for all columns while reading from compact.
