@@ -84,23 +84,29 @@ def test_external_tables_do_not_shadow_tables_in_other_queries(started_cluster, 
     with client(command=command) as interactive_client:
         interactive_client.expect(prompt)
 
-        # Queries other than SELECT, EXPLAIN and DESCRIBE are executed without external tables,
-        # so an unqualified `users` refers to the ordinary table.
+        # The ordinary `users` has one column and the external `users` has two.
         interactive_client.send("CREATE TABLE users (id UInt32) ENGINE = MergeTree ORDER BY id;")
         interactive_client.expect(prompt)
 
         interactive_client.send("INSERT INTO users VALUES (42);")
         interactive_client.expect(prompt)
 
-        interactive_client.send("SELECT 'real', sum(id) FROM default.users;")
-        interactive_client.expect("real")
-        interactive_client.expect("42")
+        # Both `EXPLAIN` and `INSERT` must resolve the one-column destination.
+        interactive_client.send("EXPLAIN PIPELINE INSERT INTO users SELECT toUInt32(7);")
+        interactive_client.expect(prompt)
+        assert "Exception" not in interactive_client.before
+        assert "ExpressionTransform" in interactive_client.before
+
+        interactive_client.send("INSERT INTO users SELECT toUInt32(7);")
         interactive_client.expect(prompt)
 
-        # SELECT still sees the external table.
-        interactive_client.send("SELECT 'external', count() FROM users;")
-        interactive_client.expect("external")
-        interactive_client.expect("3")
+        # A qualified destination leaves `users` available as an external source.
+        interactive_client.send("INSERT INTO default.users SELECT id FROM users;")
+        interactive_client.expect(prompt)
+        assert node.query("SELECT id FROM default.users ORDER BY id") == "1\n2\n3\n7\n42\n"
+
+        interactive_client.send("SELECT name FROM users ORDER BY id LIMIT 1;")
+        interactive_client.expect("Alice")
         interactive_client.expect(prompt)
 
         interactive_client.send("DROP TABLE users SYNC;")

@@ -1,21 +1,19 @@
 ---
-description: 'ClickHouse allows sending a server the data that is needed for processing
-  a query, together with a `SELECT` query. This data is put in a temporary table and
-  can be used in the query (for example, in `IN` operators).'
+description: 'Send data to ClickHouse with a query and use it as a temporary table or scalar.'
 sidebarTitle: 'External data for query processing'
 title: 'External data for query processing'
 doc_type: 'reference'
 ---
 
-ClickHouse allows sending a server the data that is needed for processing a query, together with a `SELECT` query. This data is put in a temporary table (see the section "Temporary tables") and can be used in the query (for example, in `IN` operators).
+You can send data to ClickHouse together with a query using the command-line client or the HTTP interface. By default, ClickHouse makes the data available as a temporary table for the duration of the query.
 
-For example, if you have a text file with important user identifiers, you can upload it to the server along with a query that uses filtration by this list.
+For example, you can upload a file of user IDs and use `IN` to filter rows by those IDs.
 
-If you need to run more than one query with a large volume of external data, do not use this feature. It is better to upload the data to the DB ahead of time.
+The command-line client uploads the data with each `SELECT`, `DESCRIBE`, `INSERT INTO … SELECT` or `CREATE TABLE … AS SELECT`. `EXPLAIN` uses the same external data as the statement it explains. If several queries need the same large file, consider loading it into a table once.
 
-External data can be uploaded using either the command-line client (in both interactive and non-interactive modes) or the HTTP interface.
+In interactive mode, other statements such as `SET`, `INSERT INTO … VALUES` and `DROP TABLE` run without reading or uploading the file. In non-interactive mode, the client rejects these statements if you specify `--external`.
 
-In the command-line client, external data is sent together with `SELECT`, `EXPLAIN` and `DESCRIBE` queries. In the non-interactive mode, other queries throw an exception when external data is specified. In the interactive mode, the external data is uploaded again with every `SELECT`, `EXPLAIN` or `DESCRIBE` query, while other queries (such as `SET`, `INSERT`, `DROP` or `ALTER`) are executed without it, so they keep referring to ordinary tables even if a table with the same name is specified with `--name`.
+If an external table has the same name as an unqualified `INSERT` destination or a `CREATE TEMPORARY TABLE` destination, the interactive client skips that external table for the statement. The non-interactive client reports an error. To read from an external table named `users` and write to the ordinary table of the same name, qualify the destination with its database, for example `INSERT INTO default.users SELECT id FROM users`.
 
 In the command-line client, you can specify a parameters section in the format
 

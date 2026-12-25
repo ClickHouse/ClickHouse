@@ -997,36 +997,89 @@ void ClientBase::adjustQueryEnd(
 }
 
 
+/// An uploaded table takes precedence over an unqualified destination on the server.
+/// `CREATE TABLE` qualifies its destination with the current database, except for temporary tables.
+static String getUnqualifiedWriteTarget(const ASTInsertQuery * insert, const ASTCreateQuery * create, const NameToNameMap & parameters)
+{
+    ASTPtr target;
+    if (insert)
+    {
+        if (insert->table_id)
+            return insert->table_id.hasDatabase() ? String{} : insert->table_id.table_name;
+        if (!insert->database)
+            target = insert->table;
+    }
+    else if (create && create->isTemporary())
+        target = create->table;
+
+    if (!target)
+        return {};
+
+    /// The server normally substitutes identifiers, e.g. `INSERT INTO {dest:Identifier} SELECT ...`.
+    if (target->as<ASTIdentifier &>().isParam())
+    {
+        target = target->clone();
+        ReplaceQueryParameterVisitor(parameters).visit(target);
+    }
+    return getIdentifierName(target);
+}
+
+
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
-    /// External tables are attached to the query context on the server, where they shadow ordinary tables
-    /// with the same unqualified name. Send them only with queries that read data or inspect it,
-    /// so that `INSERT`, `DROP`, `ALTER`, `OPTIMIZE` and other statements keep targeting ordinary tables.
-    bool can_use_external_data = parsed_query->as<ASTSelectWithUnionQuery>()
-        || parsed_query->as<ASTExplainQuery>()
-        || parsed_query->as<ASTDescribeQuery>();
-    bool has_external_data = !external_tables.empty() || !external_scalars.empty();
-
-    if (isEmbeeddedClient() && has_external_data)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded more");
-
-    if (!can_use_external_data && has_external_data)
+    ExternalTablesData tables;
+    if (external_tables.empty() && external_scalars.empty())
     {
-        if (!is_interactive)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "External tables could be sent only with SELECT, EXPLAIN or DESCRIBE queries");
-
-        /// In the interactive mode, other queries (e.g. `SET`) are executed without external data,
-        /// and the data is not read or uploaded for them. The server still expects the end of external data.
-        ExternalTablesData no_tables;
-        connection->sendExternalTablesData(no_tables);
+        connection->sendExternalTablesData(tables);
         return;
     }
 
-    Scalars scalars;
-    std::vector<ExternalTableDataPtr> tables;
+    if (isEmbeeddedClient())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded mode");
+
+    /// `EXPLAIN` must resolve the same sources and destination as the statement it explains.
+    while (const auto * explain = parsed_query->as<ASTExplainQuery>())
+    {
+        if (!explain->getExplainedQuery())
+            break;
+        parsed_query = explain->getExplainedQuery();
+    }
+
+    const auto * insert = parsed_query->as<ASTInsertQuery>();
+    const auto * create = parsed_query->as<ASTCreateQuery>();
+    const bool can_use_external_data = parsed_query->as<ASTSelectWithUnionQuery>()
+        || parsed_query->as<ASTDescribeQuery>()
+        || (insert && insert->select)
+        || (create && create->select && !create->attach && !create->isView());
+
+    if (!can_use_external_data)
+    {
+        if (!is_interactive)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "External data requires SELECT, DESCRIBE, INSERT SELECT, CREATE TABLE AS SELECT or EXPLAIN of such a query");
+
+        /// The server still expects the end of external data, even for a query such as `SET`.
+        connection->sendExternalTablesData(tables);
+        return;
+    }
+
+    /// Use the effective parameters, including overrides from `INSERT ... SETTINGS param_*`.
+    const auto target = getUnqualifiedWriteTarget(insert, create, client_context->getQueryParameters());
     for (auto & table : external_tables)
+    {
+        if (!target.empty() && table.name == target)
+        {
+            if (!is_interactive)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "External table {} would shadow the destination table. Qualify the destination with its database or rename the external table",
+                    backQuoteIfNeed(target));
+            continue;
+        }
         tables.emplace_back(table.getData(client_context));
+    }
+
+    Scalars scalars;
     for (auto & table : external_scalars)
         scalars[table.name] = table.getScalar(client_context);
 
