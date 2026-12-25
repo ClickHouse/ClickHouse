@@ -13,6 +13,7 @@
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/castColumn.h>
@@ -797,5 +798,36 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         const ColumnPtr exact_dec = convertColumnToTypeOrNull(*src_dec, json_dec20, json_dec21, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
         ASSERT_NE(exact_dec, nullptr);
         EXPECT_EQ((*exact_dec)[0], Field(Object{{"a", dec20_val}, {"b", dec20_val}}));
+
+        /// Nested JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2))) flattened to plain JSON loses precision on a.b;
+        /// strict mode rejects plain JSON and accepts exact nested Decimal alternative.
+        const auto json_nested_dec20 = type_factory.get("JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))");
+        const auto json_nested_dec21 = type_factory.get("JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE Decimal(21, 2)))");
+        auto src_nested_dec = json_nested_dec20->createColumn();
+        src_nested_dec->insert(Object{{"a", Object{{"b", dec20_val}}}});
+        EXPECT_EQ(convertColumnToTypeOrNull(*src_nested_dec, json_nested_dec20, json_plain, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
+        EXPECT_NE(convertColumnToTypeOrNull(*src_nested_dec, json_nested_dec20, json_plain, {}, /*strict=*/false, /*convert_inexact_floats=*/true), nullptr);
+        const ColumnPtr exact_nested_dec = convertColumnToTypeOrNull(*src_nested_dec, json_nested_dec20, json_nested_dec21, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
+        ASSERT_NE(exact_nested_dec, nullptr);
+        EXPECT_EQ((*exact_nested_dec)[0], Field(Object{{"a", Object{{"b", dec20_val}}}}));
+
+        /// Ordinary non-Object Variant alternatives (such as String in Variant(String, UInt8)) remain reachable for JSON sources.
+        const auto var_str_u8 = type_factory.get("Variant(String, UInt8)");
+        auto src_plain = json_plain->createColumn();
+        src_plain->insert(Object{{"a", Int64(1)}});
+        const ColumnPtr conv_str = convertColumnToTypeOrThrow(*src_plain, json_plain, var_str_u8);
+        ASSERT_NE(conv_str, nullptr);
+        const auto & var_col = assert_cast<const ColumnVariant &>(*conv_str);
+        EXPECT_EQ(assert_cast<const DataTypeVariant &>(*var_str_u8).getVariant(var_col.globalDiscriminatorAt(0))->getName(), "String");
+
+        /// Same-type JSON(DEFAULT PATH TYPE Bool) with raw byte 2 is rejected in strict mode.
+        auto raw_bool = json_bool->createColumn();
+        raw_bool->insert(Object{{"a", UInt64(2)}});
+        EXPECT_EQ(convertColumnToTypeOrNull(*raw_bool, json_bool, json_bool, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
+
+        /// Out-of-range JSON path returns nullptr (rather than throwing) under strict mode.
+        auto src_u64_oob = json_u64->createColumn();
+        src_u64_oob->insert(Object{{"a", UInt64(256)}});
+        EXPECT_EQ(convertColumnToTypeOrNull(*src_u64_oob, json_u64, json_u8, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
     }
 }

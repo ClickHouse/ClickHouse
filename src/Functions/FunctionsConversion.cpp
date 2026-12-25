@@ -3928,17 +3928,6 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_types);
 }
 
-template <typename Predicate>
-bool objectContainsType(const DataTypeObject & obj, const Predicate & pred)
-{
-    if (const auto & dpt = obj.getDefaultPathType(); dpt && anyInTypeTree(*dpt, pred))
-        return true;
-    for (const auto & [_, typed_path_type] : obj.getTypedPaths())
-        if (anyInTypeTree(*typed_path_type, pred))
-            return true;
-    return false;
-}
-
 /// Format+parse fallback for Object->Object conversion (existing approach).
 ColumnPtr convertObjectViaFormatParse(
     ColumnsWithTypeAndName & arguments,
@@ -3959,26 +3948,31 @@ ColumnPtr convertObjectViaFormatParse(
     parse_settings.format_settings.session_time_zone = nullptr;
     parse_settings.reader_format_settings.reset();
 
-    const auto * src_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
     const auto * dst_object = checkAndGetDataType<DataTypeObject>(result_type.get());
-    const bool involves_default_path_type = (src_object && src_object->getDefaultPathType())
-        || (dst_object && dst_object->getDefaultPathType());
+    auto has_default_path_type = [](const IDataType & t)
+    {
+        const auto * obj = typeid_cast<const DataTypeObject *>(&t);
+        return obj && obj->hasDefaultPathType();
+    };
+    const bool involves_default_path_type = anyInTypeTree(*arguments[0].type, has_default_path_type)
+        || anyInTypeTree(*result_type, has_default_path_type);
     if (dst_object && involves_default_path_type)
     {
         auto is_date_time = [](const IDataType & t) { return isDateTime(t) || isDateTime64(t); };
         auto is_decimal = [](const IDataType & t) { return isDecimal(t); };
 
         /// Preserve full Decimal precision (e.g. Decimal(20, 2)) through the JSON text round-trip
-        /// instead of emitting an unquoted JSON number that would be parsed via Float64.
-        /// Keep plain `JSON` without Decimal typed paths unquoted so `Dynamic` infers a number.
-        if (dst_object->getDefaultPathType() || objectContainsType(*dst_object, is_decimal))
+        /// whenever the top-level destination has a `DEFAULT PATH TYPE` or the destination contains
+        /// `Decimal` at any nesting depth, instead of emitting an unquoted JSON number that would be
+        /// parsed via Float64. Keep plain top-level `JSON` without Decimal paths unquoted so `Dynamic`
+        /// infers a number.
+        if (dst_object->hasDefaultPathType() || anyInTypeTree(*result_type, is_decimal))
             format_settings.json.quote_decimals = true;
 
-        const bool dst_has_datetime = objectContainsType(*dst_object, is_date_time)
-            || (!dst_object->getDefaultPathType()
+        const bool dst_has_datetime = anyInTypeTree(*result_type, is_date_time)
+            || (!dst_object->hasDefaultPathType()
                 && parse_settings.format_settings.try_infer_datetimes
-                && src_object
-                && objectContainsType(*src_object, is_date_time));
+                && anyInTypeTree(*arguments[0].type, is_date_time));
         if (dst_has_datetime)
         {
             /// Preserve exact UTC instant across time zone changes, DST fall-back hours, and user

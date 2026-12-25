@@ -542,3 +542,18 @@ insert into test_dpt_values_var_dec_shared settings input_format_values_interpre
 select variantType(v), toString(v) from test_dpt_values_var_dec_shared;
 drop table test_dpt_values_var_dec_shared;
 select variantType(v), toString(v) from values('v Variant(JSON, UInt8)', CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))));
+-- Ordinary Variant alternatives (such as String in Variant(String, UInt8)) stay reachable for JSON and Array(JSON) sources.
+select variantType(v) from values('v Variant(String, UInt8)', CAST('{"a":1}' as JSON));
+select variantType(v) from values('v Variant(String, UInt8)', [CAST('{"a":1}' as JSON)]);
+-- Nested DEFAULT PATH TYPE Decimal widening preserves exact precision in CAST (direct nested JSON and Array(JSON)).
+select j.a.b, x.a.b, j.a.b = x.a.b from (select CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))) as j, CAST(j as JSON(a JSON(DEFAULT PATH TYPE Decimal(21, 2)))) as x);
+select j.a[1].b, x.a[1].b, j.a[1].b = x.a[1].b from (select CAST('{"a":[{"b":"12345678901234567.89"}]}' as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(20, 2))))) as j, CAST(j as JSON(a Array(JSON(DEFAULT PATH TYPE Decimal(21, 2))))) as x);
+-- Unrelated nested DEFAULT PATH TYPE String does not perturb top-level Dynamic Decimal inference or DateTime instant preservation.
+select dynamicType(CAST(CAST('{"b":"12.34"}' as JSON(DEFAULT PATH TYPE Decimal(10, 2))) as JSON(x JSON(DEFAULT PATH TYPE String))).b);
+select toUnixTimestamp(CAST(CAST('{"t":"2024-01-01 00:00:00"}' as JSON(DEFAULT PATH TYPE DateTime('Asia/Tokyo'))) as JSON(x JSON(DEFAULT PATH TYPE String))).t::DateTime('UTC')) = toUnixTimestamp(CAST('2024-01-01 00:00:00' as DateTime('Asia/Tokyo')));
+-- Strict Variant selection validates flattened descendants of nested JSON paths and selects the exact alternative in INSERT VALUES without template deduction.
+drop table if exists test_dpt_values_var_nested_dec;
+create table test_dpt_values_var_nested_dec (v Variant(JSON, JSON(DEFAULT PATH TYPE String, a JSON(DEFAULT PATH TYPE Decimal(20, 2))))) engine=Memory settings allow_suspicious_variant_types = 1;
+insert into test_dpt_values_var_nested_dec settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":{"b":"12345678901234567.89"}}' as JSON(a JSON(DEFAULT PATH TYPE Decimal(20, 2)))));
+select variantType(v), toString(v) from test_dpt_values_var_nested_dec;
+drop table test_dpt_values_var_nested_dec;
