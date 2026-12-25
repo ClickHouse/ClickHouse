@@ -1209,9 +1209,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     /// policy of another category (or a disabled one) says nothing about this index.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
                     bool is_legacy_implicit_index = false;
-                    /// The index is a `minmax` index over the column of the same name of an eligible type, whatever the
-                    /// spelling of its type (`minmax`, `MINMAX` or `minmax()`) and its granularity, as an explicit
-                    /// declaration may have them.
+                    /// The index is a `minmax` index over the column of the same name, whatever the spelling of its type
+                    /// (`minmax`, `MINMAX` or `minmax()`) and its granularity, as an explicit declaration may have them.
+                    /// The column need not have a type that gets an implicit index: an explicit index over a
+                    /// `Nullable` or `LowCardinality` column is kept on `ATTACH` as well, and the index validation
+                    /// below rejects a type a `minmax` index cannot have.
                     bool has_minmax_definition = false;
                     if (columns.has(col_name))
                     {
@@ -1222,8 +1224,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         const auto & declaration = index->as<ASTIndexDeclaration &>();
                         const auto index_type = declaration.getType();
                         const auto index_expression = declaration.getExpression();
-                        has_minmax_definition = (is_numeric || is_string || is_temporal)
-                            && index_type && Poco::toLower(index_type->name) == "minmax"
+                        has_minmax_definition = index_type && Poco::toLower(index_type->name) == "minmax"
                             && (!index_type->arguments || index_type->arguments->children.empty())
                             && index_expression && index_expression->as<ASTIdentifier>() && getIdentifierName(index_expression) == col_name;
                         const auto stored_and_enabled = [&](std::string_view name, bool enabled)

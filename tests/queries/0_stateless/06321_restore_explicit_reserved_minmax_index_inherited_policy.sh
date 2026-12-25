@@ -43,3 +43,20 @@ do
         SELECT name, expr, type, granularity FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't';
         " --path="${dir}/new" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=1
 done
+
+# The same over columns of types that do not get an implicit index, whose explicit index is kept on `ATTACH` as well.
+for column in "x Nullable(UInt64)" "x Nullable(Date)" "x LowCardinality(String)"
+do
+    rm -rf "${dir:?}/old" "${dir:?}/new" "${dir:?}/backup"
+    $CLICKHOUSE_LOCAL -q "
+        CREATE TABLE t (${column}, INDEX auto_minmax_index_x x TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+        INSERT INTO t VALUES (9);
+        BACKUP TABLE t TO File('${dir}/backup/') FORMAT Null;
+        " --path="${dir}/old" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=0
+
+    $CLICKHOUSE_LOCAL -q "
+        RESTORE TABLE t FROM File('${dir}/backup/') FORMAT Null;
+        SELECT toTypeName(x), x FROM t WHERE x = (SELECT any(x) FROM t);
+        SELECT name, expr, type FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't';
+        " --path="${dir}/new" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=1
+done
