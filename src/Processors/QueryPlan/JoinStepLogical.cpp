@@ -18,7 +18,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Core/Joins.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -706,11 +706,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
     actions_after_join = std::move(new_actions_after_join);
 
-    for (size_t side = 0; side < 2; ++side)
-        for (const auto & column : to_consume[side])
-            expression_actions.addInput(column.name, column.type, side);
-
-    /// Update source mapping since nodes may have been removed.
+    /// Drop the sources of the removed nodes before a node is added: a new node can get the address of a removed one.
     {
         JoinExpressionActions::NodeToSourceMapping node_sources;
         for (const auto & node : actions_dag.getNodes())
@@ -720,6 +716,10 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         }
         expression_actions.resetNodeSources(std::move(node_sources));
     }
+
+    for (size_t side = 0; side < 2; ++side)
+        for (const auto & column : to_consume[side])
+            expression_actions.addInput(column.name, column.type, side);
 
     RemoveUnusedColumnsResult result;
     result.dropped_output_positions = dropped_positions;
@@ -3349,7 +3349,8 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
                                 inputs[i]->result_name, toString(input_sides[i]));
         }
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
+        expression_actions = JoinExpressionActions(
+            *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
     }
     else
     {
@@ -3358,11 +3359,15 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
+
+    /// The constructor checks the same, but with `LOGICAL_ERROR`.
+    if (expression_actions.getActionsDAG()->getOutputs().empty())
+        throw Exception(ctx.header_mismatch_error_code, "Deserialized JoinStepLogical has no output columns");
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
