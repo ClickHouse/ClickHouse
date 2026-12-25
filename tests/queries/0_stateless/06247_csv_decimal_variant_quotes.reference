@@ -1,3 +1,22 @@
+1.25	Decimal(9, 2)
+1.25	Decimal(9, 2)
+1.25	Decimal(9, 2)
+1.25	Decimal(9, 2)
+1.25	Decimal(9, 2)
+0	Decimal(9, 2)
+-1.25	Decimal(9, 2)
+bad	String
+1.2.3	String
+.	String
+-	String
+1.25x	String
+1.25x	String
+1.25e0x	String
+0.0123	Decimal(18, 4)
+192.0.2.1	IPv4
+7	UInt32
+1.25	Float64
+2024-01-02	Date
 12.5	Decimal(9, 2)
 12.5	Decimal(9, 2)
 -250	Decimal(18, 3)
