@@ -10,6 +10,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/HashTable/HashMap.h>
 #include <Common/re2.h>
 
 #include <Core/Settings.h>
@@ -164,10 +165,17 @@ public:
 
             Element document;
             bool document_ok = false;
+            std::optional<KeyIndex<JSONParser>> key_index;
+            size_t indexed_key_move = 0;
             if (col_json_const)
             {
                 std::string_view json{reinterpret_cast<const char *>(chars.data()), offsets[0]};
                 document_ok = parser.parse(json, document);
+                if constexpr (!case_insensitive)
+                {
+                    if (document_ok)
+                        indexed_key_move = buildKeyIndex<JSONParser>(arguments, document, moves, key_index);
+                }
             }
 
             String error;
@@ -190,7 +198,23 @@ public:
                     /// Perform moves.
                     Element element;
                     std::string_view last_key;
-                    bool moves_ok = performMoves<JSONParser, case_insensitive>(arguments, i, document, moves, element, last_key);
+                    bool moves_ok = false;
+                    if (key_index)
+                    {
+                        std::string_view key = arguments[indexed_key_move + 1].column->getDataAt(i);
+                        const auto * found = key_index->find(key);
+                        moves_ok = found != nullptr;
+                        if (moves_ok)
+                        {
+                            last_key = key;
+                            moves_ok = performMoves<JSONParser, case_insensitive>(
+                                arguments, i, found->getMapped(), moves, indexed_key_move + 1, moves.size(), element, last_key);
+                        }
+                    }
+                    else
+                    {
+                        moves_ok = performMoves<JSONParser, case_insensitive>(arguments, i, document, moves, 0, moves.size(), element, last_key);
+                    }
 
                     if (moves_ok)
                         added_to_column = impl.insertResultToColumn(*to, element, last_key, format_settings, error);
@@ -424,16 +448,54 @@ private:
     }
 
 
-    /// Performs moves of types MoveType::Index and MoveType::ConstIndex.
+    template <typename JSONParser>
+    using KeyIndex = HashMapWithSavedHash<std::string_view, typename JSONParser::Element>;
+
+    /// For a constant JSON, the constant moves before the first non-constant key lead to the same object
+    /// in every row. Indexes the members of that object, so the key of each row is not searched linearly.
+    /// Fills `index` and returns the position of that key move; if the object is not indexed, `index` stays empty.
+    template <typename JSONParser>
+    static size_t buildKeyIndex(const ColumnsWithTypeAndName & arguments, const typename JSONParser::Element & document,
+                                const VectorWithMemoryTracking<Move> & moves, std::optional<KeyIndex<JSONParser>> & index)
+    {
+        size_t key_move = 0;
+        while (key_move < moves.size() && (moves[key_move].type == MoveType::ConstKey || moves[key_move].type == MoveType::ConstIndex))
+            ++key_move;
+        if (key_move == moves.size() || moves[key_move].type != MoveType::Key)
+            return moves.size();
+
+        typename JSONParser::Element object_element;
+        std::string_view unused_key;
+        /// Constant moves do not read the row, so any row number will do.
+        if (!performMoves<JSONParser>(arguments, 0, document, moves, 0, key_move, object_element, unused_key)
+            || !object_element.isObject())
+            return moves.size();
+
+        auto object = object_element.getObject();
+        index.emplace(object.size());
+        for (const auto & [key, value] : object)
+        {
+            typename KeyIndex<JSONParser>::LookupResult it;
+            bool inserted;
+            index->emplace(key, it, inserted);
+            /// Keep the first of duplicate keys: `Object::find` returns the first one.
+            if (inserted)
+                it->getMapped() = value;
+        }
+        return key_move;
+    }
+
+    /// Performs moves [first_move, end_move). `last_key` is in/out: the key of the move before `first_move`.
     template <typename JSONParser, bool case_insensitive = false>
     static bool performMoves(const ColumnsWithTypeAndName & arguments, size_t row,
-                             const typename JSONParser::Element & document, const VectorWithMemoryTracking<Move> & moves,
+                             const typename JSONParser::Element & start, const VectorWithMemoryTracking<Move> & moves,
+                             size_t first_move, size_t end_move,
                              typename JSONParser::Element & element, std::string_view & last_key)
     {
-        typename JSONParser::Element res_element = document;
-        std::string_view key;
+        typename JSONParser::Element res_element = start;
+        std::string_view key = last_key;
 
-        for (size_t j = 0, size = moves.size(); j != size; ++j)
+        for (size_t j = first_move; j != end_move; ++j)
         {
             switch (moves[j].type)
             {
