@@ -1243,7 +1243,6 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
             throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {}. Expected size {}", path, path_column->size(), expected_size);
     }
 
-    /// A Native block comes from outside. Data parts are read without this check.
     if (settings.native_format)
         checkSharedDataPaths(column_object, shared_data_previous_size);
 

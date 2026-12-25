@@ -2993,7 +2993,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset, bo
                 deserializeValueFromSharedData(shared_data_values, j, *new_it->second);
             }
             /// Situation when both values in dynamic path and shared data are non-NULL should not be possible
-            /// and we cannot repair it anyhow. The data itself is broken, so it is not a logical error.
+            /// and we cannot repair it anyhow. Throw an exception in this case.
             else
             {
                 auto value = shared_data_values->getDataAt(j);
