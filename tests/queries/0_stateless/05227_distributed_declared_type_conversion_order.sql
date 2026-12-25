@@ -236,7 +236,15 @@ INSERT INTO t_tuple_bool VALUES ((true, false), (1, 1)), ((false, false), (1, 2)
 CREATE TABLE dist_tuple_bool (v Tuple(UInt8, Bool), w Tuple(UInt8, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_tuple_bool);
 SELECT count() FROM (SELECT DISTINCT v FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1);
 SELECT DISTINCT w FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `JSON(b UInt8)` equals `JSON(b Bool)`, and the cast through `Nullable` converts the typed path.
+CREATE TABLE t_json_u8 (j JSON(b UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_u8 VALUES ('{"b":1}'), ('{"b":2}');
+CREATE TABLE dist_json_bool (j Nullable(JSON(b Bool))) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_json_u8);
+SELECT DISTINCT j FROM dist_json_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+SELECT j FROM dist_json_bool GROUP BY j SETTINGS distributed_group_by_no_merge = 1, allow_suspicious_types_in_group_by = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
+DROP TABLE dist_json_bool;
+DROP TABLE t_json_u8;
 DROP TABLE dist_tuple_bool;
 DROP TABLE t_tuple_bool;
 DROP TABLE dist_enum_saf_bool;

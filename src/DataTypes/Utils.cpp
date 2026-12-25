@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -320,8 +321,9 @@ bool isBoolLike(const IDataType & type)
 
 /// For `from` and `to` that are `equals`, whether no non-`Bool` value is cast to a `Bool` anywhere
 /// inside them. `equals` ignores custom names and the wrappers' `equals` only compare their nested
-/// types, so both sides have the same shape and are walked in parallel. A `Variant` is not walked:
-/// its cast matches the variants by name and throws on a mismatch rather than relabeling values.
+/// types (a `JSON` its typed paths), so both sides have the same shape and are walked in parallel.
+/// A `Variant` is not walked: its cast matches the variants by name and throws on a mismatch rather
+/// than relabeling values.
 bool keepsBoolValues(const IDataType & from, const IDataType & to)
 {
     if (isBoolLike(to))
@@ -345,6 +347,14 @@ bool keepsBoolValues(const IDataType & from, const IDataType & to)
         const auto & to_elements = to_tuple->getElements();
         for (size_t i = 0; i < to_elements.size(); ++i)
             if (!keepsBoolValues(*from_elements[i], *to_elements[i]))
+                return false;
+    }
+    if (const auto * to_object = typeid_cast<const DataTypeObject *>(&to))
+    {
+        /// `equals` matches the typed paths by name, so `from` has every path of `to`.
+        const auto & from_typed_paths = assert_cast<const DataTypeObject &>(from).getTypedPaths();
+        for (const auto & [path, to_path_type] : to_object->getTypedPaths())
+            if (!keepsBoolValues(*from_typed_paths.at(path), *to_path_type))
                 return false;
     }
     return true;
