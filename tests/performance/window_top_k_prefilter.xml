@@ -22,7 +22,7 @@
          runs together with the prefilter and a lost interaction shows up as a regression here. -->
     <create_query>CREATE TABLE t_wtkp_mt (p UInt64, o UInt64) ENGINE = MergeTree ORDER BY o PARTITION BY p % 16</create_query>
     <!-- Sorting key equal to the window's own sort description, the only shape read-in-order can serve here,
-         so that arm really reaches the FinishSorting the prefilter declines on. -->
+         so that query really reaches the FinishSorting the prefilter declines on. -->
     <create_query>CREATE TABLE t_wtkp_ord (p UInt64, o UInt64) ENGINE = MergeTree ORDER BY (p, o)</create_query>
 
     <fill_query>INSERT INTO t_wtkp SELECT number % 100, cityHash64(number) FROM numbers_mt(10000000)</fill_query>
