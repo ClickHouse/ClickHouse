@@ -23,7 +23,6 @@
 #include <Common/Base64.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <base/TypeName.h>
 #include <base/range.h>
@@ -94,8 +93,8 @@ JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0
         case BSONType::DECIMAL128:
         {
             String text = value.getDecimal128().toString();
-            /// `NaN` and `Infinity` are not JSON numbers.
-            if (!isNumericASCII(text.back()))
+            /// The JSON parsers of ClickHouse refuse a number that `Float64` cannot hold, `NaN` and `Infinity`.
+            if (!std::isfinite(parse<Float64>(text)))
                 return std::make_unique<JSONBuilder::JSONString>(text);
             return std::make_unique<JSONNumberText>(std::move(text));
         }
@@ -281,9 +280,15 @@ T elementAsDecimal(const BSON::Element & value, const DataTypePtr & type, const 
                 name);
     }
 
+    /// The parser of decimals takes a text without digits and a text with several points, and it refuses a zero with a large exponent.
+    Float64 number = 0;
+    const bool is_number = tryParse(number, text);
+    if (is_number && number == 0)
+        return T(0);
+
     T result;
     ReadBufferFromString buf(text);
-    if (!SerializationDecimal<T>::tryReadText(result, buf, getDecimalPrecision(*type), getDecimalScale(*type)) || !buf.eof())
+    if (!is_number || !SerializationDecimal<T>::tryReadText(result, buf, getDecimalPrecision(*type), getDecimalScale(*type)) || !buf.eof())
         throw Exception(
             ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
             "The value {} cannot be converted to the type {} of the column {}", text, type->getName(), name);

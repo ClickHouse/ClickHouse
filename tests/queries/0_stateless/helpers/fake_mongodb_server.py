@@ -343,6 +343,9 @@ RARE_TYPES = {
     "code_with_scope": Raw(0x0F, struct.pack("<i", len(CODE_WITH_SCOPE) + 4) + CODE_WITH_SCOPE),
     "min_key": Other(0xFF),
     "max_key": Other(0x7F),
+    # Outside the range of `Float64` in both directions.
+    "huge_decimal": Decimal128.parse("1E+400"),
+    "tiny_decimal": Decimal128.parse("1E-400"),
 }
 
 # The elections that the primary and the former primary have won.
@@ -412,7 +415,7 @@ COLLECTIONS = {
                 **RARE_TYPES,
                 "document": RARE_TYPES,
                 "array": list(RARE_TYPES.values()),
-                "decimals": [Decimal128.parse("1.50"), None, 3, 2.5, "4.56"],
+                "decimals": [Decimal128.parse("1.50"), None, 3, 2.5, "4.56", Decimal128.parse("0E+10")],
                 "nested_decimals": [[Decimal128.parse("1.50"), Int64(-2)], [], [Decimal128.parse("0.019")]],
             }
         ],
@@ -448,6 +451,10 @@ COLLECTIONS = {
                 "large_double": 1e30,
                 "text": "abc",
                 "suffix": "1.5 USD",
+                "dash": "-",
+                "point": ".",
+                "points": "1.234.567",
+                "exponent": "e5",
                 "doc": {"a": 1},
                 "array": [1, Decimal128.parse("1E+30")],
             }
@@ -491,7 +498,7 @@ def same_value(left, right):
 
 def matches(document, query_filter):
     """Whether a document satisfies a filter of `find`. It knows what the dictionary source sends: the equality,
-    `$in`, `$and` and `$or`, and what the filters of a `Decimal` column need: `$eq`, `$lt`, `$gt` and `$nor`.
+    `$in`, `$and` and `$or`, and what the filters of a `Decimal` column need: `$eq`, `$lt`, `$gt` and `$not`.
     `$lt` and `$gt` with a number match only numbers, which are compared exactly.
     Every part of the filter is looked at, so that another operator is always noticed."""
     results = [matches_condition(document, name, condition) for name, condition in query_filter.items()]
@@ -499,12 +506,10 @@ def matches(document, query_filter):
 
 
 def matches_condition(document, name, condition):
-    if name in ("$and", "$or", "$nor"):
+    if name in ("$and", "$or"):
         if not condition:
             raise BadValue(f"{name} must be a nonempty array")
         results = [matches(document, item) for item in condition]
-        if name == "$nor":
-            return not any(results)
         return all(results) if name == "$and" else any(results)
     if name.startswith("$"):
         raise BadValue(f"unknown top level operator: {name}")
@@ -518,6 +523,8 @@ def matches_condition(document, name, condition):
             results.append(any(same_value(value, filter_value(item)) for item in operand))
         elif operator == "$eq":
             results.append(same_value(value, filter_value(operand)))
+        elif operator == "$not":
+            results.append(not matches_condition(document, name, operand))
         elif operator in ("$lt", "$gt"):
             left, right = exact_number(value), exact_number(filter_value(operand))
             if right is None:

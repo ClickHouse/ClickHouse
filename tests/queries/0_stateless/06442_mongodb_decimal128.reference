@@ -5,13 +5,13 @@ Decimal(18, 4)	['80','80','80','1.239','1.231','-1.239','7','80.005','0','0','1'
 Decimal(38, 10)	['80','80','80','1.239','1.231','-1.239','7','80.005','0','0','1','1200000','0.29','0.29']
 Decimal(76, 20)	['80','80','80','1.239','1.231','-1.239','7','80.005','0','0','1','1200000','0.29','0.29']
 Decimal(100, 3)	['80','80','80','1.239','1.231','-1.239','7','80.005','0','0','1','1200000','0.29','0.29']
-Array(Decimal(9, 2))	[1.5,0,3,2.5,4.56]
-Array(Nullable(Decimal(9, 2)))	[1.5,NULL,3,2.5,4.56]
-Array(Decimal(100, 3))	[1.5,0,3,2.5,4.56]
-Array(Float64)	[1.5,0,3,2.5,4.56]
+Array(Decimal(9, 2))	[1.5,0,3,2.5,4.56,0]
+Array(Nullable(Decimal(9, 2)))	[1.5,NULL,3,2.5,4.56,0]
+Array(Decimal(100, 3))	[1.5,0,3,2.5,4.56,0]
+Array(Float64)	[1.5,0,3,2.5,4.56,0]
 [[1.5,-2],[],[0.01]]
 --- Float columns
-80	-12000000000	nan	inf	-inf
+80	-12000000000	nan	inf	-inf	inf	0
 --- Strings
 Row 1:
 ──────
@@ -25,10 +25,12 @@ code:            function() { return "x"; }
 code_with_scope: {"$code":"function() { return \"x\"; }","$scope":{"x":1,"price":80.00}}
 min_key:         {"$minKey":1}
 max_key:         {"$maxKey":1}
-document:        {"decimal":80.00,"large_decimal":-1.2E+10,"nan":"NaN","inf":"Infinity","minus_inf":"-Infinity","undefined":null,"code":"function() { return \"x\"; }","code_with_scope":{"$code":"function() { return \"x\"; }","$scope":{"x":1,"price":80.00}},"min_key":{"$minKey":1},"max_key":{"$maxKey":1}}
-array:           [80.00,-1.2E+10,"NaN","Infinity","-Infinity",null,"function() { return \"x\"; }",{"$code":"function() { return \"x\"; }","$scope":{"x":1,"price":80.00}},{"$minKey":1},{"$maxKey":1}]
-['80.00','-1.2E+10','NaN','Infinity','-Infinity','undefined','function() { return "x"; }','{"$code":"function() { return \\"x\\"; }","$scope":{"x":1,"price":80.00}}','{"$minKey":1}','{"$maxKey":1}']
-1	1	1	1	1	80	80
+huge_decimal:    1E+400
+tiny_decimal:    1E-400
+document:        {"decimal":80.00,"large_decimal":-1.2E+10,"nan":"NaN","inf":"Infinity","minus_inf":"-Infinity","undefined":null,"code":"function() { return \"x\"; }","code_with_scope":{"$code":"function() { return \"x\"; }","$scope":{"x":1,"price":80.00}},"min_key":{"$minKey":1},"max_key":{"$maxKey":1},"huge_decimal":"1E+400","tiny_decimal":1E-400}
+array:           [80.00,-1.2E+10,"NaN","Infinity","-Infinity",null,"function() { return \"x\"; }",{"$code":"function() { return \"x\"; }","$scope":{"x":1,"price":80.00}},{"$minKey":1},{"$maxKey":1},"1E+400",1E-400]
+['80.00','-1.2E+10','NaN','Infinity','-Infinity','undefined','function() { return "x"; }','{"$code":"function() { return \\"x\\"; }","$scope":{"x":1,"price":80.00}}','{"$minKey":1}','{"$maxKey":1}','1E+400','1E-400']
+1	1	1	1	1	80	80	1E+400
 --- Errors
 The value NaN cannot be converted to the type Decimal(9, 2) of the column nan: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
 The value -Infinity cannot be converted to the type Decimal(9, 2) of the column inf: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
@@ -36,6 +38,10 @@ The value 1E+30 cannot be converted to the type Decimal(9, 2) of the column larg
 The value 1e30 cannot be converted to the type Decimal(9, 2) of the column large_double: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
 The value abc cannot be converted to the type Decimal(9, 2) of the column text: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
 The value 1.5 USD cannot be converted to the type Decimal(9, 2) of the column suffix: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+The value - cannot be converted to the type Decimal(9, 2) of the column dash: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+The value . cannot be converted to the type Decimal(9, 2) of the column point: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+The value 1.234.567 cannot be converted to the type Decimal(9, 2) of the column points: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+The value e5 cannot be converted to the type Decimal(9, 2) of the column exponent: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
 The value 1E+30 cannot be converted to the type Decimal(9, 2) of the column array: While executing MongoDB. (VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
 Type mismatch, Document cannot be converted to number for column doc: While executing MongoDB. (TYPE_MISMATCH)
 Type mismatch, Decimal128 cannot be converted to number for column large: While executing MongoDB. (TYPE_MISMATCH)
@@ -63,10 +69,12 @@ price < 1.235	[4,5,6,11,13,14]	[4,5,6,11,13,14]
 price IN (80, NULL)	[1,2,3,8]	[1,2,3,8]
 --- What is sent to MongoDB: the operators, the limit and the sort
 WHERE id > 1 ORDER BY id LIMIT 2: $gt sort limit
-WHERE price > 1 LIMIT 2: $nor $lt
-WHERE price = 1 LIMIT 2: $nor $lt $gt
+WHERE price > 1 LIMIT 2: $and $not $lt
+WHERE price = 1 LIMIT 2: $and $not $lt $not $gt
 WHERE price != 1 LIMIT 2:
-WHERE price > 1 ORDER BY id LIMIT 2: $nor $lt
+WHERE price > 1 AND id < 5 LIMIT 2: $and $and $not $lt $lt
+WHERE price = 1 OR id = 7 LIMIT 2: $or $and $not $lt $not $gt $eq
+WHERE price > 1 ORDER BY id LIMIT 2: $and $not $lt
 ORDER BY price, id LIMIT 3:
 ORDER BY id, price LIMIT 3:
 6	-1.23

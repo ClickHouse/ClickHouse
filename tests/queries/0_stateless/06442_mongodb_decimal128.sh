@@ -54,24 +54,26 @@ $CLICKHOUSE_CLIENT -q "SELECT nested_decimals FROM $(collection rare_types 'nest
 
 echo '--- Float columns'
 $CLICKHOUSE_CLIENT -q "
-    SELECT decimal, large_decimal, nan, inf, minus_inf
-    FROM $(collection rare_types 'decimal Float32, large_decimal Float64, nan Float64, inf Float32, minus_inf Float64')"
+    SELECT * FROM $(collection rare_types '
+        decimal Float32, large_decimal Float64, nan Float64, inf Float32, minus_inf Float64, huge_decimal Float64, tiny_decimal Float64')"
 
 echo '--- Strings'
 $CLICKHOUSE_CLIENT -q "
     SELECT * FROM $(collection rare_types '
         decimal String, large_decimal String, nan String, inf String, minus_inf String, undefined String, code String,
-        code_with_scope String, min_key String, max_key String, document String, array String')
+        code_with_scope String, min_key String, max_key String, huge_decimal String, tiny_decimal String, document String, array String')
     FORMAT Vertical"
 $CLICKHOUSE_CLIENT -q "SELECT array FROM $(collection rare_types 'array Array(String)')"
 $CLICKHOUSE_CLIENT -q "
     SELECT isValidJSON(document), isValidJSON(array), isValidJSON(code_with_scope), isValidJSON(min_key), isValidJSON(max_key),
-        JSONExtract(document, 'decimal', 'Decimal(9, 2)'), JSONExtract(document, 'code_with_scope', '\$scope', 'price', 'Decimal(9, 2)')
+        JSONExtract(document, 'decimal', 'Decimal(9, 2)'), JSONExtract(document, 'code_with_scope', '\$scope', 'price', 'Decimal(9, 2)'),
+        JSONExtractString(document, 'huge_decimal')
     FROM $(collection rare_types 'document String, array String, code_with_scope String, min_key String, max_key String')"
 
 echo '--- Errors'
 for column in 'nan Decimal(9, 2)' 'inf Decimal(9, 2)' 'large Decimal(9, 2)' 'large_double Nullable(Decimal(9, 2))' 'text Decimal(9, 2)' \
-    'suffix Decimal(9, 2)' 'array Array(Decimal(9, 2))' 'doc Decimal(9, 2)' 'large Int32'
+    'suffix Decimal(9, 2)' 'dash Decimal(9, 2)' 'point Decimal(9, 2)' 'points Decimal(9, 2)' 'exponent Decimal(9, 2)' \
+    'array Array(Decimal(9, 2))' 'doc Decimal(9, 2)' 'large Int32'
 do
     $CLICKHOUSE_CLIENT -q "SELECT * FROM $(collection decimal_errors "$column")" 2>&1 \
         | grep -o -m1 -E '(The value|Type mismatch,) .* column .*[A-Z_]{5,}\)' || echo "no error for $column"
@@ -107,6 +109,7 @@ compare()
 
 echo '--- What is sent to MongoDB: the operators, the limit and the sort'
 for clauses in 'WHERE id > 1 ORDER BY id LIMIT 2' 'WHERE price > 1 LIMIT 2' 'WHERE price = 1 LIMIT 2' 'WHERE price != 1 LIMIT 2' \
+    'WHERE price > 1 AND id < 5 LIMIT 2' 'WHERE price = 1 OR id = 7 LIMIT 2' \
     'WHERE price > 1 ORDER BY id LIMIT 2' 'ORDER BY price, id LIMIT 3' 'ORDER BY id, price LIMIT 3'
 do
     : > "$WORK_DIR/log"

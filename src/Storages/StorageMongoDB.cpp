@@ -426,17 +426,19 @@ static BSON::Document decimalColumnFilter(
         upper_bound = std::max(upper_bound, number + margin);
     }
 
-    BSON::ArrayBuilder excluded;
+    BSON::ArrayBuilder conditions;
+    /// `{column: {$not: {comparison: bound}}}`
     auto exclude = [&](std::string_view comparison, Float64 bound)
     {
-        excluded.addDocument(
-            BSON::DocumentBuilder().addDocument(column_name, BSON::DocumentBuilder().addDouble(comparison, bound).build()).build());
+        const auto excluded = BSON::DocumentBuilder().addDouble(comparison, bound).build();
+        conditions.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addDocument("$not", excluded).build()).build());
     };
     if (has_lower_bound)
         exclude("$lt", lower_bound);
     if (has_upper_bound)
         exclude("$gt", upper_bound);
-    return BSON::DocumentBuilder().addArray("$nor", excluded.build()).build();
+    return BSON::DocumentBuilder().addArray("$and", conditions.build()).build();
 }
 
 /// Appends a constant of the query as an element of a document (with the name) or of an array (without it).
@@ -1201,7 +1203,7 @@ If key is not found in MongoDB document (for example, column name doesn't match)
 
 `Decimal` columns, and `Decimal128` values in `Float` columns and inside documents, are supported since version 27.1.
 Digits below the scale of a `Decimal` column are dropped.
-A value that does not fit the column, `NaN` and `Infinity` are errors.
+For a `Decimal` column, a value that does not fit, `NaN` and `Infinity` are errors.
 
 ### OID {#oid}
 
