@@ -83,6 +83,9 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
 
+/// Returns true if an ORDER BY element of the query has WITH FILL. INTERPOLATE is allowed only then.
+bool hasWithFill(const QueryNode & query_node);
+
 /// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
 /// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
 /// With `keep_subqueries`, the copy shares the subqueries and the lambda arguments of the filter with the original.
