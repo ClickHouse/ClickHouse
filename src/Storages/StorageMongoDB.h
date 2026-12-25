@@ -81,7 +81,7 @@ public:
         size_t num_streams) override;
 
 private:
-    /// Whether MongoDB compares the stored values of the column as ClickHouse compares the values it reads.
+    /// Whether a filter or a sort by the column may be sent to MongoDB.
     bool isComparedByMongoDB(const ContextPtr & context, const ColumnNode & column) const;
 
     std::optional<BSON::Document> visitWhereConstant(

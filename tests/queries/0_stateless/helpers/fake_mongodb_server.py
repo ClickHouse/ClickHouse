@@ -448,6 +448,7 @@ COLLECTIONS = {
                     "documents": [{"a": 1}, {"a": 2}],
                     "document": {"a": {"b": "c"}},
                 },
+                "us_date": {"text": "01/02/2020 10:00:00", "date": DateTime(1577836800123)},
                 "json_array": [{"a": 1}, None, {}],
                 "repeated": Pairs(("a", 1), ("a", 2)),
                 "tuples": {"b": {"d": [1, 2], "c": "x"}, "a": 1},

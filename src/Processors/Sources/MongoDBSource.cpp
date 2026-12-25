@@ -516,8 +516,9 @@ MongoDBSource::MongoDBSource(
     , json_format_settings{db_json_format_settings, 0, true, true}
     , format_settings{std::move(format_settings_)}
 {
-    /// The dates inside a `JSON` column are written by this class in ISO 8601.
-    format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+    /// The dates inside a `JSON` column are written by this class in ISO 8601, which the basic parser does not read.
+    if (format_settings.date_time_input_format == FormatSettings::DateTimeInputFormat::Basic)
+        format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
 
     for (auto idx : collections::range(0, sample_block.columns()))
     {

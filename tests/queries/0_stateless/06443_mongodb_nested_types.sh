@@ -108,6 +108,8 @@ $CLIENT -q "
     -- The moment does not depend on the time zone of the session and on the format of dates.
     $(nested "dynamicType(json.date), json.date::DateTime64(3, 'UTC')" 'json JSON') SETTINGS session_timezone = 'America/New_York';
     $(nested "dynamicType(json.date), json.date::DateTime64(3, 'UTC')" 'json JSON') SETTINGS date_time_input_format = 'basic';
+    $(nested 'us_date.text, us_date.date' 'us_date JSON') SETTINGS date_time_input_format = 'best_effort';
+    $(nested 'us_date.text, us_date.date' 'us_date JSON') SETTINGS date_time_input_format = 'best_effort_us';
 
     $(nested '*' 'repeated JSON'); -- { serverError INCORRECT_DATA }
     $(nested '*' 'repeated JSON') SETTINGS type_json_skip_duplicated_paths = 1;"
