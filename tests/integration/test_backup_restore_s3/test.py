@@ -1240,6 +1240,12 @@ def test_restore_from_s3_archive_version(cluster):
             CREATE TABLE versioned_data (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'policy_s3';
             """
         )
+        # A rejected BACKUP must not leave a lock file behind, it would block the BACKUP below.
+        error = node.query_and_get_error(
+            f"BACKUP TABLE versioned_data TO {archive(uuid.uuid4())}"
+        )
+        assert "a version can only be read" in error, error
+
         version_ids = {}
         for value in [1, 2]:
             node.query("TRUNCATE TABLE versioned_data SYNC")

@@ -383,8 +383,15 @@ void registerBackupEngineS3(BackupFactory & factory)
         }
         else
         {
+            S3::URI uri{s3_uri};
+            /// The lock file has its own version, so the backup could neither check nor remove it through this URL.
+            if (!archive_name.empty() && !uri.version_id.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot write a backup to a version of an archive in S3: a version can only be read. "
+                    "Remove `versionId` from the URL");
+
             auto writer = std::make_shared<BackupWriterS3>(
-                S3::URI{s3_uri},
+                uri,
                 access_key_id,
                 secret_access_key,
                 std::move(role_arn),
