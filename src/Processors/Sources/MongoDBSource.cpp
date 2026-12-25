@@ -13,13 +13,17 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/Serializations/SerializationDecimal.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Common/assert_cast.h>
 #include <Common/Base64.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <base/TypeName.h>
 #include <base/range.h>
@@ -45,10 +49,29 @@ namespace
 /// The limit keeps the recursion shallow whatever a server sends.
 constexpr size_t max_nesting_depth = 200;
 
+/// A number whose text is already a valid JSON number.
+class JSONNumberText : public JSONBuilder::IItem
+{
+public:
+    explicit JSONNumberText(String text_) : text(std::move(text_)) { }
+    void format(const JSONBuilder::FormatSettings &, JSONBuilder::FormatContext & context) override { writeString(text, context.out); }
+
+private:
+    String text;
+};
+
 JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0)
 {
     if (depth > max_nesting_depth)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A MongoDB document is nested deeper than {} levels", max_nesting_depth);
+
+    auto document_as_json = [depth](const BSON::DocumentView & document)
+    {
+        auto map = std::make_unique<JSONBuilder::JSONMap>();
+        for (const auto & elem : document)
+            map->add(String(elem.name()), elementAsJSON(elem, depth + 1));
+        return map;
+    };
 
     switch (value.type())
     {
@@ -68,17 +91,20 @@ JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0
             return std::make_unique<JSONBuilder::JSONNumber<Int64>>(value.getInt64());
         case BSONType::DOUBLE:
             return std::make_unique<JSONBuilder::JSONNumber<Float64>>(value.getDouble());
+        case BSONType::DECIMAL128:
+        {
+            String text = value.getDecimal128().toString();
+            /// `NaN` and `Infinity` are not JSON numbers.
+            if (!isNumericASCII(text.back()))
+                return std::make_unique<JSONBuilder::JSONString>(text);
+            return std::make_unique<JSONNumberText>(std::move(text));
+        }
         case BSONType::DATETIME:
             return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getDateTime() / 1000));
         case BSONType::TIMESTAMP:
             return std::make_unique<JSONBuilder::JSONString>(DateLUT::instance().timeToString(value.getTimestamp().seconds));
         case BSONType::DOCUMENT:
-        {
-            auto doc = std::make_unique<JSONBuilder::JSONMap>();
-            for (const auto & elem : value.getDocument())
-                doc->add(String(elem.name()), elementAsJSON(elem, depth + 1));
-            return doc;
-        }
+            return document_as_json(value.getDocument());
         case BSONType::ARRAY:
         {
             auto arr = std::make_unique<JSONBuilder::JSONArray>();
@@ -100,12 +126,30 @@ JSONBuilder::ItemPtr elementAsJSON(const BSON::Element & value, size_t depth = 0
             doc->add(pointer.id.toString(), String(pointer.collection));
             return doc;
         }
+        case BSONType::JAVA_SCRIPT_CODE:
+            return std::make_unique<JSONBuilder::JSONString>(value.getJavaScriptCode());
+        /// The names of the MongoDB Extended JSON.
+        case BSONType::JAVA_SCRIPT_CODE_W_SCOPE:
+        {
+            const auto [code, scope] = value.getJavaScriptCodeWithScope();
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add("$code", code);
+            doc->add("$scope", document_as_json(scope));
+            return doc;
+        }
+        case BSONType::MIN_KEY:
+        case BSONType::MAX_KEY:
+        {
+            auto doc = std::make_unique<JSONBuilder::JSONMap>();
+            doc->add(value.type() == BSONType::MIN_KEY ? "$minKey" : "$maxKey", 1);
+            return doc;
+        }
+        case BSONType::UNDEFINED:
         case BSONType::NULL_VALUE:
             return std::make_unique<JSONBuilder::JSONNull>();
-
-        default:
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization BSON type '{}' is not supported", getBSONTypeName(value.type()));
     }
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization BSON type '{}' is not supported", getBSONTypeName(value.type()));
 }
 
 String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSettings & json_format_settings)
@@ -132,6 +176,8 @@ String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSet
             return DateLUT::instance().timeToString(value.getDateTime() / 1000);
         case BSONType::TIMESTAMP:
             return DateLUT::instance().timeToString(value.getTimestamp().seconds);
+        case BSONType::JAVA_SCRIPT_CODE:
+            return String(value.getJavaScriptCode());
         /// MongoDB's documents and arrays may not have strict types or be nested, so the most optimal solution is store their JSON representations.
         /// The MongoDB Extended JSON would give something like "'number': {'$numberInt': '321'}", this is why the plain JSON is built here.
         case BSONType::DOCUMENT:
@@ -139,6 +185,9 @@ String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSet
         case BSONType::REGEXP:
         case BSONType::DB_POINTER:
         case BSONType::SYMBOL:
+        case BSONType::JAVA_SCRIPT_CODE_W_SCOPE:
+        case BSONType::MIN_KEY:
+        case BSONType::MAX_KEY:
         {
             WriteBufferFromOwnString buf;
             auto format_context = JSONBuilder::FormatContext{.out = buf};
@@ -149,9 +198,9 @@ String elementAsString(const BSON::Element & value, const JSONBuilder::FormatSet
             return "undefined";
         case BSONType::NULL_VALUE:
             return "null";
-        default:
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BSON type {} is unserializable.", getBSONTypeName(value.type()));
     }
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BSON type {} is unserializable.", getBSONTypeName(value.type()));
 }
 
 template <typename T>
@@ -185,6 +234,10 @@ T elementAsNumber(const BSON::Element & value, const String & name)
         }
         case BSONType::STRING:
             return parse<T>(value.getString());
+        case BSONType::DECIMAL128:
+            if constexpr (is_floating_point<T>)
+                return parse<T>(value.getDecimal128().toString());
+            [[fallthrough]];
         default:
             throw Exception(
                 ErrorCodes::TYPE_MISMATCH,
@@ -192,6 +245,49 @@ T elementAsNumber(const BSON::Element & value, const String & name)
                 getBSONTypeName(value.type()),
                 name);
     }
+}
+
+/// Every value is read through its text, as a decimal is parsed from text: the digits below the scale are dropped,
+/// and a value that does not fit the precision is refused.
+template <typename T>
+T elementAsDecimal(const BSON::Element & value, const DataTypePtr & type, const String & name)
+{
+    String text;
+    switch (value.type())
+    {
+        case BSONType::BOOL:
+            text = value.getBool() ? "1" : "0";
+            break;
+        case BSONType::INT32:
+            text = toString(value.getInt32());
+            break;
+        case BSONType::INT64:
+            text = toString(value.getInt64());
+            break;
+        case BSONType::DOUBLE:
+            text = toString(value.getDouble());
+            break;
+        case BSONType::DECIMAL128:
+            text = value.getDecimal128().toString();
+            break;
+        case BSONType::STRING:
+            text = value.getString();
+            break;
+        default:
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Type mismatch, {} cannot be converted to number for column {}.",
+                getBSONTypeName(value.type()),
+                name);
+    }
+
+    T result;
+    ReadBufferFromString buf(text);
+    if (!SerializationDecimal<T>::tryReadText(result, buf, getDecimalPrecision(*type), getDecimalScale(*type)) || !buf.eof())
+        throw Exception(
+            ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+            "The value {} cannot be converted to the type {} of the column {}", text, type->getName(), name);
+    return result;
 }
 
 Int64 elementAsDateTime(const BSON::Element & value, const String & name)
@@ -315,6 +411,21 @@ Array elementAsArray(
             case TypeIndex::Float64:
                 arr.emplace_back(elementAsNumber<Float64>(value, name));
                 break;
+            case TypeIndex::Decimal32:
+                arr.emplace_back(DecimalField<Decimal32>(elementAsDecimal<Decimal32>(value, type, name), getDecimalScale(*type)));
+                break;
+            case TypeIndex::Decimal64:
+                arr.emplace_back(DecimalField<Decimal64>(elementAsDecimal<Decimal64>(value, type, name), getDecimalScale(*type)));
+                break;
+            case TypeIndex::Decimal128:
+                arr.emplace_back(DecimalField<Decimal128>(elementAsDecimal<Decimal128>(value, type, name), getDecimalScale(*type)));
+                break;
+            case TypeIndex::Decimal256:
+                arr.emplace_back(DecimalField<Decimal256>(elementAsDecimal<Decimal256>(value, type, name), getDecimalScale(*type)));
+                break;
+            case TypeIndex::Decimal512:
+                arr.emplace_back(DecimalField<Decimal512>(elementAsDecimal<Decimal512>(value, type, name), getDecimalScale(*type)));
+                break;
             case TypeIndex::Date:
             case TypeIndex::Date32:
                 arr.emplace_back(DateLUT::instance().toDayNum(elementAsDateTime(value, name) / 1000).toUnderType());
@@ -390,6 +501,21 @@ void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr 
             break;
         case TypeIndex::Float64:
             assert_cast<ColumnFloat64 &>(column).insertValue(elementAsNumber<Float64>(value, name));
+            break;
+        case TypeIndex::Decimal32:
+            assert_cast<ColumnDecimal<Decimal32> &>(column).insertValue(elementAsDecimal<Decimal32>(value, type, name));
+            break;
+        case TypeIndex::Decimal64:
+            assert_cast<ColumnDecimal<Decimal64> &>(column).insertValue(elementAsDecimal<Decimal64>(value, type, name));
+            break;
+        case TypeIndex::Decimal128:
+            assert_cast<ColumnDecimal<Decimal128> &>(column).insertValue(elementAsDecimal<Decimal128>(value, type, name));
+            break;
+        case TypeIndex::Decimal256:
+            assert_cast<ColumnDecimal<Decimal256> &>(column).insertValue(elementAsDecimal<Decimal256>(value, type, name));
+            break;
+        case TypeIndex::Decimal512:
+            assert_cast<ColumnDecimal<Decimal512> &>(column).insertValue(elementAsDecimal<Decimal512>(value, type, name));
             break;
         case TypeIndex::Date:
             assert_cast<ColumnUInt16 &>(column).insertValue(
