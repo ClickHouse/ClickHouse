@@ -612,7 +612,7 @@ MySQLHandler::MySQLHandler(
     , read_event(read_event_)
     , write_event(write_event_)
 {
-    server_capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_CONNECT_WITH_DB | CLIENT_DEPRECATE_EOF;
+    server_capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_CONNECT_WITH_DB | CLIENT_DEPRECATE_EOF | CLIENT_CONNECT_ATTRS;
     if (ssl_enabled)
         server_capabilities |= CLIENT_SSL;
 
@@ -658,7 +658,9 @@ void MySQLHandler::run()
 
         HandshakeResponse handshake_response;
         finishHandshake(handshake_response);
-        client_capabilities = handshake_response.capability_flags;
+        /// Keep only the capabilities negotiated with the client: a client can set flags the server
+        /// did not advertise (e.g. `CLIENT_SESSION_TRACK`), and they must not affect the packet layout.
+        client_capabilities = handshake_response.capability_flags & server_capabilities;
         max_packet_size = handshake_response.max_packet_size ? handshake_response.max_packet_size : MAX_PACKET_LENGTH;
 
         LOG_TRACE(log,
@@ -739,7 +741,7 @@ void MySQLHandler::run()
             return;
         }
 
-        OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);
+        OKPacket ok_packet(0, client_capabilities, 0, 0, 0);
         packet_endpoint->sendPacket(ok_packet);
 
         while (tcp_server.isOpen())
