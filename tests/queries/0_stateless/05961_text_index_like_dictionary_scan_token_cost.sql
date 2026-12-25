@@ -5,7 +5,6 @@
 SET use_query_condition_cache = 0;
 SET use_skip_indexes = 1;
 SET use_text_index_like_evaluation_by_dictionary_scan = 1;
-SET use_text_index_for_substring_search = 1;
 
 DROP TABLE IF EXISTS short_rows;
 DROP TABLE IF EXISTS long_rows;
