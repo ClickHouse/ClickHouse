@@ -317,8 +317,10 @@ void checkNamedCollectionOverride(
 
 bool isSecondaryQueryAuthenticatedByClusterSecret(const ContextPtr & context)
 {
+    /// `TCPHandler` keeps this interface only for a connection authenticated by the cluster secret.
     const auto & client_info = context->getClientInfo();
-    return client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.is_interserver_authenticated;
+    return client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && client_info.interface == ClientInfo::Interface::TCP_INTERSERVER;
 }
 
 bool sendNotOverridableAutoToCluster(const ContextPtr & context, const String & cluster_name)
