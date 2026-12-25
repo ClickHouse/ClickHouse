@@ -359,6 +359,13 @@ using Stack = VectorWithMemoryTracking<Frame>;
 
 /// Second pass optimizations
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+
+/// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
+/// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
+/// the old query analysis), so that they buffer the result instead of the column. It is a second pass optimization,
+/// so that it sees the plan after the first pass moved and merged the expressions: the first pass optimizes a step
+/// before the steps above it, which can merge a `Filter` with an `and` condition into it after the expressions moved.
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
@@ -399,7 +406,7 @@ void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, cons
 /// the order if the read has several streams that would have to be merged into one.
 /// Splits the read of a `GROUP BY` in order into layers by a sorting key prefix of its keys, so that its streams are not merged.
 void optimizeAggregationInOrderLayers(QueryPlan::Node & node);
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization);
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization);
 
 /// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
 /// `LIMIT` rather than by splitting each step's expressions on its own. Enabled by
