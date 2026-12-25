@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/Defines.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseMemory.h>
@@ -266,7 +267,8 @@ String makeBucketBlob(const RangesInDataPartsDescription & marks)
 {
     WriteBufferFromOwnString buf;
     writeVarUInt(1, buf);
-    marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
+    const DistributedExecutionFormatsVersion formats;
+    marks.serialize(buf, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
     writeBinary(false, buf);
     return buf.str();
 }
