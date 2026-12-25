@@ -1,0 +1,14 @@
+-- two shards: one value, and other values for other arguments
+1	1	1
+1
+1	0
+-- the argument still changes the number of rows
+2048	1
+1
+-- a distributed plan: `PREWHERE`, a row policy, `WHERE`, a join condition, a parallel read
+[20]	1
+[20]	1
+[20]	1
+[20]	1
+1	1
+1	1	1

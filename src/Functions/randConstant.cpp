@@ -54,6 +54,14 @@ public:
         return std::make_unique<ExecutableFunctionRandomConstant>(value);
     }
 
+    /// The value does not depend on the arguments. Without a constant in the plan, each server that gets a part of a
+    /// distributed plan would create the function again and get another value.
+    ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName &, const DataTypePtr & result_type) const override
+    {
+        /// The result type is `LowCardinality(UInt32)` for a `LowCardinality` argument.
+        return result_type->createColumnConst(1, value);
+    }
+
     bool isDeterministic() const override
     {
         return false;
