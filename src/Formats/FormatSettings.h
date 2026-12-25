@@ -421,6 +421,11 @@ struct FormatSettings : FormatSettingsEnums
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
 
+    struct MCAP
+    {
+        bool allow_truncated_file = false;
+    } mcap{};
+
     struct PCAP
     {
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
