@@ -1,0 +1,41 @@
+-- a line that crosses a box next to the largest number
+LINESTRING(0 -1,0 1)
+LINESTRING(-5e+307 -5e+307,2.5e+307 2.5e+307)
+-- the middle of a line of the length 2e200
+POINT(0 0)	LINESTRING(-5e+199 0,5e+199 0)	MULTIPOINT((-5e+199 0),(0 0),(5e+199 0),(1e+200 0))	0.75
+-- the distance to a line of the length 2.8e200
+7.071067811865475e199	POINT(5e+199 5e+199)	LINESTRING(0 1e+200,5e+199 5e+199)
+0	POINT(0 0)
+-- the measures in the units of 2^700, 2^-700 and 2^500: an area that does not fit is infinite
+700	5	12	inf
+-700	5	12	0
+500	5	12	6
+-- a circle whose center is of another magnitude than the point
+0	1	1	0	1	0
+-- a constant polygon and the points of the rows, of one unit and of different ones
+3	5	6
+[0,1,1,1,0,0,0,0,0,0]	[2.4,2.4,2.4,2.4,2.4,2.4,2.4,2.4,2.4,2.4]
+-- the number of results that are not the result of the usual scale multiplied by the power of two
+the predicates	567	0
+the distances	567	0
+the limits of a distance	567	0
+the nearest and the farthest points	567	0
+geometrySnap, clipByBox2D	567	0
+the points of a geometry	63	0
+the editors	63	0
+concaveHull	63	0
+simplifyPolygonHull	21	0
+the numbers of a geometry	63	0
+the points along a line	14	0
+the angles	28	0
+the clusters	7	0
+generatePoints	21	0
+subdivide	27	0
+-- a line that is extended by a distance of another magnitude
+LINESTRING(0 0,1e-300 0,10000000000 0)	LINESTRING(-6 -8,0 0,3e-200 4e-200,3 4)	LINESTRING(-6e+300 -8e+300,0 0,3e+300 4e+300,6e+300 8e+300)	LINESTRING(1e+300 1e+300,3 4,-0.535533905932738 0.464466094067262)	LINESTRING(0 0,3e-20 4e-20,3.000000000000001e+300 4e+300)	LINESTRING(-1.7e+308 0,1.7e+308 0,1.71e+308 0)	LINESTRING(0 0,-1e+308 -1e+308,-1.707106781186548e+308 -1.707106781186548e+308)	LINESTRING(0 0,1.5e-323 2e-323,3e-323 4e-323)
+-- a geometry and a distance of different magnitudes
+1	1	0	1	LINESTRING(0 0,1e-300 0)	LINESTRING(0 0,5e-300 0)	LINESTRING(0 0,1e+300 0,2e+300 0,5e+300 0)
+LINESTRING(0 0,1e-300 1e-300)	LINESTRING EMPTY	LINESTRING(5e-301 5e-301,1e-300 1e-300)	LINESTRING(0 0,1 1)
+[0,0,0]	[0,0,1]	[0,0,0]	[0,0,1]
+-- a result that reaches further than the numbers do
+inf	inf	POINT(5e+307 5e+307)

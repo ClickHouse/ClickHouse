@@ -1,0 +1,73 @@
+POINT(1 2)	LINESTRING(1 2,3 4)	LINESTRING(1 2,3 4)	POLYGON((0 0,1 0,1 1,0 0))	POLYGON((0 0,0 1,1 1,1 0,0 0))	POLYGON((0 0,0 1,1 1,1 0,0 0))	MULTIPOINT((1 2),(3 4))	POLYGON((0 0,0 4,4 4,4 0,0 0))	POLYGON((-2 0,-1 -1.732050808,1 -1.732050808,2 0,1 1.732050808,-1 1.732050808,-2 0))	POLYGON((0 0,0 1,1 1,1 0,0 0))	1	1
+ST_Point	0	2	2	2	2	POINT(3 4)	0	1	POINT(0 0)	POINT(1 1)	0	0	1	1	2	0	1	0	1
+POLYGON((0 0,0 1,1 1,1 0,0 0))	LINESTRING(0 0,1 1)	POLYGON((0 1,0 3,2 3,2 1,0 1))	MULTIPOINT((0 0),(1 1))	MULTIPOINT((0 0),(1 1))	0	1	Point[]	2	2	1	2	1	POINT(1 2)
+LINESTRING(0 0,1 1,2 2)	LINESTRING(1 1,2 2)	LINESTRING(2 2,1 1)	LINESTRING(1 1,0 0)	POLYGON((0 0,1 1,1 0,0 0))	POLYGON((0 0,1 0,1 1,0 0))	POLYGON((0 0,1 1,1 0,0 0))	MULTIPOINT((1 2))	POINT(1 2)	POINT(1 2)	LINESTRING(0 0,1 1)	LINESTRING(0 0,1 1)
+LINESTRING(0 0,1 0,2 0)	POINT(1 2)	POINT(2 1)	LINESTRING(1 0,1 1,0 0,1 0)	POINT(1 2.5)	POINT(350 0)	LINESTRING(0 0,3 4,6 8)	LINESTRING EMPTY	POINT(2 3)	POINT(4.035898385 0.669872981)	POINT(2 4)	POINT(2 3)	POINT(4 6)
+Point	(1,2)	Geometry	Geometry
+(0,0.5)
+(1,1.5)
+(2,2.5)
+Geometry	Geometry
+LineString	LINESTRING EMPTY
+Geometry	Geometry
+Polygon	[[(0,0),(0,5),(10,5),(10,0),(0,0)]]	Polygon	Geometry
+Geometry	POLYGON((0 0,0 5,10 5,10 0,0 0))
+Geometry	MULTIPOINT((1 2),(3 4))
+MULTIPOLYGON(((0 0,10 0,10 10,0 0)),((5 5,6 5,6 6,5 5)))
+MULTIPOINT((1 2),(3 4))	\N
+\N	\N
+MULTIPOINT((1 1))	1	1	0
+MULTIPOINT((1 1))	1	1	0
+MULTIPOINT EMPTY	0	0	1
+MULTIPOINT((1 1),(2 2))	2	2	0
+MULTIPOINT EMPTY	0	0	1
+Geometry	MULTIPOINT((1 1))	1	0
+MULTIPOINT((1 1))	1	0	POINT(1 1)	MULTIPOINT((1 1))
+MULTIPOLYGON EMPTY	0	0	1
+MULTILINESTRING EMPTY	0	0	1
+MULTILINESTRING EMPTY	MULTIPOLYGON EMPTY
+Polygon	Polygon	Polygon	Geometry	Polygon
+[[(25,0),(25,25),(50,25),(50,0),(25,0)]]
+Polygon	Polygon	Geometry	Polygon	Polygon	Geometry
+[[(2,-2),(2,0),(4,0),(4,-2),(2,-2)]]	[[(12,18),(12,20),(14,20),(14,18),(12,18)]]
+Array(Polygon)	Array(Polygon)	Array(Polygon)	[]
+[[[(0,0),(0,5),(5,5),(5,0),(0,0)]]]
+Array(Geometry)	Array(Geometry)	Array(Point)	Array(Polygon)	Array(LineString)	Array(Geometry)
+[(0,0),(3,4),(6,0)]	[(1,2),(3,4)]	[]
+[[(0,0),(3,4)],[(3,4),(6,0)]]	[[[(0,0),(10,0),(10,10),(0,0)]]]
+['LINESTRING(0 0,1 1)','LINESTRING(2 2,3 3)']
+Geometry	MULTIPOINT((1 2))	MULTILINESTRING((0 0,1 1))	MULTIPOLYGON(((0 0,10 0,10 10,0 0)))	MULTIPOLYGON(((0 0,10 0,10 10,0 0)))	MULTIPOINT((1 2),(3 4))	MULTILINESTRING EMPTY
+MULTIPOINT EMPTY	MULTILINESTRING EMPTY	MULTIPOLYGON EMPTY	MULTIPOINT EMPTY
+Geometry	POINT(1 2)	MULTIPOINT((1 2),(3 4))	POLYGON((0 0,10 0,10 10,0 0))
+LineString	LINESTRING EMPTY	POLYGON EMPTY	POLYGON EMPTY
+Geometry
+LineString	LINESTRING EMPTY	POLYGON EMPTY	POLYGON EMPTY
+Geometry	LineString	LINESTRING EMPTY	\N
+Geometry	Geometry
+String	Nullable(String)	Nullable(String)	Nullable(String)
+Int64	Nullable(Int64)	Nullable(Int64)	Nullable(Int64)
+Int64	Nullable(Int64)	Nullable(Int64)	Nullable(Int64)
+Int64	Nullable(Int64)	Nullable(Int64)	Nullable(Int64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)	Nullable(UInt64)
+UInt8	Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)
+Float64	Nullable(Float64)	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)	Nullable(Float64)
+String	Nullable(String)	Nullable(String)	Nullable(String)
+UInt64	Nullable(UInt64)	Float64	Nullable(Float64)	UInt8	Nullable(UInt8)
+Geometry	Geometry	Geometry	Geometry	Geometry	Geometry	Geometry	Geometry	Geometry	Geometry
+nan	nan	nan	nan	0	0	0	1	1	0
+(nan,nan)	(nan,nan)	POINT EMPTY	\N	LINESTRING EMPTY	POLYGON EMPTY	MULTIPOINT EMPTY	MULTIPOLYGON EMPTY	POINT EMPTY
+\N	\N	\N	\N	\N
+3	4	6
+[(10,10),(10,0),(0,0)]	[[(1,2),(11,2),(11,12)]]	[(0,0),(10,0),(10,10)]	[(0,0),(10,0),(10,10)]
+[(0,0),(10,0),(10,10),(0,0)]	[[(0,0),(10,0),(10,10),(0,0)]]	[[(0,0),(10,0)],[(10,0),(10,10)],[(10,10),(0,0)]]
+2	ST_LineString	[(1,inf),(nan,0)]	[(nan,0),(1,inf)]

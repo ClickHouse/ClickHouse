@@ -1,0 +1,14 @@
+-- from the meridian of Paris to Greenwich
+POINT(-177.662770833333 0)	POINT(-178.662770833333 10)	POINT(12.337229166667 10)	POINT(142.337229166667 10)
+-- the result is a longitude and a latitude for the functions of the sphere
+POINT(-177.662770833333 0)	8018j0jbj2h2h0n01bjb	73697
+-- from Greenwich to the meridian of Paris, and to a meridian that is given by a number
+POINT(178.662770833333 10)	POINT(7.662770833333 10)	POINT(-169.320096017 0)
+-- with a change of the datum, with a projection, with a central meridian, and there and back
+POINT(-178.66189580256 9.998500959326)	POINT(-19888648.672882 1111475.102852)	POINT(172.337229166667 0)	POINT(170.679903983 0)
+-- with `+over` the longitude is not brought to one turn
+POINT(182.337229166667 0)
+-- the same meridian on both sides, and Greenwich on both sides: the coordinates stay as they are
+POINT(500 10)	POINT(500 10)	POINT(500 10)
+-- at the antimeridian, and more than one turn away
+POINT(-175.162770833333 0)	POINT(180 0)	POINT(-180 0)	POINT(177.662770833333 0)	POINT(177.662770833333 0)	POINT(-142.337229166667 -10)

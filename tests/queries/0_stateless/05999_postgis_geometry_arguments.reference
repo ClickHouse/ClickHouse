@@ -1,0 +1,81 @@
+-- A geometry is a value of a geometry data type
+POINT(1 2)	LINESTRING(0 0,1 1)	MULTIPOINT((0 0),(1 1))
+MULTILINESTRING((0 0,1 1),(2 2,3 3))	POLYGON((0 0,4 0,4 4,0 0))
+POLYGON((0 0,4 0,4 4,0 0))	MULTIPOLYGON(((0 0,4 0,4 4,0 0)))
+-- or of Geometry
+POINT(1 2)	MULTIPOLYGON(((0 0,4 0,4 4,0 0)))	LINESTRING(0 0,1 1)
+-- or a string with WKT, EWKT, WKB, EWKB, or EWKB in hexadecimal digits
+POINT(1 2)	POINT(1 2)	POINT(1 2)
+POINT(1 2)	POINT(1 2)	POINT(1 2)
+-- Only a string has a spatial reference identifier
+4326	4326	0	0	0
+0101000020E6100000000000000000F03F0000000000000040	SRID=4326;POINT(1 2)	POINT(1 2)	3857
+-- The names of PostGIS are aliases in any letter case
+POINT(1 2)	POINT(1 2)	POINT(1 2)	4326	8	5
+ST_Area	areaCartesian
+ST_AsText	asText
+ST_FlipCoordinates	flipCoordinates
+ST_PointN	pointN
+ST_SRID	srid
+-- With geometry data types and without Nullable there is no NULL: the result has a plain type
+String	Int64	Geometry	MultiPoint
+-- With Geometry or a string a row can be NULL: a number or a string is Nullable, and a geometry is Geometry
+Nullable(String)	Nullable(String)	Nullable(Int64)	Geometry
+POINT(1 2)	0	POINT(1 2)
+\N	\N	\N
+LINESTRING(0 0,1 1)	0	LINESTRING(0 0,1 1)
+POINT(1 2)	0	POINT(1 2)
+\N	\N	\N
+LINESTRING(0 0,1 1)	3857	LINESTRING(0 0,1 1)
+-- NULL of any argument gives NULL
+\N	Nullable(String)	\N	Nullable(String)	\N
+\N	Geometry	\N	\N
+LINESTRING(0 0,2 0)
+\N
+\N
+\N
+-- Constant and non-constant arguments
+LINESTRING(0 0,2 1)
+LINESTRING(0 0,1.5 1.25)
+LINESTRING(0 0,1.5 1.25)
+POINT(1 2)
+POINT(1.23 2)
+POINT(1.23456789 2)
+POINT(1 2)	POINT(1 2)	POINT(1 2)	POINT(1 2)
+1000	1000
+-- The writers print a ring as it is stored, the functions that calculate get it closed, and a NaN point is the empty point
+POLYGON((0 0,4 0,4 4))	POLYGON((0 0,4 0,4 4))	POINT EMPTY	POINT EMPTY	POINT EMPTY
+POLYGON((0 0,4 4,4 0,0 0))	MULTIPOINT EMPTY	POINT EMPTY
+-- A coordinate that is not finite is refused by the functions that calculate
+LINESTRING(0 0,Infinity 1)	POINT(1 -Infinity)	LINESTRING(0 0,1 Infinity)	LINESTRING(0 0,NaN 1)
+-- The functions that existed before take the same geometries
+15	16	5	Float64
+16
+\N
+0
+(1,1)	Geometry	[(0,0),(4,0),(4,4),(0,0)]	[(1,1),(2,1),(2,2),(1,1)]
+(2,1)	Geometry	LINESTRING(2 1,4 3)
+(0,0)	[(0,0),(1,1)]	\N
+\N	\N	\N
+\N	[[(0,0),(0,4),(4,4),(0,0)]]	[(0,0),(4,0),(4,4),(0,0)]
+\N	\N	\N
+-- A String alternative of a Variant is a geometry as well
+(2,1)	Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
+[(4,3),(6,5)]	Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
+-- The area does not depend on the direction of the rings, and a hole is subtracted
+99	99	99	100
+0.000304609685	0.000304609685
+-- The dictionary of a LowCardinality string always has an empty string, which is not a geometry and is not looked at
+POINT(1 2)	LowCardinality(Nullable(String))
+\N	LowCardinality(Nullable(String))
+POINT(1 2)	LowCardinality(Nullable(String))
+2	LINESTRING(1 1,0 0)	5
+2	LINESTRING(1 1,0 0)	\N
+2	LINESTRING(1 1,0 0)	5
+-- Errors
+POLYGON((0 0,4 0,4 4,0 0))	1	8
+POLYGON((0 0,9 0,9 9,0 0),(2 1,3 1,3 2,2 1))	1	40
+POLYGON EMPTY	1	0
+MULTIPOLYGON(((0 0,4 0,4 4,0 0)),EMPTY,((5 5,6 5,6 6,5 5)))	2	3
+POLYGON((0 0,4 0,4 4,0 0))	1
+1	POLYGON((1 1,5 1,5 5,1 1))

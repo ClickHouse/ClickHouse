@@ -51,14 +51,7 @@ SELECT wkt(groupPolygonUnion(geom)) AS result FROM test_polygons;
 ┌─result─────────────────────────────────────────────────────────┐
 │ MULTIPOLYGON(((5 10,5 15,15 15,15 5,10 5,10 0,0 0,0 10,5 10))) │
 └────────────────────────────────────────────────────────────────┘
-        )"},
-           {"Alias",
-            "SELECT wkt(ST_Union(geom)) AS result FROM test_polygons;",
-            R"(
-┌─result─────────────────────────────────────────────────────────┐
-│ MULTIPOLYGON(((5 10,5 15,15 15,15 5,10 5,10 0,0 0,0 10,5 10))) │
-└────────────────────────────────────────────────────────────────┘
-               )"}};
+        )"}};
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation
@@ -89,8 +82,6 @@ SELECT wkt(groupPolygonUnion(geom)) AS result FROM test_polygons;
          },
          documentation,
          AggregateFunctionProperties{}});
-
-    factory.registerAlias("ST_Union", "groupPolygonUnion", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }

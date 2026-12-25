@@ -1,0 +1,60 @@
+# The systems of the curated lists of `gen_tables.py` that are left out of the built-in table: PostGIS 3.7 with PROJ 9.9
+# shifts their datum to WGS 84 in a way that the C++ code does not reproduce (a transformation through a third datum,
+# offsets of the geographic coordinates, another list of candidates). The comment of a line says for how many of 64 points
+# of the area of use the result would differ, and by how much. One code per line; `datum <code>` leaves out every system
+# of a datum.
+4600  # datum 4600, 64 of 64 points differ from the model, up to 556.6 m
+4131  # datum 4131, 5 of 64 points differ from the model, up to 476.6 m
+5170  # datum 5132, 40 of 64 points differ from the model, up to 363.9 m
+5169  # datum 5132, 38 of 64 points differ from the model, up to 353.2 m
+5171  # datum 5132, 32 of 64 points differ from the model, up to 348.4 m
+5172  # datum 5132, 14 of 64 points differ from the model, up to 314.4 m
+3374  # datum 4741, 64 of 64 points differ from the model, up to 294 m
+4741  # datum 4741, 64 of 64 points differ from the model, up to 294 m
+4751  # datum 4751, 64 of 64 points differ from the model, up to 201.8 m
+3168  # datum 4751, 64 of 64 points differ from the model, up to 201.8 m
+4120  # datum 4120, 64 of 64 points differ from the model, up to 170.1 m
+2065  # datum 4156, 19 of 64 points differ from the model, up to 152.3 m
+5221  # datum 4156, 19 of 64 points differ from the model, up to 152.3 m
+4197  # datum 4197, 64 of 64 points differ from the model, up to 126.1 m
+9309  # datum 9309, 64 of 64 points differ from the model, up to 120.2 m
+8996  # datum 8996, 2 of 64 points differ from the model, up to 112.8 m
+4705  # datum 4705, 64 of 64 points differ from the model, up to 111.1 m
+31461  # datum 4314, 63 of 64 points differ from the model, up to 108.2 m
+4198  # datum 4198, 64 of 64 points differ from the model, up to 88.15 m
+9990  # datum 9990, 12 of 64 points differ from the model, up to 75.76 m
+9000  # datum 9000, 10 of 64 points differ from the model, up to 75.64 m
+23886  # datum 4238, 3 of 64 points differ from the model, up to 46.14 m
+4677  # datum 4677, 64 of 64 points differ from the model, up to 20.04 m
+4676  # datum 4676, 64 of 64 points differ from the model, up to 19.37 m
+2934  # datum 4613, 39 of 64 points differ from the model, up to 8.034 m
+23853  # datum 4238, 3 of 64 points differ from the model, up to 5.516 m
+9475  # datum 9475, 64 of 64 points differ from the model, up to 3.095 m
+9294  # datum 9294, 64 of 64 points differ from the model, up to 1.438 m
+2142  # datum 4140, 64 of 64 points differ from the model, up to 1.271 m
+2144  # datum 4140, 64 of 64 points differ from the model, up to 1.265 m
+2145  # datum 4140, 64 of 64 points differ from the model, up to 1.258 m
+2149  # datum 4140, 64 of 64 points differ from the model, up to 1.258 m
+2143  # datum 4140, 64 of 64 points differ from the model, up to 1.247 m
+2146  # datum 4140, 64 of 64 points differ from the model, up to 1.243 m
+2147  # datum 4140, 64 of 64 points differ from the model, up to 1.224 m
+2150  # datum 4140, 64 of 64 points differ from the model, up to 1.224 m
+2139  # datum 4140, 64 of 64 points differ from the model, up to 1.197 m
+2148  # datum 4140, 64 of 64 points differ from the model, up to 1.171 m
+2140  # datum 4140, 64 of 64 points differ from the model, up to 1.171 m
+2141  # datum 4140, 64 of 64 points differ from the model, up to 1.167 m
+8990  # datum 8990, 64 of 64 points differ from the model, up to 1.107 m
+2292  # datum 4140, 64 of 64 points differ from the model, up to 1.081 m
+2153  # datum 4140, 64 of 64 points differ from the model, up to 1.071 m
+2152  # datum 4140, 64 of 64 points differ from the model, up to 0.9858 m
+2151  # datum 4140, 64 of 64 points differ from the model, up to 0.9667 m
+31283  # datum 4312, 18 of 64 points differ from the model, up to 0.7036 m
+31290  # datum 4312, 18 of 64 points differ from the model, up to 0.7036 m
+31292  # datum 4312, 18 of 64 points differ from the model, up to 0.7036 m
+25838  # datum 4258, 30 of 64 points differ from the model, up to 0.4121 m
+3050  # datum 4258, 6 of 64 points differ from the model, up to 0.4115 m
+7139  # datum 7139, 33 of 64 points differ from the model, up to 0.3282 m
+31282  # datum 4312, 13 of 64 points differ from the model, up to 0.3257 m
+31289  # datum 4312, 13 of 64 points differ from the model, up to 0.3257 m
+31293  # datum 4312, 13 of 64 points differ from the model, up to 0.3257 m
+9470  # datum 9470, 64 of 64 points differ from the model, up to 0.2786 m

@@ -1,0 +1,32 @@
+a product beyond the range
+M 0 0 l 1e+300 -1e+300
+M 1e+300 0 l 1e+300 -1
+M 1e+300 0 l 1e+300 -1 -2e+300 -4 z
+M 1e+290 -2 l 1.9999999999999998e+290 -2
+M 1e+308 1e+308 l 5e+307 5e+307 -1.5e+308 -1.5e+308
+a power beyond the range
+M 0 0 l 1 -1
+M 1.5 -2 l 1.5 -2
+M 1e-320 0 l 2e-320 -1
+x="0" y="0",x="1.005" y="-2.675"
+the usual coordinates are rounded as before
+M 0 0 l 1 -2.68 -1.5 2.55
+M 0 0 l 1 -3 -2 3
+M 0 0 l 0 -1
+M 1.5 -2 l 1.5 -2
+a move beyond the range
+M 1e+308 1e+308 l -1e+308 -1e+308 -1e+308 -1e+308
+M 1e+308 1e+308 L -1e+308 -1e+308
+M 1e+308 1e+308 l -1e+308 -1e+308 -1e+308 -1e+308 1.25e+308 5e+307 1.25e+308 5e+307
+M 1.7e+308 -1.7e+308 l -1.7e+308 0 -1.7e+308 0 0 1.7e+308 0 1.7e+308 1.7e+308 0 1.7e+308 0 z
+M 1e+308 0 l -1e+308 0 -1e+308 0 M 0 1.5e+308 l 0 -1.5e+308 0 -1.5e+308 5 1.5e+308
+every number of digits
+15015	0
+coordinates that are not numbers are written as they are
+M 0 0 l Infinity -1 -Infinity -1
+M 0 0 l NaN -1 NaN -1
+the precision of an encoded polyline
+??_oov}D_oov}D
+????
+LINESTRING(-1.202e-301 3.85e-302,-1.2095e-301 4.07e-302)
+_p~iF~ps|U_ulLnnqC_mqNvxq`@
