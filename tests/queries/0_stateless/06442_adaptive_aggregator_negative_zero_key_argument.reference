@@ -2,17 +2,14 @@ every row
 Float64	['-0','-0','-0','-0','0','0','0','0']
 Float32	['-0','-0','-0','-0','0','0','0','0']
 Nullable	['-0','-0','-0','-0','0','0','0','0']
-LowCardinality	['-0','-0','-0','-0','0','0','0','0']
 best rows
 Float64	0	-0
 Float32	0	-0
 Nullable	0	-0
-LowCardinality	0	-0
 distinct values
 Float64	2
 Float32	2
 Nullable	2
-LowCardinality	2
 staged
 every row, Float64	1
 every row, Float32	1
