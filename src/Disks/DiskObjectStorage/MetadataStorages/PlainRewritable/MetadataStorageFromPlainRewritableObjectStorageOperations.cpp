@@ -557,6 +557,14 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
             continue;
         }
 
+        /// An unconditional write may change the marker already when its buffer is created (a local object storage
+        /// opens and truncates the file), so the marker is written back by `undo` from here on, also when the buffer
+        /// or a fault below throws. Writing the old contents back over an unchanged marker does no harm. The vector is
+        /// reserved above, so the addition does not throw.
+        const bool reversed_before_write = !conditional_on_stored_state;
+        if (reversed_before_write)
+            attempted_subdirs.push_back(subdir);
+
         auto write_buf = createWriteBuf(
             remote_info.value(),
             /*expected_logical_path*/ validate_content || conditional_on_stored_state ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
@@ -586,7 +594,8 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         if (undo_fence && gives_directory_its_new_name)
             undo_fence->onDirectoryRename();
         rename_attempted = true;
-        attempted_subdirs.push_back(subdir);
+        if (!reversed_before_write)
+            attempted_subdirs.push_back(subdir);
 
         /// Under a path that this server shares with other servers the transaction is not reversed from here.
         const bool is_not_reversed_anymore = conditional_on_stored_state && undo_fence && gives_directory_its_new_name;
