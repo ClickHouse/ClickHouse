@@ -169,17 +169,20 @@ def test_prewhere_and_row_policy_subcolumn_pushdown_on_shards():
         router.query(f"DROP TABLE IF EXISTS {dist}")
         router.query(f"CREATE TABLE {dist} (id UInt64, m Map(String, String)) ENGINE = Distributed(map_shards, default, {table})")
 
+        # Exercise `removeUnusedSubcolumns` PREWHERE / row-policy pushdown directly (with the analyzer shard pass off).
+        plan_only_settings = {**SHARD_SETTINGS, "optimize_functions_to_subcolumns_on_shards": 0}
+
         # 1. Explicit PREWHERE on Distributed table (Map only in PREWHERE, not in SELECT).
         qid_pw_opt = str(uuid.uuid4())
         res_pw_opt = router.query(
             f"SELECT count(), sum(id) FROM {dist} PREWHERE m['k_042'] != ''",
-            settings=SHARD_SETTINGS,
+            settings=plan_only_settings,
             query_id=qid_pw_opt,
         )
         qid_pw_raw = str(uuid.uuid4())
         res_pw_raw = router.query(
             f"SELECT count(), sum(id) FROM {dist} PREWHERE m['k_042'] != ''",
-            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            settings={**plan_only_settings, "optimize_functions_to_subcolumns": 0},
             query_id=qid_pw_raw,
         )
         assert res_pw_opt == res_pw_raw == f"8000\t{sum(range(8000))}\n"
@@ -193,13 +196,13 @@ def test_prewhere_and_row_policy_subcolumn_pushdown_on_shards():
         qid_pw_sel_opt = str(uuid.uuid4())
         res_pw_sel_opt = router.query(
             f"SELECT count(), any(m['k_099']) FROM {dist} PREWHERE m['k_042'] != ''",
-            settings=SHARD_SETTINGS,
+            settings=plan_only_settings,
             query_id=qid_pw_sel_opt,
         )
         qid_pw_sel_raw = str(uuid.uuid4())
         res_pw_sel_raw = router.query(
             f"SELECT count(), any(m['k_099']) FROM {dist} PREWHERE m['k_042'] != ''",
-            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            settings={**plan_only_settings, "optimize_functions_to_subcolumns": 0},
             query_id=qid_pw_sel_raw,
         )
         assert res_pw_sel_opt == res_pw_sel_raw == f"8000\tpayload_99_{'x' * 32}\n"
@@ -212,13 +215,13 @@ def test_prewhere_and_row_policy_subcolumn_pushdown_on_shards():
         qid_view_opt = str(uuid.uuid4())
         res_view_opt = router.query(
             f"SELECT count(), sum(id) FROM cluster('map_shards', view(SELECT id FROM default.{table} PREWHERE m['k_042'] != ''))",
-            settings=SHARD_SETTINGS,
+            settings=plan_only_settings,
             query_id=qid_view_opt,
         )
         qid_view_raw = str(uuid.uuid4())
         res_view_raw = router.query(
             f"SELECT count(), sum(id) FROM cluster('map_shards', view(SELECT id FROM default.{table} PREWHERE m['k_042'] != ''))",
-            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            settings={**plan_only_settings, "optimize_functions_to_subcolumns": 0},
             query_id=qid_view_raw,
         )
         assert res_view_opt == res_view_raw == f"8000\t{sum(range(8000))}\n"
@@ -237,13 +240,13 @@ def test_prewhere_and_row_policy_subcolumn_pushdown_on_shards():
         qid_rls_opt = str(uuid.uuid4())
         res_rls_opt = router.query(
             f"SELECT count(), any(m['k_120']) FROM remote('shard1,shard2', default, {table}, 'rls_wide_user') PREWHERE m['k_099'] != ''",
-            settings=SHARD_SETTINGS,
+            settings=plan_only_settings,
             query_id=qid_rls_opt,
         )
         qid_rls_raw = str(uuid.uuid4())
         res_rls_raw = router.query(
             f"SELECT count(), any(m['k_120']) FROM remote('shard1,shard2', default, {table}, 'rls_wide_user') PREWHERE m['k_099'] != ''",
-            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            settings={**plan_only_settings, "optimize_functions_to_subcolumns": 0},
             query_id=qid_rls_raw,
         )
         assert res_rls_opt == res_rls_raw == f"8000\tpayload_120_{'x' * 32}\n"

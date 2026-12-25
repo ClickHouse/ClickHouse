@@ -47,6 +47,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <Planner/PlannerJoinTree.h>
 
@@ -1985,6 +1986,9 @@ private:
     std::vector<bool> in_where_prewhere_stack;
     /// Same query-depth tracking, true only while visiting PREWHERE.
     std::vector<bool> in_prewhere_stack;
+    /// True when shard filter-only rewrites must be skipped for the current QueryNode (e.g. window queries
+    /// whose `Before WINDOW` step exports WHERE/PREWHERE sub-expressions across the distributed stage boundary).
+    std::vector<bool> skip_filter_rewrite_stack;
     /// One entry per QueryNode depth, see collectFilterNodesNotToRewrite.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> filter_nodes_not_to_rewrite;
 
@@ -2038,8 +2042,9 @@ public:
         {
             if (!in_where_prewhere_stack.empty())
             {
-                bool is_where = query_node->hasWhere() && child.get() == query_node->getWhere().get();
-                bool is_prewhere = query_node->hasPrewhere() && child.get() == query_node->getPrewhere().get();
+                const bool allow_filter_rewrite = !skip_filter_rewrite_stack.back();
+                bool is_where = allow_filter_rewrite && query_node->hasWhere() && child.get() == query_node->getWhere().get();
+                bool is_prewhere = allow_filter_rewrite && query_node->hasPrewhere() && child.get() == query_node->getPrewhere().get();
                 in_where_prewhere_stack.back() = is_where || is_prewhere;
                 in_prewhere_stack.back() = is_prewhere;
             }
@@ -2056,8 +2061,10 @@ public:
         {
             in_where_prewhere_stack.push_back(false);
             in_prewhere_stack.push_back(false);
+            const bool skip_filter_rewrite = only_filter_clauses && hasWindowFunctionNodes(node);
+            skip_filter_rewrite_stack.push_back(skip_filter_rewrite);
             filter_nodes_not_to_rewrite.push_back(
-                !identifiers_to_optimize.filter_only.empty() && (query_node->hasWhere() || query_node->hasPrewhere())
+                !skip_filter_rewrite && !identifiers_to_optimize.filter_only.empty() && (query_node->hasWhere() || query_node->hasPrewhere())
                     ? collectFilterNodesNotToRewrite(*query_node) : UnorderedSetWithMemoryTracking<const IQueryTreeNode *>{});
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
@@ -2133,6 +2140,7 @@ public:
         {
             in_where_prewhere_stack.pop_back();
             in_prewhere_stack.pop_back();
+            skip_filter_rewrite_stack.pop_back();
             filter_nodes_not_to_rewrite.pop_back();
             correlated_columns.leave();
         }

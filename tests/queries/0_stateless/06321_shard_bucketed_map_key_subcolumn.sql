@@ -548,14 +548,15 @@ ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_s
 SELECT id FROM t_shard_map_bf_dist WHERE mapContainsKey(m, 'k2') ORDER BY id SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_mk';
 
 SELECT '--- 11. Explicit PREWHERE subcolumn pushdown on shards and views ---';
--- Verify explicit PREWHERE on Distributed local read rewrites both PREWHERE and SELECT Map keys.
+-- Verify explicit PREWHERE on Distributed local read rewrites both PREWHERE and SELECT Map keys
+-- via `removeUnusedSubcolumns` (with the analyzer shard pass disabled).
 SELECT
     countIf(explain LIKE '%string_params.key_k_400%') > 0,
     countIf(explain LIKE '%int_params.key_k_400%') > 0
 FROM (
     EXPLAIN PLAN header = 1, actions = 1
     SELECT count(), sum(int_params['k_400']) FROM t_shard_map_dist PREWHERE string_params['k_400'] = 'val_400'
-    SETTINGS prefer_localhost_replica = 1
+    SETTINGS prefer_localhost_replica = 1, optimize_functions_to_subcolumns_on_shards = 0
 );
 
 -- Verify non-Map Tuple `getSubcolumn` inside explicit PREWHERE also pushes down even when `optimize_functions_to_subcolumns = 0`.
@@ -573,6 +574,7 @@ PREWHERE m['k_042'] != ''
 SETTINGS
     prefer_localhost_replica = 0,
     optimize_functions_to_subcolumns = 1,
+    optimize_functions_to_subcolumns_on_shards = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
     log_comment = 'shard_map_wide_prewhere_opt_on';
 
@@ -595,6 +597,7 @@ FROM cluster('test_cluster_two_shards_localhost', view(
 SETTINGS
     prefer_localhost_replica = 0,
     optimize_functions_to_subcolumns = 1,
+    optimize_functions_to_subcolumns_on_shards = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
     log_comment = 'shard_map_view_prewhere_opt_on';
 

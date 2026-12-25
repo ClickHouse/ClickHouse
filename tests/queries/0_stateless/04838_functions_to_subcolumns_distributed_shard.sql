@@ -47,14 +47,14 @@ SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment
 -- serialized logical plan (build_logical_plan = true) for the leaf shard; must not rewrite on intermediate.
 SELECT sum(c) FROM remote('127.0.0.1', currentDatabase(), v_map_shard_plan_remote) SETTINGS log_comment = '04838_map_dist_nested_plan_remote', prefer_localhost_replica = 0, serialize_query_plan = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_noopt', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns = 0;
-SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
-SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_remote_shard_off', prefer_localhost_replica = 0, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
+SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0, query_plan_remove_unused_subcolumns = 0;
+SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_remote_shard_off', prefer_localhost_replica = 0, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0, query_plan_remove_unused_subcolumns = 0;
 
 -- Merge over MergeTree + Distributed: outer StorageMerge declines subcolumn optimization because
 -- of the Distributed child, so child plans run the shard filter-only pass instead.
 SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge', prefer_localhost_replica = 1, serialize_query_plan = 0;
 SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge_noopt', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns = 0;
-SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
+SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0, query_plan_remove_unused_subcolumns = 0;
 
 SELECT count() FROM t_map_shard_dist WHERE mapContainsKey(tags, 'k1');
 SELECT count() FROM t_map_shard_dist WHERE mapContainsKey(tags, 'no_such_key');
@@ -75,6 +75,7 @@ SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags
 SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 1;
 SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 1;
 SELECT id FROM t_map_shard_dist WHERE tags['k1'] != '' ORDER BY id LIMIT 2 SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
+SELECT id, substring(tags['k1'], 201), row_number() OVER (ORDER BY id) AS rn FROM t_map_shard_dist WHERE tags['k1'] != '' ORDER BY id, rn LIMIT 2 SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0, query_plan_remove_unused_subcolumns = 0;
 SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_merge WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 0;
 
 SELECT 'shared alias and non-deterministic filter';
@@ -112,9 +113,9 @@ SELECT 'read amplification';
 
 SYSTEM FLUSH LOGS query_log;
 
--- Distributed queries must read several times less data than with the optimization disabled,
--- except with serialize_query_plan = 1 to a remote shard (planned on initiator without shard metadata)
--- or with optimize_functions_to_subcolumns_on_shards = 0.
+-- Distributed queries must read several times less data than with the optimization disabled
+-- (including serialized plans on remote shards via `removeUnusedSubcolumns`), except when both
+-- `optimize_functions_to_subcolumns_on_shards = 0` and `query_plan_remove_unused_subcolumns = 0`.
 WITH
     (SELECT max(read_bytes) FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '04838_map_dist_noopt') AS whole_map_bytes,

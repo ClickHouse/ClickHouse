@@ -44,6 +44,8 @@ vvvvv
 6	142
 0
 1
+0	0	1
+1	1	2
 0	286
 1	286
 2	286
@@ -60,9 +62,9 @@ k1	10
 1000
 read amplification
 04838_map_dist_local	1	1
-04838_map_dist_nested_plan_remote	0	0
+04838_map_dist_nested_plan_remote	1	1
 04838_map_dist_plan	1	1
-04838_map_dist_plan_remote	0	0
+04838_map_dist_plan_remote	1	1
 04838_map_dist_remote	1	1
 04838_map_dist_remote_shard_off	0	0
 04838_map_dist_shard_off	0	0
