@@ -362,7 +362,7 @@ The format does not read the messages. The metadata comes from the summary secti
 
 The summary section is optional. If a file has no summary section, or has only a part of it, the missing counts and times are `NULL` and the missing arrays are empty.
 
-A damaged file causes an exception, which stops a query that reads many files. An [S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks such a file as `Failed` and loads the other files.
+A damaged file causes an exception, which stops a query that reads many files. An [S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks such a file as `Failed` and loads the other files. The format does not verify the checksum of the summary section, and reads the start of a file only for the `profile` and `library` columns, so it does not find all damage.
 
 The input must support seek, for example a local file, an object in an object storage, or a URL of a server that supports range requests. A pipe and a compressed file, such as `.mcap.gz`, are not supported.
 
@@ -454,7 +454,7 @@ WHERE schema_name = 'sensor_msgs/msg/Imu' AND start_time < '2026-12-01 09:40:00'
 └────────────────────────────────┴───────────┴──────────────┘
 ```
 
-To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
+To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. By default it remembers only the last 1000 files and loads the older ones again, so set `tracked_files_limit` to more than the number of files in the bucket. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
 
 ```sql title="Query"
 CREATE TABLE recordings_queue
@@ -464,7 +464,7 @@ CREATE TABLE recordings_queue
     message_end_time Nullable(DateTime64(9))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
-SETTINGS mode = 'unordered';
+SETTINGS mode = 'unordered', tracked_files_limit = 1000000;
 
 CREATE MATERIALIZED VIEW recordings_view TO recordings AS
 SELECT
