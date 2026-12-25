@@ -6795,7 +6795,27 @@ Minimum number of pure-substring (`%needle%`) `LIKE`/`ILIKE` branches, sharing t
 )", 0, \
         {"26.7", 0, 4, "New setting controlling the minimum number of pure-substring (%needle%) LIKE/ILIKE branches (sharing the same LHS expression) required for optimize_or_like_chain to rewrite a chain into multiSearchAny."}) \
     DECLARE(Bool, optimize_arithmetic_operations_in_aggregate_functions, true, R"(
-Move arithmetic operations out of aggregation functions
+Move an arithmetic operation with a constant out of an aggregate function, for example `sum(x * 2)` becomes `sum(x) * 2`.
+
+These operations are moved:
+- out of `sum`: `x * c`, `c * x` and `x / c`;
+- out of `min`, `max` and `avg`: `x * c`, `c * x`, `x / c`, `x + c`, `c + x`, `x - c` and `c - x`. `min` and `max` are swapped if the operation reverses the order, for example `max(x * -1)` becomes `min(x) * -1`.
+
+An operation is not moved if:
+- an operand is not an integer or a floating-point number, for example a `Decimal`, a date, a time, an interval, an `Array` or a `Tuple`;
+- the constant is not finite, or it is zero in `*` or `/`;
+- the operation is `divideExact` with an integer result;
+- out of `min` and `max`: the result is an integer and the operation can overflow for some value of `x`, for example `x * 2` or `x + 1` for an `Int64` `x`. For an `Int32` `x`, `x * 2` is an `Int64` and is moved;
+- out of `avg`: the result is an integer, and the operation is `+` or `-`, the constant is `-1` or does not fit the result type, or the result is summed in a wider type than `x`. With `+`, `-` or `-1`, the sum of `x` can overflow where the sum of the expression does not, for example in `avg(x - 2147483647)` over more than 2^32 rows of an `Int32` `x` equal to 2147483647;
+- out of `sum`: the result is an integer that is summed in a wider type than `x`, for example `x * toInt128(2)` for an `Int64` `x`;
+- out of `sum` and `avg`: the result is a floating-point number and `x` is an integer, for example `x / 1e10`, because the integer sum of `x` can overflow where the sum of the expression does not;
+- out of `avg`: the constant is an integer wider than 64 bits and the operation is not `/`.
+
+Out of `sum` and `avg`, an operation is not moved either if an operation in its argument must stay inside, for example `avg((x + 1e15) - 1e15)` for an integer `x`.
+
+For example, `min(date + 1)` is not moved, so it is not answered from the statistics.
+
+After the rewrite, `sum` and `avg` sum `x` instead of the expression. `avg(x * 2)` returns the mean of `x * 2` also where `x * 2` overflows its integer type, while without the rewrite it returns the mean of the wrapped values.
 )", 0) \
     DECLARE(Bool, optimize_redundant_functions_in_order_by, true, R"(
 Remove functions from ORDER BY if its argument is also in ORDER BY
@@ -8052,6 +8072,12 @@ Possible values:
 
 - Positive integer >= 0.
 )", 0) \
+    DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
+Maximum time in seconds (fractional values allowed) to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
+Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
+)", 0, \
+        {"27.1", 0, 300, "Wait for concurrent identical queries to populate the query cache."}) \
     DECLARE(Milliseconds, query_cache_min_query_duration, 0, R"(
 Minimum duration in milliseconds a query needs to run for its result to be stored in the [query cache](/concepts/features/performance/caches/query-cache).
 
@@ -11468,8 +11494,6 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
         {"25.2", false, true, "A new setting"}) \
     DECLARE(Bool, optimize_redundant_comparisons, true, R"(
 Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`, and so would `a > 1 AND a < 2` for an expression whose values are integers (a number, a date, a time in seconds, an enum). A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
-
-Lists of constants are a part of it: `a IN (1, 2, 3) AND a IN (2, 3, 4) AND a != 3` would be rewritten to `a = 2`, and `a IN (1, 2) AND a IN (3, 4)` to `false`.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(
