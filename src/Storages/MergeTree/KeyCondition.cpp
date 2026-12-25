@@ -1947,12 +1947,15 @@ KeyCondition::KeyCondition(
     auto key_nodes_by_index_name = getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
 
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
+    /// A filter column matches only a key column with its name when the nodes match by structure.
+    /// It is computed before `key_nodes_by_index_name` is moved into `info`.
+    auto columns_named_like_key_expressions
+        = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, key_nodes_by_index_name);
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_nodes_by_index_name = std::move(key_nodes_by_index_name),
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
-        /// A filter column matches only a key column with its name when the nodes match by structure.
-        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, key_nodes_by_index_name),
+        .columns_named_like_key_expressions = std::move(columns_named_like_key_expressions),
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
