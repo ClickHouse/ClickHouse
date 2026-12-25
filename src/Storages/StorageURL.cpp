@@ -78,8 +78,10 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Timestamp.h>
+#include <Poco/URI.h>
 
 namespace ProfileEvents
 {
@@ -256,7 +258,15 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
 
 String getHivePartitioningPathFromURI(const String & uri)
 {
-    return parseURI(uri).getPath();
+    try
+    {
+        return Poco::URI(uri).getPath();
+    }
+    catch (const Poco::SyntaxException &)
+    {
+        /// Not a valid URI escaping: Hive partition columns are read from it as it is, and the URL is accepted or rejected as without them.
+        return uri;
+    }
 }
 
 static ConnectionTimeouts getHTTPTimeouts(ContextPtr context)

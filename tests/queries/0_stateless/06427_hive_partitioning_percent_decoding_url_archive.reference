@@ -12,6 +12,12 @@ default	c d!
 query and fragment characters	x?y#z
 archive in partition	a b	a/b
 archive in partition filter	1
+literal percent in member
+rid	Nullable(Int64)					
+p	LowCardinality(String)					
+literal percent in member	100%
+literal percent in member without Hive partitioning
+rid	Nullable(Int64)					
 --- enable_url_encoding = 1
 schema	a/b
 schema	c d
@@ -26,3 +32,9 @@ default	c d!
 query and fragment characters	x?y#z
 archive in partition	a b	a/b
 archive in partition filter	1
+literal percent in member
+rid	Nullable(Int64)					
+p	LowCardinality(String)					
+literal percent in member	100%
+literal percent in member without Hive partitioning
+rid	Nullable(Int64)					

@@ -38,6 +38,7 @@ namespace Setting
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
     extern const SettingsString url_base;
+    extern const SettingsBool use_hive_partitioning;
 }
 
 namespace ErrorCodes
@@ -453,9 +454,13 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
     if (structure == "auto")
     {
         ColumnsDescription columns;
-        String sample_path = getHivePartitioningPathFromURI(filename);
+        const bool use_hive_partitioning = context->getSettingsRef()[Setting::use_hive_partitioning];
+        const bool from_index_pages = configuration.http_method.empty() && urlPathHasListableGlobs(filename);
+        /// The path Hive partition columns are read from, only when they are used. With a wildcard it is the path of the listed object
+        /// the schema is resolved from: `filename` can be `<URL>::<path in archive>`, whose path in archive is a literal member name.
+        String sample_path = use_hive_partitioning && !from_index_pages ? getHivePartitioningPathFromURI(filename) : filename;
 
-        if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
+        if (from_index_pages)
         {
             checkExperimentalURLWildcardFromIndexPages(context);
             checkWholeSourceAccessForURLWildcard(context);
@@ -478,7 +483,8 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                     object_storage, object_storage_configuration, std::nullopt, sample_path, context);
             }
             /// The schema is resolved from a listed object, whose path keeps its URI escaping.
-            sample_path = object_storage_configuration->getHivePartitioningPath(sample_path);
+            if (use_hive_partitioning)
+                sample_path = object_storage_configuration->getHivePartitioningPath(sample_path);
         }
         else if (format == "auto")
         {

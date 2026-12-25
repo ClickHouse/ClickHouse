@@ -216,7 +216,7 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
 
 /// The path of `uri` with its URI escaping removed, whatever `enable_url_encoding` is: the path Hive partition columns are read from,
 /// as the `_path` filter sees it. A partition value keeps its own escaping (the directory `p=a%20b` is requested as `p=a%2520b`),
-/// which `HivePartitioningUtils` removes.
+/// which `HivePartitioningUtils` removes. Never throws: a `uri` that is not a valid URI is returned as it is.
 String getHivePartitioningPathFromURI(const String & uri);
 
 /// The `URL` engine and the `url` table function act as a unified wrapper on top of the

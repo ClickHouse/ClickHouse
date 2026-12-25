@@ -9,7 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A Hive partition value read through `url` from a file in an archive (`<archive>::<path in archive>`) is decoded once from
 # the URI escaping of the archive's URL path, and the literal path in the archive only once from the Hive escaping: the
 # member `inner/p=a%2Fb/data.jsonl` reads as `a/b`, `?` and `#` in a member are not a query or fragment, and the archive
-# under the directory `q=a%20b`, requested as `q=a%2520b`, reads `q` as `a b`.
+# under the directory `q=a%20b`, requested as `q=a%2520b`, reads `q` as `a b`. A `%` in a member that is not an escape is read as it
+# is, and does not break schema inference, with or without Hive partitioning.
 
 DATA_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 PORT_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_port"
@@ -36,6 +37,7 @@ def make_tar(path, members):
 make_tar(os.path.join(sys.argv[2], "data.tar"), ["inner/p=a%2Fb/data.jsonl", "inner/p=c d/data.jsonl"])
 make_tar(os.path.join(sys.argv[2], "odd", "data.tar"), ["inner/p=x?y#z/data.jsonl"])
 make_tar(os.path.join(sys.argv[2], "q=a%20b", "data.tar"), ["inner/p=a%2Fb/data.jsonl"])
+make_tar(os.path.join(sys.argv[2], "pct", "data.tar"), ["inner/p=100%/data.jsonl"])
 
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -83,5 +85,11 @@ for enable_url_encoding in 0 1; do
         SELECT 'query and fragment characters', p FROM url('${BASE}/odd/data*.tar::inner/p=*/data.jsonl', JSONEachRow, 'rid UInt64, p String');
         SELECT 'archive in partition', q, p FROM url('${BASE}/q=a%2520b/data*.tar::inner/p=*/data.jsonl', JSONEachRow, 'rid UInt64, q String, p String');
         SELECT 'archive in partition filter', count() FROM url('${BASE}/q=a%2520b/data*.tar::inner/p=*/data.jsonl', JSONEachRow, 'rid UInt64, q String, p String') WHERE q = 'a b' AND p = 'a/b';
+        SELECT 'literal percent in member';
+        DESCRIBE TABLE url('${BASE}/pct/data*.tar::inner/p=100%/data.jsonl', JSONEachRow);
+        SELECT 'literal percent in member', p FROM url('${BASE}/pct/data*.tar::inner/p=*/data.jsonl', JSONEachRow, 'rid UInt64, p String');
+        SET use_hive_partitioning = 0;
+        SELECT 'literal percent in member without Hive partitioning';
+        DESCRIBE TABLE url('${BASE}/pct/data*.tar::inner/p=100%/data.jsonl', JSONEachRow);
     "
 done
