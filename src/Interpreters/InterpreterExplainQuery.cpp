@@ -1451,7 +1451,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             if (settings.plan_document)
             {
                 checkNoFiltersFromSettings(*context);
-                const auto document = exportPlanDocument(plan, plans_of_sets, canDisplaySecrets(query_context)).toJSON();
+                const auto document = exportPlanDocument(plan, plans_of_sets, context, canDisplaySecrets(query_context)).toJSON();
                 /// The server runs a plan document as it is, so a document with a hidden value would be another plan.
                 const auto masked = hideSecretsInExplainOutput(document, query_context);
                 if (masked && *masked != document)

@@ -10,12 +10,15 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
 #include <Core/Block.h>
+#include <Core/ConstantValue.h>
+#include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -25,11 +28,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSampleRatio.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -74,6 +80,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
+}
 
 namespace ErrorCodes
 {
@@ -209,6 +221,68 @@ String formatExpression(const ASTPtr & ast)
     return ast->formatWithSecretsOneLine();
 }
 
+/// The value that the server reads from the text of `ast`.
+ConstantValue readValueOfText(const ASTPtr & ast, const ContextPtr & context)
+{
+    const auto text = formatExpression(ast);
+    const auto & settings = context->getSettingsRef();
+    ParserExpression parser;
+    const auto parsed = parseQuery(
+        parser, text, "a constant of a plan document",
+        /*max_query_size=*/ 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+    return evaluateConstantExpressionAsColumn(parsed, context);
+}
+
+/// Returns `ast`, with a cast when its text alone has another type than `value`: for example, a `UUID` has the text of a
+/// `String`. Throws when the text still gives another value. For example, every NaN has the text `nan`, but functions of
+/// its bits, `GROUP BY` and `IN` see a difference between NaN values such as `0/0` and `nan`.
+ASTPtr withExactText(ASTPtr ast, const ConstantValue & value, const ContextPtr & context)
+{
+    auto value_of_text = readValueOfText(ast, context);
+    if (!value_of_text.getType()->equals(*value.getType()))
+    {
+        ast = makeASTFunction("_CAST", std::move(ast), make_intrusive<ASTLiteral>(value.getType()->getName()));
+        value_of_text = readValueOfText(ast, context);
+    }
+
+    /// A comparison of the columns would say that all NaN values are equal.
+    const auto hash_of = [](const ConstantValue & constant)
+    {
+        SipHash hash;
+        constant.getColumn()->updateHashWithValue(0, hash);
+        return hash.get128();
+    };
+    if (!value_of_text.getType()->equals(*value.getType()) || hash_of(value_of_text) != hash_of(value))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Plan document: the constant '{}' of type {} has no exact form in a plan document: its text gives a different value",
+            formatExpression(ast), value.getType()->getName());
+    return ast;
+}
+
+ASTPtr constantToAST(const ConstantValue & value, const ContextPtr & context)
+{
+    return withExactText(std::make_shared<ConstantNode>(value)->toAST(), value, context);
+}
+
+/// The constant in the first row of `column`. A constant column of the plan can have no rows.
+ASTPtr constantToAST(const ColumnPtr & column, const DataTypePtr & type, const ContextPtr & context)
+{
+    const ColumnPtr one_row = isColumnConst(*column) ? column->cloneResized(1) : column->cut(0, 1);
+    return constantToAST(ConstantValue(ConstantValue::wrapToColumnConst(one_row), type), context);
+}
+
+/// The constant parameters of an aggregate function or of a window function.
+ASTPtr parametersToAST(const Array & parameters, const ContextPtr & context)
+{
+    auto list = make_intrusive<ASTExpressionList>();
+    for (const auto & parameter : parameters)
+    {
+        const ASTPtr literal = make_intrusive<ASTLiteral>(parameter);
+        list->children.push_back(withExactText(literal, evaluateConstantExpressionAsColumn(literal, context), context));
+    }
+    return list;
+}
+
 String identifierText(const String & name)
 {
     return backQuoteIfNeed(name);
@@ -309,11 +383,13 @@ class ExpressionWriter
 public:
     /// `columns_` are the columns of the node below, which the expressions can use.
     ExpressionWriter(
-        DocumentNames & names_, const Names & columns_, SetExporter export_set_, GroupingExporter export_grouping_, bool can_show_secrets_)
+        DocumentNames & names_, const Names & columns_, SetExporter export_set_, GroupingExporter export_grouping_,
+        const ContextPtr & context_, bool can_show_secrets_)
         : names(names_)
         , columns(columns_.begin(), columns_.end())
         , export_set(std::move(export_set_))
         , export_grouping(std::move(export_grouping_))
+        , context(context_)
         , can_show_secrets(can_show_secrets_)
     {
     }
@@ -454,7 +530,7 @@ private:
         parts.capture = &function_of_column->getCapture();
         parts.body = &function_of_column->getActionsDAGForSemanticAnalysis();
         for (const auto & outer_column : column->getCapturedColumns())
-            parts.outer_columns.push_back(std::make_shared<ConstantNode>((*outer_column.column)[0], outer_column.type)->toAST());
+            parts.outer_columns.push_back(constantToAST(outer_column.column, outer_column.type, context));
         return parts;
     }
 
@@ -495,7 +571,7 @@ private:
         return lambda;
     }
 
-    static ASTPtr writeConstant(const ActionsDAG::Node & node)
+    ASTPtr writeConstant(const ActionsDAG::Node & node) const
     {
         if (!node.column || !isColumnConst(*node.column))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -504,8 +580,7 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the set '{}' is not the right argument of an `IN`", node.result_name);
 
-        /// The text of the constant has a cast when a literal alone would get another type.
-        return std::make_shared<ConstantNode>((*node.column)[0], node.result_type)->toAST();
+        return constantToAST(node.column, node.result_type, context);
     }
 
     /// The right side of an `IN`: the constants, or the id of the root node of the plan that makes the rows.
@@ -517,7 +592,7 @@ private:
             const auto source = set_of_constants->getSourceAST();
             if (!source)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: the constants of the set of an `IN` are not known");
-            return source->clone();
+            return withExactText(source->clone(), evaluateConstantExpressionAsColumn(source, context), context);
         }
 
         const auto * set_of_plan = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
@@ -605,6 +680,7 @@ private:
     NameSet columns;
     SetExporter export_set;
     GroupingExporter export_grouping;
+    const ContextPtr context;
     const bool can_show_secrets;
     MapWithMemoryTracking<const FutureSetFromSubquery *, String> id_of_set;
     Names sets;
@@ -615,8 +691,9 @@ private:
 class PlanDocumentExporter
 {
 public:
-    PlanDocumentExporter(const PlansOfSets & plans_of_sets_, bool can_show_secrets_)
+    PlanDocumentExporter(const PlansOfSets & plans_of_sets_, const ContextPtr & context_, bool can_show_secrets_)
         : plans_of_sets(plans_of_sets_)
+        , context(context_)
         , can_show_secrets(can_show_secrets_)
     {
     }
@@ -690,8 +767,8 @@ private:
     /// value of another scope the same text can give other rows. The plan has the context of each query that it is made of.
     static void checkHasOneScopeOfSettings(const QueryPlan & plan)
     {
-        for (const auto & context : plan.getInterpretersContexts())
-            if (context->settingsDifferFromEnclosingScope())
+        for (const auto & query_context : plan.getInterpretersContexts())
+            if (query_context->settingsDifferFromEnclosingScope())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Plan document: a `SETTINGS` clause of a subquery or a view changes the value of a setting, which has no "
                     "form in a plan document. Set the value for the whole query");
@@ -886,7 +963,7 @@ private:
             names, columns,
             [this](const FutureSetFromSubquery & set) { return exportSet(set); },
             [this, input_node](const Names & keys, const String & name) { return exportGrouping(input_node, keys, name); },
-            can_show_secrets);
+            context, can_show_secrets);
     }
 
     /// Adds `grouping` of `keys` to the `aggregate` node with `ROLLUP`, `CUBE` or `GROUPING SETS` below `input_node`.
@@ -1636,9 +1713,7 @@ private:
 
         if (!aggregate.parameters.empty())
         {
-            function->parameters = make_intrusive<ASTExpressionList>();
-            for (const auto & parameter : aggregate.parameters)
-                function->parameters->children.push_back(make_intrusive<ASTLiteral>(parameter));
+            function->parameters = parametersToAST(aggregate.parameters, context);
             function->children.push_back(function->parameters);
         }
 
@@ -1778,10 +1853,9 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
-    /// The text of a bound of a `WITH FILL` clause. It has a cast when a literal alone would get another type.
-    static String fillBoundText(const Field & value, const DataTypePtr & type)
+    String fillBoundText(const Field & value, const DataTypePtr & type) const
     {
-        return formatExpression(std::make_shared<ConstantNode>(value, type)->toAST());
+        return formatExpression(constantToAST(ConstantValue(value, type), context));
     }
 
     /// The text of the step or of the staleness of a `WITH FILL` clause: a number, or an interval of time.
@@ -1791,7 +1865,7 @@ private:
         return interval_kind ? fmt::format("INTERVAL {} {}", number, interval_kind->toKeyword()) : number;
     }
 
-    static String fillClauseText(const SortColumnDescription & element)
+    String fillClauseText(const SortColumnDescription & element) const
     {
         const auto & fill = element.fill_description;
         String text = " WITH FILL";
@@ -1840,9 +1914,7 @@ private:
 
         if (!window_function.function_parameters.empty())
         {
-            function->parameters = make_intrusive<ASTExpressionList>();
-            for (const auto & parameter : window_function.function_parameters)
-                function->parameters->children.push_back(make_intrusive<ASTLiteral>(parameter));
+            function->parameters = parametersToAST(window_function.function_parameters, context);
             function->children.push_back(function->parameters);
         }
 
@@ -2182,6 +2254,7 @@ private:
     }
 
     const PlansOfSets & plans_of_sets;
+    const ContextPtr context;
     const bool can_show_secrets;
     PlanDocument document;
     DocumentNames names;
@@ -2205,9 +2278,10 @@ private:
 
 }
 
-PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets, bool can_show_secrets)
+PlanDocument exportPlanDocument(
+    const QueryPlan & plan, const PlansOfSets & plans_of_sets, const ContextPtr & context, bool can_show_secrets)
 {
-    return PlanDocumentExporter(plans_of_sets, can_show_secrets).run(plan);
+    return PlanDocumentExporter(plans_of_sets, context, can_show_secrets).run(plan);
 }
 
 void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)

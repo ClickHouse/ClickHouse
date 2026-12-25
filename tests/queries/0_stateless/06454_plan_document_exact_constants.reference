@@ -1,0 +1,14 @@
+-- the bits of NaN values
+2
+-- the constants of an `IN`
+0
+-- a parameter of an aggregate function
+-- constants with an exact text
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constants", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["if(x = 0, nan, -0.) AS a", "if(x = 0, -inf, 5e-324) AS b", "if(x = 0, _CAST(0.10000000149011612, \'Float32\'), _CAST(nan, \'Float32\')) AS c", "if(x = 0, _CAST(\'1.1\', \'Decimal(9, 2)\'), _CAST(\'2\', \'Decimal(9, 2)\')) AS d", "if(x = 0, _CAST([1, NULL], \'Array(Nullable(UInt8))\'), _CAST([], \'Array(Nothing)\')) AS e", "if(x = 0, \'a\\\\\'b\\\\n\', _CAST(\'c\', \'LowCardinality(String)\')) AS f", "x IN _CAST((nan, 1.), \'Tuple(Float64, Float64)\') AS g"]}]}
+-- constants whose text needs a cast to keep the type
+UUID	Int128	Map(String, UInt8)
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constants", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["if(x = 0, _CAST(\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'UUID\'), _CAST(\'00000000-0000-0000-0000-000000000001\', \'UUID\')) AS a", "if(x = 0, _CAST(\'-7\', \'Int128\'), _CAST(\'7\', \'Int128\')) AS b", "if(x = 0, _CAST([(\'a\', 1)], \'Map(String, UInt8)\'), _CAST([(\'b\', 2)], \'Map(String, UInt8)\')) AS c", "if(x = 0, _CAST(\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'UUID\'), _CAST(\'00000000-0000-0000-0000-000000000001\', \'UUID\')) IN _CAST((\'61f0c404-5cb3-11e7-907b-a6006ad3dba0\', \'00000000-0000-0000-0000-000000000002\'), \'Tuple(UUID, UUID)\') AS d"]}]}
