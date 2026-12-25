@@ -86,8 +86,8 @@ do
     if diff -rq "$CUR_DIR/data_lake_corpus/delta/$table" "$BASE/$table" > /dev/null; then echo "$table: unchanged"; else echo "$table: changed"; fi
 done
 
-# Version 1 enables a feature that the writer rejects. The INSERT is committed on the latest version, so it is rejected
-# with version 0 pinned too.
+# Version 1 enables a feature. The INSERT is committed on the latest version, so with version 0 pinned too it is rejected
+# if the writer does not support the feature.
 pinned_before_feature()
 {
     local table=$1
@@ -105,6 +105,12 @@ JSON
 pinned_before_feature clustered_later <<'JSON'
 {"protocol":{"minReaderVersion":1,"minWriterVersion":7,"writerFeatures":["appendOnly","invariants","domainMetadata","clustering"]}}
 {"domainMetadata":{"domain":"delta.clustering","configuration":"{\"clusteringColumns\":[[\"id\"]],\"domainName\":\"delta.clustering\"}","removed":false}}
+JSON
+
+# `CLUSTER BY NONE` keeps the feature, but no column requires statistics.
+pinned_before_feature clustered_by_none_later <<'JSON'
+{"protocol":{"minReaderVersion":1,"minWriterVersion":7,"writerFeatures":["appendOnly","invariants","domainMetadata","clustering"]}}
+{"domainMetadata":{"domain":"delta.clustering","configuration":"{\"clusteringColumns\":[],\"domainName\":\"delta.clustering\"}","removed":false}}
 JSON
 
 pinned_before_feature column_mapping_later <<'JSON'

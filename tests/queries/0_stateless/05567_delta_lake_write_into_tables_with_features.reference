@@ -29,5 +29,7 @@ column_mapping_id: unchanged
 writer_features: unchanged
 clustered_later, version 0 pinned: (NOT_IMPLEMENTED)
 clustered_later: unchanged
+clustered_by_none_later, version 0 pinned: inserted
+clustered_by_none_later: changed
 column_mapping_later, version 0 pinned: (NOT_IMPLEMENTED)
 column_mapping_later: unchanged

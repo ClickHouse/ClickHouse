@@ -40,6 +40,7 @@ namespace DB::ErrorCodes
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_STATUS_OF_TRANSACTION;
     extern const int NETWORK_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int DELTA_KERNEL_ERROR;
 }
 
@@ -215,6 +216,27 @@ void visitCheckpointInterval(void * context, ::KernelStringSlice key, ::KernelSt
         *static_cast<UInt64 *>(context) = interval;
 }
 
+/// Rejects the tables that the writer does not write correctly, before any data file is written.
+void checkWriteIsSupported(::SharedSnapshot * snapshot, ::SharedExternEngine * engine)
+{
+    /// The writer emits logical names, not the physical field names/ids that column mapping requires.
+    /// TODO: support it (delta-kernel-rs#1124).
+    if (!DeltaLake::getTableSchemaFromSnapshot(snapshot, engine).physical_names_map.empty())
+        throw DB::Exception(
+            DB::ErrorCodes::NOT_IMPLEMENTED, "Writing to DeltaLake tables with column mapping enabled is not supported");
+
+    /// The kernel requires the statistics of the clustering columns, and the writer only writes `numRecords`.
+    const auto clustering_columns = DeltaLake::KernelUtils::unwrapResult(
+        ::visit_clustering_columns(
+            snapshot,
+            engine,
+            /* engine_context */ nullptr,
+            [](::NullableCvoid, ::KernelStringSlice, ::KernelStringSlice, uint8_t, uint8_t, uint8_t) {}),
+        "visit_clustering_columns");
+    if (clustering_columns.tag == decltype(clustering_columns)::Tag::Some && clustering_columns.some._0 > 0)
+        throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Writing to clustered DeltaLake tables is not supported");
+}
+
 }
 
 static constexpr auto engine_info = "ClickHouse";
@@ -271,6 +293,7 @@ void WriteTransaction::create(const DB::Names & partition_columns)
         "get_snapshot_builder");
     /// `snapshot_builder_build` consumes the builder on both success and failure.
     KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
+    checkWriteIsSupported(snapshot.get(), engine.get());
 
     KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
         ::new_update_table_txn_builder(
