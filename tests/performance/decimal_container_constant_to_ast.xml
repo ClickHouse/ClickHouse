@@ -1,0 +1,12 @@
+<!--
+    A scalar subquery in an argument of a parameterized view is folded to a literal. Here the literal is a large array of
+    tuples with a `Decimal`, and other subqueries of the argument read it, so the query tree with this constant is
+    converted to an AST several times.
+-->
+<test>
+    <create_query>CREATE VIEW decimal_constant_param_view AS SELECT {p1:UInt64} AS c1</create_query>
+
+    <query>WITH (SELECT groupArray((number, toDecimal64(number, 6))) FROM numbers(200000)) AS s1, t1 AS (SELECT r.1 AS a1 FROM (SELECT arrayJoin(s1) AS r)), (SELECT max(a1) FROM t1 WHERE a1 IN (SELECT a1 FROM t1)) AS s2 SELECT c1 FROM decimal_constant_param_view(p1 = assumeNotNull(s2))</query>
+
+    <drop_query>DROP VIEW IF EXISTS decimal_constant_param_view</drop_query>
+</test>
