@@ -162,6 +162,11 @@ struct QueryGraph
     /// no condition, so it stays `Cross`.
     VectorWithMemoryTracking<std::pair<BitSet, BitSet>> cross_product_links;
 
+    /// Set by `chooseJoinOrder` when an input has no row count, so the costs of the join orders cannot be compared.
+    /// The joins are then built as the query wrote them, following the tree of `conflict_ops`. The sides of each
+    /// join may still be swapped by the known sizes.
+    bool keep_written_order = false;
+
     /// Column equivalence classes derived from equi-join edges (e.g., A.x = B.x AND B.x = C.x
     /// implies A.x, B.x, C.x are all equivalent). Used by the join order optimizer to detect
     /// transitive connectivity between relations without synthesizing extra edges.

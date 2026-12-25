@@ -1213,6 +1213,55 @@ static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes
     return prefixes;
 }
 
+/// Whether the joins of `query_graph` are to be built in the order the query wrote them. The cost model takes an
+/// input without a row count as one row, so an order chosen on a mix of known and unknown sizes is arbitrary: it
+/// depends on which sizes happen to be known. A graph of two relations has no order to choose. A graph with a cross
+/// product is left to the cost-based search, because the written order of a comma join is not a join order. A graph
+/// that only DPsub with a conflict detector can plan is left to it.
+static bool shouldKeepWrittenJoinOrder(const QueryGraph & query_graph)
+{
+    const size_t num_relations = query_graph.relation_stats.size();
+    if (num_relations <= 2 || query_graph.requires_conflict_detector || !query_graph.cross_product_links.empty())
+        return false;
+
+    if (std::ranges::all_of(query_graph.relation_stats, [](const RelationStats & relation) { return relation.estimated_rows.has_value(); }))
+        return false;
+
+    /// The written order can be followed only if the operators of the original tree join all the relations pairwise.
+    if (query_graph.conflict_ops.size() + 1 != num_relations)
+        return false;
+
+    VectorWithMemoryTracking<BitSet> components;
+    for (size_t i = 0; i < num_relations; ++i)
+        components.push_back(BitSet().set(i));
+
+    VectorWithMemoryTracking<UInt8> used_ops(query_graph.conflict_ops.size());
+    while (components.size() > 1)
+    {
+        bool merged = false;
+        for (size_t op_idx = 0; op_idx < query_graph.conflict_ops.size() && !merged; ++op_idx)
+        {
+            if (used_ops[op_idx])
+                continue;
+
+            const auto & op = query_graph.conflict_ops[op_idx];
+            auto left_it = std::ranges::find_if(components, [&](const BitSet & component) { return component == op.left; });
+            auto right_it = std::ranges::find_if(components, [&](const BitSet & component) { return component == op.right; });
+            if (left_it == components.end() || right_it == components.end() || left_it == right_it)
+                continue;
+
+            *left_it = op.left | op.right;
+            components.erase(right_it);
+            used_ops[op_idx] = 1;
+            merged = true;
+        }
+
+        if (!merged)
+            return false;
+    }
+    return true;
+}
+
 static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation, bool keep_sides)
 {
     const bool disjunctions_optimization_applied = query_graph_builder.disjunctions_optimization_applied;
@@ -1314,6 +1363,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         && std::ranges::any_of(query_graph.relation_stats, [](const RelationStats & relation) { return relation.estimate_assumes_unique_key; }))
         join_swap_table = false;
     query_graph.join_swap_table = join_swap_table;
+
+    query_graph.keep_written_order = !optimization_settings.query_plan_optimize_join_order_with_unknown_row_counts
+        && shouldKeepWrittenJoinOrder(query_graph);
 
     auto optimized = optimizeJoinOrder(std::move(query_graph), optimization_settings);
     auto sequence = getJoinTreePostOrderSequence(optimized);

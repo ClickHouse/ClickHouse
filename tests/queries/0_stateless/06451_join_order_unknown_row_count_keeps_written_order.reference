@@ -1,0 +1,7 @@
+-- an input without a row count: the written order
+t_a t_b t_p
+-- query_plan_optimize_join_order_with_unknown_row_counts = 1: reordered by cost
+t_a t_p t_b
+-- the result does not depend on the join order
+45	1000	9945
+45	1000	9945

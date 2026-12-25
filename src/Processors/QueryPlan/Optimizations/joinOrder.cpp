@@ -405,12 +405,22 @@ std::shared_ptr<DPJoinEntry> JoinOrderOptimizer::solve()
 
     std::shared_ptr<DPJoinEntry> best_plan;
 
+    /// See `QueryGraph::keep_written_order`. The greedy algorithm then joins only what the query joined.
+    if (query_graph.keep_written_order)
+    {
+        LOG_TRACE(log, "Keeping the written join order, because an input has no row count");
+        best_plan = solveGreedyJoinOrder(query_graph);
+    }
+
     /// Only DPsub with a conflict detector may plan a graph that `join_kinds` does not describe (see
     /// `requires_conflict_detector`); another algorithm would reorder its semi/anti and outer joins
     /// as if they were inner joins and quietly change the answer. It should never come to that, but
     /// the damage would be wrong rows, so fail loudly rather than silently.
     for (const auto & algorithm : enabled_algorithms)
     {
+        if (best_plan)
+            break;
+
         if (query_graph.requires_conflict_detector && algorithm != JoinOrderAlgorithm::DPSUB)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Join order algorithm {} cannot plan a join graph that only DPsub with a conflict detector can reorder. "

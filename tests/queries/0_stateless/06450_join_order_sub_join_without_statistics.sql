@@ -75,7 +75,7 @@ FROM
 )
 WHERE explain LIKE '%ReadFrom%';
 
-SELECT '-- an aggregation over a join of tables without column statistics among inputs without a row count, `grace_hash`: it is joined last';
+SELECT '-- an aggregation over a join of tables without column statistics among inputs without a row count, `grace_hash`: the written order';
 SELECT arrayStringConcat(groupArray(if(explain LIKE '%ReadFromSystemOne%', 'one', extract(explain, 'ReadFromMergeTree \\([^.]+\\.(\\w+)\\)'))), ' ')
 FROM
 (

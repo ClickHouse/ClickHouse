@@ -25,6 +25,13 @@ namespace ErrorCodes
 namespace
 {
 
+/// Whether the query joined exactly these two sets of relations, `left` on the left side.
+bool isWrittenJoin(const QueryGraph & query_graph, const BitSet & left, const BitSet & right)
+{
+    return std::ranges::any_of(
+        query_graph.conflict_ops, [&](const ConflictJoinOp & op) { return op.left == left && op.right == right; });
+}
+
 class GreedyJoinOrderOptimizer
 {
 public:
@@ -58,6 +65,9 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
         components.push_back(std::make_shared<DPJoinEntry>(i, rel.estimated_rows, rel.column_stats));
     }
 
+    /// See `QueryGraph::keep_written_order`: only the joins of the query are built then, with their written sides.
+    bool keep_written_order = query_graph.keep_written_order;
+
     VectorWithMemoryTracking<JoinActionRef *> applied_edges;
     /// Iteratively join components until we have a single plan
     while (components.size() > 1)
@@ -74,6 +84,14 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
             {
                 auto left = components[i];
                 auto right = components[j];
+
+                if (keep_written_order)
+                {
+                    if (isWrittenJoin(query_graph, right->relations, left->relations))
+                        std::swap(left, right);
+                    else if (!isWrittenJoin(query_graph, left->relations, right->relations))
+                        continue;
+                }
 
                 auto join_kind = isValidJoinOrder(query_graph, left->relations, right->relations);
                 if (!join_kind)
@@ -129,6 +147,13 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
         /// outer join restrictions are stuck. This cannot happen for a query graph built
         /// from a well-formed join tree: required partner sets follow the original tree's
         /// scoping, so the original join order always remains valid.
+        if (!best_plan && keep_written_order)
+        {
+            /// Not expected, the written order is always valid. Join the remaining components by cost.
+            keep_written_order = false;
+            continue;
+        }
+
         if (!best_plan)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "No valid join pair found among components [{}], the outer join restrictions cannot be satisfied",

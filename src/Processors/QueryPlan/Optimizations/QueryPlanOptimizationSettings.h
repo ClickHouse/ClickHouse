@@ -159,6 +159,8 @@ struct QueryPlanOptimizationSettings
     UInt64 query_plan_optimize_join_order_max_searched_plans;
     /// When non-zero, randomize statistics for join reordering using this value as seed
     UInt64 query_plan_optimize_join_order_randomize = 0;
+    /// Reorder the joins of a graph that has an input without a row count, instead of keeping the written order
+    bool query_plan_optimize_join_order_with_unknown_row_counts = false;
     /// Conflict detector deciding join reordering validity in the DPsub algorithm, instead of the
     /// default per-relation ON-clause restriction. CD-A is correct but incomplete; CD-C is correct
     /// and complete.

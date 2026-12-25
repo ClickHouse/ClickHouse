@@ -187,6 +187,7 @@ namespace Setting
     extern const SettingsUInt64 query_plan_optimize_join_order_limit;
     extern const SettingsUInt64 query_plan_optimize_join_order_max_searched_plans;
     extern const SettingsUInt64 query_plan_optimize_join_order_randomize;
+    extern const SettingsBool query_plan_optimize_join_order_with_unknown_row_counts;
     extern const SettingsUInt64 query_plan_max_set_size_for_projection_match;
     extern const SettingsBool enable_join_transitive_predicates;
     extern const SettingsVectorSearchFilterStrategy vector_search_filter_strategy;
@@ -316,6 +317,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     top_k_through_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_top_k_through_array_join];
     min_max_from_files = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_min_max_from_files];
 
+    query_plan_optimize_join_order_with_unknown_row_counts = from[Setting::query_plan_optimize_join_order_with_unknown_row_counts];
     query_plan_optimize_join_order_limit = from[Setting::query_plan_optimize_join_order_limit];
     if (query_plan_optimize_join_order_limit > 64)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
