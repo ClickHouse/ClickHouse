@@ -4654,7 +4654,8 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
 
     auto add_identifiers = [&](const ASTPtr & expression)
     {
-        /// `requiredColumns` would leave out a column that has the name of an alias inside a lambda.
+        /// `requiredColumns` leaves out the name of an alias, but it can also be the column: outside of the lambda that has the
+        /// alias, and everywhere with `prefer_column_name_to_alias`.
         RequiredSourceColumnsVisitor::Data identifiers;
         RequiredSourceColumnsVisitor(identifiers).visit(expression);
         for (const auto & [identifier, _] : identifiers.required_names)
@@ -4723,7 +4724,16 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
 
         /// A column that this part does not have is computed from its default, and an `ALIAS` always is.
         if (auto column_default = table_columns.getDefault(column_name))
+        {
             add_identifiers(column_default->expression);
+        }
+        else if (!table_columns.has(column_name))
+        {
+            /// The name of a flattened `Nested` is not a column, its value is built from the members.
+            for (const auto & member : table_columns.getNested(column_name))
+                if (isArray(member.type))
+                    add_column(member.name);
+        }
     }
 
     return false;

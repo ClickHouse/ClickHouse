@@ -87,6 +87,12 @@ L2 authoritative	['{"a":null}','{"a":null}','{"a":null}']
 L2 projection after the merge	['{"a":null}','{"a":null}','{"a":null}']
 L2 check
 1
+-- L3. a time zone changed in a flattened Nested, read as a whole by the DEFAULT of a column that the part does not store
+L3 control, projection answers after a change of another Nested	[0,1,2]
+L3 authoritative	[9,10,11]
+L3 projection after the merge	[9,10,11]
+L3 check
+1
 -- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column
 M1 recorded type	DateTime(\'Asia/Tokyo\')
 M1 after	[9,10,11]

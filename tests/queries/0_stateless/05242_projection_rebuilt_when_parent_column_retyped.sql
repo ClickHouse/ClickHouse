@@ -332,6 +332,29 @@ SELECT 'L2 check';
 CHECK TABLE t_carry_lazy_json SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_carry_lazy_json;
 
+SELECT '-- L3. a time zone changed in a flattened Nested, read as a whole by the DEFAULT of a column that the part does not store';
+DROP TABLE IF EXISTS t_carry_lazy_nested;
+CREATE TABLE t_carry_lazy_nested (id UInt64, `n.dt` Array(DateTime('UTC')), `m.dt` Array(DateTime('UTC'))) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_carry_lazy_nested SELECT number, [toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR] AS a, a FROM numbers(3);
+ALTER TABLE t_carry_lazy_nested ADD COLUMN h UInt64 DEFAULT arraySum(arrayMap(x -> toHour(x.dt), n)) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_nested ADD PROJECTION p (SELECT h, count() GROUP BY h) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_nested MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_carry_lazy_nested MODIFY COLUMN `m.dt` Array(DateTime('Asia/Tokyo')) SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L3 control, projection answers after a change of another Nested', groupArray(h) FROM (SELECT h, count() FROM t_carry_lazy_nested GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE t_carry_lazy_nested MODIFY COLUMN `n.dt` Array(DateTime('Asia/Tokyo')) SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L3 authoritative', groupArray(h) FROM (SELECT h, count() FROM t_carry_lazy_nested GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 0;
+SELECT groupArray(h) FROM (SELECT h, count() FROM t_carry_lazy_nested GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+OPTIMIZE TABLE t_carry_lazy_nested FINAL;
+SELECT 'L3 projection after the merge', groupArray(h) FROM (SELECT h, count() FROM t_carry_lazy_nested GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'L3 check';
+CHECK TABLE t_carry_lazy_nested SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_lazy_nested;
+
 SELECT '-- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column';
 DROP TABLE IF EXISTS t_materialize;
 CREATE TABLE t_materialize
