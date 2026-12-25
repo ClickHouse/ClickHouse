@@ -20,6 +20,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -541,6 +542,10 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
+        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
+        /// so they are always written as raw bytes, like the narrower wide integers are by default.
+        case TypeIndex::UInt512: fixed_string(64); break;
+        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
@@ -548,6 +553,7 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             const UInt32 precision = getDecimalPrecision(*type);
             const UInt32 scale = getDecimalScale(*type);
@@ -577,7 +583,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap & null_map = column_nullable->getNullMapData();
+    std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -616,7 +622,10 @@ void prepareColumnNullable(
     for (size_t i = child_states_begin; i < states.size(); ++i)
     {
         auto & s = states[i];
-        updateRepDefLevelsAndFilterColumnForNullable(s, null_map);
+        if (null_map)
+            updateRepDefLevelsAndFilterColumnForNullable(s, *null_map);
+        else
+            updateDefLevelsForAlwaysPresentOptionalGroup(s);
     }
 }
 
@@ -648,7 +657,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be an integer, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeInt64>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeInt64>()));
         }
         else
         {
@@ -657,7 +666,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be a `String` or `FixedString`, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeString>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeString>()));
         }
     }
     return result;
@@ -957,10 +966,10 @@ void prepareColumnVariant(
 
     const size_t child_states_begin = states.size();
     preparePrimitiveColumn(
-        std::move(metadata), std::make_shared<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
+        std::move(metadata), make_intrusive<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "metadata"), iceberg_optionality);
     preparePrimitiveColumn(
-        std::move(value), std::make_shared<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
+        std::move(value), make_intrusive<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "value"), iceberg_optionality);
 
     for (size_t i = child_states_begin; i < states.size(); ++i)
@@ -976,6 +985,8 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = removeSpecialRepresentations(column)->convertToFullColumnIfConst();
@@ -1091,6 +1102,8 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                 transforms[i] = std::make_shared<WKBMultiLineStringTransform>();
             else if (variant_name == WKBMultiPolygonTransform::name)
                 transforms[i] = std::make_shared<WKBMultiPolygonTransform>();
+            else if (variant_name == WKBGeometryCollectionTransform::name)
+                transforms[i] = std::make_shared<WKBGeometryCollectionTransform>();
         }
 
         auto result = ColumnString::create();
@@ -1113,13 +1126,11 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                     "Cannot encode Geometry sub-type '{}' as WKB",
                     variants[global_discriminator]->getName());
             const auto & sub_column = col_variant.getVariantByLocalDiscriminator(local_discriminator);
-            Field field;
-            sub_column.get(col_variant.offsetAt(i), field);
-            result->insert(transforms[global_discriminator]->dumpObject(field));
+            result->insert(transforms[global_discriminator]->dumpObject(sub_column, col_variant.offsetAt(i)));
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
-        type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
         return true;
     }
 
@@ -1136,6 +1147,8 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transform = std::make_shared<WKBMultiLineStringTransform>();
     if (type->getCustomName()->getName() == WKBMultiPolygonTransform::name)
         transform = std::make_shared<WKBMultiPolygonTransform>();
+    if (type->getCustomName()->getName() == WKBGeometryCollectionTransform::name)
+        transform = std::make_shared<WKBGeometryCollectionTransform>();
 
     if (!transform)
         return false;
@@ -1143,13 +1156,11 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
     auto transformed_column = ColumnString::create();
     for (size_t i = 0; i < column->size(); ++i)
     {
-        Field current_field;
-        column->get(i, current_field);
-        auto transformed_field = transform->dumpObject(current_field);
+        auto transformed_field = transform->dumpObject(*column, i);
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);
-    type = std::make_shared<DataTypeString>();
+    type = make_intrusive<DataTypeString>();
     return true;
 }
 
@@ -1163,25 +1174,28 @@ void prepareColumnForWrite(
 
     ColumnChunkWriteStates states;
     SchemaElements schemas;
-    bool is_geometry = false;
+    bool is_wkb = false;
     if (options.write_geometadata)
-        is_geometry = prepareGeoColumn(column, type) && options.write_geometry_logical_type;
+        is_wkb = prepareGeoColumn(column, type);
     prepareColumnRecursive(column, type, name, options, states, schemas, column_field_ids, name, iceberg_optionality);
 
-    if (is_geometry)
+    if (is_wkb)
     {
-        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). Replace the
-        /// `STRING` annotation that `output_format_parquet_string_as_string` may have put on it by
-        /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude), which has no
-        /// `ConvertedType` counterpart.
+        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). WKB is binary, so it must not
+        /// keep the `STRING` annotation that `output_format_parquet_string_as_string` puts on a `String` column.
         if (schemas.size() != 1 || schemas[0].type != parq::Type::BYTE_ARRAY)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Parquet schema for geo column '{}'", name);
-        parq::LogicalType logical_type;
-        logical_type.__set_GEOMETRY({});
-        schemas[0].__set_logicalType(logical_type);
+        schemas[0].__isset.logicalType = false;
         schemas[0].__isset.converted_type = false;
-        for (auto & s : states)
-            s.is_geometry = true;
+        if (options.write_geometry_logical_type)
+        {
+            /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude) has no `ConvertedType` counterpart.
+            parq::LogicalType logical_type;
+            logical_type.__set_GEOMETRY({});
+            schemas[0].__set_logicalType(logical_type);
+            for (auto & s : states)
+                s.is_geometry = true;
+        }
     }
 
     if (out_columns_to_write)

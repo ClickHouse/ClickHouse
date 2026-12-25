@@ -75,6 +75,53 @@ public:
         return at;
     }
 
+    /// Appends `count` records of `bytes` bytes each, as many calls of `append` would: the `i`-th goes to the
+    /// partition `partition_of(i)`, and `write(i, storage)` fills it. A record for which `takes_own_path(i)` holds
+    /// is appended by `own_path(i, partition)` instead, for example as several records. It prefetches the storage
+    /// of the record `prefetch_distance` ahead, as `prefetchAppend` does. The inner loop holds no call, so it keeps
+    /// the cursors' array and what the callbacks capture by value in registers: a call to `startChunk` in it would
+    /// make the loop keep them in memory and load them again for every record. The loop leaves for the record that
+    /// needs a new chunk, which a partition needs once per chunk, or its own path.
+    template <typename PartitionOf, typename Write, typename TakesOwnPath, typename OwnPath>
+    ALWAYS_INLINE void appendFixed(
+        size_t count,
+        size_t bytes,
+        size_t prefetch_distance,
+        PartitionOf && partition_of,
+        Write && write,
+        TakesOwnPath && takes_own_path,
+        OwnPath && own_path)
+    {
+        chassert(bytes > 0);
+        size_t i = 0;
+        while (i < count)
+        {
+            Cursor * const partition_cursors = cursors.get();
+            size_t partition = 0;
+            for (; i < count; ++i)
+            {
+                if (i + prefetch_distance < count)
+                    __builtin_prefetch(partition_cursors[partition_of(i + prefetch_distance)].pos, 1);
+                partition = partition_of(i);
+                Cursor & cursor = partition_cursors[partition];
+                if (cursor.remaining < bytes || takes_own_path(i)) [[unlikely]]
+                    break;
+                char * const at = cursor.pos;
+                cursor.pos += bytes;
+                cursor.remaining -= bytes;
+                ++cursor.records;
+                write(i, at);
+            }
+            if (i == count)
+                break;
+            if (takes_own_path(i))
+                own_path(i, partition);
+            else
+                write(i, append(partition, bytes));
+            ++i;
+        }
+    }
+
     /// Gives back the last record of the partition, of `bytes` bytes, so the next append to the partition
     /// reuses its storage. The caller guarantees that the record is the partition's last and that neither
     /// `finishAppending` nor `clear` came after its append. A record never straddles two chunks, so it lies

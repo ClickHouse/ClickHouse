@@ -1,0 +1,29 @@
+-- the queries from the issue
+1	42
+2	\N
+1	hello
+2	\N
+-- finalized states, LEFT JOIN LATERAL
+1	42	hello	hello	1.5	1	1	['hello']	hello	42	42	42	012A00000000000000	010600000068656C6C6F00	01000000000000F83F01
+2	\N	\N	\N	\N	0	0	[]	\N	\N	\N	\N	00	00	00
+3	\N	\N	\N	\N	0	0	[]	\N	\N	\N	\N	00	00	00
+-- the same states without LATERAL
+1	42	hello	hello	1.5	1	1	['hello']	hello	42	42	42	012A00000000000000	010600000068656C6C6F00	01000000000000F83F01
+2	\N	\N	\N	\N	0	0	[]	\N	\N	\N	\N	00	00	00
+3	\N	\N	\N	\N	0	0	[]	\N	\N	\N	\N	00	00	00
+-- -Merge over the LATERAL states
+1	42	hello	1.5
+2	\N	\N	\N
+3	\N	\N	\N
+-- INNER JOIN LATERAL
+1	42
+2	\N
+3	\N
+-- Tuple result over Nullable arguments
+1	('hello',42)
+2	\N
+3	\N
+-- the same without LATERAL
+1	('hello',42)
+2	\N
+3	\N
