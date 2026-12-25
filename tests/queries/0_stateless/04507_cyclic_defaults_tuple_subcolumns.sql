@@ -132,3 +132,48 @@ SET flatten_nested = 0;
 CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32) ENGINE = Memory;
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN n Nested(x UInt32) DEFAULT [tuple(length(n.x))]; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- An alias defined in the default shadows the column: `` `a.x` `` is the constant `1`, not the subcolumn of `a`, so no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x UInt32) DEFAULT tuple((1 AS `a.x`) + `a.x`)) ENGINE = Memory;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id) VALUES (1);
+SELECT a FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x UInt32)) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a Tuple(x UInt32) DEFAULT tuple((1 AS `a.x`) + `a.x`);
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN c Tuple(x UInt32) DEFAULT tuple((2 AS `c.x`) + `c.x`);
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id) VALUES (1);
+SELECT a, c FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A lambda parameter shadows the column of the same name: no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    id UInt32,
+    b UInt64 DEFAULT length(a),
+    a Array(UInt32) DEFAULT arrayMap(b -> b + 1, [1]),
+    x Tuple(y UInt32) DEFAULT tuple(arraySum(arrayMap(x -> x, [1, 2])))
+) ENGINE = Memory;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id) VALUES (1);
+SELECT a, b, x FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A column read through an alias or in a lambda body still closes a cycle, as does one whose read is folded to a constant.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a Tuple(x UInt32) DEFAULT tuple((b.x AS q) + q), b Tuple(x UInt32) DEFAULT tuple(a.x)) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a Array(UInt32) DEFAULT arrayMap(v -> v + b.x, [1]), b Tuple(x UInt32) DEFAULT tuple(length(a))) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a String DEFAULT toTypeName(b), b String DEFAULT a) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+
+-- An ALIAS column does not register subcolumns, so next to it `` `a.x`.y `` reads the `Tuple` column `a.x`, even though `a`
+-- is declared first: the defaults form the chain `a -> b -> a.x`, with no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    id UInt32,
+    a Tuple(x Tuple(y UInt32)) ALIAS tuple(tuple(b)),
+    `a.x` Tuple(y UInt32),
+    b UInt32 DEFAULT `a.x`.y
+) ENGINE = Memory;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id, `a.x`) VALUES (1, (7));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN b UInt32 DEFAULT `a.x`.y + 1;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id, `a.x`) VALUES (2, (7));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns WHERE id = 2;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;

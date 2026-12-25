@@ -2957,7 +2957,23 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     /// committed the query, maybe with a version that did not have the check.
     const bool check_default_cycles = !isSecondaryDDLReplay(context);
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns, check_default_cycles);
+    /// The ALIAS columns after the query, for the cycle check.
+    NameSet alias_columns;
+    for (const auto & column : all_columns.getAliases())
+        alias_columns.insert(column.name);
+    for (const auto & command : *this)
+    {
+        if ((command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN) && command.default_expression)
+        {
+            if (command.default_kind == ColumnDefaultKind::Alias)
+                alias_columns.insert(command.column_name);
+            else
+                alias_columns.erase(command.column_name);
+        }
+    }
+
+    validateColumnsDefaultsAndGetSampleBlock(
+        default_expr_list, all_columns.getAll(), context, insert_time_default_columns, check_default_cycles, alias_columns);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
@@ -3045,7 +3061,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         for (const auto & column : resulting_metadata.columns)
             if (column.default_desc.expression)
                 resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
-        checkNoDefaultCyclesThrough(resulting_defaults, resulting_metadata.columns.getAll(), columns_with_new_default);
+        /// The stored defaults among them are bound as stored definitions, as they are analysed above.
+        checkNoDefaultCyclesThrough(
+            resulting_defaults, resulting_metadata.columns, columns_with_new_default, createContextForStoredDefinition(context));
     }
 }
 
