@@ -50,8 +50,10 @@ function thread_partition_src_to_dst()
     count=0
     sum=0
     for i in {1..20}; do
+        # The check below must see the rows of the earlier iterations.
         out=$(
         $CLICKHOUSE_CLIENT --query "
+        SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
         BEGIN TRANSACTION;
         INSERT INTO src VALUES /* ($i, 3) */ ($i, 3);
         INSERT INTO dst SELECT * FROM src;

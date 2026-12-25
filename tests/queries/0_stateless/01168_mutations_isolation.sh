@@ -9,6 +9,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
 
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
+
 $CLICKHOUSE_CLIENT -q "drop table if exists mt"
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
 
@@ -94,7 +97,7 @@ $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously=0 -q
 tx 14 "rollback"
 
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
-$CLICKHOUSE_CLIENT --implicit_transaction=1 -q "insert into mt values (1)"
+$CLICKHOUSE_CLIENT --implicit_transaction=1 --wait_changes_become_visible_after_commit_mode=wait_visible -q "insert into mt values (1)"
 
 tx 15 "begin transaction"
 tx 16                                           "begin transaction"

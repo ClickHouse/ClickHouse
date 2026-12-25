@@ -20,20 +20,52 @@ class IStorage;
 
 class IMergeTreeDataPart;
 
-/// Intent expressed by a part-scoped lock znode. The numeric value is the on-wire
-/// identity in `LockContent` and shown in logs; who may take over whom is decided by
-/// `canTakeOverLock` in `PartLock.cpp` (cloud-only).
+/// The operation that holds a part-scoped lock znode, without whether it runs in a user transaction.
+enum class LockOperation : uint8_t
+{
+    BG_MERGE = 1,
+    OPTIMIZE = 2,        /// Without FINAL.
+    OPTIMIZE_FINAL = 3,
+    MUTATION = 4,        /// `ALTER UPDATE` / `ALTER DELETE` / other mutation.
+    TRUNCATE = 5,
+    DROP = 6,
+};
+
+/// `LockKind` = base + `LockOperation`. 1..49 are reserved.
+inline constexpr uint8_t TX_LOCK_KIND_BASE = 50;      /// The operation runs in a user transaction.
+inline constexpr uint8_t NONTX_LOCK_KIND_BASE = 100;  /// No transaction, or a merge or mutation in its own.
+static_assert(static_cast<uint8_t>(LockOperation::DROP) < NONTX_LOCK_KIND_BASE - TX_LOCK_KIND_BASE);
+
+/// Kind of a part-scoped lock znode, stored as a number in `LockContent`. Who may take over whom:
+/// `canTakeOverLock` in `PartLock.cpp`.
 enum class LockKind : uint8_t
 {
-    NONE = 0,            /// Unset sentinel; real locks set an explicit kind, so it never reaches the takeover decision.
-    BG_MERGE = 1,        /// Background merge.
-    OPTIMIZE_FINAL = 2,  /// `OPTIMIZE FINAL`.
-    MUTATION = 3,        /// `ALTER UPDATE` / `ALTER DELETE` / other mutation.
-    REMOVAL = 4,         /// Transactional removal (the `removal_lock` semantic).
-    TRUNCATE = 5,        /// `TRUNCATE`.
-    DROP = 6,            /// `DROP`.
-    OPTIMIZE = 7,        /// `OPTIMIZE` (without FINAL).
+    /// No kind: unset, or a `VersionMetadataOnDisk` lock. SharedMergeTree must not lock with it; Keeper rejects it.
+    NONE = 0,
+    TX_BG_MERGE = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::BG_MERGE),
+    TX_OPTIMIZE = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::OPTIMIZE),
+    TX_OPTIMIZE_FINAL = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::OPTIMIZE_FINAL),
+    TX_MUTATION = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::MUTATION),
+    TX_TRUNCATE = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::TRUNCATE),
+    TX_DROP = TX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::DROP),
+    NONTX_BG_MERGE = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::BG_MERGE),
+    NONTX_OPTIMIZE = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::OPTIMIZE),
+    NONTX_OPTIMIZE_FINAL = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::OPTIMIZE_FINAL),
+    NONTX_MUTATION = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::MUTATION),
+    NONTX_TRUNCATE = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::TRUNCATE),
+    NONTX_DROP = NONTX_LOCK_KIND_BASE + static_cast<uint8_t>(LockOperation::DROP),
 };
+
+inline bool isTransactionalLockKind(LockKind kind)
+{
+    const auto value = static_cast<uint8_t>(kind);
+    return value > TX_LOCK_KIND_BASE && value < NONTX_LOCK_KIND_BASE;
+}
+
+/// Throws `LOGICAL_ERROR` for `NONE`.
+LockOperation getLockOperation(LockKind kind);
+
+LockKind makeLockKind(LockOperation operation, bool in_user_transaction);
 
 /// `(version, czxid)` of a `<part>/removal_lock` at acquire time. `unlockRemovalTID`
 /// needs `hasFingerprint` to be true — without it the preemption check is skipped and
@@ -169,10 +201,19 @@ public:
     /// Unlike `setAndStoreRemovalTID` (which assumes the caller already holds the lock), this method
     /// manages the lock itself: lock → set+store `Tx::NonTransactionalTID` → unlock.
     /// Returns immediately if the part is already removed.
-    virtual void setAndStoreNonTransactionalRemovalTID(LockKind kind, const TransactionInfoContext & transaction_context) = 0;
+    /// No lock kind, see `MergeTreeTransaction::removeOldPart`.
+    virtual void setAndStoreNonTransactionalRemovalTID(const TransactionInfoContext & transaction_context) = 0;
 
-    /// Returns true only when no running transaction can still see the part: creation was rolled
-    /// back, or removal committed at or before the oldest running snapshot.
+    /// Same as `setAndStoreNonTransactionalRemovalTID`, but for a removal lock the caller already
+    /// acquired with `lockRemovalTID` -- the batch path, see `NonTransactionalRemovalLocks`.
+    /// Writes the removal and finalizes the lock together (they must not be separable on Keeper),
+    /// then releases the lock if it is still held. `acquired` is the lock's acquire-time
+    /// fingerprint.
+    void storeNonTransactionalRemovalWithHeldLock(
+        LockKind kind, const TransactionInfoContext & transaction_context, LockFingerprint acquired);
+
+    /// True when no transaction can see the part, now or later: its creation rolled back, or its
+    /// removal committed and no snapshot is in [creation, removal) (`isSnapshotRangeUnused`).
     bool canBeRemoved() const;
 
     /// Loads metadata from storage, calls `updateCSNIfNeeded`, and if it modified the info, persists it back.
@@ -231,6 +272,9 @@ public:
 
     VersionInfo getInfo() const;
 
+    /// Updates in-memory `version_info` with locking. Ignores a value with a lower `storing_version`.
+    void setInfo(const VersionInfo & new_info);
+
     LoggerPtr getLogger() const { return log; }
 
     /// Returns a string identifying this object for logging (typically table name and part name).
@@ -280,8 +324,6 @@ protected:
 
     /// Validates and updates in-memory `version_info` with locking.
     void validateAndSetInfo(const VersionInfo & new_info);
-    /// Updates in-memory `version_info` with locking.
-    void setInfo(const VersionInfo & new_info);
 
     /// For each TID in `current_info` that has a committed CSN in `TransactionManager`, writes the CSN back into `current_info`.
     /// Returns `true` if `current_info` was modified, `false` if no modification was needed.
@@ -305,8 +347,9 @@ protected:
     /// the lock. The two must not be separable on Keeper: a higher-priority DROP/TRUNCATE can
     /// take over the lock, so the removal must not be written once we have lost it. Keeper does
     /// it in one atomic Multi — marking the lock committed (may throw `NO_SUCH_DATA_PART` if the
-    /// part znode is gone); disk just writes the file then resets its in-process lock.
-    virtual void finalizeNonTransactionalRemoval(const TransactionID & tid, LockKind kind, LockFingerprint acquired_fp) = 0;
+    /// part znode is gone); disk just writes the file.
+    /// Returns true if the lock is still held, so the caller must release it.
+    virtual bool finalizeNonTransactionalRemoval(const TransactionID & tid, LockKind kind, LockFingerprint acquired_fp) = 0;
 
     /// Persists `new_info` to storage.
     /// Returns the new `storing_version` on success.

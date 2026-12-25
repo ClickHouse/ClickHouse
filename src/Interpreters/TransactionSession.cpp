@@ -2,18 +2,35 @@
 
 #include <algorithm>
 #include <chrono>
+#include <span>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
+
+namespace ProfileEvents
+{
+    extern const Event TransactionTIDsInvalidated;
+    extern const Event TransactionDeadReplicasMarked;
+}
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
+
+namespace FailPoints
+{
+extern const char transaction_skip_store_pending_invalid_tids[];
+}
 
 namespace
 {
@@ -113,12 +130,77 @@ namespace
         hash.update(job_id);
         return hash.get64();
     }
+
+    /// Names of the records in `list` whose owner session moved past their TID, at most `max_records`.
+    /// `owner_sessions` has the `_session` version of each known replica.
+    Strings collectEvictableJobRecords(
+        const Coordination::ListResponse & list, const std::unordered_map<UUID, ZooKeeperNodeVersion> & owner_sessions, size_t max_records)
+    {
+        Strings names;
+        if (list.error != Coordination::Error::ZOK)
+            return names;
+
+        for (size_t i = 0; i < list.names.size() && names.size() < max_records; ++i)
+        {
+            const auto tid = parseInvalidTidRecord(list.data[i]);
+            if (!tid)
+                continue;
+
+            auto it = owner_sessions.find(tid->host_id);
+            if (it == owner_sessions.end())
+                continue; /// Owning replica unknown — can't prove the record redundant, so keep it.
+
+            if (ZooKeeperNodeVersion{tid->session_node_version} < it->second)
+                names.push_back(list.names[i]);
+        }
+        return names;
+    }
+
+    size_t removeJobRecords(
+        zkutil::ZooKeeper & zookeeper,
+        const String & invalid_jobs_path,
+        const String & succeeded_jobs_path,
+        const Strings & invalid_job_keys,
+        const Strings & succeeded_job_keys,
+        std::vector<TIDHash> & removed_invalid_keys,
+        const LoggerPtr & log)
+    {
+        Coordination::Requests ops;
+        for (const String & name : invalid_job_keys)
+            ops.push_back(zkutil::makeRemoveRequest(invalid_jobs_path + "/" + name, -1, /*try_remove=*/true));
+        for (const String & name : succeeded_job_keys)
+            ops.push_back(zkutil::makeRemoveRequest(succeeded_jobs_path + "/" + name, -1, /*try_remove=*/true));
+
+        size_t removed = 0;
+        for (size_t begin = 0; begin < ops.size(); begin += zkutil::MULTI_BATCH_SIZE)
+        {
+            const size_t end = std::min(ops.size(), begin + zkutil::MULTI_BATCH_SIZE);
+            const Coordination::Requests batch(ops.begin() + begin, ops.begin() + end);
+            Coordination::Responses responses;
+            const Coordination::Error code = zookeeper.tryMulti(batch, responses);
+            if (code != Coordination::Error::ZOK)
+            {
+                LOG_WARNING(log, "Failed to remove {} job records ({})", end - begin, Coordination::toString(code));
+                continue;
+            }
+            removed += end - begin;
+            for (size_t i = begin; i < std::min(end, invalid_job_keys.size()); ++i)
+                removed_invalid_keys.push_back(parseFromString<TIDHash>(invalid_job_keys[i]));
+        }
+        return removed;
+    }
 }
 
 TransactionSession::TransactionSession(
-    String replicas_path_, String invalid_tids_path_, UUID my_replica_id_, Int64 dead_replica_threshold_ms_, LoggerPtr log_)
+    String replicas_path_,
+    String invalid_jobs_path_,
+    String succeeded_jobs_path_,
+    UUID my_replica_id_,
+    Int64 dead_replica_threshold_ms_,
+    LoggerPtr log_)
     : replicas_path(std::move(replicas_path_))
-    , invalid_tids_path(std::move(invalid_tids_path_))
+    , invalid_jobs_path(std::move(invalid_jobs_path_))
+    , succeeded_jobs_path(std::move(succeeded_jobs_path_))
     , my_replica_id(my_replica_id_)
     , dead_replica_threshold_ms(dead_replica_threshold_ms_)
     , log(std::move(log_))
@@ -140,6 +222,7 @@ String TransactionSession::replicaSessionPath(const UUID & id) const { return re
 
 void TransactionSession::initSessionNode(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::initSessionNode");
     zookeeper->createAncestors(replicas_path + "/");
 
     /// Overwrite unconditionally and read the version back from the write. A guarded write would
@@ -151,13 +234,16 @@ void TransactionSession::initSessionNode(const zkutil::ZooKeeperPtr & zookeeper)
     session_node_version.store(ZooKeeperNodeVersion(stat.version));
 }
 
-void TransactionSession::initInvalidTidsNode(const zkutil::ZooKeeperPtr & zookeeper)
+void TransactionSession::initJobStatusNodes(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    zookeeper->createAncestors(invalid_tids_path + "/");
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::initJobStatusNodes");
+    zookeeper->createAncestors(invalid_jobs_path + "/");
+    zookeeper->createAncestors(succeeded_jobs_path + "/");
 }
 
 void TransactionSession::createActiveNode(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::createActiveNode");
     /// A session that is not reaped yet still owns its node, and a bare create would fail with
     /// `ZNODEEXISTS`. The replica UUID is ours, so we are the rightful owner.
     if (zookeeper->tryRemove(replicaActivePath()) == Coordination::Error::ZOK)
@@ -167,6 +253,7 @@ void TransactionSession::createActiveNode(const zkutil::ZooKeeperPtr & zookeeper
 
 void TransactionSession::releaseActiveNode()
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::releaseActiveNode");
     active_node_holder.reset();
 }
 
@@ -180,6 +267,7 @@ std::optional<ZooKeeperNodeVersion> TransactionSession::renewSession(const zkuti
 std::optional<ZooKeeperNodeVersion> TransactionSession::updateSessionVersionIfChanged(
     const zkutil::ZooKeeperPtr & zookeeper, SessionCheck check)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::updateSessionVersionIfChanged");
     Coordination::Stat stat;
     String content;
     if (!zookeeper->tryGet(replicaSessionPath(), content, &stat))
@@ -200,6 +288,7 @@ std::optional<ZooKeeperNodeVersion> TransactionSession::updateSessionVersionIfCh
 
 void TransactionSession::loadReplicaMap(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::loadReplicaMap");
     /// Children of `/replicas` with stat and data in one round-trip, rather than 1 list + N
     /// `tryGet`. A `_session` child holds the peer's UUID, or "DEAD" if a peer marked it.
     auto responses = zookeeper->tryGetChildren(
@@ -256,6 +345,7 @@ void TransactionSession::loadReplicaMap(const zkutil::ZooKeeperPtr & zookeeper)
 
 void TransactionSession::markDeadReplicas(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::markDeadReplicas");
     Int64 now_ms = monotonicNowMs();
     /// The observed `_session` version travels with each candidate, so the Set below is guarded.
     std::vector<std::pair<UUID, ZooKeeperNodeVersion>> dead_candidates;
@@ -292,6 +382,7 @@ void TransactionSession::markDeadReplicas(const zkutil::ZooKeeperPtr & zookeeper
         auto code = zookeeper->tryMulti(ops, responses);
         if (code == Coordination::Error::ZOK)
         {
+            ProfileEvents::increment(ProfileEvents::TransactionDeadReplicasMarked);
             /// The new version correlates this with later takeovers of locks stamped by the dead TIDs.
             const auto * set_response = dynamic_cast<const Coordination::SetResponse *>(responses[1].get());
             const int32_t new_session_v = set_response ? set_response->stat.version : -1;
@@ -307,17 +398,30 @@ void TransactionSession::markDeadReplicas(const zkutil::ZooKeeperPtr & zookeeper
     }
 }
 
-bool TransactionSession::isTIDInvalid(const TransactionID & tid, JobId job_id) const
+bool TransactionSession::isTIDInvalid(const TransactionID & tid) const
 {
     {
-        /// A job is invalid once its whole transaction is, and that invalidation is keyed by
-        /// `Tx::MainJobId`, so check both keys.
+        std::lock_guard lock{invalid_tids_mutex};
+        if (invalid_tids.contains(invalidationKey(tid.getHash(), Tx::MainJobId)))
+            return true;
+    }
+    return isSessionGone(tid);
+}
+
+bool TransactionSession::isJobValid(const TransactionID & tid, JobId job_id) const
+{
+    {
+        /// The whole transaction's record covers every job of it.
         std::lock_guard lock{invalid_tids_mutex};
         if (invalid_tids.contains(invalidationKey(tid.getHash(), job_id))
             || invalid_tids.contains(invalidationKey(tid.getHash(), Tx::MainJobId)))
-            return true;
+            return false;
     }
+    return !isSessionGone(tid);
+}
 
+bool TransactionSession::isSessionGone(const TransactionID & tid) const
+{
     /// Our own session was bumped by a restart or by a peer's `markDeadReplicas`.
     if (tid.host_id == my_replica_id)
         return ZooKeeperNodeVersion{tid.session_node_version} < session_node_version.load();
@@ -345,14 +449,15 @@ bool TransactionSession::isInvalidated(TIDHash tid_hash) const
     return invalid_tids.contains(tid_hash);
 }
 
-void TransactionSession::invalidateTID(const TransactionID & tid, JobId job_id, const String & reason) noexcept
+void TransactionSession::invalidateTID(const TransactionID & tid, const String & reason) noexcept
+{
+    invalidateJob(tid, Tx::MainJobId, reason);
+}
+
+void TransactionSession::invalidateJob(const TransactionID & tid, JobId job_id, const String & reason) noexcept
 {
     std::lock_guard lock{invalid_tids_mutex};
-    /// In memory now so this replica acts on it immediately; the worker publishes it to Keeper for
-    /// the others.
-    invalid_tids.insert(invalidationKey(tid.getHash(), job_id));
-    const auto same_entry = [&](const PendingInvalidation & e) { return e.tid == tid && e.job_id == job_id; };
-    if (std::find_if(pending_invalid_store.begin(), pending_invalid_store.end(), same_entry) == pending_invalid_store.end())
+    if (pending_invalid_keys.insert(invalidationKey(tid.getHash(), job_id)).second)
         pending_invalid_store.push_back(PendingInvalidation{tid, job_id, reason});
 }
 
@@ -364,18 +469,125 @@ void TransactionSession::markTIDInvalidInMemory(const TransactionID & tid, JobId
 
 String TransactionSession::getInvalidTIDRecordPath(const TransactionID & tid, JobId job_id) const
 {
-    return invalid_tids_path + "/" + toString(invalidationKey(tid.getHash(), job_id));
+    return invalid_jobs_path + "/" + toString(invalidationKey(tid.getHash(), job_id));
 }
 
-Coordination::RequestPtr TransactionSession::makeInvalidateTIDRequest(
-    const TransactionID & tid, JobId job_id, const String & reason) const
+String TransactionSession::getSucceededJobRecordPath(const TransactionID & tid, JobId job_id) const
 {
-    return zkutil::makeCreateRequest(
-        getInvalidTIDRecordPath(tid, job_id), serializeInvalidTidRecord(tid, reason), zkutil::CreateMode::Persistent);
+    return succeeded_jobs_path + "/" + toString(invalidationKey(tid.getHash(), job_id));
+}
+
+void TransactionSession::addInvalidateRequests(
+    Coordination::Requests & ops, const zkutil::ZooKeeper & zookeeper, const TransactionID & tid, JobId job_id, const String & reason) const
+{
+    ops.push_back(zkutil::makeCreateRequest(
+        getInvalidTIDRecordPath(tid, job_id), serializeInvalidTidRecord(tid, reason), zkutil::CreateMode::Persistent,
+        /*ignore_if_exists=*/true));
+    zkutil::addCheckNotExistsRequest(ops, zookeeper, getSucceededJobRecordPath(tid, job_id));
+}
+
+void TransactionSession::addSucceededRequests(
+    Coordination::Requests & ops, const zkutil::ZooKeeper & zookeeper, const TransactionID & tid, JobId job_id) const
+{
+    ops.push_back(zkutil::makeCreateRequest(
+        getSucceededJobRecordPath(tid, job_id), serializeInvalidTidRecord(tid), zkutil::CreateMode::Persistent));
+    zkutil::addCheckNotExistsRequest(ops, zookeeper, getInvalidTIDRecordPath(tid, job_id));
+}
+
+void TransactionSession::forgetSucceededJob(const TransactionID & tid, JobId job_id) noexcept
+{
+    try
+    {
+        std::lock_guard lock{invalid_tids_mutex};
+        succeeded_records_to_remove.push_back(getSucceededJobRecordPath(tid, job_id));
+    }
+    catch (...)
+    {
+        /// The session rule in `evictInvalidTids` removes it later.
+        tryLogCurrentException(log, "Failed to queue a succeeded_jobs record for removal");
+    }
+}
+
+void TransactionSession::removeForgottenSucceededJobs(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::removeForgottenSucceededJobs");
+    std::vector<String> paths;
+    {
+        std::lock_guard lock{invalid_tids_mutex};
+        paths.swap(succeeded_records_to_remove);
+    }
+    if (paths.empty())
+        return;
+
+    std::vector<zkutil::ZooKeeper::FutureRemove> futures;
+    futures.reserve(paths.size());
+    for (const auto & path : paths)
+        futures.push_back(zookeeper->asyncTryRemoveNoThrow(path));
+
+    std::vector<String> failed;
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        const auto code = futures[i].get().error;
+        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
+            failed.push_back(paths[i]);
+    }
+    auto record_names = [&]
+    {
+        String names;
+        for (const auto & path : paths)
+        {
+            if (!names.empty())
+                names += ", ";
+            names += fs::path(path).filename().string();
+        }
+        return names;
+    };
+    LOG_DEBUG(
+        log,
+        "Removed {} succeeded_jobs records of non-transactional jobs ({} to retry): {}",
+        paths.size() - failed.size(),
+        failed.size(),
+        record_names());
+    if (!failed.empty())
+    {
+        std::lock_guard lock{invalid_tids_mutex};
+        succeeded_records_to_remove.insert(succeeded_records_to_remove.end(), failed.begin(), failed.end());
+    }
+}
+
+TransactionSession::JobOutcome TransactionSession::tryInvalidateJob(
+    const zkutil::ZooKeeperPtr & zookeeper, const TransactionID & tid, JobId job_id, const String & reason) noexcept
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::tryInvalidateJob");
+    try
+    {
+        Coordination::Requests ops;
+        addInvalidateRequests(ops, *zookeeper, tid, job_id, reason);
+        Coordination::Responses responses;
+        const auto code = zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+        {
+            std::lock_guard lock{invalid_tids_mutex};
+            if (invalid_tids.insert(invalidationKey(tid.getHash(), job_id)).second)
+                ProfileEvents::increment(ProfileEvents::TransactionTIDsInvalidated);
+            return JobOutcome::Invalidated;
+        }
+        if (code == Coordination::Error::ZNODEEXISTS)
+            return JobOutcome::Succeeded;
+        LOG_INFO(log, "Cannot settle TID {} (job {}): {}", tid, job_id, Coordination::toString(code));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot settle TID {} (job {})", tid, job_id));
+    }
+    return JobOutcome::Unknown;
 }
 
 void TransactionSession::storePendingInvalidTids(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::storePendingInvalidTids");
+    fiu_do_on(FailPoints::transaction_skip_store_pending_invalid_tids, { return; });
+
     std::vector<PendingInvalidation> to_store;
     {
         std::lock_guard lock{invalid_tids_mutex};
@@ -384,70 +596,99 @@ void TransactionSession::storePendingInvalidTids(const zkutil::ZooKeeperPtr & zo
     if (to_store.empty())
         return;
 
-    std::vector<TIDHash> stored;
+    auto key = [](const PendingInvalidation & e) { return invalidationKey(e.tid.getHash(), e.job_id); };
+
+    auto store_in_batch = [&](const Coordination::Requests & ops, std::span<PendingInvalidation * const> entries)
+    {
+        Coordination::Responses responses;
+        if (zookeeper->tryMulti(ops, responses) == Coordination::Error::ZOK)
+        {
+            for (auto * entry : entries)
+                entry->outcome = JobOutcome::Invalidated;
+            return;
+        }
+
+        for (auto * entry : entries)
+            entry->outcome = storeInvalidation(*zookeeper, *entry);
+    };
+
     ZooKeeperRetriesControl retries{
         "TransactionSession::storePendingInvalidTids", log,
         ZooKeeperRetriesInfo{/*max_retries=*/10, /*initial_backoff_ms=*/100, /*max_backoff_ms=*/5000, /*query_status=*/nullptr}};
-    retries.retryLoop([&]
+    retries.retryLoop(
+        [&]
+        {
+            std::vector<PendingInvalidation *> todo;
+            for (auto & entry : to_store)
+                if (entry.outcome == JobOutcome::Unknown)
+                    todo.push_back(&entry);
+
+            for (size_t begin = 0; begin < todo.size();)
+            {
+                Coordination::Requests ops;
+                size_t end = begin;
+                for (; end < todo.size(); ++end)
+                {
+                    Coordination::Requests entry_ops;
+                    addInvalidateRequests(entry_ops, *zookeeper, todo[end]->tid, todo[end]->job_id, todo[end]->reason);
+                    if (!ops.empty() && ops.size() + entry_ops.size() > zkutil::MULTI_BATCH_SIZE)
+                        break;
+                    std::move(entry_ops.begin(), entry_ops.end(), std::back_inserter(ops));
+                }
+
+                store_in_batch(ops, std::span<PendingInvalidation * const>(todo.data() + begin, end - begin));
+                begin = end;
+            }
+        });
+
+    std::unordered_set<TIDHash> done;
+    std::lock_guard lock{invalid_tids_mutex};
+    for (const auto & entry : to_store)
     {
-        auto key = [&](const PendingInvalidation & e) { return invalidationKey(e.tid.getHash(), e.job_id); };
-        auto record_path = [&](const PendingInvalidation & e) { return invalid_tids_path + "/" + toString(key(e)); };
-        auto mark_stored = [&](const PendingInvalidation & e) { stored.push_back(key(e)); };
-        auto already_stored = [&](const PendingInvalidation & e)
-        { return std::find(stored.begin(), stored.end(), key(e)) != stored.end(); };
-
-        Coordination::Requests ops;
-        std::vector<const PendingInvalidation *> batch;
-        for (const auto & entry : to_store)
-        {
-            if (already_stored(entry))
-                continue;
-            ops.push_back(zkutil::makeCreateRequest(
-                record_path(entry), serializeInvalidTidRecord(entry.tid, entry.reason), zkutil::CreateMode::Persistent));
-            batch.push_back(&entry);
-        }
-        if (ops.empty())
-            return;
-
-        Coordination::Responses resp;
-        const Coordination::Error code = zookeeper->tryMulti(ops, resp);
-        if (code == Coordination::Error::ZOK)
-        {
-            for (const auto * entry : batch)
-                mark_stored(*entry);
-            return;
-        }
-        if (Coordination::isHardwareError(code))
-            throw Coordination::Exception::fromMessage(code, "invalid_tids Multi failed");
-
-        /// The Multi is all-or-nothing, so one already-existing record fails the whole batch and
-        /// nothing is created. Retry each on its own so it doesn't block the rest.
-        for (const auto * entry : batch)
-        {
-            const Coordination::Error c = zookeeper->tryCreate(
-                record_path(*entry), serializeInvalidTidRecord(entry->tid, entry->reason), zkutil::CreateMode::Persistent);
-            if (c == Coordination::Error::ZOK || c == Coordination::Error::ZNODEEXISTS)
-                mark_stored(*entry);
-            else if (Coordination::isHardwareError(c))
-                throw Coordination::Exception::fromMessage(c, "create invalid_tids failed");
-            else
-                LOG_WARNING(log, "Failed to store invalid TID {} (job {}): {}", entry->tid, entry->job_id, Coordination::toString(c));
-        }
-    });
-
-    if (!stored.empty())
-    {
-        std::lock_guard lock{invalid_tids_mutex};
-        std::erase_if(pending_invalid_store,
-            [&](const PendingInvalidation & e)
-            { return std::find(stored.begin(), stored.end(), invalidationKey(e.tid.getHash(), e.job_id)) != stored.end(); });
+        if (entry.outcome == JobOutcome::Unknown)
+            continue;
+        if (entry.outcome == JobOutcome::Invalidated && invalid_tids.insert(key(entry)).second)
+            ProfileEvents::increment(ProfileEvents::TransactionTIDsInvalidated);
+        pending_invalid_keys.erase(key(entry));
+        done.insert(key(entry));
     }
+    std::erase_if(pending_invalid_store, [&](const PendingInvalidation & e) { return done.contains(key(e)); });
+}
+
+TransactionSession::JobOutcome TransactionSession::storeInvalidation(zkutil::ZooKeeper & zookeeper, const PendingInvalidation & entry)
+{
+    Coordination::Requests ops;
+    addInvalidateRequests(ops, zookeeper, entry.tid, entry.job_id, entry.reason);
+    Coordination::Responses responses;
+    const Coordination::Error code = zookeeper.tryMulti(ops, responses);
+    if (code == Coordination::Error::ZOK)
+        return JobOutcome::Invalidated;
+    if (code != Coordination::Error::ZNODEEXISTS)
+    {
+        LOG_WARNING(log, "Failed to store invalid TID {} (job {}): {}", entry.tid, entry.job_id, Coordination::toString(code));
+        return JobOutcome::Unknown;
+    }
+
+    /// The job succeeded, so it must not be invalidated: expected for a job whose commit
+    /// outcome was unknown. A whole transaction is never invalidated after it committed.
+    if (entry.job_id == Tx::MainJobId)
+    {
+        LOG_ERROR(log, "Not invalidating TID {}: it committed", entry.tid);
+        chassert(false, "invalidating a committed transaction");
+    }
+    else
+        LOG_INFO(log, "Not invalidating TID {} (job {}): it succeeded", entry.tid, entry.job_id);
+    /// A non-transactional job: nothing checks it later. A transaction's records go when it ends.
+    if (entry.tid.isNonTransactional())
+        forgetSucceededJob(entry.tid, entry.job_id);
+    return JobOutcome::Succeeded;
 }
 
 void TransactionSession::loadInvalidTids(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::loadInvalidTids");
     Strings children;
-    if (zookeeper->tryGetChildren(invalid_tids_path, children) != Coordination::Error::ZOK)
+    if (zookeeper->tryGetChildren(invalid_jobs_path, children) != Coordination::Error::ZOK)
         return;
 
     std::unordered_set<TIDHash> fresh;
@@ -456,61 +697,51 @@ void TransactionSession::loadInvalidTids(const zkutil::ZooKeeperPtr & zookeeper)
         fresh.insert(parseFromString<TIDHash>(name));
 
     std::lock_guard lock{invalid_tids_mutex};
-    /// Keep what we invalidated but have not written yet, so the rebuild cannot forget it.
-    for (const auto & entry : pending_invalid_store)
-        fresh.insert(invalidationKey(entry.tid.getHash(), entry.job_id));
     invalid_tids = std::move(fresh);
 }
 
 void TransactionSession::evictInvalidTids(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionSession::evictInvalidTids");
+    /// Both directories in one round trip, the same rule for each record.
+    const std::vector<std::string> dirs{invalid_jobs_path, succeeded_jobs_path};
     auto responses = zookeeper->tryGetChildren(
-        std::vector<std::string>{invalid_tids_path},
+        dirs,
         Coordination::ListRequestType::ALL,
         /*with_stat=*/false,
         /*with_data=*/true);
-    const auto & resp = responses[0];
-    if (resp.error != Coordination::Error::ZOK)
-        return;
 
-    std::unordered_map<UUID, ZooKeeperNodeVersion> replica_sessions;
+    std::unordered_map<UUID, ZooKeeperNodeVersion> owner_sessions;
     {
         std::lock_guard lock{replicas_mutex};
         for (const auto & [rid, info] : replica_info_map)
-            replica_sessions[rid] = info.session_node_version;
+            owner_sessions[rid] = info.session_node_version;
     }
     const ZooKeeperNodeVersion own_session = session_node_version.load();
+    owner_sessions[my_replica_id] = own_session;
 
-    std::vector<TIDHash> evicted;
-    for (size_t i = 0; i < resp.names.size(); ++i)
-    {
-        const auto tid = parseInvalidTidRecord(resp.data[i]);
-        if (!tid)
-            continue;
+    static constexpr size_t max_records_per_pass = 1024;
+    const Strings invalid_job_keys = collectEvictableJobRecords(responses[0], owner_sessions, max_records_per_pass);
+    const Strings succeeded_job_keys
+        = collectEvictableJobRecords(responses[1], owner_sessions, max_records_per_pass - invalid_job_keys.size());
+    if (invalid_job_keys.empty() && succeeded_job_keys.empty())
+        return;
 
-        ZooKeeperNodeVersion owner_session;
-        if (tid->host_id == my_replica_id)
-            owner_session = own_session;
-        else
-        {
-            auto it = replica_sessions.find(tid->host_id);
-            if (it == replica_sessions.end())
-                continue;  /// Owning replica unknown — can't prove the record redundant, so keep it.
-            owner_session = it->second;
-        }
+    std::vector<TIDHash> removed_invalid_keys;
+    const size_t removed = removeJobRecords(
+        *zookeeper, invalid_jobs_path, succeeded_jobs_path, invalid_job_keys, succeeded_job_keys, removed_invalid_keys, log);
+    LOG_DEBUG(
+        log,
+        "Removed {} of {} job records whose owner session moved on (the rest retry later), own session {}",
+        removed,
+        invalid_job_keys.size() + succeeded_job_keys.size(),
+        own_session);
 
-        if (ZooKeeperNodeVersion{tid->session_node_version} < owner_session)
-        {
-            zookeeper->tryRemove(invalid_tids_path + "/" + resp.names[i]);
-            evicted.push_back(parseFromString<TIDHash>(resp.names[i]));
-        }
-    }
-
-    if (!evicted.empty())
+    if (!removed_invalid_keys.empty())
     {
         std::lock_guard lock{invalid_tids_mutex};
-        for (const TIDHash & hash : evicted)
-            invalid_tids.erase(hash);
+        for (const TIDHash & key : removed_invalid_keys)
+            invalid_tids.erase(key);
     }
 }
 

@@ -15,11 +15,13 @@ node = cluster.add_instance(
     "node",
     main_configs=["configs/custom_local_disks.xml"],
     with_zookeeper=True,
-    # That constructor also refuses to start unless Keeper advertises these three flags, and
+    # That constructor also refuses to start unless Keeper advertises these flags, and
     # the harness randomizes any flag a test does not pin.
     keeper_required_feature_flags=[
         "list_with_stat_and_data",
         "check_stat",
+        "create_if_not_exists",
+        "try_remove",
         "filtered_list",
         "multi_read",
     ],
