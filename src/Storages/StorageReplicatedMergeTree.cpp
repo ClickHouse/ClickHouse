@@ -322,6 +322,7 @@ namespace ErrorCodes
     extern const int PART_IS_TEMPORARILY_LOCKED;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
     extern const int ALL_REPLICAS_LOST;
+    extern const int METADATA_MISMATCH;
     extern const int REPLICA_STATUS_CHANGED;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int DIRECTORY_ALREADY_EXISTS;
@@ -1501,6 +1502,11 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
         /// Check version of /replicas to see if there are any replicas created at the same moment of time.
         ops.emplace_back(zkutil::makeSetRequest(zookeeper_path + "/replicas", "last added replica: " + replica_name, replicas_stat.version));
 
+        /// The table must be a table of `ReplicatedMergeTree`: the tables of `SimpleReplicatedMergeTree` have the same `metadata`
+        /// and `replicas` nodes, but they do not have the replication log, and a replica of `ReplicatedMergeTree` would never work there.
+        const size_t log_check_index = ops.size();
+        ops.emplace_back(zkutil::makeCheckRequest(zookeeper_path + "/log", -1));
+
         Coordination::Responses responses;
         code = zookeeper->tryMulti(ops, responses);
 
@@ -1512,6 +1518,12 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
                 LOG_INFO(log, "Retrying createReplica(), because some other replicas were created at the same time");
                 break;
             case Coordination::Error::ZNONODE:
+                if (zkutil::getFailedOpIndex(code, responses) == log_check_index && zookeeper->exists(zookeeper_path + "/replicas"))
+                    throw Exception(ErrorCodes::METADATA_MISMATCH,
+                        "Cannot create a replica of `ReplicatedMergeTree` for the table in Keeper at {}, because it is not a table of "
+                        "`ReplicatedMergeTree` (it does not have the replication log): probably it is a table of another engine, "
+                        "such as `SimpleReplicatedMergeTree`",
+                        zookeeper_path);
                 throw Exception(ErrorCodes::ALL_REPLICAS_LOST, "Table {} was suddenly removed", zookeeper_path);
             default:
                 zkutil::KeeperMultiException::check(code, ops, responses);

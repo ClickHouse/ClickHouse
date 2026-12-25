@@ -107,6 +107,7 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INCORRECT_DATA;
     extern const int INTERSERVER_SCHEME_DOESNT_MATCH;
+    extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_REPLICA_HAS_PART;
     extern const int NO_SUCH_DATA_PART;
@@ -529,6 +530,19 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
                 continue;
             }
 
+            /// The nodes can be a table of `ReplicatedMergeTree`: it has the same `metadata` and `replicas` nodes, but it does not have
+            /// the `block_number` node, and a replica of this engine would never work there.
+            if (!zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "block_number")))
+            {
+                if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "log")))
+                    throw Exception(ErrorCodes::METADATA_MISMATCH,
+                        "Cannot create a replica of `{}` for the table in Keeper at {}, because it is a table of `ReplicatedMergeTree`",
+                        getName(), zookeeper_path);
+
+                /// The removal of the table has started after the check above: the next try waits for it.
+                continue;
+            }
+
             /// The table already exists: check that its structure is the same.
             LOG_DEBUG(log, "The table already exists in Keeper at {}, will add the replica {}", zookeeper_path, replica_name);
 
@@ -596,6 +610,8 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         replica_ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replica_path, "last_commit"), "", zkutil::CreateMode::Persistent));
         /// The metadata must be the same as we have checked.
         replica_ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), metadata_version_in_keeper));
+        /// The table is a table of this engine, see the check above.
+        replica_ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "block_number"), -1));
 
         Coordination::Responses replica_responses;
         code = zookeeper->tryMulti(replica_ops, replica_responses);
