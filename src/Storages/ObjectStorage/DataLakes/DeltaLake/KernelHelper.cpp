@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
@@ -206,6 +207,13 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        /// The object store of the kernel does not send its requests through `PocoHTTPClient::makeRequest`, which checks
+        /// the headers of the client against the current `http_forbid_headers`.
+        const auto client = object_storage->getS3StorageClient();
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
@@ -218,7 +226,7 @@ public:
         };
 
         /// Read credentials from the *current* client — see `getCredentialsFingerprint`.
-        const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
+        const auto & credentials = client->getCredentials();
         const auto & access_key_id = credentials.access_key_id;
         const auto & secret_access_key = credentials.secret_access_key;
         const auto & token = credentials.session_token;
@@ -258,7 +266,7 @@ public:
         /// (it then sends the key with every request, including the reads of `_delta_log`) and requester pays.
         bool has_sse_customer_key = false;
         bool request_payer = false;
-        for (const auto & header : object_storage->getS3StorageClient()->getClientConfiguration().extra_headers)
+        for (const auto & header : client_configuration.extra_headers)
         {
             if (boost::iequals(header.name, "x-amz-server-side-encryption-customer-key"))
             {

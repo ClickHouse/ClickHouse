@@ -43,6 +43,9 @@ struct Settings;
 /// here; `Client::completeMultipartUpload` resolves it.
 bool isTransientCompleteMultipartUploadError(const S3::Error & error);
 
+/// The storage asks to reduce the request rate: `SlowDown`, `Throttling` or a `503` without an error code.
+bool isSlowDownError(S3::ErrorType code);
+
 class S3Exception : public Exception
 {
 public:

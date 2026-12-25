@@ -46,6 +46,19 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == S3::ErrorType::INVALID_ACCESS_KEY_ID || code == S3::ErrorType::ACCESS_DENIED || code == S3::ErrorType::INVALID_SIGNATURE || code == S3::ErrorType::UNKNOWN;
 }
 
+bool isSlowDownError(S3::ErrorType code)
+{
+    switch (code)
+    {
+        case S3::ErrorType::SLOW_DOWN:
+        case S3::ErrorType::THROTTLING:
+        case S3::ErrorType::SERVICE_UNAVAILABLE:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool isTransientCompleteMultipartUploadError(const S3::Error & error)
 {
     return error.type == S3::ErrorType::NO_SUCH_KEY

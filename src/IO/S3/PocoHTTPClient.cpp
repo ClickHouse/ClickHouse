@@ -16,6 +16,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/Throttler.h>
@@ -280,6 +281,8 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , http_header_filter(client_configuration.http_header_filter)
+    , headers_to_check(client_configuration.headers_to_check)
 {
 }
 
@@ -326,6 +329,9 @@ AWS::HTTPResponse PocoHTTPClient::makeRequest(AWS::HTTPRequest & request) const
 {
     try
     {
+        if (http_header_filter)
+            http_header_filter->checkHeaders(headers_to_check);
+
         AWS::HTTPResponse response;
         makeRequestInternal(request, response);
         return response;

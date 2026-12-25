@@ -23,6 +23,8 @@ using CreateReadBuffer = std::function<std::unique_ptr<SeekableReadBuffer>()>;
 /// The part is read fully into memory up front, so the returned body has no failable inner
 /// source buffer: the client can rewind it (seek to the beginning) and resend the body on a retry
 /// without re-reading the source. Used for both PutObject and UploadPart request bodies.
+/// The memory of the part is allocated with a check of the memory limit: throws `MEMORY_LIMIT_EXCEEDED`
+/// if the part does not fit in it.
 /// Declared here so unit tests can drive the real request-body construction.
 std::shared_ptr<SeekableReadBuffer> createS3UploadBody(
     const CreateReadBuffer & create_read_buffer, size_t offset, size_t size);

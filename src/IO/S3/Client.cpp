@@ -40,6 +40,7 @@
 #include <IO/S3/Requests.h>
 #include <IO/S3Common.h>
 #include <IO/S3Defines.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <Interpreters/Context.h>
 
 #include <base/sleep.h>
@@ -105,6 +106,9 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
 bool Client::RetryStrategy::shouldRetry(const AWS::Error & error, size_t attempted_retries) const
 {
     if (error.http_status == Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY)
+        return false;
+
+    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(error.type))
         return false;
 
     if (attempted_retries >= config.max_retries)
