@@ -107,7 +107,7 @@ for _ in $(seq 1 50); do
 done
 
 base="http://127.0.0.1:${HTTP_PORT}"
-settings="use_page_cache_for_object_storage = 1, allow_url_wildcard_from_index_pages = 1, http_max_tries = 1"
+settings="use_page_cache_for_object_storage = 1, http_max_tries = 1"
 
 # `--ignore-error` continues after the failing read in the same process, which holds the page cache.
 ${CLICKHOUSE_LOCAL} --path "${work_dir}/db" --config-file "${work_dir}/config.yaml" --log_queries 1 --ignore-error --query "

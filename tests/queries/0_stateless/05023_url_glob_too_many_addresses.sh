@@ -41,10 +41,10 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM urlCluster('test_shard_localhost
 $CLICKHOUSE_CLIENT --query "SELECT count(), sum(x) FROM url('$URL', TSV, 'x UInt64') SETTINGS glob_expansion_max_elements = 21"
 
 # Wildcards from HTTP index pages expand the host part of the pattern before any index page is fetched.
-$CLICKHOUSE_CLIENT --query "SELECT * FROM url('http://localhost{1..2000}/**/part.tsv', TSV, 'x UInt8') SETTINGS allow_experimental_url_wildcard_from_index_pages = 1" 2>&1 \
+$CLICKHOUSE_CLIENT --query "SELECT * FROM url('http://localhost{1..2000}/**/part.tsv', TSV, 'x UInt8')" 2>&1 \
     | grep -oF -e "Table function 'url'" -e "too many result addresses: 2000, while at most 1000 are allowed" -e "'glob_expansion_max_elements' setting" \
     | head -n 3
 
-$CLICKHOUSE_CLIENT --allow_experimental_url_wildcard_from_index_pages 1 --query "CREATE TABLE ${CLICKHOUSE_DATABASE}.url_index_pages_glob (x UInt8) ENGINE = URL('http://localhost{1..2000}/**/part.tsv', TSV)" 2>&1 \
+$CLICKHOUSE_CLIENT --query "CREATE TABLE ${CLICKHOUSE_DATABASE}.url_index_pages_glob (x UInt8) ENGINE = URL('http://localhost{1..2000}/**/part.tsv', TSV)" 2>&1 \
     | grep -oF -e "Table engine 'URL'" -e "too many result addresses: 2000, while at most 1000 are allowed" \
     | head -n 2

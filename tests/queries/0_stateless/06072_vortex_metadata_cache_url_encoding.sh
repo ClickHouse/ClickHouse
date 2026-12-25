@@ -91,7 +91,7 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 
-settings="use_vortex_metadata_cache = 1, use_page_cache_for_object_storage = 1, use_cache_for_count_from_files = 0, allow_url_wildcard_from_index_pages = 1, http_max_tries = 1"
+settings="use_vortex_metadata_cache = 1, use_page_cache_for_object_storage = 1, use_cache_for_count_from_files = 0, http_max_tries = 1"
 
 for order in "0 1" "1 0"; do
     rm -rf "${work_dir}/db"

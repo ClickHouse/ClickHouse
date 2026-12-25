@@ -109,7 +109,7 @@ for port in "${PORT_A}" "${PORT_B}"; do
 done
 
 url="http://127.0.0.1:{${PORT_A}|${PORT_B}}/d/*.csv"
-settings="use_page_cache_for_object_storage = 1, allow_url_wildcard_from_index_pages = 1, http_max_tries = 1"
+settings="use_page_cache_for_object_storage = 1, http_max_tries = 1"
 
 ${CLICKHOUSE_LOCAL} --path "${work_dir}/db" --config-file "${work_dir}/config.yaml" --query "
     SELECT 'before', x FROM url('${url}', CSV, 'x UInt64') SETTINGS ${settings};

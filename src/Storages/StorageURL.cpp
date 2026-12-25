@@ -184,17 +184,6 @@ namespace
             ITableFunction::checkSourceAccessForURI(context, AccessType::READ, AccessTypeObjects::Source::URL, option);
         }
     }
-
-    void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
-    {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
-            return;
-
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
-    }
 }
 
 
@@ -237,6 +226,15 @@ bool urlPathHasListableGlobs(std::string_view uri)
     const size_t path_end = uri.find_first_of("?#", path_start);
     const auto path = uri.substr(path_start, path_end == std::string_view::npos ? std::string_view::npos : path_end - path_start);
     return path.contains('*');
+}
+
+void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Wildcard expansion from HTTP index pages is disabled. "
+            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
 }
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller)
@@ -3862,7 +3860,7 @@ void registerStorageURL(StorageFactory & factory)
             }
 
             if (isFreshDefinition(args.mode))
-                checkExperimentalURLWildcardFromIndexPages(context);
+                checkURLWildcardFromIndexPagesAllowed(context);
 
             /// `getConfiguration` resolves `config.url` through `url_base`, but `engine_args[0]`
             /// still holds the raw user-provided URL. Without this override, e.g.
@@ -3982,8 +3980,8 @@ You can limit the maximum number of HTTP GET redirect hops using the [max_http_g
 
 ## Wildcards with HTTP index pages {#wildcards-with-http-index-pages}
 
-When [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) is enabled, the `URL` table engine can expand wildcards by fetching HTTP index pages and extracting links from them.
-This is the same mechanism as the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+By default, the `URL` table engine expands `*` and `**` in URL paths by reading HTTP directory listings, just like the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+Set [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) to `0` to prevent creating tables that use this feature. Existing tables continue to load.
 
 Expansion is limited by [max_http_index_page_size](/reference/settings/server-settings/settings/max#max_http_index_page_size) for each fetched index page and by [url_wildcard_max_directories_to_read](/reference/settings/session-settings/url#url_wildcard_max_directories_to_read) for recursive directory traversal.
 
