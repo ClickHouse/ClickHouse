@@ -11,7 +11,11 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -630,8 +634,33 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
     return false;
 }
 
-/// Returns true if `node` references a column of a string type (`String` or `FixedString`, also inside
-/// `Nullable` or `LowCardinality`). An external database compares the values of such a column with the
+/// Returns true if `type` is a string type (`String` or `FixedString`) or contains one as a nested type
+/// (inside `Nullable`, `LowCardinality`, `Array`, `Tuple` or `Map`). An external database compares the
+/// string elements of such a value with the collation of the column as well: PostgreSQL applies the
+/// collation of a `text[]` column to the comparison of its elements.
+bool typeContainsString(const DataTypePtr & type)
+{
+    if (WhichDataType(type).isStringOrFixedString())
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return typeContainsString(nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return typeContainsString(low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return typeContainsString(array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return typeContainsString(map->getKeyType()) || typeContainsString(map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        for (const auto & element : tuple->getElements())
+            if (typeContainsString(element))
+                return true;
+    }
+    return false;
+}
+
+/// Returns true if `node` references a column of a string type (`String` or `FixedString`, also nested,
+/// see `typeContainsString`). An external database compares the values of such a column with the
 /// collation of the column, which is not known here, while ClickHouse compares them byte-wise. With a
 /// case-insensitive collation (the default of MySQL, `citext` or a nondeterministic collation in
 /// PostgreSQL) `name = 'abc'` also selects `'ABC'` there, and a linguistic collation orders the values
@@ -645,7 +674,7 @@ bool containsStringColumn(const ASTPtr & node, const NamesAndTypesList & availab
     {
         for (const auto & column : available_columns)
             if (column.name == identifier->name())
-                return WhichDataType(removeLowCardinalityAndNullable(column.type)).isStringOrFixedString();
+                return typeContainsString(column.type);
         return false;
     }
 

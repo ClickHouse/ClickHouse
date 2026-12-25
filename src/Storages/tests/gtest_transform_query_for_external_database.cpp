@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -99,6 +100,8 @@ private:
                 {"uuid_col", DB::make_intrusive<DataTypeUUID>()},
                 {"lc_uuid_col", DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUUID>())},
                 {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
+                {"str_arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()))},
+                {"str_arr2", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()))},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
@@ -691,7 +694,7 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
-        "SELECT * EXCEPT (is_value) FROM table WHERE (column) IN (1)",
+        "SELECT * EXCEPT (is_value, str_arr, str_arr2) FROM table WHERE (column) IN (1)",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
@@ -866,6 +869,12 @@ TEST(TransformQueryForExternalDatabase, Limit)
     check(state, 1, {"field"},
         "SELECT field FROM table WHERE field IN ('abc', 'xyz') LIMIT 10",
         R"(SELECT "field" FROM "test"."table" WHERE "field" IN ('abc', 'xyz'))");
+
+    /// The elements of a string array are compared with the collation of the column as well (PostgreSQL
+    /// applies the collation of a `text[]` column to its elements).
+    check(state, 1, {"str_arr", "str_arr2"},
+        "SELECT str_arr FROM table WHERE str_arr = str_arr2 LIMIT 10",
+        R"(SELECT "str_arr", "str_arr2" FROM "test"."table" WHERE "str_arr" = "str_arr2")");
 
     /// A filter that does not refer to a string column selects the same rows on both sides.
     check(state, 1, {"column"},
