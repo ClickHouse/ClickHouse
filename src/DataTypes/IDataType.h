@@ -102,7 +102,8 @@ public:
     bool hasSubcolumn(std::string_view subcolumn_name) const;
 
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name) const;
-    DataTypePtr getSubcolumnType(std::string_view subcolumn_name) const;
+    /// `initial_array_level` is as in `getSubcolumn`.
+    DataTypePtr getSubcolumnType(std::string_view subcolumn_name, size_t initial_array_level = 0) const;
 
     /// The same, resolved against the given serialization of this type instead of the default one.
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
