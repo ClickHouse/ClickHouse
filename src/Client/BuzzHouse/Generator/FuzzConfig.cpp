@@ -1539,9 +1539,8 @@ void FuzzConfig::validateClickHouseHealth()
     /// and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets).
     /// Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
     static const String data_function_errors = "(32, 43, 69, 117, 128, 131, 190)";
-    /// A codec in `TTL ... RECOMPRESS` or `default_compression_codec`, or on a `Dynamic` or `JSON` column, meets the data types only when a part
-    /// is written. `allow_suspicious_codecs` accepts one that does not fit them, or `SZ3` after another codec in a chain, and then the merges
-    /// and mutations fail on every retry
+    /// A codec in `TTL ... RECOMPRESS`, in `default_compression_codec` or on a `Dynamic` or `JSON` column meets the data types only when a
+    /// part is written. With `allow_suspicious_codecs`, one that does not fit them, or `SZ3` later in a chain, fails every merge and mutation
     static const String codec_type_mismatch
         = R"('^Code: (36|270|431)[.] DB::Exception: ()"
           R"(Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column|is lossy and can only be applied to) |)"
