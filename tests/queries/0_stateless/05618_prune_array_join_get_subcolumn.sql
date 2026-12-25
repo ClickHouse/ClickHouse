@@ -1,5 +1,6 @@
 -- `n.x` after `ARRAY JOIN nst AS n` is `getSubcolumn(n, 'x')`: the query must not read the unused elements of `nst`.
 
+SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET serialize_query_plan = 0;
 

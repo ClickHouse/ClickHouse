@@ -15,16 +15,16 @@ ColumnsDescription StorageSystemDictionaryLayouts::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "The name of the dictionary layout, as specified in the LAYOUT clause."},
-        {"is_complex", make_intrusive<DataTypeUInt8>(), "Whether the layout requires a complex key (a key consisting of several attributes or of a non-integer type)."},
-        {"description", make_intrusive<DataTypeString>(),
+        {"name", std::make_shared<DataTypeString>(), "The name of the dictionary layout, as specified in the LAYOUT clause."},
+        {"is_complex", std::make_shared<DataTypeUInt8>(), "Whether the layout requires a complex key (a key consisting of several attributes or of a non-integer type)."},
+        {"description", std::make_shared<DataTypeString>(),
             "A description of what the dictionary layout does. "
             "For layouts that have a dedicated documentation page, this contains the full Markdown body of that page; "
             "for the remaining layouts it is a concise summary."},
-        {"syntax", make_intrusive<DataTypeString>(), "How the layout is specified in the LAYOUT clause of a CREATE DICTIONARY query."},
-        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
-        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the layout was first introduced, in the form major.minor."},
-        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related dictionary layouts."},
+        {"syntax", std::make_shared<DataTypeString>(), "How the layout is specified in the LAYOUT clause of a CREATE DICTIONARY query."},
+        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
+        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the layout was first introduced, in the form major.minor."},
+        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related dictionary layouts."},
     };
 }
 

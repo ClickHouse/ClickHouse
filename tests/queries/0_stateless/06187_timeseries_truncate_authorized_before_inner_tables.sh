@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: in this release a `Replicated` database runs the entry without the user, see 06181 on master.
 # `TRUNCATE` of a `TimeSeries` table truncates its inner tables one by one, with the access rights of the user.
 # The grant on an inner table itself is not required. But when the table under the inner name forwards the operation
 # to another table, as an `Alias` does, the grant on that table is required, and it is checked for all the inner tables
@@ -38,7 +40,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
 
     SET allow_experimental_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries;
-    INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
+    INSERT INTO ts (metric_name, tags, time_series) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
 
     GRANT TRUNCATE ON ${CLICKHOUSE_DATABASE}.ts TO $user;
 "
@@ -55,8 +57,8 @@ function rows()
     "
 }
 
-# Put an `Alias` table in place of the inner table that is truncated last: with the same name and, where tables have them, the same UUID.
-read -r inner_name inner_uuid < <(inner_table metricfamilies)
+# Put an `Alias` table in place of the inner table `metrics`, which is truncated after `samples` and `tags`: with the same name and, where tables have them, the same UUID.
+read -r inner_name inner_uuid < <(inner_table metrics)
 uuid_clause=""
 if [ "$inner_uuid" != "00000000-0000-0000-0000-000000000000" ]; then
     uuid_clause="UUID '$inner_uuid'"

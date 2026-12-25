@@ -18,11 +18,6 @@ public:
         size_t max_joined_block_bytes = 0;
 
         size_t avg_joined_bytes_per_row = 0;
-        /// The dictionary values of `LowCardinality` right columns, not in `avg_joined_bytes_per_row`: a chunk copies at
-        /// most `joined_dictionary_bytes` of them, and at most `joined_dictionary_bytes_per_row` per row.
-        size_t joined_dictionary_bytes = 0;
-        size_t joined_dictionary_bytes_per_row = 0;
-        size_t avg_left_bytes_per_row = 0;
 
         bool need_filter = false;
         bool is_join_get = false;
@@ -39,17 +34,12 @@ public:
         IColumn::Offsets offsets_,
         IColumn::Filter filter_,
         IColumn::Offsets && matched_rows_,
-        std::optional<size_t> matched_right_rows_,
         ScatteredBlock && block_,
         Properties properties_);
 
     JoinResultBlock next() override;
 
     void setNextBlock(ScatteredBlock && block);
-
-    static size_t getAvgBytesPerRow(const Block & block);
-
-    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 
     ~HashJoinResult() override;
 private:
@@ -66,10 +56,9 @@ private:
     IColumn::Offsets matched_rows;
 
     size_t next_row = 0;
+    size_t next_matched_rows_it = 0;
     size_t next_row_ref = 0;
     size_t num_joined_rows = 0;
-    size_t copied_right_keys_bytes_per_row = 0;
-    std::optional<size_t> matched_right_rows;
 
     struct GenerateCurrentRowState
     {
@@ -81,6 +70,8 @@ private:
 
         IColumn::Offsets offsets;
         IColumn::Filter filter;
+
+        std::span<UInt64> matched_rows;
 
         bool is_last;
 

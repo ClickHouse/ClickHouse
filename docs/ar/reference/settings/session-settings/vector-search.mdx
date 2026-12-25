@@ -13,7 +13,9 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وقد أُنشئت تلقائيًا من [الشيفرة المصدرية](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## vector_search_filter_strategy {#vector_search_filter_strategy}
+<div id="vector_search_filter_strategy">
+  ## vector_search_filter_strategy
+</div>
 
 <SettingsInfoBlock type="VectorSearchFilterStrategy" default_value="auto" />
 
@@ -25,41 +27,34 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 * &#39;postfilter&#39; - استخدم فهرس تشابه المتجهات لتحديد أقرب الجيران، ثم طبّق عوامل التصفية الأخرى
 * &#39;prefilter&#39; - قيّم عوامل التصفية الأخرى أولًا، ثم نفّذ بحثًا بالقوة الغاشمة لتحديد الجيران.
 
-## vector_search_index_fetch_multiplier {#vector_search_index_fetch_multiplier}
+<div id="vector_search_index_fetch_multiplier">
+  ## vector_search_index_fetch_multiplier
+</div>
 
 **الأسماء البديلة**: `vector_search_postfilter_multiplier`
 
 <SettingsInfoBlock type="Float" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "1"},{"label": "اسم بديل للإعداد 'vector_search_postfilter_multiplier'"}]}, {"id": "row-2","items": [{"label": "25.5"},{"label": "1"},{"label": "إعداد جديد. كان اسم الإعداد آنذاك `vector_search_postfilter_multiplier`، وأصبح الآن اسمًا بديلًا له."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "1"},{"label": "اسم بديل للإعداد 'vector_search_postfilter_multiplier'"}]}]} />
 
-يُضرب عدد أقرب الجيران الذين جرى جلبهم من فهرس تشابه المتجهات في هذا الرقم. لا يُطبَّق ذلك إلا عند التصفية اللاحقة مع شروط أخرى، أو إذا كان الإعداد &#39;vector&#95;search&#95;with&#95;rescoring = 1&#39;. النطاق الصالح: [1.0, 1000.0]. تُرفَض القيم خارج هذا النطاق.
+يُضرب عدد أقرب الجيران الذين جرى جلبهم من فهرس تشابه المتجهات في هذا الرقم. لا يُطبَّق ذلك إلا عند التصفية اللاحقة مع شروط أخرى، أو إذا كان الإعداد &#39;vector&#95;search&#95;with&#95;rescoring = 1&#39;. النطاق الصالح: [1.0, 1000.0]. تُرفَض القيم خارج هذا النطاق.
 
-## vector_search_quantized_codes_with_rescoring {#vector_search_quantized_codes_with_rescoring}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لتخطي إعادة احتساب الدرجات في البحث بالمتجهات على الشيفرة المكمّاة."}]}]} />
-
-يحدد ما إذا كان ClickHouse يعيد احتساب درجات الصفوف التي يعثر عليها البحث بالمتجهات على الشيفرة المكمّاة (راجع `vector_search_use_quantized_codes`).
-عند تفعيل إعادة احتساب الدرجات، يحسب ClickHouse المسافة الدقيقة للصفوف المرشحة انطلاقًا من المتجهات بدقة كاملة.
-أما عند تعطيلها، فتُرتَّب الصفوف وفق المسافة التقريبية المحسوبة من الرموز.
-وفي هذه الحالة لا تُقرأ المتجهات بدقة كاملة، ما لم يستخدمها الاستعلام لغرض آخر.
-وتُعيد الدالة `L2Distance` أو `cosineDistance` المحددة في الاستعلام المسافةَ التقريبية، ولا يكون للإعداد `vector_search_index_fetch_multiplier` أي تأثير.
-لا تستطيع الطريقتان `rabitq` و`turboquant` تقدير `L2Distance`، ولا `cosineDistance` على عمود من النوع `Array(UInt8)`؛ لذا يُطلق مثل هذا الاستعلام استثناءً عند تعطيل إعادة احتساب الدرجات.
-
-## vector_search_use_quantized_codes {#vector_search_use_quantized_codes}
+<div id="vector_search_use_quantized_codes">
+  ## vector_search_use_quantized_codes
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "إعداد جديد لتفعيل تحسين البحث بالمتجهات التقريبي ثنائي المراحل على codec العمود Quantize(...); وتظل الاستعلامات دقيقة افتراضيًا."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "إعداد جديد لتفعيل تحسين البحث المتجهي التقريبي ثنائي المراحل على codec العمود Quantize(...); وتظل الاستعلامات دقيقة افتراضيًا."}]}]} />
 
-يُمكّن البحث بالمتجهات التقريبي ثنائي المراحل من دون فهرس (فحص بالقوة الغاشمة) على عمود مضغوط باستخدام `Quantized`. عند التمكين، فإن `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` على عمود مُرمَّز باستخدام codec من نوع `Quantized(...)` سوف
+يُمكّن البحث المتجهي التقريبي ثنائي المراحل من دون فهرس (فحص بالقوة الغاشمة) على عمود مضغوط باستخدام `Quantized`. عند التمكين، فإن `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` على عمود مُرمَّز باستخدام codec من نوع `Quantized(...)` سوف
 
 1. يفحص المتجهات المُكمّاة ويُرشّحها (تنتج هذه الخطوة `k * vector_search_index_fetch_multiplier` نتيجة)، و
-2. يعيد احتساب درجات المتجهات التي عُثر عليها بمقارنتها بالمتجهات الأصلية بدقة كاملة (ما لم يكن `vector_search_quantized_codes_with_rescoring = 0`).
+2. يعيد احتساب درجات المتجهات التي عُثر عليها بمقارنتها بالمتجهات الأصلية كاملة الدقة.
 
-## vector_search_with_rescoring {#vector_search_with_rescoring}
+<div id="vector_search_with_rescoring">
+  ## vector_search_with_rescoring
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
