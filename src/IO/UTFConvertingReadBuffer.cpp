@@ -239,9 +239,10 @@ bool UTFConvertingReadBuffer::readUTF16CodeUnit(uint16_t & code_unit)
     /// Try to get from pending bytes first
     while (bytes_got < 2 && pending_bytes_count > 0)
     {
-        bytes[bytes_got++] = static_cast<uint8_t>(pending_bytes[0]);
+        bytes[bytes_got] = static_cast<uint8_t>(pending_bytes[0]);
+        ++bytes_got;
         memmove(pending_bytes, pending_bytes + 1, pending_bytes_count - 1);
-        pending_bytes_count--;
+        --pending_bytes_count;
     }
 
     /// Read remaining bytes from underlying buffer
@@ -260,7 +261,8 @@ bool UTFConvertingReadBuffer::readUTF16CodeUnit(uint16_t & code_unit)
                 return false;
             }
         }
-        bytes[bytes_got++] = static_cast<uint8_t>(*impl->position());
+        bytes[bytes_got] = static_cast<uint8_t>(*impl->position());
+        ++bytes_got;
         impl->ignore(1);
     }
 
@@ -285,9 +287,10 @@ bool UTFConvertingReadBuffer::readUTF32CodePoint(uint32_t & code_point)
     /// Try to get from pending bytes first
     while (bytes_got < 4 && pending_bytes_count > 0)
     {
-        bytes[bytes_got++] = static_cast<uint8_t>(pending_bytes[0]);
+        bytes[bytes_got] = static_cast<uint8_t>(pending_bytes[0]);
+        ++bytes_got;
         memmove(pending_bytes, pending_bytes + 1, pending_bytes_count - 1);
-        pending_bytes_count--;
+        --pending_bytes_count;
     }
 
     /// Read remaining bytes from underlying buffer
@@ -306,7 +309,8 @@ bool UTFConvertingReadBuffer::readUTF32CodePoint(uint32_t & code_point)
                 return false;
             }
         }
-        bytes[bytes_got++] = static_cast<uint8_t>(*impl->position());
+        bytes[bytes_got] = static_cast<uint8_t>(*impl->position());
+        ++bytes_got;
         impl->ignore(1);
     }
 
@@ -806,9 +810,15 @@ bool UTFConvertingReadBuffer::poll(size_t timeout_microseconds)
         uint8_t bytes[2];
         size_t bytes_got = 0;
         for (size_t i = 0; i < pending_bytes_count && bytes_got < 2; ++i)
-            bytes[bytes_got++] = static_cast<uint8_t>(pending_bytes[i]);
+        {
+            bytes[bytes_got] = static_cast<uint8_t>(pending_bytes[i]);
+            ++bytes_got;
+        }
         for (const char * it = impl->position(); it < impl->buffer().end() && bytes_got < 2; ++it)
-            bytes[bytes_got++] = static_cast<uint8_t>(*it);
+        {
+            bytes[bytes_got] = static_cast<uint8_t>(*it);
+            ++bytes_got;
+        }
         if (bytes_got < 2)
             return 2;
 
