@@ -4335,6 +4335,25 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     return it->second->is_broken;
 }
 
+bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    auto it = projection_parts.find(projection.name);
+    if (it == projection_parts.end())
+        return false;
+
+    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+    {
+        if (it->second->tryGetColumn(column.name))
+            return false;   /// the projection part has it
+        if (tryGetColumn(column.name))
+            return true;    /// the parent part has it, the projection part does not
+        if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+        return true;        /// not a table column, e.g. `sum(plus(d, 1))`
+    });
+}
+
 String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
 {
     /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
