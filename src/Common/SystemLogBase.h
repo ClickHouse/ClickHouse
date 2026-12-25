@@ -1,12 +1,11 @@
 #pragma once
 
-#include <algorithm>
 #include <condition_variable>
 #include <limits>
 #include <memory>
 #include <type_traits>
+#include <vector>
 #include <base/types.h>
-#include <absl/container/chunked_queue.h>
 
 #include <Columns/IColumn_fwd.h>
 #include <Common/Logger_fwd.h>
@@ -135,18 +134,13 @@ struct SystemLogQueueSettings
 {
     String database;
     String table;
+    size_t reserved_size_rows{};
     size_t max_size_rows{};
     size_t buffer_size_rows_flush_threshold{};
     size_t flush_interval_milliseconds{};
     bool notify_flush_on_crash{};
     bool turn_off_logger{};
 };
-
-/// A linked list of blocks of at most 8 KiB, each with a header of two pointers.
-/// Not a vector: it would move all the elements under the mutex of the queue when it grows, and keep up to half of its
-/// memory unused.
-template <typename LogElement>
-using SystemLogElements = absl::chunked_queue<LogElement, std::max<size_t>(1, (8192 - 2 * sizeof(void *)) / sizeof(LogElement))>;
 
 /// The part of the queue of a system log that does not depend on the type of the log element.
 /// It is not a template, so that its code is compiled once and not for every system log.
@@ -181,9 +175,8 @@ public:
     public:
         virtual ~Batch();
         [[nodiscard]] virtual size_t size() const = 0;
-        /// Appends every element as a row to the columns of the table and frees it, so that the elements,
-        /// the block and the buffers of the insert are not in memory all at once.
-        virtual void moveToBlock(MutableColumns & columns) = 0;
+        /// Appends every element as a row to the columns of the table.
+        virtual void appendToBlock(MutableColumns & columns) const = 0;
     };
 
     struct PopResult
@@ -208,8 +201,10 @@ protected:
     /// The elements are kept by `SystemLogQueue`. The methods with `Unlocked` are called with `mutex` held.
     [[nodiscard]] virtual size_t sizeUnlocked() const = 0;
     virtual void clearUnlocked() = 0;
-    /// Takes all elements out of the queue, in constant time.
-    [[nodiscard]] virtual std::unique_ptr<Batch> takeUnlocked() = 0;
+    /// Creates an empty batch with the memory for `capacity` elements.
+    [[nodiscard]] virtual std::unique_ptr<Batch> createBatch(size_t capacity) const = 0;
+    /// Moves all elements to `batch` (created by `createBatch`); the queue gets the memory of the batch in exchange.
+    virtual void moveToBatchUnlocked(Batch & batch) = 0;
 
     /// Data shared between callers of add()/flush()/shutdown(), and the saving thread
     std::mutex mutex;
@@ -249,6 +244,10 @@ protected:
 template <typename LogElement>
 class SystemLogQueue : public SystemLogQueueBase
 {
+    /// `queue` reallocates while `mutex` is held. libc++ relocates with std::move_if_noexcept, so an element
+    /// that can throw on move is deep-copied instead, and the critical section becomes O(queue size).
+    static_assert(std::is_nothrow_move_constructible_v<LogElement>);
+
 public:
     explicit SystemLogQueue(const SystemLogQueueSettings & settings_);
 
@@ -270,10 +269,11 @@ private:
 
     [[nodiscard]] size_t sizeUnlocked() const override;
     void clearUnlocked() override;
-    [[nodiscard]] std::unique_ptr<Batch> takeUnlocked() override;
+    [[nodiscard]] std::unique_ptr<Batch> createBatch(size_t capacity) const override;
+    void moveToBatchUnlocked(Batch & batch) override;
 
     // Queue is bounded. But its size is quite large to not block in all normal cases.
-    SystemLogElements<LogElement> queue;
+    std::vector<LogElement> queue;
 };
 
 
@@ -305,6 +305,7 @@ public:
     /// Additional engine SETTINGS added to the default table definition (when no custom engine is configured).
     static const char * getDefaultEngineSettings() { return ""; }
     static consteval size_t getDefaultMaxSize() { return 1048576; }
+    static consteval size_t getDefaultReservedSize() { return 8192; }
     static consteval size_t getDefaultFlushIntervalMilliseconds() { return 7500; }
     static consteval bool shouldNotifyFlushOnCrash() { return false; }
     static consteval bool shouldTurnOffLogger() { return false; }

@@ -492,7 +492,7 @@ void collectSymbolsFromELFSymbolTable(
         if (!symbol_table_entry->name
             || !symbol_table_entry->value
             || !symbolValueIsAddress(symbol_table_entry->info, symbol_table_entry->shndx)
-            || symbol_table_entry->name >= static_cast<size_t>(elf.end() - strings))
+            || strings + symbol_table_entry->name >= elf.end())
             continue;
 
         /// Find the name in strings table.

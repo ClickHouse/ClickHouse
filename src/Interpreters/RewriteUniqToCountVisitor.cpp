@@ -19,7 +19,7 @@ using Aliases = std::unordered_map<String, ASTPtr>;
 namespace
 {
 
-bool matchFnUniq(const String & name)
+bool matchFnUniq(String name)
 {
     return name == "uniq" || name == "uniqHLL12" || name == "uniqExact" || name == "uniqTheta" || name == "uniqCombined"
         || name == "uniqCombined64";

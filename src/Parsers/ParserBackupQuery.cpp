@@ -2,10 +2,12 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier_fwd.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/FieldFromAST.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/parseDatabaseAndTableName.h>
@@ -469,6 +471,21 @@ namespace
         ASTPtr cluster_host_ids;
     };
 
+    /// True if a change has a `{name:Type}` substitution as its value (wrapped into a Field like `disk(...)`).
+    bool hasQueryParameterValue(const SettingsChanges & changes)
+    {
+        for (const auto & change : changes)
+        {
+            CustomType custom;
+            if (!change.value.tryGet<CustomType>(custom) || std::string_view(custom.getTypeName()) != FieldFromASTImpl::name)
+                continue;
+
+            if (dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast->as<ASTQueryParameter>())
+                return true;
+        }
+        return false;
+    }
+
     /// A comma here means ParserList stopped mid-list: nothing that may follow a BACKUP/RESTORE SETTINGS
     /// clause starts with one.
     bool isAtListSeparator(IParser::Pos pos)
@@ -476,7 +493,7 @@ namespace
         return pos->type == TokenType::Comma;
     }
 
-    /// `default_aware` selects the pair parser that also accepts `name = DEFAULT`, `param_x = value` and `{name:Type}` values.
+    /// `default_aware` selects the pair parser that also accepts `name = DEFAULT` and `param_x = value`.
     bool parseSettingsList(IParser::Pos & pos, Expected & expected, ParsedSettings & res, bool default_aware)
     {
         auto parse_setting = [&]
@@ -579,8 +596,10 @@ namespace
                 ParsedSettings with_default;
                 const bool with_default_ok = parseSettingsList(pos, expected, with_default, /* default_aware= */ true);
 
-                /// Take the DEFAULT-aware reading only if it reads the whole clause and reinterprets no `param_x`.
-                if (with_default_ok && !isAtListSeparator(pos) && !with_default.has_parameter)
+                /// Take the DEFAULT-aware reading only if it reads the whole clause and reinterprets no
+                /// `param_x` or substitution value.
+                if (with_default_ok && !isAtListSeparator(pos) && !with_default.has_parameter
+                    && !hasQueryParameterValue(with_default.changes))
                 {
                     resolveDefaultedSubSettings(with_default);
                     moveParsedSettingsOut(with_default, settings, base_backup_name, cluster_host_ids);

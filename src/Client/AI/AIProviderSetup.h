@@ -164,10 +164,6 @@ private:
         String path;
         /// For `ModelServer`.
         ModelServer server;
-        /// For `AnthropicKey` and `OpenAIKey`: where the key is sent when it is not the provider
-        /// itself, which is the address of the `ANTHROPIC_BASE_URL` or of the `OPENAI_BASE_URL`
-        /// environment variable.
-        String base_url;
     };
 
     [[nodiscard]] VectorWithMemoryTracking<Option> findOptions() const;
@@ -178,9 +174,7 @@ private:
     std::optional<AIConfiguration> setUpAnthropicCLI(const String & path);
     std::optional<AIConfiguration> setUpModelServer(const ModelServer & server);
     /// `key_title` is how the key is called in the prompt: `OpenAI` for `OpenAI API key: `.
-    /// `keys_url` is where a key of the provider is created.
-    std::optional<AIConfiguration> setUpAPIKey(
-        const String & provider_name, const String & key_title, std::string_view keys_url, const Option & option);
+    std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & key_title, std::string_view keys_url);
     std::optional<AIConfiguration> setUpBedrock();
 
     bool askToSave(const Option & option);

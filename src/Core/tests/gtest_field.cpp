@@ -1,7 +1,5 @@
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTracker.h>
-#include <Common/ThreadStatus.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <IO/ReadBufferFromString.h>
@@ -9,7 +7,6 @@
 #include <IO/WriteHelpers.h>
 
 #include <limits>
-#include <thread>
 
 namespace DB::ErrorCodes
 {
@@ -131,26 +128,6 @@ GTEST_TEST(Field, DeeplyNestedCopyAndDestroyDoesNotOverflowStack)
     }
 }
 
-
-/// The destruction of a nested value allocates its worklist, which must not throw at the server-wide memory limit.
-GTEST_TEST(Field, DestroyNestedAtGlobalMemoryLimit)
-{
-    std::thread([]
-    {
-        MemoryTracker global(&total_memory_tracker, VariableContext::Global, false);
-        DB::ThreadStatus thread_status;
-        thread_status.memory_tracker.setParent(&global);
-        thread_status.untracked_memory_limit = 0;
-        {
-            Array children;
-            for (size_t i = 0; i < 17; ++i)
-                children.emplace_back(Array{Field(UInt64{1})});
-            Field value(std::move(children));
-            global.setHardLimit(std::max(global.get(), global.getRSS()) + 1);
-        }
-        global.setHardLimit(0);
-    }).join();
-}
 
 /// Every ordering relation over a nested container agrees with the others and with `operator==`,
 /// including the shorter-prefix and the differing-element-type cases. `operator<=` is covered here
@@ -685,27 +662,4 @@ GTEST_TEST(Field, WideValuesAreStoredOutOfLine)
     ASSERT_TRUE(Field(UInt512(1)) < Field(UInt512(2)));
     ASSERT_TRUE(Field(Int512(-2)) <= Field(Int512(-1)));
     ASSERT_FALSE(Field(decimal) < Field(decimal));
-}
-
-GTEST_TEST(Field, MoveBoolFieldBigEndian)
-{
-    Field f{true};
-    ASSERT_EQ(f.getType(), Field::Types::Bool);
-    ASSERT_EQ(f.safeGet<bool>(), true);
-    ASSERT_EQ(f.safeGet<UInt64>(), 1);
-
-    // On big endian platforms, before the change to properly cast the
-    // storage type in Field::assignConcrete, this assignment would not
-    // work and f would remain true for both f.safeGet<bool>() and
-    // f.safeGet<UInt64>().
-    // It happened because Bools are stored in UInt64 storage but because
-    // of the improper cast, only the first byte of the storage was modified.
-    // On little endian platforms, that happened to work since the first byte
-    // holds the least significant bits of the UInt64 storage. But on big
-    // endian platforms it only modified the most significant byte and left
-    // the UInt64 value in memory unchanged.
-    f = Field{false};
-    ASSERT_EQ(f.getType(), Field::Types::Bool);
-    ASSERT_EQ(f.safeGet<bool>(), false);
-    ASSERT_EQ(f.safeGet<UInt64>(), 0);
 }

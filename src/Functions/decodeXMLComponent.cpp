@@ -73,7 +73,7 @@ namespace
             {
                 const char * entity_pos = find_first_symbols<'&'>(src_pos, src_end);
 
-                if (static_cast<size_t>(src_end - entity_pos) <= strlen("lt;"))
+                if (entity_pos + strlen("lt;") >= src_end)
                     break;
 
                 /// Copy text between entities.
@@ -194,7 +194,7 @@ namespace
 
         static bool isValidNumericEntity(const char * src, const char * end, uint32_t & code_point)
         {
-            if (static_cast<size_t>(end - src) <= strlen("#"))
+            if (src + strlen("#") >= end)
                 return false;
 
             if (src[0] != '#' || (end - src > 1 + max_decimal_length_of_unicode_point))

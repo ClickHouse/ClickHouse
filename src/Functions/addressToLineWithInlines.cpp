@@ -40,10 +40,7 @@ protected:
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
-    ColumnPtr getResultColumn(
-        typename ColumnVector<UInt64>::ContainerView data,
-        size_t input_rows_count,
-        const std::function<void()> & check_cancellation) const override
+    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
     {
         auto result_strings_column = ColumnString::create();
         auto result_offsets_column = ColumnArray::ColumnOffsets::create();
@@ -54,7 +51,7 @@ protected:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            StringViews res = implCached(data[i], check_cancellation);
+            StringViews res = implCached(data[i]);
             for (auto & r : res)
                 result_strings.insertData(r.data(), r.size());
             current_offset += res.size();

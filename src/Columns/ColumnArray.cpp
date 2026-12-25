@@ -3,7 +3,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
@@ -17,7 +16,6 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/Hash.h>
 #include <base/arithmeticOverflow.h>
-#include <base/unaligned.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <algorithm>
@@ -484,7 +482,7 @@ void ColumnArray::insertData(const char * pos, size_t length)
     if (length)
     {
         const char * end = pos + length;
-        for (; static_cast<size_t>(end - pos) >= field_size; pos += field_size, ++elems)
+        for (; pos + field_size <= end; pos += field_size, ++elems)
             data->insertData(pos, field_size);
 
         if (pos != end)
@@ -502,7 +500,7 @@ ColumnArray::serializeValueIntoArena(size_t n, Arena & arena, char const *& begi
     size_t offset = offsetAt(n);
 
     char * pos = arena.allocContinue(sizeof(array_size), begin);
-    unalignedStoreLittleEndian<size_t>(pos, array_size);
+    memcpy(pos, &array_size, sizeof(array_size));
 
     std::string_view res(pos, sizeof(array_size));
 
@@ -520,7 +518,7 @@ char * ColumnArray::serializeValueIntoMemory(size_t n, char * memory, const ICol
     size_t array_size = sizeAt(n);
     size_t offset = offsetAt(n);
 
-    unalignedStoreLittleEndian<size_t>(memory, array_size);
+    memcpy(memory, &array_size, sizeof(array_size));
     memory += sizeof(array_size);
     for (size_t i = 0; i < array_size; ++i)
         memory = getData().serializeValueIntoMemory(offset + i, memory, settings);
@@ -1186,8 +1184,6 @@ ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
         return filterTuple(filt, result_size_hint);
     if (typeid_cast<const ColumnNullable *>(data.get()))
         return filterNullable(filt, result_size_hint);
-    if (typeid_cast<const ColumnLowCardinality *>(data.get()))
-        return filterLowCardinality(filt, result_size_hint);
     return filterGeneric(filt, result_size_hint);
 }
 
@@ -1307,11 +1303,6 @@ void ColumnArray::filter(FilterView filt)
     if (typeid_cast<const ColumnNullable *>(data_ptr))
     {
         filterNullable(filt);
-        return;
-    }
-    if (typeid_cast<const ColumnLowCardinality *>(data_ptr))
-    {
-        filterLowCardinality(filt);
         return;
     }
     filterGeneric(filt);
@@ -1503,21 +1494,6 @@ ColumnPtr ColumnArray::filterNullable(FilterView filt, ssize_t result_size_hint)
             filtered_array_of_nested.getDataPtr(),
             std::move(res_null_map)),
         filtered_offsets);
-}
-
-ColumnPtr ColumnArray::filterLowCardinality(FilterView filt, ssize_t result_size_hint) const
-{
-    if (getOffsets().empty())
-        return ColumnArray::create(data);
-
-    /// Filter the array of indexes as an array of numbers and keep the dictionary.
-    const auto & low_cardinality = assert_cast<const ColumnLowCardinality &>(*data);
-    auto filtered_indexes_owner = ColumnArray::create(low_cardinality.getIndexesPtr(), offsets)->filter(filt, result_size_hint);
-    const auto & filtered_indexes = assert_cast<const ColumnArray &>(*filtered_indexes_owner);
-
-    return ColumnArray::create(
-        ColumnLowCardinality::create(low_cardinality.getDictionaryPtr(), filtered_indexes.getDataPtr(), low_cardinality.isSharedDictionary()),
-        filtered_indexes.getOffsetsPtr());
 }
 
 ColumnPtr ColumnArray::filterTuple(FilterView filt, ssize_t result_size_hint) const
@@ -1759,28 +1735,6 @@ void ColumnArray::filterNullable(FilterView filt)
     {
         filterArraysImplInPlace<UInt8>(mutable_nullable.getNullMapData(), res_offsets, filt);
     }
-}
-
-void ColumnArray::filterLowCardinality(FilterView filt)
-{
-    size_t size = getOffsets().size();
-    if (size != filt.size())
-        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
-
-    if (size == 0)
-        return;
-
-    /// As in `filterTuple`, `data` may be shared with another `ColumnArray`: clone it first, into a
-    /// temporary, so that the filter does not change the other owner and `data` is never moved-from.
-    if (std::as_const(data)->use_count() > 1)
-    {
-        auto cloned_data = IColumn::mutate(data);
-        data = std::move(cloned_data);
-    }
-
-    /// Filter the indexes as arrays of numbers, directly in the buffers of this column: a temporary
-    /// `ColumnArray` over them would share their ownership, and in-place filtering requires it unique.
-    assert_cast<ColumnLowCardinality &>(*data).filterArrayElements(getOffsets(), filt);
 }
 
 void ColumnArray::filterGeneric(FilterView filt)
@@ -2263,7 +2217,7 @@ void ColumnArray::takeExactDynamicStructureFrom(const IColumn & source)
     data->takeExactDynamicStructureFrom(source_array->getData());
 }
 
-void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
+void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -2282,7 +2236,7 @@ void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<C
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Data column is invalid");
 
-    data->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
+    data->takeOrCalculateStatisticsFrom(nested_source_columns);
 }
 
 ColumnPlanes ColumnArray::getPlanes() const

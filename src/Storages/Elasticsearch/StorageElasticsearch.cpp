@@ -119,7 +119,7 @@ std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool esca
     if (path.empty() || path.contains('`'))
         return std::nullopt;
 
-    if (escape_dots_in_keys && (path.contains("%2E") || path.contains("%25")))
+    if (escape_dots_in_keys && path.contains("%2E"))
         return std::nullopt;
 
     if (!hasOnlyPlainKeys(path))
@@ -470,7 +470,7 @@ ENGINE = Elasticsearch('url', 'index'[, 'user', 'password'][, query('...')][, ke
 ```
 
 <Note>
-The Elasticsearch integration is in  Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is in Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;

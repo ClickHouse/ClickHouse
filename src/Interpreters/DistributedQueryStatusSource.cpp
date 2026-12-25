@@ -30,7 +30,7 @@ DistributedQueryStatusSource::DistributedQueryStatusSource(
     ContextPtr context_,
     const Strings & hosts_to_wait,
     const char * logger_name)
-    : ISource(std::move(block))
+    : ISource(block)
     , zookeeper_name(zookeeper_name_)
     , node_path(zk_node_path)
     , replicas_path(zk_replicas_path)
@@ -157,7 +157,7 @@ ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const String & 
 
 ZooKeeperRetriesInfo DistributedQueryStatusSource::getRetriesInfo() const
 {
-    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRefSlow();
+    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRef();
     return ZooKeeperRetriesInfo(
         config_ref.getInt("distributed_ddl_keeper_max_retries", 5),
         config_ref.getInt("distributed_ddl_keeper_initial_backoff_ms", 100),

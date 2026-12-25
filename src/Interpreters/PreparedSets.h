@@ -14,7 +14,7 @@
 #include <Interpreters/FutureSetSettings.h>
 #include <Interpreters/SetKeys.h>
 #include <Interpreters/SetSpillable.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -76,8 +76,8 @@ public:
     virtual SetPtr buildOrderedSetInplace(const ContextPtr & context) = 0;
 
     /// The same, but never runs the subquery that fills the set: returns null if it is not built yet.
-    /// For consult-only callers, e.g. `ConditionSelectivityEstimator`, which wants a single selectivity number,
-    /// and the `NOT IN` atoms of a minmax skip index, which can skip only a granule that holds one value.
+    /// Its only caller is `ConditionSelectivityEstimator`, which wants a single selectivity number;
+    /// every other caller consumes the elements to prune or read data and so is entitled to build.
     /// A cost model that executes a subquery gives planning a side effect of unbounded cost, for a
     /// result the plan may end up not needing at all, so any further consult-only caller belongs here.
     SetPtr getOrderedSetIfAlreadyBuilt(const ContextPtr & context);
@@ -133,10 +133,7 @@ using FutureSetFromStoragePtr = std::shared_ptr<FutureSetFromStorage>;
 class FutureSetFromTuple final : public FutureSet
 {
 public:
-    /// With source_node_, the source AST is built from it on the first getSourceAST call; only remote filters read it.
-    FutureSetFromTuple(
-        Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits,
-        QueryTreeNodePtr source_node_ = nullptr);
+    FutureSetFromTuple(Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits);
 
     SetPtr get() const override { return set; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;
@@ -153,7 +150,7 @@ public:
     /// `getHash()`. Callers must check the set is small enough to justify the O(N log N) cost
     /// (see `query_plan_max_set_size_for_projection_match`).
     Hash getContentHash() const;
-    ASTPtr getSourceAST() const override;
+    ASTPtr getSourceAST() const override { return ast; }
     Columns getKeyColumns() const;
     /// Number of rows on the right-hand side *before* deduplication — the full length of the
     /// original `IN (...)` list, including repeated and `NULL` values. Available in O(1) and without
@@ -168,9 +165,7 @@ private:
 
     Hash hash;
     mutable Hash content_hash{};
-    mutable ASTPtr ast;
-    mutable QueryTreeNodePtr source_node;
-    mutable OnceFlag source_ast_once;
+    ASTPtr ast;
     SetPtr set;
     mutable SetKeyColumns set_key_columns;
     mutable OnceFlag fill_set_elements_once;
@@ -329,8 +324,7 @@ public:
     /// The set lives in a table (`ENGINE = Set`, or `SharedSet` in ClickHouse Cloud), so it is mutable:
     /// both hand over the table's own `Set` object, which an `INSERT` writes into in place.
     FutureSetFromStoragePtr addFromStorage(const Hash & key, ASTPtr ast, SetPtr set_, StorageID storage_id);
-    FutureSetFromTuplePtr addFromTuple(
-        const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node = nullptr);
+    FutureSetFromTuplePtr addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings);
 
     FutureSetFromSubqueryPtr addFromSubquery(
         const Hash & key,

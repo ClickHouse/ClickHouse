@@ -79,7 +79,7 @@ bool ParserUpdateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     /// but it can parse
     /// (1 AS x)
     /// which we should not allow as well.
-    if (query->predicate->hasAlias())
+    if (!query->predicate->tryGetAlias().empty())
         return false;
 
     if (s_settings.ignore(pos, expected))

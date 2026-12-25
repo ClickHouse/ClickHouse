@@ -33,7 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
-    extern const int NOT_IMPLEMENTED;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -320,7 +320,7 @@ TextIndexTokenPositions readTokenPositions(
         return positions;
     }
 
-    positions.stream = sources.positions_file.openStream(token_info);
+    positions.stream = sources.positions_file.openStream();
     auto & stream = *positions.stream;
 
     /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
@@ -335,8 +335,7 @@ TextIndexTokenPositions readTokenPositions(
     return positions;
 }
 
-/// One cursor per unique token. A raw list is read whole into a flat array, where a document's rank is its index;
-/// a compressed one is walked lazily through its block index.
+/// One cursor per unique token. A list without a block index is read whole into a flat array, where a document's rank is its index.
 std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens & phrase, const TextIndexPhraseSources & sources)
 {
     std::vector<PostingListCursorPtr> cursors;
@@ -345,15 +344,17 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
     {
         const auto & token = phrase.unique_tokens[u];
         const auto & token_info = *phrase.unique_infos[u];
-        if (token_info.header & PostingsSerialization::Flags::RawPostings)
+        if (!(token_info.header & PostingsSerialization::Flags::HasBlockIndex))
         {
-            auto docs = std::make_shared<PaddedPODArray<UInt32>>();
-            if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
+            auto read_postings = [&]
             {
-                docs->assign(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
-            }
-            else
-            {
+                auto docs = std::make_shared<PaddedPODArray<UInt32>>();
+                if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
+                {
+                    docs->assign(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
+                    return docs;
+                }
+
                 std::unique_ptr<MergeTreeReaderStream> local_stream;
                 MergeTreeReaderStream * stream = nullptr;
                 if (auto it = sources.postings_streams.find(token); it != sources.postings_streams.end())
@@ -364,27 +365,35 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
                 for (size_t segment_idx = 0; segment_idx < token_info.offsets.size(); ++segment_idx)
                 {
                     stream->seekToMark({token_info.offsets[segment_idx], 0});
-                    sources.postings_serialization.deserializeToArray(*stream->getDataBuffer(), token_info, segment_idx, *docs, /*weights=*/ nullptr);
+                    sources.postings_serialization.deserializeToArray(*stream->getDataBuffer(), token_info, segment_idx, *docs);
                 }
+                return docs;
+            };
+
+            /// A list larger than a raw one is decoded once and shared through the postings cache, e.g. by the slices of a part.
+            PaddedPODArrayPtr docs;
+            if ((token_info.header & PostingsSerialization::Flags::RawPostings) || !sources.postings_cache)
+            {
+                docs = read_postings();
             }
-            cursors.push_back(std::make_shared<PostingListCursor>(PaddedPODArrayPtr(std::move(docs))));
+            else
+            {
+                auto key = TextIndexPostingsCache::hash(
+                    sources.granule.getIndexIdForCaches(), token_info.offsets.front(), static_cast<UInt8>(TextIndexPostingsCacheKind::FlatList));
+                auto cell = sources.postings_cache->getOrSet(
+                    key, [&] { return std::make_shared<TextIndexPostingsCacheCell>(PaddedPODArrayPtr(read_postings())); });
+                docs = std::get<PaddedPODArrayPtr>(cell->value);
+            }
+            cursors.push_back(std::make_shared<PostingListCursor>(std::move(docs)));
         }
         else
         {
-            /// The posting list codec `none` writes no block index. A new phrase search index cannot use it, but an index
-            /// declared before that check can.
-            if (!(token_info.header & PostingsSerialization::Flags::HasBlockIndex))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Phrase search in text index {} is not supported: its posting lists were written with the posting list codec 'none'. "
-                    "Rebuild the index with a posting list codec",
-                    sources.granule.getIndexIdForCaches());
-
             auto [it, inserted] = sources.postings_streams.try_emplace(token);
             if (inserted)
                 it->second = sources.make_postings_stream(token_info);
 
             cursors.push_back(std::make_shared<PostingListCursor>(
-                *it->second, token_info, sources.granule.getScoringKind(), sources.postings_cache, sources.granule.getIndexIdForCaches()));
+                *it->second, token_info, sources.postings_cache, sources.granule.getIndexIdForCaches()));
         }
     }
     return cursors;
@@ -417,10 +426,10 @@ std::shared_ptr<TextIndexPhraseStream> TextIndexPhraseStream::create(const TextS
     cursors.reserve(num_tokens);
     for (size_t u = 0; u < num_tokens; ++u)
     {
-        if (phrase->unique_infos[u]->header & PostingsSerialization::Flags::RawPostings)
-            cursors.emplace_back(std::move(postings_cursors[u]));
-        else
+        if (phrase->unique_infos[u]->header & PostingsSerialization::Flags::HasBlockIndex)
             cursors.emplace_back(std::move(postings_cursors[u]), *phrase->unique_infos[u]);
+        else
+            cursors.emplace_back(std::move(postings_cursors[u]));
 
         if (!cursors.back().valid())
             return stream;
@@ -541,17 +550,20 @@ std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MergeTreeReaderSettings & settings)
 {
+    if (index_format.version != 2)
+        return std::nullopt;
+
     const auto positions_substream = std::ranges::find_if(
         index_format.substreams,
         [](const auto & substream) { return substream.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });
 
     if (positions_substream == index_format.substreams.end())
-        return std::nullopt;
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index.index.name);
 
     return TextIndexPositionsFile(index, part_info, settings, *positions_substream);
 }
 
-std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream(const TokenPostingsInfo & token_info) const
+std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream() const
 {
     /// use_page_cache_lookahead: the stream reads one token's positions forward, and its read range ends with them.
     /// The file is opened by the first read.
@@ -560,7 +572,7 @@ std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream(const 
         index->getFileName(),
         substream,
         *settings,
-        /*expected_buffer_size=*/ token_info.position_bytes,
+        /*expected_buffer_size=*/ std::nullopt,
         /*use_page_cache_lookahead=*/ true);
 }
 

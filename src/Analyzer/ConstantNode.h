@@ -59,13 +59,16 @@ public:
 
     /// Get constant value as a `Field` (materializes it). Prefer the typed getters below where a caller
     /// only needs a scalar - they avoid the `Field`.
-    Field getValue() const;
+    Field getValue() const
+    {
+        if (auto deferred_field = tryGetDeferredField())
+            return *deferred_field;
+        return getConstantValue().getField();
+    }
 
-    /// A long tuple of plain literals, such as the right side of `x IN (1, 2, ...)`, keeps its values in one column
-    /// with a row per element until its column is needed. Returns that column until then, else nullptr.
-    /// It is a `ColumnString`, a `ColumnUInt64` (all elements are unsigned) or a `ColumnInt64` (some are signed);
-    /// the tuple type gives the type of each element.
-    ColumnPtr tryGetDeferredValues() const;
+    /// A long tuple of plain literals, such as the right side of `x IN (1, 2, ...)`, keeps its `Field` until its column
+    /// is needed. Returns that `Field` (kept alive by the result) until then, else nullptr.
+    std::shared_ptr<const Field> tryGetDeferredField() const;
 
     /// Typed value accessors - read the constant without materializing a `Field` (delegate to ConstantValue).
     bool isNull() const { return getConstantValue().isNull(); }
@@ -155,7 +158,7 @@ protected:
     ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
 private:
-    /// The values and the type of a deferred constant, and its `ConstantValue` once built. Clones share it.
+    /// The `Field` and the type of a deferred constant, and its `ConstantValue` once built. Clones share it.
     struct DeferredValue;
     using ValueOrDeferred = std::variant<ConstantValue, std::shared_ptr<DeferredValue>>;
 

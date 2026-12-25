@@ -24,10 +24,10 @@ SELECT arrayMap(x -> (x.1, hex(reinterpretAsUInt64(x.2))), timeSeriesGroupArray(
 SELECT arrayMap(x -> (x.1, hex(reinterpretAsUInt64(x.2))), timeSeriesGroupArray([95, 95]::Array(UInt32), [0., -0.]::Array(Float64)));
 SELECT arrayMap(x -> (x.1, hex(reinterpretAsUInt64(x.2))), timeSeriesGroupArray([95, 95]::Array(UInt32), [-0., 0.]::Array(Float64)));
 
--- A serialized state with the stale marker (format version, number of samples, timestamp, value) keeps it,
+-- A state saved by earlier versions kept the stale marker that came after a NaN. It keeps it,
 -- and merging it with a new state at the same timestamp applies the rule above in either order.
 WITH
-    CAST(unhex('020001000000000000005F000000020000000000F07F'), 'AggregateFunction(timeSeriesGroupArray, UInt32, Float64)') AS saved,
+    CAST(unhex('010001000000000000005F000000020000000000F07F'), 'AggregateFunction(timeSeriesGroupArray, UInt32, Float64)') AS saved,
     timeSeriesGroupArrayState(95::UInt32, nan::Float64) AS new
 SELECT
     arrayMap(x -> (x.1, hex(reinterpretAsUInt64(x.2))), finalizeAggregation(saved)),
