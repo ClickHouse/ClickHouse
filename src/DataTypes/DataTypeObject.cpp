@@ -21,6 +21,7 @@
 #include <DataTypes/Serializations/SerializationObjectDistinctPaths.h>
 #include <DataTypes/Serializations/SerializationObjectCombinedPath.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnObject.h>
@@ -1400,7 +1401,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getRuntimePathSubcolum
     if (make_nullable)
         return DB::IDataType::getSubcolumnInfo(variant_subcolumn_name, runtime_data, initial_array_level, throw_if_null, allow_dynamic_subcolumns);
 
-    const auto values_type = runtime_type.getVariant(ColumnObject::DEFAULT_TYPE_VARIANT_DISCRIMINATOR);
+    const auto & values_type = runtime_type.getVariant(ColumnObject::DEFAULT_TYPE_VARIANT_DISCRIMINATOR);
     const String values_name = values_type->getName();
     std::string_view inner_subcolumn;
     if (variant_subcolumn_name == values_name)
@@ -1421,9 +1422,14 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getRuntimePathSubcolum
     }
 
     const auto * column_variant = runtime_data.column ? &assert_cast<const ColumnVariant &>(*runtime_data.column) : nullptr;
-    auto variant_0_data = SubstreamData(values_type->getDefaultSerialization())
+    auto variant_0_data = SubstreamData(
+                              runtime_data.serialization
+                                  ? removeNamedSerializationAndCast<SerializationVariant>(runtime_data.serialization)
+                                        .getVariantSerialization(ColumnObject::DEFAULT_TYPE_VARIANT_DISCRIMINATOR)
+                                  : values_type->getDefaultSerialization())
                               .withType(values_type)
-                              .withColumn(column_variant ? ColumnObject::getDefaultTypeDynamicPathValuesColumn(*column_variant) : nullptr);
+                              .withColumn(column_variant ? ColumnObject::getDefaultTypeDynamicPathValuesColumn(*column_variant) : nullptr)
+                              .withSerializationInfo(runtime_data.serialization_info);
 
     SubstreamData prev_data = variant_0_data;
     ISerialization::SubstreamPath inner_substreams_path;

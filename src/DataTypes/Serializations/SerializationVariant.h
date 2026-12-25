@@ -86,6 +86,7 @@ public:
     static bool isElementSubcolumn(const SubstreamPath & path, const String & element_name);
     size_t allocatedBytes() const override;
     bool supportsPooling() const override;
+    const SerializationPtr & getVariantSerialization(size_t i) const { return variant_serializations[i]; }
 
     void enumerateStreams(
         EnumerateStreamsSettings & settings,
