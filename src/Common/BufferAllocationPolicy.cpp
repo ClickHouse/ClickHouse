@@ -1,5 +1,4 @@
 #include <Common/BufferAllocationPolicy.h>
-#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 #include <algorithm>
@@ -20,9 +19,9 @@ public:
         chassert(buffer_size > 0);
     }
 
-    [[nodiscard]] size_t getBufferNumber() const override { return buffer_number; }
+    size_t getBufferNumber() const override { return buffer_number; }
 
-    [[nodiscard]] size_t getBufferSize() const override
+    size_t getBufferSize() const override
     {
         chassert(buffer_number > 0);
         return buffer_size;
@@ -62,9 +61,9 @@ public:
         chassert(max_size > 0);
     }
 
-    [[nodiscard]] size_t getBufferNumber() const override { return buffer_number; }
+    size_t getBufferNumber() const override { return buffer_number; }
 
-    [[nodiscard]] size_t getBufferSize() const override
+    size_t getBufferSize() const override
     {
         chassert(buffer_number > 0);
         return current_size;
@@ -85,8 +84,7 @@ public:
 
         if (0 == ((buffer_number - 1) % multiply_threshold))
         {
-            if (common::mulOverflow(current_size, multiply_factor, current_size))
-                current_size = max_size;
+            current_size *= multiply_factor;
             current_size = std::min(current_size, max_size);
         }
     }

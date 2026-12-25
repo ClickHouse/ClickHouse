@@ -36,9 +36,9 @@ private:
     {
         explicit StorageData(const StorageInfo & storage_info, LoggerPtr log_);
 
-        [[nodiscard]] size_t getColumnsNum() const { return table_description.sample_block.columns(); }
+        size_t getColumnsNum() const { return table_description.sample_block.columns(); }
 
-        [[nodiscard]] const Block & getSampleBlock() const { return table_description.sample_block; }
+        const Block & getSampleBlock() const { return table_description.sample_block; }
 
         using ArrayInfo = UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo>;
 
@@ -188,7 +188,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
+    /// current_lsn converted from String to Int64 via getLSNValue().
     UInt64 lsn_value;
 
     size_t max_block_size;

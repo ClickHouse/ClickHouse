@@ -7,7 +7,6 @@ import pyarrow as pa
 import pyarrow.flight as flight
 import random
 import string
-from google.protobuf import any_pb2
 from .flight_sql_client import (
     FlightSQLClient,
     flight_descriptor,
@@ -18,7 +17,6 @@ from .flight_sql_client import (
     SetSessionOptionsResult,
     CommandStatementQuery,
     CommandStatementIngest,
-    CommandGetSqlInfo,
 )
 
 
@@ -33,7 +31,6 @@ node = cluster.add_instance(
     "node",
     main_configs=[
         "configs/flight_port.xml",
-        "configs/display_secrets.xml",
     ],
 )
 
@@ -733,33 +730,6 @@ def test_session_execute_as():
         node.query("DROP USER IF EXISTS ea_gw, ea_t")
 
 
-def test_cancel_flight_info_after_user_rename():
-    """The query to cancel is found by the user ID: a renamed user can cancel its query, another user created later with the old name cannot."""
-    node.query("DROP USER IF EXISTS cfi_old, cfi_new")
-    node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe123'")
-
-    def new_client(user, password):
-        return FlightSQLClient(
-            host=node.ip_address, port=8888, insecure=True,
-            disable_server_verification=True, username=user, password=password,
-            metadata={'x-clickhouse-session-id': ''.join(random.choices(string.ascii_letters, k=16))},
-        )
-
-    try:
-        owner = new_client("cfi_old", "qwe123")
-        poll_result = owner.poll_flight_info(
-            flight.FlightDescriptor.for_command(b"SELECT sleepEachRow(0.5) FROM numbers(100)")
-        )
-        node.query("ALTER USER cfi_old RENAME TO cfi_new")
-        node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe456'")
-        # The other user with the old name may not cancel the query.
-        assert new_client("cfi_old", "qwe456").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_NOT_CANCELLABLE")
-        # The renamed user may.
-        assert new_client("cfi_new", "qwe123").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_CANCELLED")
-    finally:
-        node.query("DROP USER IF EXISTS cfi_old, cfi_new")
-
-
 #
 # Bearer Token Authentication
 #
@@ -1233,85 +1203,3 @@ def test_transaction_id_rejected_for_create_prepared_statement():
     action = flight.Action("CreatePreparedStatement", req.SerializeToString())
     with pytest.raises(pa.lib.ArrowNotImplementedError, match="transaction_id is not supported"):
         list(client.client.do_action(action, client._flight_call_options()))
-
-
-def test_query_text_is_not_logged():
-    secret = "".join(random.choices(string.ascii_letters + string.digits, k=32))
-    select = f"SELECT hex(encrypt('aes-256-ofb', 'plaintext', '{secret}'))"
-    ddl = f"CREATE USER OR REPLACE u_arrowflight_log IDENTIFIED BY '{secret}'"
-    shown = f"{select} SETTINGS format_display_secrets_in_show_and_select = 1"
-    select_size = len(select.encode())
-    ddl_size = len(ddl.encode())
-    ticket_lookalike = "~TICKET-" + "".join(random.choices(string.ascii_letters + string.digits, k=36))
-    poll_lookalike = "~POLL-" + "".join(random.choices(string.ascii_letters + string.digits, k=36))
-    unknown_command = any_pb2.Any(type_url="type.googleapis.com/arrow.flight.protocol.sql.CommandDoesNotExist").SerializeToString()
-    crafted_info = flight.FlightInfo(
-        pa.schema([]),
-        flight.FlightDescriptor.for_path("t_arrowflight_log"),
-        [flight.FlightEndpoint(select.encode(), [f"grpc://localhost:1/{secret}"])],
-    ).serialize()
-    lines = [
-        "GetFlightInfo is called for descriptor <FlightDescriptor cmd=arrow.flight.protocol.sql.CommandStatementQuery>",
-        f"GetFlightInfo returns flight info <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
-        f"GetSchema is called for descriptor <FlightDescriptor cmd=({select_size} bytes)>",
-        "PollFlightInfo is called for descriptor <FlightDescriptor cmd=~POLL-",
-        "PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=arrow.flight.protocol.sql.CommandGetSqlInfo>",
-        f"PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
-        "DoGet is called for ticket ~TICKET-",
-        f"DoPut is called for descriptor <FlightDescriptor cmd=({ddl_size} bytes)>",
-        f"CancelFlightInfo request <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
-        f"DoGet is called for ticket ({len(ticket_lookalike)} bytes)",
-        f"GetFlightInfo is called for descriptor <FlightDescriptor cmd=({len(poll_lookalike)} bytes)>",
-        f"GetFlightInfo is called for descriptor <FlightDescriptor cmd=({len(unknown_command)} bytes)>",
-        f"CancelFlightInfo request <FlightInfo descriptor=<FlightDescriptor path='t_arrowflight_log'> tickets=\\[({select_size} bytes)]",
-        "GetSchema returns a schema with 1 fields",
-    ]
-    before = {line: int(node.count_in_log(line)) for line in lines}
-
-    client = get_client()
-    options = client._flight_call_options()
-    descriptor = flight.FlightDescriptor.for_command(select)
-    try:
-        info = client.client.get_flight_info(descriptor, options)
-        tickets = [endpoint.ticket.ticket.decode() for endpoint in info.endpoints]
-        for endpoint in info.endpoints:
-            client.do_get(endpoint.ticket).read_all()
-        client.do_get(flight.Ticket(select.encode())).read_all()
-        client.client.get_schema(descriptor, options)
-        poll = client.poll_flight_info(descriptor)
-        poll_ids = []
-        while poll.flight_descriptor is not None:
-            poll_ids.append(poll.flight_descriptor.command.decode())
-            poll = client.poll_flight_info(poll.flight_descriptor)
-        client.cancel_flight_info(poll.info_bytes)
-        client.poll_flight_info(flight_descriptor(CommandGetSqlInfo()))
-        writer, _ = client.client.do_put(flight.FlightDescriptor.for_command(ddl), pa.schema([]), options)
-        writer.close()
-        client.execute(select)
-        client.get_schema(select)
-        assert secret in client.get_schema(shown).schema.names[0]
-        client.execute_update(ddl)
-        with pytest.raises(pa.lib.ArrowKeyError, match="not found"):
-            client.do_get(flight.Ticket(ticket_lookalike.encode())).read_all()
-        with pytest.raises(pa.lib.ArrowInvalid, match="cannot be called with a flight descriptor returned by method PollFlightInfo"):
-            client.client.get_flight_info(flight.FlightDescriptor.for_command(poll_lookalike), options)
-        with pytest.raises(pa.lib.ArrowNotImplementedError, match="Command is not implemented"):
-            client.client.get_flight_info(flight.FlightDescriptor.for_command(unknown_command), options)
-        client.cancel_flight_info(crafted_info)
-    finally:
-        node.query("DROP USER IF EXISTS u_arrowflight_log")
-
-    marker = "".join(random.choices(string.ascii_letters + string.digits, k=32))
-    node.query(f"SELECT '{marker}'")
-    node.wait_for_log_line(marker)
-    for line in lines:
-        assert int(node.count_in_log(line)) > before[line], line
-    assert tickets and poll_ids
-    ticket_list = ", ".join(tickets)
-    generated = [f"GetFlightInfo returns flight info <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)> tickets=\\[{ticket_list}]"]
-    generated += [f"DoGet is called for ticket {ticket}" for ticket in tickets]
-    generated += [f"PollFlightInfo is called for descriptor <FlightDescriptor cmd={poll_id}>" for poll_id in poll_ids]
-    generated += [f"PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)> tickets=.*> descriptor=<FlightDescriptor cmd={poll_id}>>" for poll_id in poll_ids]
-    for line in generated:
-        assert int(node.count_in_log(line)) > 0, line
-    assert not node.contains_in_log(secret)

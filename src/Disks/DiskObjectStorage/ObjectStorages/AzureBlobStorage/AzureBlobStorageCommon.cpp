@@ -15,9 +15,6 @@
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/StringUtils.h>
-#include <Common/formatReadable.h>
-#include <base/arithmeticOverflow.h>
 #include <Common/re2.h>
 #include <Core/Settings.h>
 #include <Poco/Exception.h>
@@ -32,7 +29,6 @@ namespace ProfileEvents
     extern const Event AzureGetProperties;
     extern const Event DiskAzureGetProperties;
     extern const Event AzureCreateContainer;
-    extern const Event AzureClients;
     extern const Event DiskAzureCreateContainer;
 
     extern const Event AzureGetRequestThrottlerCount;
@@ -61,7 +57,7 @@ namespace Setting
     extern const SettingsUInt64 azure_min_upload_part_size;
     extern const SettingsUInt64 azure_max_upload_part_size;
     extern const SettingsUInt64 azure_max_single_part_copy_size;
-    extern const SettingsNonZeroUInt64 azure_max_blocks_in_multipart_upload;
+    extern const SettingsUInt64 azure_max_blocks_in_multipart_upload;
     extern const SettingsUInt64 azure_max_unexpected_write_error_retries;
     extern const SettingsUInt64 azure_max_inflight_parts_for_one_file;
     extern const SettingsUInt64 azure_strict_upload_part_size;
@@ -95,10 +91,9 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
+    extern const int AZURE_BLOB_STORAGE_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int INVALID_SETTING_VALUE;
 }
 
 namespace AzureBlobStorage
@@ -218,21 +213,13 @@ String ContainerClientWrapper::GetBlobPath(const String & blob_name) const
         "Failed to parse Azure connection string or blob URL: {}", e.what());
 }
 
-/// The connection string the clients are created from. A disk can set it together with an `endpoint`, whose host
-/// the clients then do not use. The default-constructed `auth_method` of a SAS or catalog path is empty.
-static const String & getClientConnectionString(const ConnectionParams & params)
-{
-    const auto & connection_string = std::get<ConnectionString>(params.auth_method).toUnderType();
-    return connection_string.empty() ? params.endpoint.storage_account_url : connection_string;
-}
-
 String ConnectionParams::getConnectionURL() const
 {
     if (std::holds_alternative<ConnectionString>(auth_method))
     {
         try
         {
-            auto parsed_connection_string = Azure::Storage::_internal::ParseConnectionString(getClientConnectionString(*this));
+            auto parsed_connection_string = Azure::Storage::_internal::ParseConnectionString(endpoint.storage_account_url);
             return parsed_connection_string.BlobServiceUrl.GetAbsoluteUrl();
         }
         catch (const std::logic_error & e)
@@ -244,59 +231,26 @@ String ConnectionParams::getConnectionURL() const
     return endpoint.storage_account_url;
 }
 
-static bool isServerManagedCredential(const AuthMethod & auth_method)
+String ConnectionParams::getConnectionURLWithoutQuery() const
 {
-    return std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(auth_method)
-        || std::holds_alternative<std::shared_ptr<Azure::Identity::ManagedIdentityCredential>>(auth_method);
-}
+    if (std::holds_alternative<ConnectionString>(auth_method))
+    {
+        try
+        {
+            /// `ParseConnectionString` appends the SAS of the connection string to `BlobServiceUrl` as its query.
+            auto url = Azure::Storage::_internal::ParseConnectionString(endpoint.storage_account_url).BlobServiceUrl;
+            const auto query = url.GetQueryParameters();
+            for (const auto & [key, value] : query)
+                url.RemoveQueryParameter(key);
+            return url.GetAbsoluteUrl();
+        }
+        catch (const std::logic_error & e)
+        {
+            translateAzureSdkParseError(e);
+        }
+    }
 
-[[noreturn]] static void throwServerCredentialsRestricted()
-{
-    throw Exception(
-        ErrorCodes::ACCESS_DENIED,
-        "Azure access from user queries is not allowed to use the server's own identity (AKS workload identity "
-        "or the machine's managed identity). Provide explicit credentials: an `account_name` and `account_key`, "
-        "a connection string, or a SAS token"
-#if !CLICKHOUSE_CLOUD
-        ", or enable the setting `s3_allow_server_credentials_in_user_queries`"
-#endif
-        ".");
-}
-
-bool ConnectionParams::usesServerManagedCredentials() const
-{
-    /// A request authorized by SAS does not use `auth_method`.
-    return endpoint.sas_auth.empty() && endpoint.additional_params.empty() && isServerManagedCredential(auth_method);
-}
-
-bool ConnectionParams::checkOrDropServerManagedCredentials() const
-{
-    if (!forbid_implicit_credentials || !usesServerManagedCredentials())
-        return false;
-
-    if (anonymous_fallback_for_server_credentials)
-        return true;
-
-    throwServerCredentialsRestricted();
-}
-
-void ConnectionParams::checkSessionMayUseServerIdentity(bool restrict_server_credentials) const
-{
-    if (restrict_server_credentials && follows_session_restriction && !forbid_implicit_credentials && usesServerManagedCredentials())
-        throwServerCredentialsRestricted();
-}
-
-void ConnectionParams::checkSessionMayUseServerIdentityIgnoringSharedFlag(bool restrict_server_credentials) const
-{
-    if (restrict_server_credentials && follows_session_restriction && usesServerManagedCredentials())
-        throwServerCredentialsRestricted();
-}
-
-AuthMethod ConnectionParams::getPermittedAuthMethod() const
-{
-    if (checkOrDropServerManagedCredentials())
-        throwServerCredentialsRestricted();
-    return auth_method;
+    return endpoint.storage_account_url.substr(0, endpoint.storage_account_url.find_first_of("?#"));
 }
 
 static String getURLWithoutQuery(Azure::Core::Url url)
@@ -307,28 +261,10 @@ static String getURLWithoutQuery(Azure::Core::Url url)
     return url.GetAbsoluteUrl();
 }
 
-String ConnectionParams::getConnectionURLWithoutQuery() const
-{
-    if (std::holds_alternative<ConnectionString>(auth_method))
-    {
-        try
-        {
-            /// `ParseConnectionString` appends the SAS of the connection string to `BlobServiceUrl` as its query.
-            return getURLWithoutQuery(Azure::Storage::_internal::ParseConnectionString(getClientConnectionString(*this)).BlobServiceUrl);
-        }
-        catch (const std::logic_error & e)
-        {
-            translateAzureSdkParseError(e);
-        }
-    }
-
-    return String(stripQueryAndFragment(endpoint.storage_account_url));
-}
-
 String ConnectionParams::getContainerURLWithoutSAS() const
 {
     /// Both branches must give the URL that `createForContainer` uses.
-    if (endpoint.sas_auth.empty() && endpoint.additional_params.empty() && std::holds_alternative<ConnectionString>(auth_method))
+    if (endpoint.sas_auth.empty() && std::holds_alternative<ConnectionString>(auth_method))
     {
         try
         {
@@ -372,9 +308,6 @@ std::unique_ptr<ServiceClient> ConnectionParams::createForService() const
 {
     try
     {
-        if (checkOrDropServerManagedCredentials())
-            return std::make_unique<ServiceClient>(endpoint.getServiceEndpoint(), client_options);
-
         return std::visit([this]<typename T>(const T & auth)
         {
             if constexpr (std::is_same_v<T, ConnectionString>)
@@ -393,14 +326,7 @@ std::unique_ptr<ContainerClient> ConnectionParams::createForContainer() const
 {
     try
     {
-        /// A SAS token authorizes the request by itself, so `auth_method` is unused on this path.
-        if (!endpoint.sas_auth.empty() || !endpoint.additional_params.empty())
-        {
-            RawContainerClient raw_client{endpoint.getContainerEndpoint(), client_options};
-            return std::make_unique<ContainerClient>(std::move(raw_client), endpoint.prefix);
-        }
-
-        if (checkOrDropServerManagedCredentials())
+        if (!endpoint.sas_auth.empty())
         {
             RawContainerClient raw_client{endpoint.getContainerEndpoint(), client_options};
             return std::make_unique<ContainerClient>(std::move(raw_client), endpoint.prefix);
@@ -461,7 +387,7 @@ static bool containerExists(const ContainerClient & client)
 
     try
     {
-        (void)client.GetProperties();
+        client.GetProperties();
         return true;
     }
     catch (const Azure::Storage::StorageException & e)
@@ -491,8 +417,6 @@ static bool containerExists(const ContainerClient & client)
 
 std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & params, bool readonly)
 {
-    ProfileEvents::increment(ProfileEvents::AzureClients);
-
     if (!params.endpoint.sas_auth.empty() || !params.endpoint.additional_params.empty())
         return params.createForContainer();
 
@@ -517,8 +441,6 @@ std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & par
             ProfileEvents::increment(ProfileEvents::DiskAzureCreateContainer);
 
         auto raw_client = service_client->CreateBlobContainer(params.endpoint.container_name).Value;
-        /// `CreateBlobContainer` returns a client without `ClickhouseOptions`.
-        raw_client.SetClickhouseOptions(params.client_options.ClickhouseOptions);
         return std::make_unique<ContainerClient>(std::move(raw_client), params.endpoint.prefix);
     }
     catch (const Azure::Storage::StorageException & e)
@@ -531,45 +453,30 @@ std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & par
     }
 }
 
-AuthConfig readAuthConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
-{
-    AuthConfig auth_config;
-    if (config.has(config_prefix + ".account_name"))
-        auth_config.account_name = config.getString(config_prefix + ".account_name");
-    if (config.has(config_prefix + ".account_key"))
-        auth_config.account_key = config.getString(config_prefix + ".account_key");
-    if (config.has(config_prefix + ".connection_string"))
-        auth_config.connection_string = config.getString(config_prefix + ".connection_string");
-    auth_config.use_workload_identity = config.getBool(config_prefix + ".use_workload_identity", false);
-    return auth_config;
-}
-
 String getETag(const Azure::ETag & etag, const String & blob_path)
 {
-    if (!etag.HasValue() || etag.ToString().empty())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Azure Blob Storage endpoint did not return a non-empty ETag for blob {}; a conforming endpoint always sends it", blob_path);
+    if (!etag.HasValue())
+        throw Exception(ErrorCodes::AZURE_BLOB_STORAGE_ERROR, "Azure Blob Storage endpoint did not return an ETag for blob {}", blob_path);
     return etag.ToString();
-}
-
-AuthMethod getAuthMethod(const AuthConfig & auth_config)
-{
-    if (auth_config.account_key.has_value() && auth_config.account_name.has_value())
-        return std::make_shared<Azure::Storage::StorageSharedKeyCredential>(*auth_config.account_name, *auth_config.account_key);
-
-    if (auth_config.connection_string.has_value())
-        return ConnectionString{*auth_config.connection_string};
-
-    if (auth_config.use_workload_identity)
-        return std::make_shared<Azure::Identity::WorkloadIdentityCredential>();
-
-    return getManagedIdentityCredential();
 }
 
 AuthMethod getAuthMethod(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
 {
-    return getAuthMethod(readAuthConfig(config, config_prefix));
+    if (config.has(config_prefix + ".account_key") && config.has(config_prefix + ".account_name"))
+    {
+        return std::make_shared<Azure::Storage::StorageSharedKeyCredential>(
+            config.getString(config_prefix + ".account_name"),
+            config.getString(config_prefix + ".account_key")
+        );
+    }
+
+    if (config.has(config_prefix + ".connection_string"))
+        return ConnectionString{config.getString(config_prefix + ".connection_string")};
+
+    if (config.getBool(config_prefix + ".use_workload_identity", false))
+        return std::make_shared<Azure::Identity::WorkloadIdentityCredential>();
+
+    return getManagedIdentityCredential();
 }
 
 BlobClientOptions getClientOptions(
@@ -783,60 +690,6 @@ Endpoint processEndpoint(const Poco::Util::AbstractConfiguration & config, const
         container_already_exists = {config.getBool(config_prefix + ".container_already_exists")};
 
     return {storage_url, account_name, account_key, container_name, prefix, /* sas_auth */"", /* additional_params */"", container_already_exists, endpoint_contains_account_name};
-}
-
-void RequestSettings::validateUploadSettings() const
-{
-    if (max_blocks_in_multipart_upload == 0)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_max_blocks_in_multipart_upload cannot be zero");
-
-    /// When strict_upload_part_size is set, a fixed-size allocation policy is used and the
-    /// exponential-growth settings below are irrelevant. The maximum part size, however, is a
-    /// contract of its own and must hold for the fixed size too.
-    if (strict_upload_part_size > max_upload_part_size)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_strict_upload_part_size ({}) can't be greater than setting azure_max_upload_part_size ({})",
-            ReadableSize(strict_upload_part_size), ReadableSize(max_upload_part_size));
-
-    if (min_upload_part_size == 0)
-    {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_min_upload_part_size ({}) cannot be zero",
-            ReadableSize(min_upload_part_size));
-    }
-
-    if (max_upload_part_size < min_upload_part_size)
-    {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_max_upload_part_size ({}) can't be less than setting azure_min_upload_part_size ({})",
-            ReadableSize(max_upload_part_size), ReadableSize(min_upload_part_size));
-    }
-
-    if (strict_upload_part_size == 0)
-    {
-        if (upload_part_size_multiply_factor == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_factor cannot be zero");
-
-        if (upload_part_size_multiply_parts_count_threshold == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_parts_count_threshold cannot be zero");
-
-        size_t maybe_overflow = 0;
-        if (common::mulOverflow(max_upload_part_size, upload_part_size_multiply_factor, maybe_overflow))
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_factor is too big ({}). "
-                "Multiplication to azure_max_upload_part_size ({}) will cause integer overflow",
-                upload_part_size_multiply_factor, ReadableSize(max_upload_part_size));
-    }
 }
 
 std::unique_ptr<RequestSettings> getRequestSettings(const Settings & query_settings)

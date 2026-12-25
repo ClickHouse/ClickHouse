@@ -1,13 +1,18 @@
 #pragma once
 
-#include <algorithm>
-#include <cstring>
 #include <optional>
-#include <string>
-#include <string_view>
-#include <base/simd.h>
 #include <base/types.h>
+#include <base/simd.h>
 #include <Common/BitHelpers.h>
+
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#    include <arm_neon.h>
+#      pragma clang diagnostic ignored "-Wreserved-identifier"
+#endif
 
 
 namespace DB
@@ -52,54 +57,33 @@ inline size_t seqLength(const UInt8 first_octet)
     return bits - 1 - first_zero;
 }
 
-/// Whether `[bytes, bytes + length)` is one well-formed UTF-8 sequence, with `length` taken from its first byte
-/// (`seqLength` or `length_of_utf8_sequence`). Plain comparisons, so that it inlines without jump tables.
-inline bool isLegalSequence(const UInt8 * bytes, size_t length)
-{
-    if (length < 1 || length > 4)
-        return false;
-
-    const UInt8 first = bytes[0];
-    bool legal = !(first >= 0x80 && first < 0xC2) && first <= 0xF4;
-    if (length >= 2)
-    {
-        /// The range of the second byte depends on the first one: no overlong or surrogate forms, nothing above U+10FFFF.
-        const UInt8 low = first == 0xE0 ? 0xA0 : (first == 0xF0 ? 0x90 : 0x80);
-        const UInt8 high = first == 0xED ? 0x9F : (first == 0xF4 ? 0x8F : 0xBF);
-        legal &= bytes[1] >= low && bytes[1] <= high;
-    }
-    if (length >= 3)
-        legal &= isContinuationOctet(bytes[2]);
-    if (length == 4)
-        legal &= isContinuationOctet(bytes[3]);
-    return legal;
-}
-
-/// Every byte except a continuation byte (`0b10xxxxxx`) starts a code point: as signed bytes, those above `0xBF`.
 inline size_t countCodePoints(const UInt8 * data, size_t size)
 {
-    constexpr auto threshold = static_cast<Int8>(0xBF);
-    /// `(byte ^ 0x80) & 0xC0` is nonzero exactly where `byte > threshold` is true, without a signed comparison.
-    constexpr auto flip = static_cast<Int8>(0x80);
-    constexpr auto top_two_bits = static_cast<Int8>(0xC0);
+    size_t res = 0;
+    const auto * end = data + size;
 
-    const UInt8 * end = data + size;
-    size_t res = SIMD::countLanesInBlocks(data, end, [](const UInt8 * block)
-    {
-        Int8x64 bytes;
-        SIMD::load(bytes, block);
-        return SIMD::nonZero(Int8x64((bytes ^ flip) & top_two_bits));
-    });
+#ifdef __SSE2__
+    constexpr auto bytes_sse = sizeof(__m128i);
+    const auto * src_end_sse = data + size / bytes_sse * bytes_sse;
 
-    for (; end - data >= 16; data += 16)
-    {
-        Int8x16 bytes;
-        SIMD::load(bytes, data);
-        res += __builtin_reduce_add(__builtin_convertvector(SIMD::nonZero(Int8x16((bytes ^ flip) & top_two_bits)), UInt8x16));
-    }
+    const auto threshold = _mm_set1_epi8(0xBF);
 
-    for (; data < end; ++data)
-        res += static_cast<Int8>(*data) > threshold;
+    for (; data < src_end_sse; data += bytes_sse)
+        res += __builtin_popcount(_mm_movemask_epi8(
+            _mm_cmpgt_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(data)), threshold)));
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    constexpr auto bytes_sse = 16;
+    const auto * src_end_sse = data + size / bytes_sse * bytes_sse;
+
+    const auto threshold = vdupq_n_s8(0xBF);
+
+    for (; data < src_end_sse; data += bytes_sse)
+        res += std::popcount(getNibbleMask(vcgtq_s8(vld1q_s8(reinterpret_cast<const int8_t *>(data)), threshold)));
+    res >>= 2;
+#endif
+
+    for (; data < end; ++data) /// Skip UTF-8 continuation bytes.
+        res += static_cast<Int8>(*data) > static_cast<Int8>(0xBF);
 
     return res;
 }
@@ -116,38 +100,11 @@ constexpr bool isSurrogateCodePoint(UInt32 code_point)
     return code_point >= 0xD800 && code_point <= 0xDFFF;
 }
 
-/// A prefix of at most `max_size` bytes that does not split a UTF-8 character. Not greater than `value`.
-std::string_view truncateStringLowerBound(std::string_view value, size_t max_size);
-
-/// A string of about `max_size` bytes greater than `value` and every string with the same prefix:
-/// the last character of the truncated prefix is incremented. `std::nullopt` if there is no such string.
-std::optional<std::string> truncateStringUpperBound(std::string_view value, size_t max_size);
-
-
-/// An SGR ("Select Graphic Rendition") sequence: `ESC [`, then any number of the bytes `0`-`9`, `;` and `:`, then `m`.
-/// It only sets the colors and the style of the text after it. A longer one than this does not count.
-inline constexpr size_t max_sgr_sequence_size = 256;
-
-enum class SGRSequence
-{
-    None,
-    Incomplete,
-    Complete,
-};
-
-/// Whether `data` starts with an SGR sequence (`Complete`, its size in `sequence_size`), does not (`None`), or ends
-/// before it can tell and is shorter than `max_sgr_sequence_size` (`Incomplete`).
-SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_size) noexcept;
 
 /// returns UTF-8 wcswidth. Invalid sequence is treated as zero width character.
-/// A complete SGR sequence has zero width; any other `ESC` is a control of zero width, and the bytes after it are text.
 /// `prefix` is used to compute the `\t` width which extends the string before
 /// and include `\t` to the nearest longer length with multiple of eight.
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept;
-
-/// The number of terminal columns that one code point takes, as `computeWidth` counts it:
-/// zero for a combining or a non-printable one, two for a wide one (CJK, most emoji).
-size_t codePointWidth(UInt32 code_point) noexcept;
 
 
 /** Calculate the maximum number of bytes, so that substring of this size fits in 'limit' width.
@@ -165,10 +122,6 @@ size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, s
 /** Calculate the number of bytes before limit-th code point.
   */
 size_t computeBytesBeforeCodePoint(const UInt8 * data, size_t size, size_t limit) noexcept;
-
-/// True if `utf8CaseFold` maps a non-ASCII code point onto `c` or its other case, so a byte compare misses the match.
-/// Defined in StringSearcher.cpp, which the wasm parser does not build. Today no character qualifies.
-bool isASCIIReachableByCaseFolding(char c);
 
 }
 

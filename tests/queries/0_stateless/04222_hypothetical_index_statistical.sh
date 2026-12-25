@@ -30,7 +30,7 @@ $CLICKHOUSE_CLIENT -n -q "
     SET allow_statistics_optimize = 1;
     CREATE HYPOTHETICAL INDEX idx_b ON t_hypo_stat (b) TYPE minmax GRANULARITY 1;
     EXPLAIN WHATIF empirical = 0 SELECT * FROM t_hypo_stat WHERE b < 50;
-" | sed -n '/^With /,$p'
+" | grep -E '^\s+status:|^\s+source:|^\s+empirical_status:'
 
 # No column stats -> falls through to applicability_only.
 echo "--- statistical: no stats, falls back to applicability_only ---"
