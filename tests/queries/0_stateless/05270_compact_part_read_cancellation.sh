@@ -82,10 +82,14 @@ killed_inside_part_read() {
 # is already too generous, so the ladder ends there. The elapsed value is not asserted, because it
 # is everything before the read plus one mark, so it tracks machine load. It starts below a second,
 # because an optimized build on an idle machine reads the whole part in about one.
+# merge_tree_min_read_task_size = 100000: on a remote disk the read pool cuts the part into tasks of
+# about 2 MiB, each delivering its rows, so the deadline is observed between them, outside the
+# block read, and the diagnostic never appears. One task covering every mark keeps it inside.
 timeout_err="${CLICKHOUSE_TMP}/05270_timeout_err.txt"
 timeout_ladder() {
     for limit in 0.25 0.5 1 2 4 8 16 32 64; do
         ${CLICKHOUSE_CLIENT} --max_block_size 100000000 --preferred_block_size_bytes 0 --max_threads 1 \
+            --merge_tree_min_read_task_size 100000 \
             --max_execution_time "$limit" --timeout_overflow_mode throw "$@" \
             -q "$read_query" >/dev/null 2>"$timeout_err"
         grep -qF 'While reading part' "$timeout_err" && break
@@ -115,8 +119,7 @@ WHERE current_database = currentDatabase() AND query_id = '$cache_query_id'
   AND type = 'QueryFinish' AND event_date >= yesterday()"
 
 query_id="compact_read_cancel_${CLICKHOUSE_DATABASE}_$$"
-# merge_tree_min_read_task_size = 100000: on a remote disk the read pool cuts the part into tasks of
-# about 2 MiB, each delivering its rows, so only a task covering every mark keeps read_rows at 0.
+# merge_tree_min_read_task_size = 100000: as in the timeout ladder; here it keeps read_rows at 0.
 ${CLICKHOUSE_CLIENT} --query_id "$query_id" \
     --max_block_size 100000000 --preferred_block_size_bytes 0 --max_threads 1 \
     --merge_tree_min_read_task_size 100000 \
