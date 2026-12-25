@@ -121,6 +121,13 @@ struct LocalTraversalGuard
 
 DatabasePtr DatabaseRemote::tryGetLocalDatabase() const
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never proxied. It is refused when the database is created,
+    /// and a database that already refers to it finds nothing on the local server. A remote server
+    /// does not show its temporary tables either.
+    if (remote_database == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     auto local_database = DatabaseCatalog::instance().tryGetDatabase(remote_database);
 
     /// A database that refers to itself on the same server would recurse forever when its
@@ -1085,6 +1092,11 @@ void registerDatabaseRemote(DatabaseFactory & factory)
             if (engine_args.size() >= 4)
                 password = safeGetLiteralValue<String>(engine_args[3], engine_name);
         }
+
+        /// A stored definition is not refused, so that the server starts: see `tryGetLocalDatabase`.
+        const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
+        if (!is_stored_definition)
+            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
 
         auto clusters = buildClusters(addresses_expr, username, password, secure, args.context);
 
