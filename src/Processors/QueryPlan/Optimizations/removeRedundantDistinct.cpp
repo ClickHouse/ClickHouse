@@ -100,16 +100,17 @@ namespace
             {
                 logDebug("distinct column name", column);
                 const auto * alias_node = original_node_finder.find(String(column));
-                if (!alias_node)
-                {
-                    logDebug("original name for alias is not found", column);
-                    source_columns.insert(String(column));
-                }
-                else
+                if (alias_node)
                 {
                     logDebug("alias result name", alias_node->result_name);
                     source_columns.insert(alias_node->result_name);
                 }
+                else if (!tmp_actions->tryFindInOutputs(column))
+                {
+                    logDebug("original name for alias is not found", column);
+                    source_columns.insert(column);
+                }
+                /// Otherwise the column is computed here, and a column with the same name below is a different one.
             }
 
             current_columns = std::move(source_columns);
@@ -207,7 +208,7 @@ namespace
             if (has_cube_or_rollup)
                 return false;
 
-            if (actions_chain.empty())
+            if (!dag_stack.empty())
                 actions_chain.push_back(std::move(dag_stack));
 
             const auto distinct_columns = getDistinctColumns(distinct_step);
@@ -239,6 +240,7 @@ namespace
         const auto distinct_columns = getDistinctColumns(distinct_step);
 
         VectorWithMemoryTracking<const ActionsDAG *> dag_stack;
+        UnorderedSetWithMemoryTracking<std::string_view> window_columns;
         const DistinctStep * inner_distinct_step = nullptr;
         const QueryPlan::Node * node = distinct_node;
         while (!node->children.empty())
@@ -254,6 +256,11 @@ namespace
                 dag_stack.push_back(&expr->getExpression());
             else if (const auto * const filter = typeid_cast<const FilterStep *>(current_step); filter)
                 dag_stack.push_back(&filter->getExpression());
+            else if (const auto * const window = typeid_cast<const WindowStep *>(current_step); window)
+            {
+                for (const auto & window_function : window->getWindowFunctions())
+                    window_columns.insert(window_function.column_name);
+            }
 
             node = node->children.front();
             inner_distinct_step = typeid_cast<DistinctStep *>(node->step.get());
@@ -287,7 +294,8 @@ namespace
             for (const auto & column : distinct_columns)
             {
                 const auto * alias_node = original_node_finder.find(String(column));
-                if (!alias_node)
+                /// A window function result is not the inner DISTINCT column with the same name.
+                if (!alias_node || window_columns.contains(alias_node->result_name))
                     return false;
 
                 auto it = inner_distinct_columns.find(alias_node->result_name);

@@ -1,0 +1,29 @@
+GROUP BY, computed column
+0
+1
+GROUP BY over two shards, computed column
+0
+1
+GROUP BY, conversion to the type of the view column
+1
+2
+GROUP BY, the expression of the key over the key
+0
+1
+GROUP BY, the expression of the key over the key, without a view
+0
+GROUP BY, computed column below a window
+0	4
+1	4
+GROUP BY, aggregate function below a window
+1	4
+DISTINCT, the same window function
+0
+DISTINCT, the same window function, without a view
+2
+Number of DISTINCT steps where the DISTINCT is redundant
+key	0
+key and computed column	0
+key and window	0
+key and window, filter above	0
+inner DISTINCT (2 steps) below a window	2
