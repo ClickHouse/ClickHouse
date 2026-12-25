@@ -77,7 +77,8 @@ StorageJoin::StorageJoin(
     const ConstraintsDescription & constraints_,
     const String & comment,
     bool overwrite_,
-    bool persistent_)
+    bool persistent_,
+    const ContextPtr & local_context)
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
     , key_names(key_names_)
     , use_nulls(use_nulls_)
@@ -94,7 +95,7 @@ StorageJoin::StorageJoin(
     table_join = std::make_shared<TableJoin>(limits, use_nulls, kind, strictness, key_names);
     /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
     join = HashJoin::create(table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
-    restore();
+    restore(local_context);
     optimizeUnlocked();
 }
 
@@ -606,7 +607,8 @@ void registerStorageJoin(StorageFactory & factory)
             args.constraints,
             args.comment,
             join_any_take_last_row,
-            persistent);
+            persistent,
+            args.getLocalContext());
     };
 
     factory.registerStorage(
