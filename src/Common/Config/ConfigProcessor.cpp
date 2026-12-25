@@ -650,7 +650,8 @@ void ConfigProcessor::doIncludesRecursive(
                 for (Node * attr = from_attrs->item(0); attr; attr = next_attr)
                 {
                     next_attr = attr->nextSibling();
-                    element.setAttributeNode(dynamic_cast<Attr *>(config->importNode(attr, true)));
+                    NodePtr new_attr = config->importNode(attr, true);
+                    element.setAttributeNode(dynamic_cast<Attr *>(new_attr.get()));
                 }
 
                 included_something = true;
