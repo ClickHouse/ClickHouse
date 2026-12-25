@@ -61,3 +61,11 @@ $STREAMING_CLIENT -q "
     SELECT 'round3', count(), sum(a) FROM tgt;
     DROP TABLE mv;
 "
+
+$STREAMING_CLIENT -q "
+    DROP TABLE tgt;
+    DROP TABLE m;
+    DROP TABLE t1;
+    DROP TABLE t2;
+    DROP TABLE t3;
+"

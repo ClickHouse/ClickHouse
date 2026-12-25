@@ -98,3 +98,21 @@ $STREAMING_CLIENT -q "
     SELECT 'next', arraySort(groupArray(a)) FROM tgt_c;
     DROP TABLE mv_c;
 "
+
+$STREAMING_CLIENT -q "
+    DROP TABLE tgt_u;
+    DROP TABLE tgt_r;
+    DROP TABLE tgt_c;
+    DROP TABLE mu;
+    DROP TABLE mr;
+    DROP TABLE mc;
+    DROP TABLE m_outer;
+    DROP TABLE m_inner;
+    DROP TABLE u1;
+    DROP TABLE rmt;
+    DROP TABLE c1;
+    DROP TABLE n1;
+    DROP TABLE r1;
+    DROP TABLE r2;
+    DROP TABLE \`t.dot\`;
+"
