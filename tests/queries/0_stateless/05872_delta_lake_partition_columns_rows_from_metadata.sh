@@ -60,7 +60,8 @@ run()
 {
     local query_id
     query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_$(random_str 10)"
-    $CLICKHOUSE_CLIENT --query_id "$query_id" --log_queries 1 -q "$1"
+    # The test checks the optimization, which is enabled by `optimize_count_from_files`: do not let it be randomized.
+    $CLICKHOUSE_CLIENT --query_id "$query_id" --log_queries 1 --optimize_count_from_files 1 -q "$1"
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
     $CLICKHOUSE_CLIENT -q "
         SELECT 'objects read: ' || toString(ProfileEvents['ObjectStorageReadObjects'])
