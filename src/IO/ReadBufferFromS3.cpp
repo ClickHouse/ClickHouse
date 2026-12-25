@@ -357,7 +357,10 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             /// reads past the object end. Non-empty short responses continue below from the new
             /// offset and are still expected to fill the requested range.
             if (!bytes_copied)
+            {
+                observe_request_metrics();
                 return initial_n - n;
+            }
         }
         catch (...)
         {
