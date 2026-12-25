@@ -174,7 +174,6 @@ void ReplicatedMergeTreeAttachThread::checkHasReplicaMetadataInZooKeeper(const z
 
 void ReplicatedMergeTreeAttachThread::runImpl()
 {
-    /// A record left by an earlier attempt describes Keeper state that this attempt has not checked.
     std::atomic_store(&storage.metadata_committed_by_pending_alter, StorageMetadataPtr{});
 
     storage.setZooKeeper();
@@ -233,9 +232,7 @@ void ReplicatedMergeTreeAttachThread::runImpl()
     /// Just in case it was not removed earlier due to connection loss
     zookeeper->tryRemove(replica_path + "/flags/force_restore_data");
 
-    /// A metadata ALTER commits to Keeper and to the local metadata file in two separate steps, so an
-    /// interrupted one leaves this replica's znodes ahead of the local file. The check below cannot be
-    /// reached a second time, so the divergence has to be resolved here rather than after startup.
+    /// A metadata ALTER commits to Keeper before it writes the local metadata file, so a kill in between leaves the znodes ahead.
     auto committed_metadata = storage.getMetadataCommittedByPendingAlter(zookeeper, metadata_snapshot);
 
     /// Here `zookeeper_retries_info = {}` because the attach thread has its own retries (see ReplicatedMergeTreeAttachThread::run()).
@@ -254,8 +251,6 @@ void ReplicatedMergeTreeAttachThread::runImpl()
         storage.createTableSharedID(/* zookeeper_retries_info = */ {});
     }
 
-    /// Published by ReplicatedMergeTreeRestartingThread::tryStartup as its last step: until then the
-    /// parts must keep being read with the local metadata they match.
     std::atomic_store(&storage.metadata_committed_by_pending_alter, committed_metadata);
 };
 

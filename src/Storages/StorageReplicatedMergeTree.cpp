@@ -2026,16 +2026,14 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
 
     if (columns_from_zk == current_metadata->getColumns())
     {
-        /// The column sets agree, so any sorting key/TTL/index expression in the Keeper metadata can only
-        /// reference columns the local table already has, which is what makes parsing it here safe.
+        /// With equal columns, the expressions in the Keeper metadata can only reference columns that the local table has.
         auto metadata_from_zk = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
             zk_metadata, current_metadata->getColumns(),
             current_metadata->add_minmax_index_for_numeric_columns,
             current_metadata->add_minmax_index_for_string_columns,
             getContext());
 
-        /// Non-strict, so that a difference in a field a metadata ALTER may change reports inequality
-        /// instead of throwing, while a difference in an immutable field still throws here.
+        /// Non-strict: a difference in a field that an ALTER can change returns false, one in an immutable field still throws.
         if (ReplicatedMergeTreeTableMetadata(*this, current_metadata)
                 .checkEquals(metadata_from_zk, current_metadata->columns, current_metadata->virtuals,
                              getStorageID().getNameForLogs(), getContext(), /*check_index_granularity*/ true,
@@ -2048,9 +2046,7 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
         return nullptr;
     const Int32 replica_metadata_version = parse<Int32>(replica_metadata_version_str);
 
-    /// Look for an entry that the queue has not acknowledged yet and that accounts for exactly the metadata
-    /// committed in this replica's own znodes above. Several entries may legitimately carry the same
-    /// alter_version (see ReplicatedMergeTreeAltersSequence), and all of them match the same two znodes.
+    /// Several entries can have the same alter_version (see ReplicatedMergeTreeAltersSequence).
     LogEntryPtr pending_alter;
     const Strings entry_names = zookeeper->getChildren(zkutil::joinZooKeeperPath(replica_path, "queue"));
     Strings entry_paths;
@@ -2094,7 +2090,6 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
     const auto table_metadata = ReplicatedMergeTreeTableMetadata(*this, current_metadata);
     auto metadata_diff = table_metadata.checkAndFindDiff(
         metadata_from_entry, current_metadata->columns, current_metadata->virtuals, getStorageID().getNameForLogs(), getContext());
-    /// The version is set when the metadata is published.
     return std::make_shared<StorageInMemoryMetadata>(getAlteredMetadata(
         getContext(), *current_metadata, std::move(columns_from_entry), metadata_diff, current_metadata->getMetadataVersion()));
 }

@@ -247,8 +247,7 @@ bool ReplicatedMergeTreeRestartingThread::tryStartup()
 
         updateQuorumIfWeHavePart();
 
-        /// Last, because the table stays readable after a failed attempt, and the next one drops the loaded
-        /// mutations that the new columns need to read the old parts.
+        /// Must stay last: the table is readable after a failed attempt, and a retry drops the mutations that convert old parts.
         storage.adoptMetadataCommittedByPendingAlter(replica_metadata_version);
 
         /// Anything above can throw a KeeperException if something is wrong with ZK.
