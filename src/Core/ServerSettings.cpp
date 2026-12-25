@@ -458,6 +458,22 @@ See also:
 - [`max_temporary_data_on_disk_size_for_user`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_user)
 - [`max_temporary_data_on_disk_size_for_query`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_query)
 )", 0) \
+    DECLARE(UInt64, max_temporary_data_on_disk_size_for_serialization_spills, 0, R"(
+The maximum compressed bytes of serialized data that all part writes together spill to the temporary storage when they buffer more than `serialization_spill_max_bytes_to_buffer` (the regions of the `SHARED` typed paths of JSON columns written with `object_typed_shared_data_serialization_version = 'v2'`). Data that does not fit is spilled to the part's disk instead.
+
+<Note>
+A value of `0` means that `max_temporary_data_on_disk_ratio_for_serialization_spills` defines the limit.
+</Note>
+
+The limit is within `max_temporary_data_on_disk_size`. The MergeTree setting `serialization_spill_max_temporary_data_size` can lower it for the part writes of a table.
+)", 0) \
+    DECLARE(Double, max_temporary_data_on_disk_ratio_for_serialization_spills, 0.3, R"(
+The limit of `max_temporary_data_on_disk_size_for_serialization_spills`, when it is `0`, as a ratio of `max_temporary_data_on_disk_size` when it is set (or of the total size of the temporary storage if that is smaller), otherwise of the total size of the temporary storage: of the disks of `tmp_path` or `tmp_policy` (a local disk counts its whole filesystem), or of the cache of `temporary_data_in_cache`. The size is taken at the server's start.
+
+<Note>
+A value of `0` means no limit of its own; `max_temporary_data_on_disk_size` still applies.
+</Note>
+)", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
 In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
@@ -1518,7 +1534,7 @@ Changeable at runtime. Disabled by default.
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
 When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
-Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
+Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations, `BACKUP` and `RESTORE` never reserve memory from workloads, so their memory is not part of this budget in any case.
 
 Changeable at runtime. Disabled by default.
 
@@ -1857,7 +1873,7 @@ Allows clients connected through `tcp_with_proxy_port` to use the native protoco
 )", 0) \
     DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
-    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
+    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts. Since version 27.1, a LOGICAL_ERROR that another server sends over the native protocol (for example, to a `remote()` query) does not crash the server.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
     DECLARE(UInt64, jemalloc_flush_profile_interval_bytes, 0, R"(Flushing jemalloc profile will be done after global peak memory usage increased by jemalloc_flush_profile_interval_bytes)", 0) \
     DECLARE(Bool, jemalloc_flush_profile_on_memory_exceeded, 0, R"(Flushing jemalloc profile will be done on total memory exceeded errors)", 0) \
