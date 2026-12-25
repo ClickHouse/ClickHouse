@@ -3,7 +3,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 
 #include <algorithm>
 #include <array>
@@ -34,11 +34,17 @@ constexpr std::array sensitive_exact_names{
     std::string_view{"sig"},
 };
 
+char asciiToLower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+}
+
 /// The name as a peer interprets it: percent-decoded and in lower case.
 String normalizeParameterName(std::string_view raw_name)
 {
     String name = decodeQueryComponent(raw_name);
-    toLowerASCII(name);
+    for (char & c : name)
+        c = asciiToLower(c);
     return name;
 }
 

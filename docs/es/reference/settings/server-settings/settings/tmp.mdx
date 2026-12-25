@@ -12,14 +12,16 @@ import SettingsInfoBlock from "/snippets/es/components/SettingsInfoBlock/Setting
 
 Estas opciones configuran el servidor de ClickHouse y se generan automáticamente a partir del código fuente de ClickHouse.
 
-## tmp_path {#tmp_path}
+<div id="tmp_path">
+  ## tmp_path
+</div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="No" />
 
 Ruta en el sistema de archivos local para almacenar datos temporales durante el procesamiento de consultas grandes.
 
 <Note>
-  * `tmp_path` no se utiliza si se configura `tmp_policy` o `temporary_data_in_cache`.
+  * Solo se puede usar una opción para configurar el almacenamiento de datos temporales: tmp&#95;path, tmp&#95;policy, temporary&#95;data&#95;in&#95;cache.
   * La barra diagonal final es obligatoria.
 </Note>
 
@@ -29,7 +31,9 @@ Ruta en el sistema de archivos local para almacenar datos temporales durante el 
 <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
 ```
 
-## tmp_policy {#tmp_policy}
+<div id="tmp_policy">
+  ## tmp_policy
+</div>
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
@@ -44,8 +48,7 @@ Política de almacenamiento para datos temporales. Todos los archivos con el pre
 </Note>
 
 <Note>
-  * `tmp_path` no se utiliza si se establece `tmp_policy`.
-  * `tmp_policy` puede usarse junto con [`temporary_data_in_cache`](/es/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): en ese caso, los datos temporales se escriben en la caché y los que no caben en ella se escriben en el volumen de la política.
+  * Solo se puede usar una opción para configurar el almacenamiento de datos temporales: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
   * `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` se ignoran.
   * La política debe tener exactamente *un volumen*
 

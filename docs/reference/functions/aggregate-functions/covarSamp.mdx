@@ -62,12 +62,7 @@ FROM series
 
 ```sql title=Query
 SELECT covarSamp(x_value, y_value)
-FROM
-(
-    SELECT x_value, y_value
-    FROM series
-    LIMIT 1
-)
+FROM series LIMIT 1
 ```
 
 ```response title=Response

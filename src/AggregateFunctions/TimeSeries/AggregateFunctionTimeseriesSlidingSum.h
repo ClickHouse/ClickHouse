@@ -1,9 +1,7 @@
 #pragma once
 
-#include <algorithm>
 #include <utility>
 
-#include <base/Decimal.h>
 #include <base/defines.h>
 
 #include <Common/DequeWithMemoryTracking.h>
@@ -30,13 +28,10 @@ namespace DB
 ///       `merge` to be commutative (the recompute and invertible paths combine in time order and do not).
 ///     - if `stack_size == 0`: recompute - keep the in-window values in a deque and recalculate their sum per each grid point,
 ///       this algorithm is faster when the window holds only few buckets
-template <typename SummaryType>
+template <typename TimestampType, typename SummaryType>
 class AggregateFunctionTimeseriesSlidingSum
 {
 public:
-    /// The timestamps with the scale of the grid (see `AggregateFunctionTimeseriesBase`).
-    using GridScaleTimestampType = DateTime64;
-
     /// `SummaryType` is invertible when it can subtract a previously merged value.
     static constexpr bool is_invertible = requires (SummaryType summary, const SummaryType & value)
         { summary.unmerge(value, &value); };
@@ -52,15 +47,12 @@ public:
         chassert(!is_invertible || stack_size == 0);
         if (use_two_stacks)
         {
-            /// `stack_size` is an estimate of the populated buckets per window, so the reservation is capped: a wrong estimate
-            /// must not cost much memory, and a bigger window grows the stacks on demand.
-            const size_t reserved_size = std::min(stack_size, MAX_RESERVED_STACK_SIZE);
-            back_stack.reserve(reserved_size);
-            front_stack.reserve(reserved_size);
+            back_stack.reserve(stack_size);
+            front_stack.reserve(stack_size);
         }
     }
 
-    void add(SummaryType && value, GridScaleTimestampType timestamp)
+    void add(SummaryType && value, TimestampType timestamp)
     {
         if constexpr (is_invertible)
         {
@@ -81,7 +73,7 @@ public:
         }
     }
 
-    void removeBefore(GridScaleTimestampType cut_off)
+    void removeBefore(TimestampType cut_off)
     {
         if constexpr (is_invertible)
         {
@@ -129,8 +121,7 @@ public:
         }
     }
 
-    /// The reference is valid until the next `add` or `removeBefore`.
-    const SummaryType & getCurrentSum() const
+    SummaryType getCurrentSum() const
     {
         if constexpr (is_invertible)
         {
@@ -138,12 +129,12 @@ public:
         }
         else if (use_two_stacks)
         {
-            current_sum = SummaryType{};
+            SummaryType combined;
             if (!front_stack.empty())
-                current_sum.merge(front_stack.back().combined);
+                combined.merge(front_stack.back().combined);
             if (!back_stack.empty())
-                current_sum.merge(back_stack.back().combined);
-            return current_sum;
+                combined.merge(back_stack.back().combined);
+            return combined;
         }
         else
         {
@@ -162,20 +153,17 @@ public:
 private:
     struct StackEntry
     {
-        GridScaleTimestampType last_timestamp;
+        TimestampType last_timestamp;
         SummaryType single;     /// this value alone
         SummaryType combined;   /// running combine over this stack up to this entry
     };
-
-    /// The most entries reserved in each stack up front.
-    static constexpr size_t MAX_RESERVED_STACK_SIZE = 1024;
 
     bool use_two_stacks;
     mutable SummaryType current_sum;
     mutable bool current_sum_valid;
     VectorWithMemoryTracking<StackEntry> back_stack;   /// two-stacks: newer values; pushed here
     VectorWithMemoryTracking<StackEntry> front_stack;  /// two-stacks: older values; popped here
-    DequeWithMemoryTracking<std::pair<GridScaleTimestampType, SummaryType>> window;  /// invertible/recompute: in-window values in time order
+    DequeWithMemoryTracking<std::pair<TimestampType, SummaryType>> window;  /// invertible/recompute: in-window values in time order
 };
 
 }

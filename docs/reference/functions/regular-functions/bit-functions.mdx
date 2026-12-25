@@ -29,8 +29,6 @@ Performs bitwise AND operation between two values.
 bitAnd(a, b)
 ```
 
-**Aliases**: `bitwise_and`
-
 **Arguments**
 
 - `a` — First value. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
@@ -74,7 +72,7 @@ FROM bits
 
 Introduced in: v20.3.0
 
-Calculates the number of bits set to one in the binary representation of a number, or in all bytes of a `String` or `FixedString` value.
+Calculates the number of bits set to one in the binary representation of a number.
 
 **Syntax**
 
@@ -84,15 +82,11 @@ bitCount(x)
 
 **Arguments**
 
-- `x` — An integer, float, `String` or `FixedString` value. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `x` — An integer or float value. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
 
 **Returned value**
 
-Returns the number of bits set to one in `x`:
-- [`UInt8`](/reference/data-types/int-uint) for a float or an integer of up to 128 bits.
-- [`UInt16`](/reference/data-types/int-uint) for a 256-bit or 512-bit integer.
-- [`UInt64`](/reference/data-types/int-uint) for a `String`.
-- [`UInt32`](/reference/data-types/int-uint) for a `FixedString` (since version 27.1; earlier versions return `UInt16`).
+Returns the number of bits set to one in `x`. [`UInt8`](/reference/data-types/int-uint).
 
 <Note>
 The function does not convert the input value to a larger type ([sign extension](https://en.wikipedia.org/wiki/Sign_extension)).
@@ -134,7 +128,7 @@ bitHammingDistance(x, y)
 
 **Returned value**
 
-Returns the hamming distance between `x` and `y`: `UInt16` if `x` or `y` has 256 or more bits, otherwise `UInt8` [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint)
+Returns the hamming distance between `x` and `y` [`UInt8`](/reference/data-types/int-uint)
 
 **Examples**
 
@@ -199,8 +193,6 @@ Performs bitwise OR operation between two values.
 ```sql
 bitOr(a, b)
 ```
-
-**Aliases**: `bitwise_or`
 
 **Arguments**
 
@@ -346,34 +338,33 @@ SELECT 99 AS a, bin(a), bitShiftLeft(a, 2) AS a_shifted, bin(a_shifted);
 ```
 
 ```response title=Response
-┌──a─┬─bin(a)───┬─a_shifted─┬─bin(a_shifted)─┐
-│ 99 │ 01100011 │       140 │ 10001100       │
-└────┴──────────┴───────────┴────────────────┘
+┌──a─┬─bin(99)──┬─a_shifted─┬─bin(bitShiftLeft(99, 2))─┐
+│ 99 │ 01100011 │       140 │ 10001100                 │
+└────┴──────────┴───────────┴──────────────────────────┘
 ```
 
 **Usage example with hexadecimal encoding**
 
 ```sql title=Query
--- The shifted value is binary, so it is shown with `hex`.
-SELECT 'abc' AS a, hex(a), hex(bitShiftLeft(a, 4)) AS a_shifted;
+SELECT 'abc' AS a, hex(a), bitShiftLeft(a, 4) AS a_shifted, hex(a_shifted);
 ```
 
 ```response title=Response
-┌─a───┬─hex(a)─┬─a_shifted─┐
-│ abc │ 616263 │ 06162630  │
-└─────┴────────┴───────────┘
+┌─a───┬─hex('abc')─┬─a_shifted─┬─hex(bitShiftLeft('abc', 4))─┐
+│ abc │ 616263     │ &0        │ 06162630                    │
+└─────┴────────────┴───────────┴─────────────────────────────┘
 ```
 
 **Usage example with Fixed String encoding**
 
 ```sql title=Query
-SELECT toFixedString('abc', 3) AS a, hex(a), hex(bitShiftLeft(a, 4)) AS a_shifted;
+SELECT toFixedString('abc', 3) AS a, hex(a), bitShiftLeft(a, 4) AS a_shifted, hex(a_shifted);
 ```
 
 ```response title=Response
-┌─a───┬─hex(a)─┬─a_shifted─┐
-│ abc │ 616263 │ 162630    │
-└─────┴────────┴───────────┘
+┌─a───┬─hex(toFixedString('abc', 3))─┬─a_shifted─┬─hex(bitShiftLeft(toFixedString('abc', 3), 4))─┐
+│ abc │ 616263                       │ &0        │ 162630                                        │
+└─────┴──────────────────────────────┴───────────┴───────────────────────────────────────────────┘
 ```
 
 ## bitShiftRight {#bitShiftRight}
@@ -411,34 +402,33 @@ SELECT 101 AS a, bin(a), bitShiftRight(a, 2) AS a_shifted, bin(a_shifted);
 ```
 
 ```response title=Response
-┌───a─┬─bin(a)───┬─a_shifted─┬─bin(a_shifted)─┐
-│ 101 │ 01100101 │        25 │ 00011001       │
-└─────┴──────────┴───────────┴────────────────┘
+┌───a─┬─bin(101)─┬─a_shifted─┬─bin(bitShiftRight(101, 2))─┐
+│ 101 │ 01100101 │        25 │ 00011001                   │
+└─────┴──────────┴───────────┴────────────────────────────┘
 ```
 
 **Usage example with hexadecimal encoding**
 
 ```sql title=Query
--- The shifted value is binary, so it is shown with `hex`.
-SELECT 'abc' AS a, hex(a), hex(bitShiftRight(a, 12)) AS a_shifted;
+SELECT 'abc' AS a, hex(a), bitShiftLeft(a, 4) AS a_shifted, hex(a_shifted);
 ```
 
 ```response title=Response
-┌─a───┬─hex(a)─┬─a_shifted─┐
-│ abc │ 616263 │ 0616      │
-└─────┴────────┴───────────┘
+┌─a───┬─hex('abc')─┬─a_shifted─┬─hex(bitShiftRight('abc', 12))─┐
+│ abc │ 616263     │           │ 0616                          │
+└─────┴────────────┴───────────┴───────────────────────────────┘
 ```
 
 **Usage example with Fixed String encoding**
 
 ```sql title=Query
-SELECT toFixedString('abc', 3) AS a, hex(a), hex(bitShiftRight(a, 12)) AS a_shifted;
+SELECT toFixedString('abc', 3) AS a, hex(a), bitShiftRight(a, 12) AS a_shifted, hex(a_shifted);
 ```
 
 ```response title=Response
-┌─a───┬─hex(a)─┬─a_shifted─┐
-│ abc │ 616263 │ 000616    │
-└─────┴────────┴───────────┘
+┌─a───┬─hex(toFixedString('abc', 3))─┬─a_shifted─┬─hex(bitShiftRight(toFixedString('abc', 3), 12))─┐
+│ abc │ 616263                       │           │ 000616                                          │
+└─────┴──────────────────────────────┴───────────┴─────────────────────────────────────────────────┘
 ```
 
 ## bitSlice {#bitSlice}
@@ -568,9 +558,9 @@ SELECT bitTestAll(43, 0, 1, 3, 5);
 ```
 
 ```response title=Response
-┌─bitTestAll(43, 0, 1, 3, 5)─┐
-│                          1 │
-└────────────────────────────┘
+┌─bin(43)──┬─bitTestAll(43, 0, 1, 3, 5)─┐
+│ 00101011 │                          1 │
+└──────────┴────────────────────────────┘
 ```
 
 **Usage example 2**
@@ -580,9 +570,9 @@ SELECT bitTestAll(43, 0, 1, 3, 5, 2);
 ```
 
 ```response title=Response
-┌─bitTestAll(43, 0, 1, 3, 5, 2)─┐
-│                             0 │
-└───────────────────────────────┘
+┌─bin(43)──┬─bitTestAll(4⋯1, 3, 5, 2)─┐
+│ 00101011 │                        0 │
+└──────────┴──────────────────────────┘
 ```
 
 ## bitTestAny {#bitTestAny}
@@ -619,9 +609,9 @@ SELECT bitTestAny(43, 0, 2);
 ```
 
 ```response title=Response
-┌─bitTestAny(43, 0, 2)─┐
-│                    1 │
-└──────────────────────┘
+┌─bin(43)──┬─bitTestAny(43, 0, 2)─┐
+│ 00101011 │                    1 │
+└──────────┴──────────────────────┘
 ```
 
 **Usage example 2**
@@ -631,9 +621,9 @@ SELECT bitTestAny(43, 4, 2);
 ```
 
 ```response title=Response
-┌─bitTestAny(43, 4, 2)─┐
-│                    0 │
-└──────────────────────┘
+┌─bin(43)──┬─bitTestAny(43, 4, 2)─┐
+│ 00101011 │                    0 │
+└──────────┴──────────────────────┘
 ```
 
 ## bitXor {#bitXor}
@@ -647,8 +637,6 @@ Performs bitwise exclusive or (XOR) operation between two values.
 ```sql
 bitXor(a, b)
 ```
-
-**Aliases**: `bitwise_xor`
 
 **Arguments**
 

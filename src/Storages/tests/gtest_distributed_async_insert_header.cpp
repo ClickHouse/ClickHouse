@@ -25,6 +25,24 @@ using namespace DB;
 namespace
 {
 
+/// A queue file written by a much older server: just the size of the query, followed by the query text.
+/// No settings, no client info at all.
+void writeOldestLayout(WriteBuffer & out, const String & query)
+{
+    writeVarUInt(query.size(), out);
+    out.write(query.data(), query.size());
+}
+
+/// A queue file written by an older server: the `DBMS_DISTRIBUTED_SIGNATURE_HEADER_OLD_FORMAT` signature,
+/// the insert settings in the binary format, and the query text. Still no client info.
+void writeOldFormatLayout(WriteBuffer & out, const String & query)
+{
+    writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER_OLD_FORMAT, out);
+    Settings settings;
+    settings.write(out, SettingsWriteFormat::BINARY);
+    writeStringBinary(query, out);
+}
+
 /// A queue file in the current layout, carrying an embedded `ClientInfo` with the given version.
 void writeCurrentLayout(WriteBuffer & out, const String & query, UInt64 version_major, UInt64 version_minor, UInt64 version_patch)
 {
@@ -72,10 +90,34 @@ DistributedAsyncInsertHeader roundTrip(const String & name, WriteLayout && write
 
 }
 
-/// A server-initiated query context of an older server (a `Buffer` flush, a streaming consumer, an
-/// asynchronous insert flush) wrote a zero version in the embedded `ClientInfo`. The zero version must be
-/// replaced with this server's own, or the receiving shard would treat the initiator as a pre-23.3 server
-/// and apply legacy compatibility downgrades.
+/// A legacy queue file carries no client info at all, so it is left default-constructed - which means the
+/// `TCP` interface with a zero version, exactly what `ClientInfo::write` serializes on replay. The zero
+/// version must be replaced with this server's own, or the receiving shard would treat the initiator as a
+/// pre-23.3 server and apply legacy compatibility downgrades.
+TEST(DistributedAsyncInsertHeader, FillsZeroVersionForOldestLayout)
+{
+    const auto header = roundTrip("oldest", [](WriteBuffer & out) { writeOldestLayout(out, "INSERT INTO t VALUES"); });
+
+    EXPECT_EQ(header.insert_query, "INSERT INTO t VALUES");
+    EXPECT_EQ(header.client_info.client_version_major, VERSION_MAJOR);
+    EXPECT_EQ(header.client_info.client_version_minor, VERSION_MINOR);
+    EXPECT_EQ(header.client_info.client_version_patch, VERSION_PATCH);
+    EXPECT_EQ(header.client_info.client_tcp_protocol_version, DBMS_TCP_PROTOCOL_VERSION);
+}
+
+TEST(DistributedAsyncInsertHeader, FillsZeroVersionForOldFormatLayout)
+{
+    const auto header = roundTrip("old_format", [](WriteBuffer & out) { writeOldFormatLayout(out, "INSERT INTO t VALUES"); });
+
+    EXPECT_EQ(header.insert_query, "INSERT INTO t VALUES");
+    EXPECT_EQ(header.client_info.client_version_major, VERSION_MAJOR);
+    EXPECT_EQ(header.client_info.client_version_minor, VERSION_MINOR);
+    EXPECT_EQ(header.client_info.client_version_patch, VERSION_PATCH);
+    EXPECT_EQ(header.client_info.client_tcp_protocol_version, DBMS_TCP_PROTOCOL_VERSION);
+}
+
+/// The current layout embeds a `ClientInfo`, but a server-initiated query context of an older server (a
+/// `Buffer` flush, a streaming consumer, an asynchronous insert flush) had a zero version there as well.
 TEST(DistributedAsyncInsertHeader, FillsZeroVersionForCurrentLayout)
 {
     const auto header = roundTrip("current_zero", [](WriteBuffer & out) { writeCurrentLayout(out, "INSERT INTO t VALUES", 0, 0, 0); });
@@ -88,9 +130,9 @@ TEST(DistributedAsyncInsertHeader, FillsZeroVersionForCurrentLayout)
 }
 
 /// The embedded `ClientInfo` layout of the queue-file header is frozen: fields added after the freeze
-/// (`client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`, `http_host`,
-/// `tls_sni`) must not be serialized with `with_trailing_fields = false`, or an older binary draining the file
-/// would misinterpret the fields that follow the embedded `ClientInfo` - starting with `rows` and `bytes`.
+/// (`client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`) must not be
+/// serialized with `with_trailing_fields = false`, or an older binary draining the file would misinterpret
+/// the fields that follow the embedded `ClientInfo` - starting with `rows` and `bytes`.
 TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
 {
     const auto header = roundTrip("http_handler_frozen_layout", [](WriteBuffer & out)
@@ -102,8 +144,6 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
         client_info.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
         client_info.http_handler_name = "some_handler";
         client_info.http_request_url = "/some/url";
-        client_info.http_host = "some.host:8443";
-        client_info.tls_sni = "some.host";
 
         WriteBufferFromOwnString header_buf;
         writeVarUInt(DBMS_TCP_PROTOCOL_VERSION, header_buf);
@@ -123,17 +163,15 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
     });
 
     /// `rows` and `bytes` immediately follow the embedded `ClientInfo`; they parse correctly only if the
-    /// fields added after the freeze were suppressed from it.
+    /// handler fields were suppressed from it.
     EXPECT_EQ(header.rows, 123u);
     EXPECT_EQ(header.bytes, 456u);
     EXPECT_TRUE(header.client_info.http_handler_name.empty());
     EXPECT_TRUE(header.client_info.http_request_url.empty());
-    EXPECT_TRUE(header.client_info.http_host.empty());
-    EXPECT_TRUE(header.client_info.tls_sni.empty());
 }
 
-/// The handler name, the request URL, the `Host` header and the TLS SNI still propagate through the queue
-/// file - as trailing header fields, which older binaries safely ignore.
+/// The handler name and request URL still propagate through the queue file - as trailing header fields,
+/// which older binaries safely ignore.
 TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
 {
     const auto header = roundTrip("http_handler_trailing", [](WriteBuffer & out)
@@ -145,7 +183,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         client_info.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
 
         Block block;
-        block.insert({DataTypeUInt64().createColumn(), DB::make_intrusive<DataTypeUInt64>(), "x"});
+        block.insert({DataTypeUInt64().createColumn(), std::make_shared<DataTypeUInt64>(), "x"});
 
         WriteBufferFromOwnString header_buf;
         writeVarUInt(DBMS_TCP_PROTOCOL_VERSION, header_buf);
@@ -168,8 +206,6 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         writeBinary(false, header_buf); /// is_internal
         writeStringBinary("some_handler", header_buf);
         writeStringBinary("/some/url", header_buf);
-        writeStringBinary("some.host:8443", header_buf);
-        writeStringBinary("some.host", header_buf);
         header_buf.finalize();
 
         const std::string_view header_data = header_buf.stringView();
@@ -180,8 +216,6 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
 
     EXPECT_EQ(header.client_info.http_handler_name, "some_handler");
     EXPECT_EQ(header.client_info.http_request_url, "/some/url");
-    EXPECT_EQ(header.client_info.http_host, "some.host:8443");
-    EXPECT_EQ(header.client_info.tls_sni, "some.host");
 }
 
 /// A non-zero version identifies the real initiator and must be preserved as is.

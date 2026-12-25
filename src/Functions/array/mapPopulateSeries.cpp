@@ -1,5 +1,4 @@
 #include <base/sort.h>
-#include <base/sanitizer_defs.h>
 
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/callOnTypeIndex.h>
@@ -16,8 +15,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
-
-#include <optional>
 
 
 namespace DB
@@ -39,24 +36,12 @@ public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMapPopulateSeries>(); }
 
 private:
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-
-    /// Two call shapes:
-    ///   `mapPopulateSeries(map [, max_key])`              -> Map(K, V)
-    ///   `mapPopulateSeries(keys, values [, max_key])`     -> Tuple(Array(K), Array(V))
-    /// `K` and `V` must be signed/unsigned integer types; `max_key` is also
-    /// a non-Nullable integer. The runtime additionally rejects mixed-width
-    /// keys and out-of-range `max_key`.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(M : Map(Integer, Integer), [Integer]) -> M"
-               " OR (Array(K : Integer), Array(V : Integer), [Integer]) -> Tuple(Array(K), Array(V))";
-    }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     void checkTypes(const DataTypePtr & key_type, const DataTypePtr & value_type, const DataTypePtr & max_key_type) const
     {
@@ -102,7 +87,7 @@ private:
                 max_key_type->getName());
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.empty() || arguments.size() > 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -154,12 +139,11 @@ private:
         checkTypes(key_argument_series_type, value_argument_series_type, max_key_argument_type);
 
         if (key_argument_data_type.isArray())
-            return make_intrusive<DataTypeTuple>(DataTypes{arguments[0], arguments[1]});
+            return std::make_shared<DataTypeTuple>(DataTypes{arguments[0], arguments[1]});
         return arguments[0];
     }
 
     template <typename KeyType, typename ValueType>
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void executeImplTyped(
         const ColumnPtr & key_column,
         const ColumnPtr & value_column,
@@ -187,9 +171,7 @@ private:
         auto & result_offsets_column_typed = assert_cast<ColumnVector<ColumnArray::Offset> &>(*result_offset_column);
         auto & result_offsets_data = result_offsets_column_typed.getData();
 
-        std::optional<PaddedSpan<const KeyType>> max_key_data;
-        if (max_key_column)
-            max_key_data = assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData();
+        const PaddedPODArray<KeyType> * max_key_data = max_key_column ? &assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData() : nullptr;
 
         PaddedPODArray<std::pair<KeyType, ValueType>> sorted_keys_values;
 
@@ -199,7 +181,7 @@ private:
 
         for (size_t offset_index = 0; offset_index < key_offsets_size; ++offset_index)
         {
-            size_t start_offset = offsets[static_cast<ssize_t>(offset_index) - 1];
+            size_t start_offset = offsets[offset_index - 1];
             size_t end_offset = offsets[offset_index];
 
             sorted_keys_values.clear();
@@ -213,13 +195,7 @@ private:
                 continue;
             }
 
-            ::stableSort(
-                sorted_keys_values.begin(),
-                sorted_keys_values.end(),
-                [](const auto & lhs, const auto & rhs)
-                {
-                    return lhs.first < rhs.first;
-                });
+            ::sort(sorted_keys_values.begin(), sorted_keys_values.end());
 
             KeyType min_key = sorted_keys_values.front().first;
             KeyType max_key = sorted_keys_values.back().first;
@@ -276,7 +252,7 @@ private:
             size_t result_value_data_size = result_value_data.size();
             size_t sorted_keys_values_size = sorted_keys_values.size();
 
-            result_key_data.resize(result_key_data_size + length + 1);
+            result_key_data.resize_fill(result_key_data_size + length + 1);
             result_value_data.resize_fill(result_value_data_size + length + 1);
 
             size_t sorted_values_index = 0;
@@ -331,7 +307,7 @@ private:
         ColumnPtr max_key_column;
     };
 
-    [[nodiscard]] KeyAndValueInput extractKeyAndValueInput(const ColumnsWithTypeAndName & arguments) const
+    KeyAndValueInput extractKeyAndValueInput(const ColumnsWithTypeAndName & arguments) const
     {
         KeyAndValueInput input;
 
@@ -468,20 +444,9 @@ private:
         return result;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
     {
         auto input = extractKeyAndValueInput(arguments);
-
-        /// The function has a kernel for every pair of the types of keys and values, so it has none for the 512-bit integers.
-        const WhichDataType key_data_type(input.key_series_type);
-        const WhichDataType value_data_type(input.value_series_type);
-        if (key_data_type.isInt512() || key_data_type.isUInt512() || value_data_type.isInt512() || value_data_type.isUInt512())
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Function {} does not support 512-bit integers. Actual types of keys and values: {}, {}",
-                getName(),
-                input.key_series_type->getName(),
-                input.value_series_type->getName());
 
         auto result_column = result_type->createColumn();
         auto result_columns = extractResultColumns(result_column, result_type);
@@ -496,10 +461,8 @@ private:
 
             if constexpr (key_and_value_are_numbers)
             {
-                if constexpr (is_floating_point<typename KeyType::FieldType>
-                    || sizeof(typename KeyType::FieldType) == sizeof(Int512) || sizeof(typename ValueType::FieldType) == sizeof(Int512))
+                if constexpr (is_floating_point<typename KeyType::FieldType>)
                 {
-                    /// See above about the 512-bit integers.
                     return false;
                 }
                 else
@@ -556,10 +519,10 @@ In case keys repeat, only the first value (in order of appearance) is associated
         {"values", "Array of values.", {"Array(T)"}},
         {"max", "Optional. Maximum key value.", {"Int8", "Int16", "Int32", "Int64", "Int128", "Int256"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns a map or a tuple of two arrays where the first has keys in sorted order, and the second values for the corresponding keys.", {"Map(K, V)", "Tuple(Array(UInt*), Array)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns a map or a tuple of two arrays where the first has keys in sorted order, and the second values for the corresponding keys.", {"Map(K, V)", "Tuple(Array(UInt*), Array(Any))"}};
     FunctionDocumentation::Examples examples = {
-        {"With Map type", "SELECT mapPopulateSeries(map(1, 10, 5, 20), 6)", "{1:10,2:0,3:0,4:0,5:20,6:0}"},
-        {"With mapped arrays", "SELECT mapPopulateSeries([1, 2, 4], [11, 22, 44], 5)", "([1,2,3,4,5],[11,22,0,44,0])"}
+        {"With Map type", "SELECT mapPopulateSeries(map(1, 10, 5, 20), 6)", "{1:10, 2:0, 3:0, 4:0, 5:20, 6:0}"},
+        {"With mapped arrays", "SELECT mapPopulateSeries([1, 2, 4], [11, 22, 44], 5)", "([1, 2, 3, 4, 5], [11, 22, 0, 44, 0])"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {20, 10};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Map;

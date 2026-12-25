@@ -6,7 +6,6 @@
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
-#include <Common/PaddedSpan.h>
 
 
 namespace DB
@@ -99,7 +98,7 @@ public:
     void applySettings(const Settings & settings);
 
 private:
-    BlockIO loadKeys(PaddedSpan<const KeyType> requested_keys, const Columns & key_columns) const;
+    BlockIO loadKeys(const PaddedPODArray<KeyType> & requested_keys, const Columns & key_columns) const;
 
     const DictionaryStructure dict_struct;
     const DictionarySourcePtr source_ptr;
