@@ -179,3 +179,15 @@ SELECT count() FROM t_projection_now_scalar_alias_key WHERE c = 6 SETTINGS optim
 DROP TABLE t_projection_now_alias_where;
 DROP TABLE t_projection_now_alias_key;
 DROP TABLE t_projection_now_scalar_alias_key;
+
+-- An ALIAS column that reads `now64` itself is folded into a different literal at every build, so a change of its expression
+-- to another literal cannot be seen by comparing the keys: it is rejected without comparing. A comment change stays allowed.
+DROP TABLE IF EXISTS t_projection_now_alias_itself;
+CREATE TABLE t_projection_now_alias_itself (a UInt64, b Int64, c Float64 ALIAS toFloat64(toUnixTimestamp64Nano(now64(9))),
+    PROJECTION p (SELECT a, b ORDER BY b * c)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 16;
+INSERT INTO t_projection_now_alias_itself (a, b) SELECT number, number FROM numbers(10000);
+ALTER TABLE t_projection_now_alias_itself MODIFY COLUMN c Float64 ALIAS toFloat64(-1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_alias_itself COMMENT COLUMN c 'same expression';
+SELECT b FROM t_projection_now_alias_itself ORDER BY b * c DESC LIMIT 3 SETTINGS optimize_use_projections = 0;
+SELECT b FROM t_projection_now_alias_itself ORDER BY b * c DESC LIMIT 3 SETTINGS optimize_use_projections = 1;
+DROP TABLE t_projection_now_alias_itself;
