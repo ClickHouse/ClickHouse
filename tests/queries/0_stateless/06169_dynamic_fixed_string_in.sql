@@ -181,3 +181,12 @@ SELECT tuple(s) IN [tuple(x), tuple('c')], tuple(s) NOT IN (tuple(x), tuple('c')
        tuple(tuple(s), 1) IN ((tuple(x), 1), (tuple('c'), 1)),
        tuple(toLowCardinality(toNullable(s))) IN (tuple(x), tuple('c'))
 FROM numbers(3) ORDER BY number;
+
+-- A Variant key keeps NULL as a value in both conversion passes.
+WITH CAST(NULL AS Variant(UInt64, String)) AS d
+SELECT (materialize('ab'), materialize(d)) IN (('ab', d), ('ab', CAST(1::UInt64 AS Variant(UInt64, String))))
+SETTINGS transform_null_in = 0;
+
+WITH CAST(NULL AS Variant(UInt64, String)) AS d
+SELECT (materialize('ab'), materialize(d)) IN (('ab', d), ('ab', CAST(1::UInt64 AS Variant(UInt64, String))))
+SETTINGS transform_null_in = 1;

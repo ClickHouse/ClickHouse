@@ -432,7 +432,10 @@ private:
                 return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
             }
             case ActionsDAG::ActionType::FUNCTION:
-                if (query.node->function_base->getName() != index.node->function_base->getName())
+                /// The same structure does not give the same value with other names of the arguments, e.g. for
+                /// `formatRow('JSONEachRow', x, toUInt8(1))` and `formatRow('JSONEachRow', x, 1)`.
+                if (query.node->function_base->getName() != index.node->function_base->getName()
+                    || !haveSameUsedArgumentNames(*query.node->function_base, *index.node->function_base))
                     return false;
                 [[fallthrough]];
             case ActionsDAG::ActionType::ARRAY_JOIN:
@@ -852,9 +855,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", json_argument_types, is_shadowing_json_subcolumn))
         {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
+            /// Where a missing path does not read NULL, e.g. for a non-Nullable type, isNotNull holds there.
+            auto missing_path_column = createMissingJSONPathColumn(arg);
+            if (!missing_path_column || !missing_path_column->isNullAt(0))
                 return false;
 
             fillJSONPathBloomPredicate(*json_info, header, out);
@@ -1075,11 +1078,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         auto key_type = key_node.getDAGNode()->result_type;
 
-        /// Check safety: if key type is non-Nullable and the set contains the default value,
+        /// Check safety: if a missing path does not read NULL and the set contains what it reads,
         /// we cannot skip granules where the path is absent.
-        if (!canContainNull(*key_type))
+        auto default_column_to_check = createMissingJSONPathColumn(key_node);
+        if (!default_column_to_check)
+            return false;
+
+        if (!default_column_to_check->isNullAt(0))
         {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
             ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
             ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
             auto result = prepared_set->execute(default_columns_with_type_to_check, false);
@@ -1620,8 +1626,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         if (function_name != "equals")
             return false;
 
-        auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+        if (!isJSONPathFilterSafe(key_node, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
