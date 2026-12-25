@@ -64,14 +64,20 @@ SELECT '-- the tags chosen by PromQL queries for every type of identifiers and f
     "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt128)",
     "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID)",
     "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id FixedString(16))",
-    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))"
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))"
 ] -%}
 DROP TABLE IF EXISTS ts_id;
 CREATE TABLE ts_id ENGINE = TimeSeries {{ definition }};
 INSERT INTO ts_id (metric_name, tags, samples) VALUES
-    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 5.)]),
-    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 10.)]),
-    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 20.)]);
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 0.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]);
+INSERT INTO ts_id (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 5.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(110, 3), 10.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 20.)]);
 SELECT $${{ definition }}$$, 'stores some of the tags:', max(explain ILIKE '%timeSeriesIdToGroup(tuple(%')
 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts_id, 'sum by (a) (rate(m[20s]))', 110));
 SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'sum by (a) (rate(m[20s]))', 110) ORDER BY ALL);

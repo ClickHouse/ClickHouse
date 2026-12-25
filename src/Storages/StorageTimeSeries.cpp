@@ -13,6 +13,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Interpreters/SelectQueryOptions.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -315,6 +316,26 @@ StorageTimeSeries::StorageTimeSeries(
 UInt64 StorageTimeSeries::getVersion() const
 {
     return (*storage_settings.get())[TimeSeriesSetting::version];
+}
+
+
+bool StorageTimeSeries::hasDeterministicIDs(const ContextPtr & local_context) const
+{
+    /// The setting `id_generator` of an earlier version can be altered.
+    if (getVersion() < TimeSeriesVersion::MIN_WITHOUT_ID_SETTINGS)
+        return false;
+
+    auto tags_table = tryGetTargetTable(ViewTarget::Tags, local_context);
+    if (!tags_table)
+        return false;
+
+    /// `TimeSeriesSink` fills all the other columns itself, so only the DEFAULT of `id` is ever used.
+    auto tags_metadata = tags_table->getInMemoryMetadataPtr(local_context, false);
+    return getNonDeterministicDefaults(
+        {TimeSeriesColumnNames::ID},
+        tags_metadata->columns,
+        [](const String & column) { return column == TimeSeriesColumnNames::ID; },
+        local_context).empty();
 }
 
 

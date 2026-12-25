@@ -159,9 +159,11 @@ UInt64 StoredTags::getScope() const
 
 std::optional<StoredTags> getStoredTags(const Node * selector_node, const ConverterContext & context)
 {
-    /// A table of an earlier version stores one sample per row, and its series with the same tags can have different identifiers
-    /// (see TimeSeriesVersion::MIN_WITHOUT_ID_SETTINGS), so the samples must be grouped by the tags.
+    /// A table of an earlier version stores one sample per row, so the tags would be looked up for each sample.
+    /// If the time series with the same tags can have different identifiers, the samples must be grouped by the tags.
     if (context.time_series_version < TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
+        return {};
+    if (!context.has_deterministic_ids)
         return {};
 
     const auto * instant_selector = (selector_node->node_type == NodeType::RangeSelector)

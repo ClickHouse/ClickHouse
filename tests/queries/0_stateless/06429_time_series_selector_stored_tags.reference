@@ -45,6 +45,14 @@ SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UU
 [({'a':'1'},0.75)]
 [({'a':'1','b':'1'},0.25)]
 [({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())	stores some of the tags:	0
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))	stores some of the tags:	1
+[({'a':'1'},0.75)]
+[({'a':'1','b':'1'},0.25)]
+[({'__name__':'m','a':'1','b':'2'},10)]
 -- a scalar made from an aggregation without labels needs no tags, so it can be calculated with parallel replicas
 1
 {}	[('1970-01-01 00:01:50.000',0.75),('1970-01-01 00:02:00.000',nan)]	[]
