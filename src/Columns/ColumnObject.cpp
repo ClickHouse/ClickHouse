@@ -17,6 +17,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 
 #include <atomic>
 
@@ -1385,7 +1386,7 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
         num_paths += !column->isNullAt(n);
 
     char * pos = arena.allocContinue(sizeof(size_t), begin);
-    memcpy(pos, &num_paths, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, num_paths);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t)};
 
     auto dynamic_paths_it = sorted_dynamic_paths.begin();
@@ -1427,9 +1428,9 @@ void ColumnObject::serializePathAndValueIntoArena(DB::Arena & arena, const char 
     size_t value_size = value.size();
     size_t path_size = path.size();
     char * pos = arena.allocContinue(sizeof(size_t) + path_size + sizeof(size_t) + value_size, begin);
-    memcpy(pos, &path_size, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, path_size);
     memcpy(pos + sizeof(size_t), path.data(), path_size);
-    memcpy(pos + sizeof(size_t) + path_size, &value_size, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos + sizeof(size_t) + path_size, value_size);
     memcpy(pos + sizeof(size_t) + path_size + sizeof(size_t), value.data(), value_size);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t) + path_size + sizeof(size_t) + value_size};
 }
