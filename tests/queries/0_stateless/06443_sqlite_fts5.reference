@@ -1,0 +1,14 @@
+Table function
+First	SQLite full text search
+Second	ClickHouse analytics
+Full-text query
+First
+Table engine
+First	SQLite full text search
+Second	ClickHouse analytics
+Database engine
+First	SQLite full text search
+Second	ClickHouse analytics
+File format
+First	SQLite full text search
+Second	ClickHouse analytics

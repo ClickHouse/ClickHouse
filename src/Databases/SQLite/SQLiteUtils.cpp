@@ -37,12 +37,13 @@ namespace
 /// already refuses them inside a view or a trigger of the database file.
 /// `page_count` only reads the size of the database: `sqlite3_serialize` runs `PRAGMA "main".page_count` internally,
 /// and the `SQLite` output format uses it to write a database built in memory.
+/// FTS5 uses the read-only `data_version` pragma to detect changes made by another connection and invalidate its cache.
 bool isSchemaIntrospectionPragma(const char * name)
 {
     if (!name)
         return false;
     static constexpr const char * allowed[]
-        = {"table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "page_count"};
+        = {"table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "page_count", "data_version"};
     for (const char * allowed_name : allowed)
         if (sqlite3_stricmp(name, allowed_name) == 0)
             return true;
