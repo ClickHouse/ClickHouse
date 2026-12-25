@@ -9,6 +9,8 @@
 #include <fmt/format.h>
 #include <Poco/String.h>
 
+/// The parser built to WebAssembly (`utils/wasm-parser`) has no OpenSSL and does not check one-time passwords.
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 #include <Common/Base32.h>
 #include <Common/NoDumpAllocator.h>
 #include <Common/OpenSSLHelpers.h>
@@ -17,6 +19,7 @@
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
+#endif
 
 namespace DB
 {
@@ -119,6 +122,8 @@ String getOneTimePasswordSecretLink(const OneTimePasswordSecret & secret)
     return fmt::format("otpauth://totp/ClickHouse?issuer={}&secret={}&digits={}&period={}&algorithm={}",
         issuer_name, secret.key, secret.params.num_digits, secret.params.period, toString(secret.params.algorithm));
 }
+
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 
 using OneTimePasswordKey = std::vector<UInt8, NoDumpAllocator<UInt8>>;
 
@@ -237,5 +242,7 @@ bool checkOneTimePassword(std::string_view password, const OneTimePasswordSecret
 {
     return findOneTimePasswordTimeStep(password, secret, static_cast<UInt64>(std::time(nullptr))).has_value();
 }
+
+#endif
 
 }
