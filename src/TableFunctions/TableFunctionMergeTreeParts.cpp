@@ -661,7 +661,9 @@ parts(
 | `has_lightweight_delete` | Whether the part has a materialized lightweight delete mask.         |
 
 The part type, `marks_count` and `has_lightweight_delete` are checked against the part on the disk, and
-a part whose description does not match is rejected with a `BAD_ARGUMENTS` error.
+a part whose description does not match is rejected with a `BAD_ARGUMENTS` error. Patch parts of
+lightweight updates (named `patch-...`) are rejected too: they hold updates to the rows of other parts
+rather than rows of their own, and applying them is not supported.
 
 `table_settings` carries the settings of the table the parts belong to that cannot be inferred from the
 parts themselves:

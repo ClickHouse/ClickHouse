@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityAdaptive.h>
+#include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -433,6 +434,14 @@ MergeTreeReadTaskInfoPtr MergeTreeReadPoolStatelessParts::buildTaskInfoForPart(c
         part_relative_path = part_relative_path.parent_path();
     std::string part_name = part_relative_path.filename().string();
     std::string part_relative_root_path = part_relative_path.parent_path().string();
+
+    /// A patch part of a lightweight update is not a standalone data part: its rows are updates to be applied to
+    /// the rows of other parts, and reading it as an ordinary part would return them as rows of their own.
+    /// Applying patches needs the base parts and the patch index, which are not available here, so reject it.
+    if (MergeTreePartInfo::fromPartName(part_name, read_from_parts_info.format_version).isPatch())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Part {} with path {} is a patch part of a lightweight update, and patch parts cannot be read",
+                        part_name, part.relative_path);
 
     LOG_DEBUG(
         logger,
