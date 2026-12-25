@@ -2,7 +2,6 @@
 description: 'Allows connecting to databases on a remote MySQL server and perform
   `INSERT` and `SELECT` queries to exchange data between ClickHouse and MySQL.'
 sidebarTitle: 'MySQL'
-slug: /engines/database-engines/mysql
 title: 'MySQL'
 doc_type: 'reference'
 ---
@@ -32,7 +31,7 @@ ENGINE = MySQL('host:port', ['database' | database], 'user', 'password')
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
 - `database` — Remote database name.
 - `user` — MySQL user.
 - `password` — User password.

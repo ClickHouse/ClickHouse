@@ -16,7 +16,8 @@ SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET use_query_cache = 0, use_query_condition_cache = 0;
 SET materialize_statistics_on_insert = 1;
-SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, allow_reorder_prewhere_conditions = 1;
+SET min_marks_per_part_to_load_statistics = 0;
+SET optimize_move_to_prewhere = 1, allow_reorder_prewhere_conditions = 1;
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SET optimize_aggregation_in_order = 0, force_aggregation_in_order = 0, aggregate_functions_null_for_empty = 0;
 -- The analysis of indexes uses a local thread pool as well, and the planning-only queries count the jobs of these pools.
@@ -25,10 +26,12 @@ SET max_threads_for_indexes = 1;
 DROP TABLE IF EXISTS t_stats_parallel_load;
 
 -- No merges: they would survive reattaching, unlike `SYSTEM STOP MERGES`.
+-- No implicit min-max indices: they would prune parts even with the statistics-based pruning disabled.
 CREATE TABLE t_stats_parallel_load (a UInt64, b UInt64, c UInt64)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS auto_statistics_types = 'basic, uniq_v2', prewarm_statistics_cache = 0,
-    max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1;
+    max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1,
+    add_minmax_index_for_numeric_columns = 0;
 
 -- 50 parts of 100 rows each, the part `i` has the values of `a` from `100 * i` to `100 * i + 99`.
 INSERT INTO t_stats_parallel_load SELECT number, number % 7, number % 100 FROM numbers(5000)
