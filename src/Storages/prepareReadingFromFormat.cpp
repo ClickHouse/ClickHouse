@@ -715,7 +715,8 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), placeholder});
         }
 
-        auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        /// The actions are only inspected, so a default that reads a table (`x IN table`) does not read it here.
+        auto dag = analyzeMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
             return true;
     }

@@ -32,6 +32,8 @@ public:
         const std::string & log_name_);
 
     void setLazyMaterializingRows(LazyMaterializingRowsPtr lazy_materializing_rows_);
+    /// Share the sets of the column defaults that read a table (`x IN table`) with the other reads of the same table in the query.
+    void setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets) { default_expressions_sets = std::move(sets); }
 
     [[nodiscard]] String getName() const override { return "LazilyReadFromMergeTree"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
@@ -48,6 +50,7 @@ private:
     const std::string log_name;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
+    DefaultExpressionsSetsPtr default_expressions_sets;
 };
 
 }

@@ -31,6 +31,9 @@ struct SelectQueryInfo;
 
 class PackedFilesWriter;
 
+class DefaultExpressionsSets;
+using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
+
 enum class CompactPartsReadMethod : uint8_t
 {
     SingleBuffer,
@@ -149,6 +152,12 @@ struct MergeTreeReaderSettings
     /// String values that do not match are replaced with empty strings during deserialization.
     /// Set only for reading with PREWHERE that is guaranteed to filter the rows (see `StringValueFilter`).
     StringValueFiltersPtr string_value_filters;
+    /// The context of the query that reads the part. Defaults of the columns missing in the part are
+    /// evaluated on its behalf, see `IMergeTreeReader::createContextForDefaultExpressions`. Unset for
+    /// merges and mutations, which have no reading query.
+    ContextPtr read_context;
+    /// The sets of the defaults that read a table (`x IN table`), built once for all the readers created from these settings.
+    DefaultExpressionsSetsPtr default_expressions_sets;
     /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own region
     /// in a v2 part; wider sub-objects read from the plain layout.
     size_t object_shared_data_max_sub_object_paths_to_read_separately = 32;

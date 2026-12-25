@@ -1,0 +1,14 @@
+direct
+1	1
+2	0
+1	0
+2	1
+merge
+v_default_set_threads_1	1	1
+v_default_set_threads_1	2	0
+v_default_set_threads_2	1	0
+v_default_set_threads_2	2	1
+v_default_set_threads_1	1	1
+v_default_set_threads_1	2	0
+v_default_set_threads_2	1	0
+v_default_set_threads_2	2	1

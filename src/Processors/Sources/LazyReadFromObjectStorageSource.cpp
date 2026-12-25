@@ -302,6 +302,8 @@ void LazyReadFromObjectStorageSource::updatePipeline(PipelineUpdate & update)
     }
 
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_streams);
+    if (rows->file_registry->default_expressions_sets)
+        parser_shared_resources->default_expressions_sets = rows->file_registry->default_expressions_sets;
 
     /// The per-file sets of rows to read are attached to the objects by the iterator
     /// (see ObjectInfo::rows_to_read). There is no filter and no prewhere here: the surviving rows

@@ -1,0 +1,6 @@
+p IN permitted
+1	1
+2	2
+p IN (SELECT p FROM permitted)
+1	1
+2	2
