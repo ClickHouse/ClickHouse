@@ -1,94 +1,126 @@
 #!/usr/bin/env python3
-"""Write the MCAP files of this directory with the reference Python writer.
+"""Write MCAP files. The tests run this script, so it needs only the standard library.
 
-Usage: pip install mcap zstandard lz4 && ./generate.py <output directory>
+Usage: ./generate.py <output directory>
 """
 
-import json
 import struct
 import sys
-import zlib
 from pathlib import Path
 
-from mcap.writer import CompressionType, IndexType, Writer
-
-out = Path(sys.argv[1])
-out.mkdir(parents=True, exist_ok=True)
-
 START = 1767225600_000_000_000  # 2026-01-01 00:00:00 UTC in nanoseconds
-IMU_SCHEMA = json.dumps({"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}).encode()
-POINT_SCHEMA = b"float64 x\nfloat64 y\nfloat64 z\n"
+MAGIC = b"\x89MCAP0\r\n"
 
 
-def write(name, messages=30, attachments=False, unused_channel=False, **options):
-    with open(out / name, "wb") as f:
-        writer = Writer(f, **options)
-        writer.start(profile="", library="clickhouse-test")
-        imu_schema = writer.register_schema("Imu", "jsonschema", IMU_SCHEMA)
-        point_schema = writer.register_schema("geometry_msgs/msg/Point", "ros2msg", POINT_SCHEMA)
-        imu = writer.register_channel("/imu", "json", imu_schema)
-        pose = writer.register_channel("/pose", "cdr", point_schema, {"offered_qos_profiles": "- history: 1\n  depth: 10\n"})
-        # A channel without a schema.
-        log = writer.register_channel("/log", "json", 0, {"level": "info", "source": "test"})
-        if unused_channel:
-            writer.register_channel("/unused", "cdr", writer.register_schema("std_msgs/msg/Empty", "ros2msg", b""))
-        if attachments:
-            writer.add_metadata("robot", {"name": "r2", "site": "lab"})
-            writer.add_attachment(START, START, "calibration.txt", "text/plain", b"fx=1.0\n")
-        for i in range(messages):
-            t = START + i * 1_000_000
-            if i % 3 == 0:
-                writer.add_message(imu, t, json.dumps({"x": i / 10, "y": -i}).encode(), t - 1000, i // 3)
-            elif i % 3 == 1:
-                # The encapsulation header of CDR in little endian, then three doubles.
-                writer.add_message(pose, t, b"\x00\x01\x00\x00" + struct.pack("<3d", i, i * 0.5, -1.0), t, i // 3)
-            else:
-                writer.add_message(log, t, json.dumps({"msg": f"step {i}"}).encode(), t, 0)
-        if attachments:
-            writer.add_attachment(START + 1, START + 1, "notes.txt", "text/plain", b"done\n")
-        writer.finish()
+def pack_record(opcode, content):
+    return struct.pack("<BQ", opcode, len(content)) + content
 
 
-# The same messages in every kind of file.
-write("uncompressed.mcap", chunk_size=256, compression=CompressionType.NONE)
-write("unchunked.mcap", use_chunking=False)
-write(
-    "no_summary.mcap",
-    chunk_size=256,
-    compression=CompressionType.ZSTD,
-    index_types=IndexType.NONE,
-    repeat_channels=False,
-    repeat_schemas=False,
-    use_statistics=False,
-    use_summary_offsets=False,
-    enable_crcs=False,
-)
-write("no_summary_offsets.mcap", chunk_size=256, compression=CompressionType.ZSTD, use_summary_offsets=False)
-write("attachments.mcap", chunk_size=256, compression=CompressionType.ZSTD, attachments=True, enable_data_crcs=True)
-write("empty.mcap", messages=0)
+def pack_string(value):
+    return struct.pack("<I", len(value)) + value
 
-# The writer of rosbag2 counts in the statistics only the schemas and the channels that have messages.
-write("unused_channel.mcap", chunk_size=256, compression=CompressionType.ZSTD, unused_channel=True)
-data = bytearray((out / "unused_channel.mcap").read_bytes())
-summary_start = struct.unpack_from("<Q", data, len(data) - 28)[0]
-record = summary_start
-while data[record] != 0x0B:
-    record += 9 + struct.unpack_from("<Q", data, record + 1)[0]
-assert struct.unpack_from("<HI", data, record + 17) == (3, 4)
-struct.pack_into("<HI", data, record + 17, 2, 3)
-struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
-(out / "unused_channel.mcap").write_bytes(data)
 
-# The first Summary Offset record, which has the place of the schemas, refers to the start of the file.
-data = bytearray((out / "uncompressed.mcap").read_bytes())
-summary_start, offsets_start = struct.unpack_from("<QQ", data, len(data) - 28)
-assert data[offsets_start] == 0x0E
-struct.pack_into("<Q", data, offsets_start + 10, 8)
-struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
-(out / "bad_summary_offset.mcap").write_bytes(data)
+def recording(num_chunks=3, count_channels=True, padding=b""):
+    """Return the bytes before the summary section and the groups of the summary section."""
 
-# The same file without this record, so the schemas have no offset.
-data = bytearray((out / "uncompressed.mcap").read_bytes())
-del data[offsets_start : offsets_start + 26]
-struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
-(out / "partial_summary_offsets.mcap").write_bytes(data)
+    def record(opcode, content):
+        return pack_record(opcode, content + padding)
+
+    schema = record(0x03, struct.pack("<H", 1) + pack_string(b"Log") + pack_string(b"jsonschema") + pack_string(b"{}"))
+    channel = record(0x04, struct.pack("<HH", 1, 1) + pack_string(b"/log") + pack_string(b"json") + pack_string(b""))
+    data = bytearray(MAGIC + record(0x01, pack_string(b"ros2") + pack_string(b"clickhouse-test")) + schema + channel)
+
+    # Longer than the first read at the start of the file, so the metadata record after it takes one more read.
+    content = bytes(10_000)
+    name, media_type = pack_string(b"map.bin"), pack_string(b"application/octet-stream")
+    attachment = record(0x09, struct.pack("<QQ", START, START) + name + media_type + struct.pack("<Q", len(content)) + content + bytes(4))
+    attachment_index = record(0x0A, struct.pack("<QQQQQ", len(data), len(attachment), START, START, len(content)) + name + media_type)
+    data += attachment
+
+    name = pack_string(b"robot")
+    metadata = record(0x0C, name + pack_string(pack_string(b"name") + pack_string(b"r2")))
+    metadata_index = record(0x0D, struct.pack("<QQ", len(data), len(metadata)) + name)
+    data += metadata
+
+    chunk_index = b""
+    for time in range(START, START + num_chunks):
+        message = record(0x05, struct.pack("<HIQQ", 1, 0, time, time) + b"{}")
+        size = struct.pack("<Q", len(message))
+        chunk = record(0x06, struct.pack("<QQ", time, time) + size + bytes(4) + pack_string(b"") + size + message)
+        message_index = record(0x07, struct.pack("<HIQQ", 1, 16, time, 0))
+        chunk_index += record(
+            0x08,
+            struct.pack("<QQQQIHQQ", time, time, len(data), len(chunk), 10, 1, len(data) + len(chunk), len(message_index))
+            + pack_string(b"") + size + size,
+        )
+        data += chunk + message_index
+    data += record(0x0F, bytes(4))
+
+    counts = struct.pack("<HQ", 1, num_chunks) if count_channels and num_chunks else b""
+    end = START + num_chunks - 1 if num_chunks else 0
+    statistics = record(
+        0x0B, struct.pack("<QHIIIIQQ", num_chunks, 1, 1, 1, 1, num_chunks, START if num_chunks else 0, end) + pack_string(counts)
+    )
+    return data, [group for group in [schema, channel, statistics, chunk_index, attachment_index, metadata_index] if group]
+
+
+def summary_offsets(data, groups):
+    """Return the opcode, the start and the size of each group."""
+    starts = [len(data) + sum(map(len, groups[:i])) for i in range(len(groups))]
+    return [(group[0], start, len(group)) for group, start in zip(groups, starts)]
+
+
+def pack_footer(summary_start, offsets_start):
+    return pack_record(0x02, struct.pack("<QQI", summary_start, offsets_start, 0))
+
+
+def write(name, data, groups, offsets=None, footer=None):
+    if offsets is None:
+        offsets = summary_offsets(data, groups)
+    summary = b"".join(groups)
+    if footer is None:
+        footer = pack_footer(len(data) if groups else 0, len(data) + len(summary) if offsets else 0)
+    offsets = b"".join(pack_record(0x0E, struct.pack("<BQQ", *offset)) for offset in offsets)
+    path = Path(sys.argv[1]) / f"{name}.mcap"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data + summary + offsets + footer + MAGIC)
+
+
+data, groups = recording()
+schema, channel, statistics, chunk_index, attachment_index, metadata_index = groups
+offsets = summary_offsets(data, groups)
+start, end = len(data), len(data) + len(b"".join(groups))
+
+write("valid/recording", data, groups)
+write("valid/no_messages", *recording(num_chunks=0))
+write("valid/no_summary", data, [])
+write("valid/no_summary_offsets", data, groups, offsets=[])
+write("valid/no_chunk_index_offset", data, groups, [offset for offset in offsets if offset[0] != 0x08])
+write("valid/no_channel_counts", *recording(count_channels=False))
+write("valid/padded_records", *recording(padding=b"\xff\xff\xff"))
+# The writer of rosbag2 does not count a channel without messages. Readers must ignore a schema with the id 0.
+schema_0 = pack_record(0x03, struct.pack("<H", 0) + pack_string(b"Ignored") + pack_string(b"") + pack_string(b""))
+channel_2 = pack_record(0x04, struct.pack("<HH", 2, 0) + pack_string(b"/unused") + pack_string(b"cdr") + pack_string(b""))
+write("valid/unused_channel", data, [schema_0 + schema, channel + channel_2, *groups[2:]])
+# The summary section is longer than the 256 KiB that the format reads first, and the file is longer than 1 MiB, because a smaller
+# object is downloaded as a whole.
+write("valid/long", *recording(num_chunks=6000))
+
+# Can be read only without the `chunks` column.
+write("damaged_chunk_index", data, [schema, channel, statistics, pack_record(0x08, b""), attachment_index, metadata_index])
+
+# Each of these files differs from `valid/recording.mcap` in one place.
+write("malformed/start_magic", bytes(len(MAGIC)) + data[len(MAGIC) :], groups)
+write("malformed/header_opcode", MAGIC + b"\x05" + data[len(MAGIC) + 1 :], groups)
+write("malformed/header_size", MAGIC + struct.pack("<BQ", 0x01, 1 << 62) + data[len(MAGIC) + 9 :], groups)
+write("malformed/footer_opcode", data, groups, footer=b"\x05" + pack_footer(start, end)[1:])
+write("malformed/summary_start", data, groups, footer=pack_footer(1 << 62, end))
+write("malformed/offsets_start", data, groups, footer=pack_footer(start, 8))
+write("malformed/chunk_index_offset", data, groups, [(0x08, offsets[3][1] + 1, offsets[3][2])])
+write("malformed/chunk_index_length", data, groups, [(0x08, offsets[3][1], end)])
+write("malformed/part_of_a_record", data, [*groups, b"\x0d"])
+write("malformed/record_size", data, [struct.pack("<BQ", 0x03, 1 << 62), *groups[1:]])
+write("malformed/string_size", data, [schema, pack_record(0x04, struct.pack("<HHI", 1, 1, 1000)), *groups[2:]])
+write("malformed/zero_opcode", data, [schema + pack_record(0, b""), *groups[1:]])
+write("malformed/metadata_outside_of_file", data, [*groups[:-1], pack_record(0x0D, struct.pack("<QQ", 1 << 62, 9) + pack_string(b"robot"))])
+write("malformed/metadata_opcode", data, [*groups[:-1], pack_record(0x0D, struct.pack("<QQ", 8, 36) + pack_string(b"robot"))])
