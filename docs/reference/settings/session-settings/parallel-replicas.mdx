@@ -111,6 +111,14 @@ When used in conjunction with [parallel_replicas_custom_key_range_lower](/refere
 
 Note: This setting will not cause any additional data to be filtered during query processing, rather it changes the points at which the range filter breaks up the range `[0, INT_MAX]` for parallel processing
 
+## parallel_replicas_evaluate_skip_indexes_per_task {#parallel_replicas_evaluate_skip_indexes_per_task}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting"}]}]}/>
+
+In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters, a text index or a projection index. If disabled, the skip indexes are evaluated once per part.
+
 ## parallel_replicas_filter_pushdown {#parallel_replicas_filter_pushdown}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

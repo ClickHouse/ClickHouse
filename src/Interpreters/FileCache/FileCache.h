@@ -10,6 +10,7 @@
 #include <boost/functional/hash.hpp>
 
 #include <Common/callOnce.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/StatusFile.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
@@ -165,7 +166,9 @@ public:
         size_t file_segments_limit,
         const OriginInfo & origin,
         std::optional<size_t> boundary_alignment_ = std::nullopt,
-        bool split_into_cells = false);
+        bool split_into_cells = false,
+        /// The range the caller's reads stay within: the alignment does not create segments past it.
+        std::optional<FileSegment::Range> alignment_bounds = std::nullopt);
 
     /**
      * Segments in returned list are ordered in ascending order and represent a full contiguous
@@ -311,6 +314,7 @@ private:
     const bool write_cache_per_user_directory;
     const bool allow_dynamic_cache_resize;
     const size_t dynamic_resize_lock_wait_ms;
+    CurrentMetrics::Increment size_limit_metric;
 
     /// Runs only while a free space ratio is set; a settings reload which sets one schedules it.
     BackgroundSchedulePoolTaskHolder keep_up_free_space_ratio_task;
