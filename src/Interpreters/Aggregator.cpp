@@ -6502,11 +6502,12 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     std::atomic<bool> & is_cancelled,
     [[maybe_unused]] bool skip_compiled) const
 {
-    auto is_skipped = [&]([[maybe_unused]] size_t i)
+    auto is_skipped = [&](size_t i)
     {
 #if USE_EMBEDDED_COMPILER
         return skip_compiled && is_aggregate_function_compiled[i];
 #else
+        UNUSED(i);
         return false;
 #endif
     };
