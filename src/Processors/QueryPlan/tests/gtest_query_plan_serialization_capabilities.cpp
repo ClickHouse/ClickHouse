@@ -13,7 +13,6 @@
 #include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Core/QueryPlanProtocolDefines.h>
 
 using namespace DB;
 

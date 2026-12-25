@@ -2,6 +2,7 @@
 description: 'Documentation for Exact and Approximate Vector Search'
 keywords: ['vector similarity search', 'ann', 'knn', 'hnsw', 'indices', 'index', 'nearest neighbor', 'vector search']
 sidebarTitle: 'Exact and Approximate Vector Search'
+slug: /engines/table-engines/mergetree-family/annindexes
 title: 'Exact and Approximate Vector Search'
 doc_type: 'guide'
 ---
@@ -477,8 +478,6 @@ Therefore, please make sure to calculate the vector index size (based on the for
 </Note>
 
 _We reiterate that verifying and, if necessary, increasing the vector index cache should be the first step when investigating slow vector search queries._
-
-To load an index before the first search, use [`SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE`](/reference/statements/system).
 
 The current size of the vector similarity index cache is shown in [system.metrics](/reference/system-tables/metrics):
 

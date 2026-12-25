@@ -101,7 +101,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
         /// overrides into the table's long-lived copy of the disk's object storage, and they would stick,
         /// because a later query with default settings does not mark them as changed and cannot revert them.
         auto global_context = context->getGlobalContext();
-        const auto & config = global_context->getConfigRefSlow();
+        const auto & config = global_context->getConfigRef();
         const auto disk_config_prefix = tryGetDiskConfigurationPrefix(config, *source_disk_name);
         if (!disk_config_prefix)
             return;
@@ -116,7 +116,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
     }
 
     options.explicit_request_settings = getExplicitRequestSettings();
-    object_storage_ptr->applyNewSettings(context->getConfigRefSlow(), getTypeName() + ".", context, options);
+    object_storage_ptr->applyNewSettings(context->getConfigRef(), getTypeName() + ".", context, options);
 }
 
 void StorageObjectStorageConfiguration::lazyInitializeIfNeeded(
@@ -213,7 +213,6 @@ void StorageObjectStorageConfiguration::initialize(
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
         configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
-        configuration_to_initialize.named_collection = std::move(named_collection);
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`

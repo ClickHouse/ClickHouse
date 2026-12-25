@@ -528,13 +528,8 @@ def run_fuzzer(fuzzer: str, timeout: int):
                 },
             )
             # A successful minimization can spend the whole budget printing
-            # progress lines; keep its output bounded like the fuzzing output,
-            # unless it saved failing inputs whose reports are in the output.
-            if all(
-                file.name.startswith("mini-slow-unit-")
-                for file in Path(results_path).glob("mini-*")
-            ):
-                truncate_output(Path(out_path))
+            # progress lines; keep its output bounded like the fuzzing output.
+            truncate_output(Path(out_path))
         else:
             # Delete minimized corpus directory
             shutil.rmtree(mini_corpus_dir)
@@ -647,7 +642,7 @@ def main():
     timeout = 30 if TIMEOUT == 0 else TIMEOUT
 
     # The targets of this shard (`libfuzzer_test_check.py --shard`), comma-separated;
-    # every `*_fuzzer` executable in the directory if not set.
+    # every executable in the directory if not set.
     targets = os.getenv("FUZZER_TARGETS")
     targets = None if targets is None else set(filter(None, targets.split(",")))
 
@@ -656,8 +651,6 @@ def main():
         futures = {}
         for fuzzer in current.iterdir():
             if targets is not None and fuzzer.name not in targets:
-                continue
-            if not fuzzer.name.endswith("_fuzzer"):
                 continue
             if fuzzer.is_file() and os.access(fuzzer, os.X_OK):
                 futures[executor.submit(run_fuzzer, fuzzer.name, timeout)] = fuzzer.name

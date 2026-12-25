@@ -1,6 +1,5 @@
 #pragma once
 
-#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>
@@ -34,15 +33,6 @@ static inline Float64 quantileExactInterpolationDelta(const Value & a, const Val
         return static_cast<Float64>(static_cast<Int128>(b) - static_cast<Int128>(a));
     else
         return static_cast<Float64>(b) - static_cast<Float64>(a);
-}
-
-/// `a + weight * (b - a)`, but `a` itself at an exact rank, where `0 * (b - a)` is NaN for an infinite delta.
-template <typename Value>
-static inline Float64 quantileExactInterpolate(const Value & a, const Value & b, Float64 weight)
-{
-    if (weight == 0)
-        return static_cast<Float64>(a);
-    return static_cast<Float64>(a) + weight * quantileExactInterpolationDelta(a, b);
 }
 
 
@@ -106,7 +96,7 @@ struct QuantileExactBase
     {
         size_t size = array.size();
         writeVarUInt(size, buf);
-        writeArrayLittleEndian(array.data(), size, buf);
+        buf.write(reinterpret_cast<const char *>(array.data()), size * sizeof(array[0]));
     }
 
     void deserialize(ReadBuffer & buf)
@@ -117,7 +107,7 @@ struct QuantileExactBase
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                             "Too large array size (maximum: {})", QUANTILE_EXACT_MAX_ARRAY_SIZE);
         array.resize_exact(size);
-        readArrayLittleEndian(array.data(), size, buf);
+        buf.readStrict(reinterpret_cast<char *>(array.data()), size * sizeof(array[0]));
     }
 
     Value get(Float64 level)
@@ -219,7 +209,7 @@ struct QuantileExact : QuantileExactBase<Value, QuantileExact<Value>>
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };
@@ -250,7 +240,7 @@ struct QuantileExactExclusive : public QuantileExact<Value>
             ::nth_element(array.begin(), array.begin() + n - 1, array.end());
             auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-            return quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
+            return static_cast<Float64>(array[n - 1]) + (h - static_cast<Float64>(n)) * quantileExactInterpolationDelta(array[n - 1], *nth_elem);
         }
 
         return std::numeric_limits<Float64>::quiet_NaN();
@@ -279,7 +269,7 @@ struct QuantileExactExclusive : public QuantileExact<Value>
                     ::nth_element(array.begin() + prev_n, array.begin() + n - 1, array.end());
                     auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-                    result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
+                    result[indices[i]] = static_cast<Float64>(array[n - 1]) + (h - static_cast<Float64>(n)) * quantileExactInterpolationDelta(array[n - 1], *nth_elem);
                     prev_n = n - 1;
                 }
             }
@@ -304,8 +294,8 @@ struct QuantileExactInclusive : public QuantileExact<Value>
     {
         if (!array.empty())
         {
-            Float64 rank = level * static_cast<Float64>(array.size() - 1);
-            auto n = static_cast<size_t>(rank) + 1;
+            Float64 h = level * static_cast<Float64>(array.size() - 1) + 1;
+            auto n = static_cast<size_t>(h);
 
             if (n >= array.size())
                 return static_cast<Float64>(*std::max_element(array.begin(), array.end()));
@@ -314,7 +304,7 @@ struct QuantileExactInclusive : public QuantileExact<Value>
             ::nth_element(array.begin(), array.begin() + n - 1, array.end());
             auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-            return quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
+            return static_cast<Float64>(array[n - 1]) + (h - static_cast<Float64>(n)) * quantileExactInterpolationDelta(array[n - 1], *nth_elem);
         }
 
         return std::numeric_limits<Float64>::quiet_NaN();
@@ -329,8 +319,8 @@ struct QuantileExactInclusive : public QuantileExact<Value>
             {
                 auto level = levels[indices[i]];
 
-                Float64 rank = level * static_cast<Float64>(array.size() - 1);
-                auto n = static_cast<size_t>(rank) + 1;
+                Float64 h = level * static_cast<Float64>(array.size() - 1) + 1;
+                auto n = static_cast<size_t>(h);
 
                 if (n >= array.size())
                     result[indices[i]] = static_cast<Float64>(*std::max_element(array.begin(), array.end()));
@@ -341,7 +331,8 @@ struct QuantileExactInclusive : public QuantileExact<Value>
                     ::nth_element(array.begin() + prev_n, array.begin() + n - 1, array.end());
                     auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-                    result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
+                    result[indices[i]] = static_cast<Float64>(array[n - 1])
+                        + (h - static_cast<Float64>(n)) * quantileExactInterpolationDelta(array[n - 1], *nth_elem);
                     prev_n = n - 1;
                 }
             }
@@ -431,7 +422,7 @@ struct QuantileExactLow : public QuantileExactBase<Value, QuantileExactLow<Value
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };
@@ -498,7 +489,7 @@ struct QuantileExactHigh : public QuantileExactBase<Value, QuantileExactHigh<Val
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };

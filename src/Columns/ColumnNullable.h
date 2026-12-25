@@ -32,8 +32,6 @@ using NullMapView = ColumnUInt8::ContainerView;
 /// The null map is optional: a column that is known to have no NULLs may hold no null map at all,
 /// which saves memory and lets the algorithms skip the null handling.
 ///
-/// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL: its null map is created filled with ones.
-///
 /// The column is immutable like any other column: the const methods never create the null map.
 /// The readers check for its presence with `hasNullMap`, `tryGetNullMapData`, `tryGetNullMapColumn`,
 /// or `tryGetNullMapColumnPtr`, and take a faster code path if it is absent. The readers that need
@@ -97,8 +95,8 @@ public:
     MutableColumnPtr cloneResized(size_t size) const override;
     size_t size() const final
     {
-        if (null_map)
-            return assert_cast<const ColumnUInt8 &>(*null_map).size();
+        if (const auto * map = tryGetNullMapColumn())
+            return map->size();
         return nested_column->size();
     }
 
@@ -144,20 +142,18 @@ public:
 #endif
 
     void insertFromNotNullable(const IColumn & src, size_t n);
-    void insertRangesFrom(std::span<const SourceRange> ranges) override;
     void insertRangeFromNotNullable(const IColumn & src, size_t start, size_t length);
     void insertManyFromNotNullable(const IColumn & src, size_t position, size_t length);
 
     void insertDefault() override
     {
-        if (!null_map) [[unlikely]]
-            materializeNullMapSlow();
+        materializeNullMap();
         nested_column->insertDefault();
         /// Keep the nested column and the null map in sync even if appending to the
         /// null map throws (e.g. on a memory limit).
         try
         {
-            assert_cast<ColumnUInt8 &>(*null_map).getData().push_back(true);
+            getNullMapData().push_back(true);
         }
         catch (...)
         {
@@ -170,7 +166,6 @@ public:
 
     void popBack(size_t n) override;
     ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
     void filter(FilterView filt) override;
     void expand(FilterView mask, bool inverted) override;
     ColumnPtr permute(PermutationView perm, size_t limit) const override;
@@ -367,7 +362,7 @@ public:
     void fixDynamicStructure() override { nested_column->fixDynamicStructure(); }
     bool dynamicStructureEquals(const IColumn & rhs) const override;
     bool hasStatistics() const override { return nested_column->hasStatistics(); }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
     void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
     void gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 * null_map) const override;

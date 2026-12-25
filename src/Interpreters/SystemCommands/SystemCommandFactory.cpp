@@ -4,7 +4,6 @@
 #include <Interpreters/Context.h>
 #include <base/EnumReflection.h>
 #include <Common/Exception.h>
-#include <Common/ServerOwnedMemory.h>
 
 
 namespace DB
@@ -114,12 +113,7 @@ SystemCommandFactory::SystemCommandFactory()
 
 SystemCommandFactory & SystemCommandFactory::instance()
 {
-    static SystemCommandFactory factory = []
-    {
-        /// Lives as long as the process, not the query that first needs it.
-        ServerOwnedMemoryScope not_charged_to_the_query;
-        return SystemCommandFactory();
-    }();
+    static SystemCommandFactory factory;
     return factory;
 }
 

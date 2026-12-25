@@ -262,7 +262,7 @@ BuildRuntimeFilterStep::BuildRuntimeFilterStep(
     : ITransformingStep(input_header_, input_header_, getTraits())
     , filter_column_name(std::move(filter_column_name_))
     , filter_column_type(filter_column_type_)
-    , filter_name(std::move(filter_name_))
+    , filter_name(filter_name_)
     , filter_key(std::move(filter_key_))
     , build_options(std::move(build_options_))
 {
@@ -362,7 +362,7 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
 
             /// A persisted exchange has no serializer.
             SharedHeader stream_header = partials_header;
-            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id, /*advisory=*/ true))
+            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id))
             {
                 connect(*partial_output, serializer->getInputs().front());
                 partial_output = &serializer->getOutputs().front();

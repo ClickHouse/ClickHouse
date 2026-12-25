@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -270,17 +269,15 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         convertToDistributed(effective_settings);
 
     /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
-    /// into the `ExpressionActions`, and the names and the shape hash are derived from them. Only
-    /// over the child plans the steps already hold, unlike `explainPlan`: asking a step to build one
-    /// would make capturing the plan change the work the query does. If this throws, the plan is not
-    /// captured, and the query runs on.
+    /// into the `ExpressionActions`, and the names are derived from them. Only over the child plans
+    /// the steps already hold, unlike `explainPlan`: asking a step to build one would make
+    /// capturing the plan change the work the query does.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
     {
         try
         {
             pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
-            log_capture->captureShapeHash(*this);
         }
         catch (...)
         {
@@ -557,14 +554,6 @@ static void explainStep(
         description = pretty_description;
     }
 
-    String masked_description;
-    if (options.mask_secrets && max_description_length && description.size() > max_description_length)
-    {
-        /// Masked before it is cut: the masking of the whole output does not find a cut secret.
-        masked_description = description;
-        maskExplainText(masked_description);
-        description = masked_description;
-    }
     if (max_description_length)
         description = description.substr(0, max_description_length);
     if (options.description && !description.empty())
@@ -1221,9 +1210,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             }
         }
 
-        ContextPtr context = optimization_settings.distributed_plan_query_context.lock();
-        if (!context)
-            context = CurrentThread::tryGetQueryContext();
+        auto context = CurrentThread::tryGetQueryContext();
         chassert(context);
         /// The query's single decision on where the plan runs. Every consumer below derives from it,
         /// directly or from `task_to_host_map` being null, so none of them re-reads the setting from
@@ -1247,8 +1234,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// Read before the plan moves into its source.
         const DistributedExecutionFormatsVersion result_formats = getDistributedExecutionFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
-            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, context, cancellation,
-            context->getProcessListElement()));
+            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation));
         Pipes pipes;
         pipes.emplace_back(std::move(run_distributed_plan));
 
@@ -1295,11 +1281,6 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
-        else
-        {
-            /// The driving source outputs no rows, so a single output keeps the order of the result.
-            inputs.resize(1);
-        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;

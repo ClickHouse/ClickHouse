@@ -15,7 +15,7 @@
 #include <Access/SettingsProfile.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <Common/SettingConstraintWritability.h>
 #include <base/range.h>
 #include <IO/WriteHelpers.h>
@@ -67,8 +67,8 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
     const bool show_secrets = canDisplaySecrets(context);
 
     std::vector<UUID> ids = access_control.findAll<User>();
-    ids.append_range(access_control.findAll<Role>());
-    ids.append_range(access_control.findAll<SettingsProfile>());
+    boost::range::push_back(ids, access_control.findAll<Role>());
+    boost::range::push_back(ids, access_control.findAll<SettingsProfile>());
 
     size_t i = 0;
     auto & column_profile_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());

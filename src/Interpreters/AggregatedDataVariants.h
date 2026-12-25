@@ -590,7 +590,7 @@ struct AggregatedDataVariants : private boost::noncopyable
         std::optional<size_t> keys_with_empty_string = std::nullopt;
     };
 
-    void init(Type type_, const std::optional<SizeHint> & size_hint = std::nullopt);
+    void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
     /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
@@ -634,12 +634,6 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// `keys64_packed_string`, `keys128_packed_string`, their key-only forms (`_void`) or a two-level form of
     /// them.
     static bool isKeysAndPackedString(Type type);
-    /// The serialized method that replaces the single-level method `type` of fixed-width keys and one
-    /// `String` key: `nullable_prealloc_serialized` when a key is nullable, which serializes the null maps,
-    /// `prealloc_serialized` otherwise, and their key-only forms for a key-only `type`. The caller passes
-    /// whether a key is nullable, because one method of the family serves both (see
-    /// `AggregationMethodKeysAndPackedString`).
-    static Type serializedMethodOfKeysAndPackedString(Type type, bool has_nullable_keys);
     void convertToTwoLevel();
     /// Builds the cell index of the single-level table (see `AggregationCellIndex`): its cells grouped by
     /// `partition_of(hash)`, so that a merge reads the cells of any run of consecutive partitions without
@@ -656,10 +650,9 @@ struct AggregatedDataVariants : private boost::noncopyable
     AggregationCellIndex & cellIndex() { return *cell_index; }
     /// Drops the cell index before an insertion into the table, which may move the cells it points to.
     void dropCellIndex() { cell_index.reset(); }
-    /// Replaces the table and its arenas with an empty table of the same type and a fresh arena, which frees the
-    /// memory of a table that was written to disk. The caller guarantees that the table has no states left to
-    /// destroy.
-    void replaceWithEmpty();
+    /// Replaces an empty two-level table with an empty single-level table of the same method: the reverse of
+    /// `convertToTwoLevel` for a table whose data was written to disk.
+    void resetToSingleLevel();
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.

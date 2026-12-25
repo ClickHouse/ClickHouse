@@ -71,7 +71,7 @@ public:
 };
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_,
+    String name_,
     String metadata_path_,
     UUID uuid,
     const String & logger_name,
@@ -83,7 +83,7 @@ DatabaseAtomic::DatabaseAtomic(
         pathToGenericString(DatabaseCatalog::getStoreDirPath() / ""),
         logger_name,
         context_,
-        std::move(database_metadata_disk_settings_))
+        database_metadata_disk_settings_)
     , path_to_table_symlinks(DatabaseCatalog::getDataDirPath(name_) / "")
     , path_to_metadata_symlink(DatabaseCatalog::getMetadataDirPath(name_))
     , db_uuid(uuid)
@@ -92,8 +92,8 @@ DatabaseAtomic::DatabaseAtomic(
 }
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
-    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, std::move(database_metadata_disk_settings_))
+    String name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
+    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, database_metadata_disk_settings_)
 {
 }
 
@@ -248,81 +248,6 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
     DatabaseCatalog::instance().enqueueDroppedTableCleanup(table->getStorageID(), table, db_disk, table_metadata_path_drop, sync);
 }
 
-ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name) const
-{
-    LoadTaskPtr task;
-    {
-        std::lock_guard lock(mutex);
-        auto it = load_table.find(name);
-        if (it == load_table.end())
-            return nullptr;
-        task = it->second;
-    }
-
-    waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw*/ true);
-
-    {
-        std::lock_guard lock(mutex);
-        if (tables.contains(name))
-            return nullptr;
-    }
-
-    auto create_query = getCreateQueryFromMetadata(name, /*throw_on_error*/ true);
-    chassert(create_query->as<const ASTCreateQuery &>().uuid != UUIDHelpers::Nil);
-    return create_query;
-}
-
-void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String & table_name, bool /*sync*/)
-{
-    auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::dropTableFailedToLoad");
-    waitDatabaseStarted();
-    auto create_query = tryGetCreateQueryOfTableFailedToLoad(table_name);
-    if (!create_query)
-        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(table_name));
-
-    StorageID table_id(getDatabaseName(), table_name, create_query->as<const ASTCreateQuery &>().uuid);
-    chassert(DatabaseCatalog::instance().hasUUIDMapping(table_id.uuid));
-
-    String table_metadata_path = getObjectMetadataPath(table_name);
-    String table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table_id);
-    auto db_disk = getDisk();
-    {
-        std::lock_guard lock(mutex);
-        db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
-        db_disk->replaceFile(table_metadata_path, table_metadata_path_drop); /// Mark table as dropped
-        eraseAsyncLoadState(table_name);
-    }
-
-    tryRemoveSymlink(table_name);
-
-    /// No delay: a table that cannot be loaded cannot be undropped either.
-    DatabaseCatalog::instance().enqueueDroppedTableCleanup(table_id, nullptr, db_disk, table_metadata_path_drop, /*ignore_delay*/ true);
-}
-
-void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const String & table_name, bool permanently)
-{
-    if (permanently)
-        waitDatabaseStarted();
-    auto create_query = tryGetCreateQueryOfTableFailedToLoad(table_name);
-    if (!create_query)
-        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(table_name));
-
-    SnapshotDetachedTable snapshot{
-        .database = getDatabaseName(),
-        .table = table_name,
-        .uuid = create_query->as<const ASTCreateQuery &>().uuid,
-        .metadata_path = getObjectMetadataPath(table_name),
-        .is_permanently = false};
-    {
-        std::lock_guard lock(mutex);
-        snapshot_detached_tables.emplace(table_name, std::move(snapshot));
-        eraseAsyncLoadState(table_name);
-    }
-
-    if (permanently)
-        markTableDetachedPermanently(query_context, table_name);
-}
-
 void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_name, IDatabase & to_database,
                                  const String & to_table_name, bool exchange, bool dictionary)
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
@@ -382,20 +307,13 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         return table_data_path_saved;
     };
 
-    /// The symlink is created after the database mutexes are released (see `create_symlink`), as in `commitCreateTable`.
     auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_) TSA_REQUIRES(db.mutex)
     {
         db.tables.emplace(table_name_, table_);
         if (table_data_path_.empty())
             return;
         db.table_name_to_path.emplace(table_name_, table_data_path_);
-    };
-
-    /// Asking a lazily loaded table for its data paths loads it, and loading a table can resolve other tables of
-    /// the same database (e.g. a subquery in a `TTL` expression), which needs the database mutex again.
-    auto create_symlink = [](DatabaseAtomic & db, const String & table_data_path_, const StoragePtr & table_)
-    {
-        if (!table_data_path_.empty() && table_->storesDataOnDisk())
+        if (table_->storesDataOnDisk())
             db.tryCreateSymlink(table_);
     };
 
@@ -495,15 +413,6 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     attach(other_db, to_table_name, table_data_path, table);
     if (exchange)
         attach(*this, table_name, other_table_data_path, other_table);
-
-    if (db_lock)
-        db_lock.unlock();
-    if (other_db_lock)
-        other_db_lock.unlock();
-
-    create_symlink(other_db, table_data_path, table);
-    if (exchange)
-        create_symlink(*this, other_table_data_path, other_table);
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,

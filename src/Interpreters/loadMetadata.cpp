@@ -151,7 +151,7 @@ static void checkUnsupportedVersion(ContextMutablePtr, const String & database_n
 
 static void checkIncompleteOrdinaryToAtomicConversion(ContextPtr context, const std::map<String, fs::path> & databases)
 {
-    if (context->getConfigRefSlow().has("allow_reserved_database_name_tmp_convert"))
+    if (context->getConfigRef().has("allow_reserved_database_name_tmp_convert"))
         return;
 
     auto convert_flag_path = pathFromString(context->getFlagsPath()) / "convert_ordinary_to_atomic";
@@ -376,7 +376,7 @@ static void loadSystemDatabaseImpl(ContextMutablePtr context, const String & dat
 }
 
 static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr context, const DatabasePtr & database,
-                                            const String & name, const String & tmp_name)
+                                            const String & name, const String tmp_name)
 {
     /// It's kind of C++ script that creates temporary database with Atomic engine,
     /// moves all tables to it, drops old database and then renames new one to old name.
