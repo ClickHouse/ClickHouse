@@ -1883,6 +1883,13 @@ void AggregatingStep::setFinal(bool new_value)
     updateOutputHeader();
 }
 
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+{
+    params.aggregates[aggregate].function = std::move(function);
+    params.aggregates[aggregate].argument_names = std::move(argument_names);
+    updateOutputHeader();
+}
+
 void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
 {
     /// The sort descriptions are not rebased and could name dropped keys; the only caller
