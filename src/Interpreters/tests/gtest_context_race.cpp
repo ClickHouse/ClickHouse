@@ -404,7 +404,7 @@ TEST(Context, SetDefaultProfilesRace)
 ///
 /// DNSCacheUpdater::run() can call Context::reloadClusterConfig() before the first
 /// ConfigReloader pass stores a ConfigurationPtr into shared->clusters_config.
-/// reloadClusterConfig() falls back to getConfigRef() and sets shared->clusters (non-null)
+/// reloadClusterConfig() falls back to getConfigRefSlow() and sets shared->clusters (non-null)
 /// but leaves shared->clusters_config null. When setClustersConfig() subsequently runs
 /// it used to dereference shared->clusters_config unconditionally whenever shared->clusters
 /// was non-null, throwing Poco::NullPointerException.
@@ -417,7 +417,7 @@ TEST(Context, SetClustersConfigAfterReloadClusterConfig)
     auto context = Context::createCopy(getContext().context);
 
     /// Simulate DNSCacheUpdater firing before ConfigReloader: this populates
-    /// shared->clusters via the getConfigRef() fallback, leaving clusters_config null.
+    /// shared->clusters via the getConfigRefSlow() fallback, leaving clusters_config null.
     ASSERT_NO_THROW(context->reloadClusterConfig());
 
     /// Now simulate the first ConfigReloader pass calling setClustersConfig().
