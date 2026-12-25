@@ -1,0 +1,28 @@
+u8	2
+u8 not in	1
+i64	2
+u256	1
+f32	2
+f64	2
+bool	1
+bool not in	1
+decimal	2
+decimal out of range skipped	1
+date	2
+date32	2
+datetime	2
+datetime unix timestamp	1
+enum	2
+enum not in	2
+enum unknown skipped	1
+uuid	1
+ipv4	2
+ipv6	1
+nullable	1
+nullable not in	0
+low cardinality	1
+materialized lhs	1
+fixed string literals	2
+low cardinality literals	1
+nullable literals	1
+ipv6 binary	1
