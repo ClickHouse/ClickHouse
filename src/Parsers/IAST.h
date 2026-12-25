@@ -141,6 +141,10 @@ public:
     /** Get the alias, if any, or an empty string if it does not exist, or if the element does not support aliases. */
     virtual String tryGetAlias() const { return String(); }
 
+    /// Whether the node carries an alias in any form, including one given as a query parameter
+    /// (`AS {name:Identifier}`), which `tryGetAlias` cannot report until the parameter is resolved.
+    virtual bool hasAlias() const { return !tryGetAlias().empty(); }
+
     /** Set the alias. */
     virtual void setAlias(const String & to)
     {
@@ -424,6 +428,9 @@ public:
         const IAST * current_function = nullptr;  /// Pointer to the function whose arguments are being formatted
         bool parent_has_trailing_settings = false; /// A parent ASTQueryWithOutput will append SETTINGS after this node's output.
         bool has_trailing_output_options = false; /// A parent ASTQueryWithOutput has trailing output options (SETTINGS, FORMAT, INTO OUTFILE).
+        /// Set by `MODIFY TTL` for its TTL list: `ParserAlterCommand` rejects a first TTL expression starting with
+        /// the bare word MATERIALIZE, REMOVE or MODIFY, so `ASTTTLElement` encloses such an expression in parentheses.
+        bool modify_ttl_list = false;
         /// Set by a parent formatter that has explicitly emitted `(` around this child to indicate
         /// that the child should not emit its own `parenthesized` parens (which would duplicate the parent's).
         /// Consumed (cleared) by `IAST::format` so it only applies one level deep.
