@@ -38,8 +38,6 @@ extern const int LOGICAL_ERROR;
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool use_lsmt_storage;
-    extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
-    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsBool storage_memory_only;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
@@ -87,7 +85,6 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
         KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA,
         KeeperFeatureFlag::LIST_WITH_OPTIONS,
         KeeperFeatureFlag::MAX_REQUEST_SIZE,
-        KeeperFeatureFlag::PIPELINED_REQUESTS,
     };
 
     for (const auto feature_flag : enabled_by_default_feature_flags)
@@ -126,15 +123,6 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
             "'keeper_server.remove_orphaned_nodes_on_startup' is not supported with 'use_lsmt_storage'. "
             "Set 'keeper_server.coordination_settings.use_lsmt_storage' to false to run the orphaned-nodes recovery, "
             "then re-enable it after a successful startup");
-
-    /// Here and not in `CoordinationSettings::loadFromConfig`, which runs again on each config reload.
-    if (const auto & settings = getCoordinationSettings(); settings[CoordinationSetting::snapshot_nodes_per_chunk].changed
-        && settings[CoordinationSetting::snapshot_nodes_per_chunk] != 0
-        && !settings[CoordinationSetting::compress_snapshots_with_zstd_format])
-        LOG_INFO(
-            getLogger("KeeperContext"),
-            "The Keeper setting `snapshot_nodes_per_chunk` is ignored, because `compress_snapshots_with_zstd_format` is disabled: "
-            "legacy LZ4 snapshots are never chunked");
 
     initializeFeatureFlags(config);
     initializeDisks(config);
@@ -367,11 +355,6 @@ DiskPtr KeeperContext::getLatestLogDisk() const
 void KeeperContext::setLogDisk(DiskPtr disk)
 {
     log_storage = disk;
-    latest_log_storage = std::move(disk);
-}
-
-void KeeperContext::setLatestLogDisk(DiskPtr disk)
-{
     latest_log_storage = std::move(disk);
 }
 
@@ -839,8 +822,6 @@ bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
             return feature_flags.isEnabled(KeeperFeatureFlag::CREATE_CONTAINER);
         case Coordination::OpNum::TryRemove:
             return feature_flags.isEnabled(KeeperFeatureFlag::TRY_REMOVE);
-        case Coordination::OpNum::EnablePipelinedRequests:
-            return feature_flags.isEnabled(KeeperFeatureFlag::PIPELINED_REQUESTS);
         case Coordination::OpNum::SetWatch:
         case Coordination::OpNum::SetWatch2:
         case Coordination::OpNum::AddWatch:

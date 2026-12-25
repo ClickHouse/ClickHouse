@@ -129,11 +129,6 @@ private:
     const std::shared_ptr<IBackup> backup;
     const PathPrefixReplacement path_prefix_replacement;
     const LoggerPtr logger;
-    /// Unique per disk. The disk ignores it: it is given paths relative to its root. But it makes unique per disk the paths that
-    /// the caches of parts are keyed by and that system tables show. The tables of a `Backup` database have the same relative
-    /// paths whatever backups it reads (`data/<local database name>/...`), so without it a database created again under the
-    /// same name would read the cached marks, blocks and text indexes of the backups an earlier one read, also while a query
-    /// still reads the earlier one.
     const std::string root_path;
 
     String replacePathPrefix(const String & path) const;

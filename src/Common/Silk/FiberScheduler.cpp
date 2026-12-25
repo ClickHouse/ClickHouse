@@ -4,19 +4,14 @@
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
-#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/FiberLocal.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ThreadStatus.h>
-
-#include <Poco/Message.h>
 
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
 #include <silk/util/init.h>
-#include <silk/util/logger.h>
 #include <silk/util/perf.h>
 #include <silk/util/platform.h>
 
@@ -24,11 +19,6 @@
 #include <functional>
 #include <memory>
 #include <utility>
-
-namespace DB::ErrorCodes
-{
-extern const int SYSTEM_ERROR;
-}
 
 namespace Silk
 {
@@ -41,31 +31,16 @@ namespace
 /// Therefore, release-acquire is required.
 std::atomic<bool> fiber_scheduler_initialized = false;
 
-constexpr uint8_t CLICKHOUSE_FIBER_CATEGORY = 'C';
+constexpr uint8_t CLICKHOUSE_FIBER_CATEGORY = 1;
 
-silk::FiberSpecificKey fiber_local_storage_key;
-
-void destroyFiberLocalStorage(void * storage) noexcept
+bool isClickHouseFiber() noexcept
 {
-    auto * fiber_local_storage = static_cast<FiberLocalStorage *>(storage);
-    fiber_local_storage->destroySlots();
-    delete fiber_local_storage;
-}
-
-FiberLocalStorage & getFiberLocalStorage(silk::Fiber * fiber) noexcept
-{
-    auto * storage = static_cast<FiberLocalStorage *>(silk::FiberScheduler::getFiberSpecific(fiber, fiber_local_storage_key));
-    if (!storage)
-    {
-        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
-        storage = FiberLocalStorage::create().release();
-        silk::FiberScheduler::setFiberSpecific(fiber, fiber_local_storage_key, storage);
-    }
-    return *storage;
+    return silk::FiberScheduler::getCurrentFiberId().category == CLICKHOUSE_FIBER_CATEGORY;
 }
 
 struct FiberContext
 {
+    FiberLocalStorage::Holder fiber_local_storage;
     std::function<int()> task;
 
     static int main(FiberContext * self) noexcept
@@ -85,7 +60,11 @@ struct FiberContext
 
 void onFiberResume(silk::Fiber * fiber) noexcept
 {
-    FiberLocalStorage::swap(getFiberLocalStorage(fiber));
+    if (!isClickHouseFiber())
+        return;
+
+    auto * context = static_cast<FiberContext *>(silk::FiberScheduler::getFiberParameters(fiber));
+    FiberLocalStorage::swap(*context->fiber_local_storage);
 
     /// Nothing runs in a parked fiber, so what onFiberSuspend published must still be published.
     chassert(!DB::current_thread
@@ -94,6 +73,9 @@ void onFiberResume(silk::Fiber * fiber) noexcept
 
 void onFiberSuspend(silk::Fiber * fiber) noexcept
 {
+    if (!isClickHouseFiber())
+        return;
+
     /// There can be a practically unbounded number of fibers.
     /// Each fiber gets a small buffer of untracked memory which it does not publish
     /// (see ServerSetting::per_cpu_untracked_memory_thread_buffer).
@@ -102,7 +84,8 @@ void onFiberSuspend(silk::Fiber * fiber) noexcept
     if (DB::current_thread)
         DB::current_thread->publishUntrackedMemory();
 
-    FiberLocalStorage::swap(getFiberLocalStorage(fiber));
+    auto * context = static_cast<FiberContext *>(silk::FiberScheduler::getFiberParameters(fiber));
+    FiberLocalStorage::swap(*context->fiber_local_storage);
 }
 
 void onMemoryMapped(void * ptr, size_t size) noexcept
@@ -121,19 +104,9 @@ void onMemoryUnmapped(void * ptr, size_t size) noexcept
 
 }
 
-void initialize(uint32_t fiber_stack_size, int log_level)
+void initializeFiberScheduler(uint32_t fiber_stack_size)
 {
     silk::initialize();
-    fiber_local_storage_key = silk::FiberScheduler::createFiberSpecificKey(&destroyFiberLocalStorage);
-
-    if (log_level >= Poco::Message::PRIO_DEBUG)
-        silk::Logger::setLevel(silk::LogLevel::DEBUG);
-    else if (log_level >= Poco::Message::PRIO_INFORMATION)
-        silk::Logger::setLevel(silk::LogLevel::INFO);
-    else if (log_level >= Poco::Message::PRIO_WARNING)
-        silk::Logger::setLevel(silk::LogLevel::WARN);
-    else
-        silk::Logger::setLevel(silk::LogLevel::ERROR);
 
     const silk::FiberScheduler::Options options =
     {
@@ -143,8 +116,7 @@ void initialize(uint32_t fiber_stack_size, int log_level)
         .accountMemoryMapped = &onMemoryMapped,
         .accountMemoryUnmapped = &onMemoryUnmapped,
     };
-    if (const int r = silk::FiberScheduler::initialize(&options))
-        DB::ErrnoException::throwWithErrno(DB::ErrorCodes::SYSTEM_ERROR, r, "Cannot initialize the silk fiber scheduler");
+    silk::FiberScheduler::initialize(&options);
 
     fiber_scheduler_initialized.store(true, std::memory_order_release);
 }
@@ -181,7 +153,7 @@ RuntimeCounters getRuntimeCounters()
         return result;
 
     /// No TOCTOU is possible:
-    /// 1. Registration is append-only and confined to initialize.
+    /// 1. Registration is append-only and confined to initializeFiberScheduler.
     /// 2. Destruction presupposes quiesced readers as Silk runtime is explicitly destroyed after shutting down the global thread pool.
     /// 3. In between, the counter set is immutable.
     /// 4. In theory, if the current thread reads a stale counter count, getSimpleCounters respects the counterArraySize argument.
@@ -200,7 +172,7 @@ int spawn(std::function<int()> task, silk::FiberFuture & future)
 {
     return silk::FiberScheduler::run(
         &FiberContext::main,
-        FiberContext{ .task = std::move(task) },
+        FiberContext{ .fiber_local_storage = FiberLocalStorage::create(), .task = std::move(task) },
         CLICKHOUSE_FIBER_CATEGORY,
         &future);
 }

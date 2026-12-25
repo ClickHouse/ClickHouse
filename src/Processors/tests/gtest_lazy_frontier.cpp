@@ -20,7 +20,7 @@ namespace
 
 ColumnWithTypeAndName column(const String & name)
 {
-    auto type = DB::make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return {type->createColumn(), type, name};
 }
 
@@ -293,7 +293,7 @@ TEST(LazyFrontier, ComputesAValueWithSideEffectsWhereThePlanDoes)
     ActionsDAG dag(header.getColumnsWithTypeAndName());
     const auto * a = dag.getOutputs()[0];
     const auto * heavy = dag.getOutputs()[2];
-    const auto seconds_type = DB::make_intrusive<DataTypeFloat64>();
+    const auto seconds_type = std::make_shared<DataTypeFloat64>();
     const auto & seconds = dag.addColumn(seconds_type->createColumnConst(1, 0.0), seconds_type, "0");
     const auto & sleep = addFunction(dag, "sleepEachRow", {&seconds});
     dag.getOutputs() = {a, &dag.addAlias(sleep, "z"), heavy};

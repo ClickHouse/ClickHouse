@@ -27,10 +27,6 @@ namespace DB::QueryPlanOptimizations
 /// Common checks that projection can be used for this step.
 std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTree * reading);
 
-/// A projection read beats the read of the base table with fewer marks, or with as many marks when the base table
-/// reads none or `wins_tie` holds.
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie);
-
 /// Keeps only the projection named `preferred_name` when it is in the list, otherwise leaves the list as is.
 void filterProjectionCandidates(VectorWithMemoryTracking<const ProjectionDescription *> & projections, const String & preferred_name);
 
@@ -56,15 +52,12 @@ struct QueryDAG
     /// The combined value of `optimize_constant_columns_after_filter` of the collected filters,
     /// to be set on a `FilterStep` that replaces them.
     std::optional<bool> optimize_constant_columns_after_filter;
-    /// The descriptions of the collected steps, combined as merging the steps combines them, for a step that replaces them.
-    String description;
 
     bool build(QueryPlan::Node & node);
 
 private:
     bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
     void appendExpression(const ActionsDAG & expression);
-    void appendDescription(const IQueryPlanStep & step);
 };
 
 struct ProjectionCandidate

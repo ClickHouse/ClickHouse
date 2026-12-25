@@ -1,4 +1,0 @@
-SELECT * FROM azureBlobStorage(azure_conf, `metadata.env` = 'prod', blob_path = 'blob')
-CREATE TABLE test_azure (`key` UInt64) ENGINE = AzureBlobStorage(azure_conf, `metadata.env` = 'prod')
-SELECT * FROM azureBlobStorage(azure_conf, '[HIDDEN]', blob_path = 'blob')
-CREATE TABLE test_azure (`key` UInt64) ENGINE = AzureBlobStorage('[HIDDEN]', '[HIDDEN]')

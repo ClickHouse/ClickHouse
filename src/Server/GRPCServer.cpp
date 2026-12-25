@@ -7,15 +7,12 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
 #include <Common/setThreadName.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
-#include <Common/ThreadStatus.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/saturatedDuration.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -47,13 +44,11 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Server/IServer.h>
-#include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
 #include <Poco/FileStream.h>
 #include <Poco/StreamCopier.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <base/range.h>
-#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 #include <absl/base/log_severity.h>
@@ -82,7 +77,6 @@ namespace Setting
     extern const SettingsString input_format;
     extern const SettingsString output_format;
     extern const SettingsUInt64 interactive_delay;
-    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
@@ -101,7 +95,7 @@ namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
     extern const ServerSettingsUInt64 handshake_timeout_milliseconds;
-    extern const ServerSettingsUInt32 listen_backlog;
+    extern const ServerSettingsInt32 max_connections;
 }
 
 namespace ErrorCodes
@@ -115,13 +109,7 @@ namespace ErrorCodes
     extern const int NO_DATA_TO_INSERT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
-    extern const int CANNOT_SCHEDULE_TASK;
     extern const int TIMEOUT_EXCEEDED;
-}
-
-namespace FailPoints
-{
-    extern const char grpc_call_start_thread_fail[];
 }
 
 namespace
@@ -910,13 +898,14 @@ namespace
     class Call // NOLINT(clang-analyzer-optin.performance.Padding)
     {
     public:
-        Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_);
+        Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_);
+        ~Call();
 
-        void run();
-
-        void cancel() { call_responder->cancel(); }
+        void start(const std::function<void()> & on_finish_call_callback);
 
     private:
+        void run();
+
         void receiveQuery();
         void executeQuery();
 
@@ -1005,11 +994,45 @@ namespace
         GRPCQueryInfo next_query_info_while_reading;
         std::atomic<bool> want_to_cancel = false;
         std::atomic<bool> check_query_info_contains_cancel_only = false;
+
+        ThreadFromGlobalPool call_thread;
     };
 
-    Call::Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_)
-        : call_type(call_type_), call_responder(std::move(call_responder_)), iserver(iserver_), log(log_)
+    Call::Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_)
+        : call_type(call_type_), call_responder(std::make_shared<CallResponder>(std::move(responder_))), iserver(iserver_), log(log_)
     {
+    }
+
+    Call::~Call()
+    {
+        if (call_thread.joinable())
+            call_thread.join();
+    }
+
+    void Call::start(const std::function<void()> & on_finish_call_callback)
+    {
+        auto runner_function = [this, on_finish_call_callback]
+        {
+            try
+            {
+                run();
+            }
+            catch (...)
+            {
+                tryLogCurrentException("GRPCServer");
+            }
+            on_finish_call_callback();
+        };
+        try
+        {
+            call_thread = ThreadFromGlobalPool(runner_function);
+        }
+        catch (...)
+        {
+            /// Nothing else would finish the call for the client.
+            call_responder->cancel();
+            throw;
+        }
     }
 
     void Call::run()
@@ -1532,9 +1555,7 @@ namespace
         {
             write_buffer = wrapWriteBufferWithCompressionMethod(
                 std::move(write_buffer), output_compression_method, output_compression_level,
-                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-                query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
             compressing_write_buffer = write_buffer.get();
         }
 
@@ -1885,9 +1906,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, totals);
         format->write(materializeBlock(totals));
         format->finalize();
@@ -1907,9 +1926,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, extremes);
         format->write(materializeBlock(extremes));
         format->finalize();
@@ -2085,7 +2102,7 @@ public:
     explicit Runner(GRPCServer & owner_)
         : owner(owner_)
         , log(owner.log)
-        , max_waiting_calls(owner.iserver.context()->getServerSettings()[ServerSetting::listen_backlog])
+        , max_calls(static_cast<size_t>(std::max<Int32>(owner.iserver.context()->getServerSettings()[ServerSetting::max_connections], 1)))
     {
     }
 
@@ -2128,18 +2145,6 @@ public:
         std::lock_guard lock{mutex};
         should_stop = true;
 
-        /// Drop the calls that wait for a thread: other servers can hold every thread until a later phase of the shutdown.
-        for (auto & [call, pending] : waiting_calls)
-        {
-            std::lock_guard pending_lock{pending->mutex};
-            if (!pending->call)
-                continue; /// Its job has taken it.
-            pending->call = nullptr;
-            call->cancel();
-            current_calls.erase(call);
-        }
-        waiting_calls.clear();
-
         if (current_calls.empty())
         {
             /// If there are no current calls then we call shutdownQueue() to signal the queue to stop waiting for next events.
@@ -2157,22 +2162,9 @@ public:
         return current_calls.size();
     }
 
-    size_t getNumCurrentThreads() const
-    {
-        std::lock_guard lock{mutex};
-        return current_calls.size() - std::min(current_calls.size(), waiting_calls.size());
-    }
-
     size_t getNumRefusedCalls() const { return num_refused_calls; }
 
 private:
-    /// Shared by a waiting call's job and the runner, so that the job of a dropped call ends without using the runner.
-    struct PendingCall
-    {
-        std::mutex mutex;
-        Call * call = nullptr;
-    };
-
     void startReceivingNewCalls()
     {
         std::lock_guard lock{mutex};
@@ -2199,99 +2191,45 @@ private:
             return;
         makeResponderForNewCall(call_type);
         if (responder_started_ok)
-            startCall(call_type, std::move(responder));
-    }
-
-    void startCall(CallType call_type, std::unique_ptr<BaseResponder> responder)
-    {
-        /// `mutex` is already locked. An exception here would stop the queue thread, and with it every other call.
-        std::shared_ptr<CallResponder> call_responder;
-        Call * new_call_ptr = nullptr;
-        try
         {
-            if (waiting_calls.size() >= max_waiting_calls)
+            /// Each call holds a thread of the global pool, also before the client authenticates.
+            if (current_calls.size() >= max_calls)
             {
                 ++num_refused_calls;
                 responder->cancel();
-                LOG_WARNING(log, "Refusing call {}: {} calls wait for a thread, which is the `listen_backlog` limit",
-                    getCallName(call_type), waiting_calls.size());
+                LOG_WARNING(log, "Refusing call {}: {} calls are running, which is the `max_connections` limit",
+                    getCallName(call_type), current_calls.size());
                 return;
             }
 
-            auto pending = std::make_shared<PendingCall>();
-            call_responder = std::make_shared<CallResponder>(std::move(responder));
-            auto new_call = std::make_unique<Call>(call_type, call_responder, owner.iserver, owner.log);
-            new_call_ptr = current_calls.emplace(new_call.get(), std::move(new_call)).first->first;
-            pending->call = new_call_ptr;
-            waiting_calls.emplace(new_call_ptr, pending);
-
-            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
+            /// Connection established and the responder has been started.
+            /// So we pass this responder to a Call and make another responder for next connection.
+            auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
+            auto * new_call_ptr = new_call.get();
+            current_calls[new_call_ptr] = std::move(new_call);
+            try
             {
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
-            });
-
-            auto job = [self = this, pending]
+                new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+            }
+            catch (...)
             {
-                Call * call = nullptr;
-                {
-                    std::lock_guard pending_lock{pending->mutex};
-                    call = std::exchange(pending->call, nullptr);
-                }
-                /// Dropped by `stop`: the runner can be destroyed already.
-                if (call)
-                    self->serveCall(call);
-            };
-            if (!owner.thread_pool.trySchedule(std::move(job)))
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a thread for the call");
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot start a call");
-            ++num_refused_calls;
-            /// Nothing else would finish the call for the client.
-            if (call_responder)
-                call_responder->cancel();
-            else if (responder)
-                responder->cancel(); /// NOLINT(bugprone-use-after-move): null once moved into `call_responder`
-            if (new_call_ptr)
-            {
-                /// No job holds it: scheduling failed or was not reached.
-                waiting_calls.erase(new_call_ptr);
+                /// An exception here would stop the queue thread, and with it every other call.
+                tryLogCurrentException(log, "Cannot start a call");
+                ++num_refused_calls;
                 current_calls.erase(new_call_ptr);
             }
         }
     }
 
-    void serveCall(Call * call)
-    {
-        SCOPE_EXIT({ onFinishCall(call); });
-        {
-            std::lock_guard lock{mutex};
-            waiting_calls.erase(call);
-        }
-        try
-        {
-            ThreadStatus thread_status;
-            const auto & global_pool = GlobalThreadPool::instance();
-            if (unlikely(global_pool.global_profiler_real_time_period_ns != 0 || global_pool.global_profiler_cpu_time_period_ns != 0))
-                thread_status.initGlobalProfiler(
-                    global_pool.global_profiler_real_time_period_ns, global_pool.global_profiler_cpu_time_period_ns);
-            call->run();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot serve a call");
-            call->cancel();
-        }
-    }
-
     void onFinishCall(Call * call)
     {
-        /// Called on the call's thread, as its last access to the `call` and to the runner. Here we only move the `call`
-        /// from `current_calls` to `finished_calls` (no allocation), and run() will actually destroy the `call`.
+        /// Called on call_thread. That's why we can't destroy the `call` right now
+        /// (thread can't join to itself). Thus here we only move the `call` from
+        /// `current_calls` to `finished_calls` and run() will actually destroy the `call`.
         std::lock_guard lock{mutex};
-        waiting_calls.erase(call);
-        finished_calls.insert(current_calls.extract(call));
+        auto it = current_calls.find(call);
+        finished_calls.push_back(std::move(it->second));
+        current_calls.erase(it);
     }
 
     void run()
@@ -2339,20 +2277,18 @@ private:
     ThreadFromGlobalPool queue_thread;
     bool queue_is_shut_down = false;
     std::vector<std::unique_ptr<BaseResponder>> responders_for_new_calls;
-    const size_t max_waiting_calls;
     std::map<Call *, std::unique_ptr<Call>> current_calls;
-    std::map<Call *, std::unique_ptr<Call>> finished_calls;
-    UnorderedMapWithMemoryTracking<Call *, std::shared_ptr<PendingCall>> waiting_calls;
-    std::atomic<size_t> num_refused_calls = 0;
+    std::vector<std::unique_ptr<Call>> finished_calls;
     bool should_stop = false;
+    const size_t max_calls;
+    std::atomic<size_t> num_refused_calls = 0;
     mutable std::mutex mutex;
 };
 
 
-GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_, TCPServerThreadPool & thread_pool_)
+GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_)
     : iserver(iserver_)
     , address_to_listen(address_to_listen_)
-    , thread_pool(thread_pool_)
     , log(getRawLogger("GRPCServer"))
     , runner(std::make_unique<Runner>(*this))
 {}
@@ -2394,11 +2330,6 @@ void GRPCServer::stop()
 size_t GRPCServer::currentConnections() const
 {
     return runner->getNumCurrentCalls();
-}
-
-size_t GRPCServer::currentThreads() const
-{
-    return runner->getNumCurrentThreads();
 }
 
 size_t GRPCServer::refusedConnections() const

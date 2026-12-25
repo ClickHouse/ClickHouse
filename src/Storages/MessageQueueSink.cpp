@@ -1,18 +1,11 @@
 #include <Storages/MessageQueueSink.h>
-#include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
-#include <Interpreters/Context.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
-}
 
 namespace ErrorCodes
 {
@@ -64,17 +57,21 @@ MessageQueueSink::MessageQueueSink(
     , storage_name(storage_name_)
     , context(context_)
 {
-    /// For backward compatibility, `output_format_avro_rows_in_file` overrides the limit for `Avro`.
-    /// `context` has the format settings of the table applied, so it is taken from the table or from the query.
-    const auto & settings = context->getSettingsRef();
-    if (format_name == "Avro" && settings[Setting::output_format_avro_rows_in_file].changed)
-        max_rows_per_message = settings[Setting::output_format_avro_rows_in_file].value;
 }
 
 MessageQueueSink::~MessageQueueSink()
 {
     if (isCancelled())
-        cancelProducing();
+    {
+        if (format)
+            format->cancel();
+
+        if (buffer)
+            buffer->cancel();
+
+        if (producer)
+            producer->cancel();
+    }
 }
 
 void MessageQueueSink::onStart()
@@ -83,6 +80,7 @@ void MessageQueueSink::onStart()
         getLogger("MessageQueueSink"),
         "Executing startup for MessageQueueSink");
 
+    initialize();
     producer->start(context);
 
     buffer = std::make_unique<WriteBufferFromOwnString>();
@@ -112,27 +110,9 @@ void MessageQueueSink::onFinish()
         producer->finish();
 }
 
-void MessageQueueSink::onCancel() noexcept
-{
-    /// From the thread that cancels the query. The thread of the sink can be waiting for the broker
-    /// inside the producer at this moment.
-    if (producer)
-        producer->interrupt();
-}
-
 void MessageQueueSink::onException(std::exception_ptr /* exception */)
 {
-    cancelProducing();
-}
-
-void MessageQueueSink::cancelProducing() noexcept
-{
-    if (format)
-        format->cancel();
-    if (buffer)
-        buffer->cancel();
-    if (producer)
-        producer->cancel();
+    onFinish();
 }
 
 Columns MessageQueueSink::extractFormatColumns(const Columns & columns) const

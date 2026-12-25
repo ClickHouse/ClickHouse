@@ -1,12 +1,9 @@
 #pragma once
 
 #include <Common/PODArray_fwd.h>
-#include <Common/PaddedSpan.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Transforms/finalizeChunk.h>
 #include <Interpreters/SetSpillable.h>
-
-#include <optional>
 
 namespace DB
 {
@@ -14,7 +11,6 @@ namespace DB
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 using IColumnFilter = PaddedPODArray<UInt8>;
-using IColumnFilterView = PaddedSpan<const UInt8>;
 
 class ActionsDAG;
 
@@ -53,17 +49,14 @@ public:
 
 protected:
     void transform(Chunk & chunk) override;
-    Status prepareOnOutputFinished() override;
 
     bool finished_transform = false;
     bool total_prepared = false;
     Chunk totals;
 
 private:
-    void addToTotals(const Chunk & chunk, std::optional<IColumnFilterView> filter);
+    void addToTotals(const Chunk & chunk, const IColumnFilter * filter);
     void prepareTotals();
-
-    bool draining = false;
 
     /// Params
     const ColumnsMask aggregates_mask;

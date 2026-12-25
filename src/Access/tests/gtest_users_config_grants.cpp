@@ -2,9 +2,9 @@
 #include <Access/UsersConfigAccessStorage.h>
 #include <Access/Role.h>
 #include <Access/User.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <gtest/gtest.h>
+#include <sstream>
 
 using namespace DB;
 
@@ -15,8 +15,9 @@ std::shared_ptr<const EntityT> loadWithGrants(const String & grants)
 {
     const String section = std::is_same_v<EntityT, User> ? "users" : "roles";
     const String auth = std::is_same_v<EntityT, User> ? "<no_password/>" : "";
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(
+    std::istringstream xml(
         "<clickhouse><" + section + "><e>" + auth + "<grants>" + grants + "</grants></e></" + section + "></clickhouse>");
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(xml);
     AccessControl access_control;
     UsersConfigAccessStorage storage("users_config_test", access_control, false);
     storage.setConfig(*config);

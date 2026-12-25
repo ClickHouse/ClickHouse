@@ -74,7 +74,6 @@ public:
         const UInt64 & max_block_size_,
         bool format_skip_unknown_columns_,
         std::optional<String> select_rows_columns_,
-        const YTsaurusSelectRowsOptions & select_rows_options_,
         YTsaurusTableLockPtr table_lock_);
         ~YTsaurusTableSourceDynamicTableSelect() override = default;
 
@@ -89,7 +88,6 @@ private:
     UInt64 max_block_size;
     FormatSettings format_settings;
     std::optional<String> select_rows_columns;
-    YTsaurusSelectRowsOptions select_rows_options;
     YTsaurusTableLockPtr table_lock;
     ReadBufferPtr read_buffer;
     std::unique_ptr<JSONEachRowRowInputFormat> json_row_format;

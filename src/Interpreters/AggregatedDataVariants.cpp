@@ -66,7 +66,7 @@ auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
         return std::make_unique<Method>();
 }
 
-void AggregatedDataVariants::init(Type type_, const std::optional<SizeHint> & size_hint)
+void AggregatedDataVariants::init(Type type_, std::optional<SizeHint> size_hint)
 {
     cell_index.reset();
     /// `init` also reinitializes a table after an external-aggregation flush, so preserve
@@ -403,9 +403,9 @@ bool AggregatedDataVariants::isLowCardinality() const
     }
 }
 
-bool AggregatedDataVariants::isSerialized(Type type_)
+bool AggregatedDataVariants::isSerialized() const
 {
-    switch (type_)
+    switch (type)
     {
         case Type::serialized:
         case Type::nullable_serialized:
@@ -592,9 +592,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
 
     /// No key has been found to be nullable.
 
-    /// Single numeric key. The 512-bit numbers have no method of their own and take the generic one below.
-    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber()
-        && types_removed_nullable[0]->getSizeOfValueInMemory() <= 32)
+    /// Single numeric key.
+    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber())
     {
         size_t size_of_field = types_removed_nullable[0]->getSizeOfValueInMemory();
 

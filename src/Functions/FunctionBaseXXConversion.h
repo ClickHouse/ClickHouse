@@ -35,8 +35,6 @@ template <typename Traits, typename Name>
 struct BaseXXEncode
 {
     static constexpr auto name = Name::name;
-    /// Traits that convert a whole column in one call, which is dispatched once instead of per row.
-    static constexpr bool has_rows_kernel = requires { &Traits::performRows; };
     static constexpr bool has_size_optimization = false;
     static constexpr bool can_be_executed_on_default_arguments = true;
     /// Compile-time default input-size limit (0 means "no limit"). Only base58 sets a non-zero value;
@@ -44,9 +42,9 @@ struct BaseXXEncode
     static constexpr size_t default_max_input_size = Traits::max_input_size;
 
     template <bool /* with_size_optimization */>
-    static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
+    static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t, size_t max_input_size, const std::function<void()> & check_cancellation)
     {
-        ColumnString::OffsetsView src_offsets = src_column.getOffsets();
+        const ColumnString::Offsets & src_offsets = src_column.getOffsets();
 
         /// Validate the input sizes before allocating the result buffer. getBufferSize() reserves roughly
         /// twice the whole input, so an oversized block must be rejected with TOO_LARGE_STRING_SIZE before
@@ -74,13 +72,6 @@ struct BaseXXEncode
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
 
-        if constexpr (has_rows_kernel)
-        {
-            Traits::performRows(src_column.getChars().data(), src_offsets.data(), 0, input_rows_count, dst_data.data(), dst_offsets.data());
-            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
-            return;
-        }
-
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
 
@@ -91,7 +82,7 @@ struct BaseXXEncode
         {
             size_t current_src_offset = src_offsets[row];
             size_t src_length = current_src_offset - prev_src_offset;
-            size_t encoded_size = Traits::perform({&src[prev_src_offset], src_length}, &dst[current_dst_offset], check_cancellation, work_since_check);
+            size_t encoded_size = Traits::perform({&src[prev_src_offset], src_length}, &dst[current_dst_offset], check_cancellation);
             prev_src_offset = current_src_offset;
             current_dst_offset += encoded_size;
             dst_offsets[row] = current_dst_offset;
@@ -101,7 +92,7 @@ struct BaseXXEncode
     }
 
     template <bool /* with_size_optimization */>
-    static void processFixedString(const ColumnFixedString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
+    static void processFixedString(const ColumnFixedString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t, size_t max_input_size, const std::function<void()> & check_cancellation)
     {
         size_t const N = src_column.getN();
 
@@ -120,13 +111,6 @@ struct BaseXXEncode
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
 
-        if constexpr (has_rows_kernel)
-        {
-            Traits::performRows(src_column.getChars().data(), nullptr, N, input_rows_count, dst_data.data(), dst_offsets.data());
-            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
-            return;
-        }
-
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
 
@@ -134,7 +118,7 @@ struct BaseXXEncode
 
         for (size_t row = 0; row < input_rows_count; ++row)
         {
-            size_t encoded_size = Traits::perform({&src[row * N], N}, &dst[current_dst_offset], check_cancellation, work_since_check);
+            size_t encoded_size = Traits::perform({&src[row * N], N}, &dst[current_dst_offset], check_cancellation);
             current_dst_offset += encoded_size;
             dst_offsets[row] = current_dst_offset;
         }
@@ -153,9 +137,6 @@ template <typename Traits, typename Name, BaseXXDecodeErrorHandling ErrorHandlin
 struct BaseXXDecode
 {
     static constexpr auto name = Name::name;
-    /// Traits that convert a whole column in one call, which is dispatched once instead of per row.
-    static constexpr bool has_rows_kernel = requires { &Traits::performRows; };
-    static constexpr bool empty_on_invalid = ErrorHandling == BaseXXDecodeErrorHandling::ReturnEmptyString;
     static constexpr bool has_size_optimization = Traits::has_size_optimization;
     /// The zero bytes of a default `FixedString`, and an empty string when an expected size is given, do not decode.
     static constexpr bool can_be_executed_on_default_arguments = ErrorHandling != BaseXXDecodeErrorHandling::ThrowException;
@@ -164,9 +145,9 @@ struct BaseXXDecode
     static constexpr size_t default_max_input_size = Traits::max_input_size;
 
     template <bool with_size_optimization>
-    static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t expected_size, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
+    static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t expected_size, size_t max_input_size, const std::function<void()> & check_cancellation)
     {
-        ColumnString::OffsetsView src_offsets = src_column.getOffsets();
+        const ColumnString::Offsets & src_offsets = src_column.getOffsets();
 
         auto & dst_data = dst_column->getChars();
         auto & dst_offsets = dst_column->getOffsets();
@@ -209,16 +190,6 @@ struct BaseXXDecode
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
 
-        if constexpr (has_rows_kernel)
-        {
-            const size_t invalid_row = Traits::performRows(
-                src_column.getChars().data(), src_offsets.data(), 0, input_rows_count, dst_data.data(), dst_offsets.data(), empty_on_invalid);
-            if (invalid_row != input_rows_count)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} value ({}), cannot be decoded", name, src_column.getDataAt(invalid_row));
-            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
-            return;
-        }
-
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
 
@@ -242,8 +213,8 @@ struct BaseXXDecode
             }
             std::optional<size_t> decoded_size = [&]{
                 if constexpr (with_size_optimization)
-                    return Traits::performWithSizeHint({&src[prev_src_offset], src_length}, &dst[current_dst_offset], expected_size, check_cancellation, work_since_check);
-                return Traits::perform({&src[prev_src_offset], src_length}, &dst[current_dst_offset], check_cancellation, work_since_check);
+                    return Traits::performWithSizeHint({&src[prev_src_offset], src_length}, &dst[current_dst_offset], expected_size, check_cancellation);
+                return Traits::perform({&src[prev_src_offset], src_length}, &dst[current_dst_offset], check_cancellation);
             }();
             if (!decoded_size)
             {
@@ -266,7 +237,7 @@ struct BaseXXDecode
     }
 
     template <bool with_size_optimization>
-    static void processFixedString(const ColumnFixedString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t expected_size, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
+    static void processFixedString(const ColumnFixedString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t expected_size, size_t max_input_size, const std::function<void()> & check_cancellation)
     {
         auto & dst_data = dst_column->getChars();
         auto & dst_offsets = dst_column->getOffsets();
@@ -297,16 +268,6 @@ struct BaseXXDecode
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
 
-        if constexpr (has_rows_kernel)
-        {
-            const size_t invalid_row = Traits::performRows(
-                src_column.getChars().data(), nullptr, N, input_rows_count, dst_data.data(), dst_offsets.data(), empty_on_invalid);
-            if (invalid_row != input_rows_count)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} value ({}), cannot be decoded", name, src_column.getDataAt(invalid_row));
-            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
-            return;
-        }
-
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
 
@@ -316,8 +277,8 @@ struct BaseXXDecode
         {
             std::optional<size_t> decoded_size = [&]{
                 if constexpr (with_size_optimization)
-                    return Traits::performWithSizeHint({&src[row * N], N}, &dst[current_dst_offset], expected_size, check_cancellation, work_since_check);
-                return Traits::perform({&src[row * N], N}, &dst[current_dst_offset], check_cancellation, work_since_check);
+                    return Traits::performWithSizeHint({&src[row * N], N}, &dst[current_dst_offset], expected_size, check_cancellation);
+                return Traits::perform({&src[row * N], N}, &dst[current_dst_offset], check_cancellation);
             }();
             if (!decoded_size)
             {
@@ -376,7 +337,7 @@ public:
             return "(StringOrFixedString) -> String";
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeString>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeString>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -400,10 +361,6 @@ public:
                     throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
             };
 
-        /// One count for the whole block: it spans every value converted below, so values individually
-        /// too small to reach a check still add up to one.
-        size_t work_since_check = 0;
-
         size_t expected_size = 0;
         if constexpr (has_size_optimization)
         {
@@ -423,13 +380,13 @@ public:
             if constexpr (has_size_optimization)
             {
                 if (expected_size > 0)
-                    Func::template processString<true>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                    Func::template processString<true>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
                 else
-                    Func::template processString<false>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                    Func::template processString<false>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
             }
             else
             {
-                Func::template processString<false>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                Func::template processString<false>(*col_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
             }
             return col_res;
         }
@@ -439,13 +396,13 @@ public:
             if constexpr (has_size_optimization)
             {
                 if (expected_size > 0)
-                    Func::template processFixedString<true>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                    Func::template processFixedString<true>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
                 else
-                    Func::template processFixedString<false>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                    Func::template processFixedString<false>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
             }
             else
             {
-                Func::template processFixedString<false>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation, work_since_check);
+                Func::template processFixedString<false>(*col_fixed_string, col_res, input_rows_count, expected_size, max_input_size, check_cancellation);
             }
             return col_res;
         }

@@ -4,7 +4,6 @@
 #include <vector>
 #include <stdint.h>
 #include <string.h>
-#include <base/simd.h>
 #include <base/types.h>
 #include <Poco/Unicode.h>
 #include <Common/StringSearcher.h>
@@ -12,7 +11,6 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/unaligned.h>
-#include <base/sanitizer_defs.h>
 
 /** Search for a substring in a string by Volnitsky's algorithm
   * https://web.archive.org/web/20190930141145/volnitsky.com/project/str_search
@@ -381,9 +379,7 @@ protected:
     size_t needle_size;
     const UInt8 * needle_end = needle + needle_size;
     /// For how long we move, if the n-gram from haystack is not found in the hash table.
-    const size_t step = needle_size >= sizeof(VolnitskyTraits::Ngram)
-        ? needle_size - sizeof(VolnitskyTraits::Ngram) + 1
-        : 0;
+    const size_t step = needle_size - sizeof(VolnitskyTraits::Ngram) + 1;
 
     /** max needle length is 255, max distinct ngrams for case-sensitive is (255 - 1), case-insensitive is 4 * (255 - 1)
       *  storage of 64K ngrams (n = 2, 128 KB) should be large enough for both cases */
@@ -398,7 +394,7 @@ protected:
     /// and ARM NEON). Case-insensitive uses a cache searcher that only beats the hash with the AVX2 kernel;
     /// on ARM NEON and SSE-only the hash wins for selective needles, so it is kept there. AVX2 availability
     /// is what matters, independent of multitarget dispatch (which is off at non-v3 baselines).
-#if USE_X86_64_MULTITARGET_CODE || defined(__SSE4_1__) || CH_SIMD_ARM
+#if USE_X86_64_MULTITARGET_CODE || defined(__SSE4_1__) || (defined(__aarch64__) && defined(__ARM_NEON))
     static constexpr bool case_sensitive_can_bypass = true;
 #else
     static constexpr bool case_sensitive_can_bypass = false;
@@ -638,7 +634,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
+                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -654,7 +650,6 @@ public:
         return false;
     }
 
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     size_t searchOneFirstIndex(const UInt8 * haystack, const UInt8 * haystack_end) const
     {
         const size_t fallback_size = fallback_needles.size();
@@ -671,7 +666,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
+                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -709,7 +704,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
+                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -744,7 +739,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
+                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -761,13 +756,6 @@ public:
         }
     }
 
-    /// Spread consecutive bigrams over the table to avoid long probe chains for small alphabets.
-    /// The odd multiplier permutes all 16-bit values modulo 2^16.
-    static constexpr size_t initialCell(VolnitskyTraits::Ngram ngram)
-    {
-        return (ngram * 40503U) % VolnitskyTraits::hash_size;
-    }
-
     /** Inserts an n-gram into the open-addressing hash table for the needle identified by `num`.
       * `inserted_cells` accumulates the indices of all cells written by this insertion so that
       * the caller can roll the inserts back if some later n-gram for the same needle fails to
@@ -775,7 +763,7 @@ public:
       */
     void putNGramBase(const VolnitskyTraits::Ngram ngram, const int offset, const size_t num, VectorWithMemoryTracking<size_t> & inserted_cells)
     {
-        size_t cell_num = initialCell(ngram);
+        size_t cell_num = ngram % VolnitskyTraits::hash_size;
 
         while (hash[cell_num].off)
             cell_num = (cell_num + 1) % VolnitskyTraits::hash_size;

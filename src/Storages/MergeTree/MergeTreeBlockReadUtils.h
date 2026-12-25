@@ -31,10 +31,6 @@ NameSet injectRequiredColumns(
 /// the default expressions on a block that does not contain the columns they refer to.
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info);
 
-/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
-
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 
 void addPatchPartsColumns(
@@ -44,9 +40,6 @@ void addPatchPartsColumns(
     const PatchPartsForReader & patch_parts,
     const Names & all_columns_to_read,
     bool has_lightweight_delete);
-
-/// The options with which `getReadTaskColumns` looks up the columns to read.
-GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns);
 
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
@@ -68,12 +61,7 @@ MergeTreeReadTaskColumns getReadTaskColumnsForMerge(
 
 struct MergeTreeBlockSizePredictor
 {
-    MergeTreeBlockSizePredictor(
-        const MergeTreeDataPartInfoForReaderPtr & data_part_,
-        const Names & columns,
-        const Block & sample_block,
-        const StorageMetadataPtr & metadata_snapshot_,
-        bool allow_subcolumns_sizes_calculation);
+    MergeTreeBlockSizePredictor(const MergeTreeDataPartInfoForReaderPtr & data_part_, const Names & columns, const Block & sample_block, bool allow_subcolumns_sizes_calculation);
 
     /// Reset some values for correct statistics calculating
     void startBlock();
@@ -129,8 +117,6 @@ struct MergeTreeBlockSizePredictor
 
 protected:
     MergeTreeDataPartInfoForReaderPtr data_part;
-    /// Tells a column of the table from a same-named subcolumn of another column of the part.
-    StorageMetadataPtr metadata_snapshot;
 
     struct ColumnInfo
     {

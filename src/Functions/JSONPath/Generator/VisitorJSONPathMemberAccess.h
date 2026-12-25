@@ -13,9 +13,9 @@ public:
     explicit VisitorJSONPathMemberAccess(ASTPtr member_access_ptr_)
         : member_access_ptr(member_access_ptr_->as<ASTJSONPathMemberAccess>()) { }
 
-    [[nodiscard]] const char * getName() const { return "VisitorJSONPathMemberAccess"; }
+    [[nodiscard]] const char * getName() const override { return "VisitorJSONPathMemberAccess"; }
 
-    VisitorStatus apply(typename JSONParser::Element & element) const
+    VisitorStatus apply(typename JSONParser::Element & element) const override
     {
         typename JSONParser::Element result;
         element.getObject().find(std::string_view(member_access_ptr->member_name), result);
@@ -23,7 +23,7 @@ public:
         return VisitorStatus::Ok;
     }
 
-    VisitorStatus visit(typename JSONParser::Element & element)
+    VisitorStatus visit(typename JSONParser::Element & element) override
     {
         this->setExhausted(true);
         if (!element.isObject())
@@ -39,9 +39,9 @@ public:
         return VisitorStatus::Ok;
     }
 
-    void reinitialize() { this->setExhausted(false); }
+    void reinitialize() override { this->setExhausted(false); }
 
-    void updateState() { }
+    void updateState() override { }
 
 private:
     ASTJSONPathMemberAccess * member_access_ptr;

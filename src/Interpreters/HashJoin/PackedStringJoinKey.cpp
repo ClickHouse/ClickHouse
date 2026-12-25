@@ -1,9 +1,7 @@
 #include <cstddef>
 #include <Interpreters/HashJoin/KeyGetter.h>
 
-#include <base/simd.h>
-
-#if CH_SIMD_ARM || defined(__AVX2__)
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
 #    include <Common/SipHashStringsImpl.h>
 
 #    include <algorithm>
@@ -15,7 +13,7 @@
 namespace DB
 {
 
-#if CH_SIMD_ARM || defined(__AVX2__)
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
 
 namespace
 {
@@ -128,7 +126,7 @@ void buildChunk(const char * chars, const UInt64 * offsets, const UInt8 * skip, 
 void PackedStringJoinKey::buildRange(
     const char * chars, const IColumn::Offset * offsets, size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip)
 {
-#if CH_SIMD_ARM || defined(__AVX2__)
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
     for (size_t chunk_begin = begin; chunk_begin < end; chunk_begin += chunk_rows)
         buildChunk(
             chars, offsets + chunk_begin - 1, skip + chunk_begin, std::min(chunk_rows, end - chunk_begin), keys + (chunk_begin - begin));

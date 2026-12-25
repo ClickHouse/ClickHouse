@@ -16,6 +16,7 @@ trap 'rm -rf "${DIR}"' EXIT
 LOCAL=(${CLICKHOUSE_LOCAL}
     --use_top_k_dynamic_filtering_for_variable_length_types=0
     --query_plan_max_limit_for_top_k_optimization=1000
+    --input_format_parquet_use_native_reader_v3=1
     --input_format_parquet_filter_push_down=1
     --max_block_size=65409
     --max_threads=1 --max_parsing_threads=1)
@@ -152,6 +153,10 @@ echo "-- way, while the row-group shortcut must stay off (see issue #116705)"
     INSERT INTO FUNCTION file('${DIR}/f2.parquet', Parquet)
     SELECT arrayJoin([toFloat64(1000), nan]) AS f
     SETTINGS engine_file_truncate_on_insert = 1;
+
+    INSERT INTO FUNCTION file('${DIR}/f3.parquet', Parquet)
+    SELECT toFloat64(1000000 + number) AS f FROM numbers(65536)
+    SETTINGS output_format_parquet_row_group_size = 65536, engine_file_truncate_on_insert = 1;
 "
 # f1 is read first in the `f{1,2}` order and second in the `f{2,1}` order, which exercises both
 # failure modes: a threshold established from finite values skipping the row group that holds the
@@ -175,6 +180,16 @@ for query in "${float_queries[@]}"; do
     filter_armed "${ON[@]}" --query "${query}"
 done
 filter_armed "${OFF[@]}" --query "${float_queries[0]}"
+# Once f1 sets the threshold no row of f3 can enter the top 2, and a float column gets no
+# statistics shortcut, so only the per-row filter can skip f3.
+f3_skipped() {
+    "${LOCAL[@]}" "$@" --format JSON --query "SELECT f FROM file('${DIR}/f{1,3}.parquet', Parquet) ORDER BY f LIMIT 2" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print([list(r.values()) for r in d['data']], 'all of f3 skipped:', d['statistics']['rows_read'] <= 65536)"
+}
+f3_skipped "${ON[@]}"
+f3_skipped "${OFF[@]}"
 
 echo "-- a statistic that cannot be decoded (here a negative Int64 read as UInt64) leaves the bound"
 echo "-- at the Range infinity sentinel, which is a Null Field and would be compared as a SQL NULL;"

@@ -93,7 +93,6 @@ XDBCDictionarySource::XDBCDictionarySource(
     {
         checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "ODBC");
         checkExternalDictionaryLoadQueryIsSelect(load_all_query, "ODBC");
-        checkExternalDictionaryODBCQueryIsUnambiguous(load_all_query, "Query for ODBC dictionary");
     }
 }
 
@@ -143,10 +142,7 @@ BlockIO XDBCDictionarySource::loadUpdatedAll()
 {
     std::string load_query_update = getUpdateFieldAndDate();
     if (configuration.check_queries_are_select)
-    {
         checkExternalDictionaryQueryIsSelect(load_query_update, "Update query for ODBC dictionary", "Only SELECT query can be used as a dictionary source");
-        checkExternalDictionaryODBCQueryIsUnambiguous(load_query_update, "Update query for ODBC dictionary");
-    }
 
     LOG_TRACE(log, fmt::runtime(load_query_update));
     BlockIO io;
@@ -212,14 +208,11 @@ bool XDBCDictionarySource::isModified() const
 std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request) const
 {
     if (configuration.check_queries_are_select)
-    {
         checkExternalDictionaryQueryIsSelect(request, "Invalidate query for ODBC dictionary", "Only SELECT query can be used as a dictionary invalidate query");
-        checkExternalDictionaryODBCQueryIsUnambiguous(request, "Invalidate query for ODBC dictionary");
-    }
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     bridge_helper->startBridgeSync();
 

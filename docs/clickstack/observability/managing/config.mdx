@@ -82,8 +82,6 @@ The API credentials are separate from the ingestion API key under **Data → Man
 
 **Export to Terraform** is marked **Experimental**. Select the resource types to include and use **Download import file** to add them to a Terraform project. The UI provides the command for generating resource configuration with the ClickHouse provider. Platform-managed connections are exported as reference-only locals.
 
-Alerts on saved searches and on dashboard tiles are exported. A file that contains a tile alert requires version 3.28.0 or later of the ClickHouse Terraform provider. Chart Explorer alerts aren't exported, and neither are tile alerts whose tile has no unique, non-blank name on its dashboard. The configuration generated for a tile alert sets `dashboard_id` and `tile_id` to literal values: replace them with references to the `clickhouse_clickstack_dashboard` resource before you apply it.
-
 ### Configure Generative AI {#generative-ai}
 
 Use **Configure Generative AI** to enable or disable generative AI features for the service. These include the Chart AI Assistant in Chart Explorer and [AI Notebooks](/clickstack/observability/notebooks).
@@ -101,7 +99,7 @@ Open **Team Settings → Query Settings** to adjust how the application queries 
 | **Search Row Limit** | Limits the number of rows returned per query on the Search page and in search dashboard tiles. |
 | **Query Timeout (seconds)** | Sets the maximum execution time for a query. |
 | **Max Rows to Read (METADATA ONLY)** | Limits the number of table rows scanned by metadata queries. |
-| **Filter Keys Fetch Limit** | Sets how many keys the Search page filter sidebar fetches for each `Map` column. The default is 100. |
+| **Filter Keys Fetch Limit** | Controls how many filter keys are fetched when you select **More filters** on the Search page. |
 | **Field Metadata Queries** | Controls whether the application fetches field metadata from ClickHouse. |
 | **Parallelize Queries When Possible** | Allows eligible windowed queries to run in parallel. This can increase peak load on ClickHouse. |
 

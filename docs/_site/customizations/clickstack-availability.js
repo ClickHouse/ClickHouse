@@ -645,12 +645,6 @@
       "/clickstack/observability/integration-examples/kubernetes"
     ]
   ],
-  "/clickstack/integration-examples/loom": [
-    [
-      "Open Source",
-      "/clickstack/integration-examples/loom"
-    ]
-  ],
   "/clickstack/integration-examples/mongodb-logs": [
     [
       "Open Source",
@@ -811,12 +805,6 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
-  "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless"
-    ]
-  ],
   "/clickstack/managed-onboarding/instrument-application": [
     [
       "ClickHouse Observability",
@@ -881,12 +869,6 @@
     [
       "ClickHouse Observability",
       "/clickstack/managed-onboarding/tuning-clickstack-schema"
-    ]
-  ],
-  "/clickstack/managed-onboarding/using-the-mcp-server-serverless": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/managed-onboarding/using-the-mcp-server-serverless"
     ]
   ],
   "/clickstack/managing/config": [
@@ -1213,18 +1195,6 @@
     [
       "ClickHouse Observability",
       "/clickstack/observability/features/anomaly-detection"
-    ]
-  ],
-  "/clickstack/observability/features/apps/overview": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/observability/features/apps/overview"
-    ]
-  ],
-  "/clickstack/observability/features/apps/sdk": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/observability/features/apps/sdk"
     ]
   ],
   "/clickstack/observability/features/dashboards/dashboard-templates": [
@@ -1733,12 +1703,6 @@
       "/clickstack/observability/integration-partners/bitdrift"
     ]
   ],
-  "/clickstack/observability/integration-partners/encore": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/observability/integration-partners/encore"
-    ]
-  ],
   "/clickstack/observability/integration-partners/odigos": [
     [
       "Open Source",
@@ -2204,7 +2168,6 @@
     "observabilityOnly": [
       "rbac-for-predefined-dashboards"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2221,7 +2184,6 @@
       "waking-service-from-clickstack-cloud",
       "consistent-enabling-of-ai-features"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2235,7 +2197,6 @@
   },
   "/clickstack/demo-days/2026/2026-04-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2249,7 +2210,6 @@
   },
   "/clickstack/demo-days/2026/2026-05-08": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2265,7 +2225,6 @@
     "observabilityOnly": [
       "alerts-from-notebooks"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2279,7 +2238,6 @@
   },
   "/clickstack/demo-days/2026/2026-05-22": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2293,7 +2251,6 @@
   },
   "/clickstack/demo-days/2026/2026-05-29": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2310,7 +2267,6 @@
       "anomaly-alerts",
       "schema-migrations"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2328,7 +2284,6 @@
       "anomaly-alerts-with-group-by",
       "all-notebook-tools-now-use-the-mcp"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2342,7 +2297,6 @@
   },
   "/clickstack/demo-days/2026/2026-06-18": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2358,7 +2312,6 @@
     "observabilityOnly": [
       "anomaly-detection-for-alerting-continues-with-bar-charts"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2374,7 +2327,6 @@
     "observabilityOnly": [
       "notebook-citations"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2388,7 +2340,6 @@
   },
   "/clickstack/demo-days/2026/2026-07-10": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2402,7 +2353,6 @@
   },
   "/clickstack/demo-days/2026/2026-07-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2416,7 +2366,6 @@
   },
   "/clickstack/demo-days/2026/2026-07-24": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2430,7 +2379,6 @@
   },
   "/clickstack/demo-days/2026/2026-07-31": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2444,7 +2392,6 @@
   },
   "/clickstack/demo-days/2026/2026-08-07": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2458,7 +2405,6 @@
   },
   "/clickstack/demo-days/2026/2026-08-15": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2472,7 +2418,6 @@
   },
   "/clickstack/demo-days/2026/2026-08-21": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2486,7 +2431,6 @@
   },
   "/clickstack/demo-days/2026/2026-08-28": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2500,7 +2444,6 @@
   },
   "/clickstack/demo-days/2026/2026-09-04": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2514,7 +2457,6 @@
   },
   "/clickstack/demo-days/2026/2026-09-10": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2528,7 +2470,6 @@
   },
   "/clickstack/demo-days/2026/2026-09-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2542,7 +2483,6 @@
   },
   "/clickstack/demo-days/2026/2026-09-24": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2550,13 +2490,12 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-09-24"
+        "/clickstack/demo-days/2026/2026-09-24"
       ]
     ]
   },
   "/clickstack/demo-days/2026/2026-10-01": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2564,13 +2503,12 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-01"
+        "/clickstack/demo-days/2026/2026-10-01"
       ]
     ]
   },
   "/clickstack/demo-days/2026/2026-10-08": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2578,7 +2516,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-08"
+        "/clickstack/demo-days/2026/2026-10-08"
       ]
     ]
   },
@@ -2586,7 +2524,6 @@
     "observabilityOnly": [
       "source-level-access-control-for-promql-sources"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2594,13 +2531,12 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-15"
+        "/clickstack/demo-days/2026/2026-10-15"
       ]
     ]
   },
   "/clickstack/demo-days/2026/2026-10-22": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2608,62 +2544,7 @@
       ],
       [
         "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-22"
-      ]
-    ]
-  },
-  "/clickstack/demo-days/2026/2026-11-12": {
-    "observabilityOnly": [
-      "mcp-server-connections-without-custom-headers",
-      "datadog-agent-setup-in-getting-started"
-    ],
-    "openSourceOnly": [
-      "organization-api-keys"
-    ],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-11-12"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-11-12"
-      ]
-    ]
-  },
-  "/clickstack/demo-days/2026/2026-11-20": {
-    "observabilityOnly": [
-      "version-aware-app-builder",
-      "faster-app-builds-with-fewer-tokens"
-    ],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-11-20"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-11-20"
-      ]
-    ]
-  },
-  "/clickstack/demo-days/2026/2026-12-04": {
-    "observabilityOnly": [
-      "building-observability-apps-through-mcp",
-      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
-    ],
-    "openSourceOnly": [
-      "restricting-organization-api-keys-to-mcp-or-the-external-api"
-    ],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-12-04"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-12-04"
+        "/clickstack/demo-days/2026/2026-10-22"
       ]
     ]
   },
@@ -2671,7 +2552,6 @@
     "observabilityOnly": [
       "rbac-for-predefined-dashboards"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2688,7 +2568,6 @@
       "waking-service-from-clickstack-cloud",
       "consistent-enabling-of-ai-features"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2702,7 +2581,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-04-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2716,7 +2594,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-05-08": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2732,7 +2609,6 @@
     "observabilityOnly": [
       "alerts-from-notebooks"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2746,7 +2622,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-05-22": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2760,7 +2635,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-05-29": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2777,7 +2651,6 @@
       "anomaly-alerts",
       "schema-migrations"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2795,7 +2668,6 @@
       "anomaly-alerts-with-group-by",
       "all-notebook-tools-now-use-the-mcp"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2809,7 +2681,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-06-18": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2825,7 +2696,6 @@
     "observabilityOnly": [
       "anomaly-detection-for-alerting-continues-with-bar-charts"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2841,7 +2711,6 @@
     "observabilityOnly": [
       "notebook-citations"
     ],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2855,7 +2724,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-07-10": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2869,7 +2737,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-07-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2883,7 +2750,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-07-24": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2897,7 +2763,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-07-31": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2911,7 +2776,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-08-07": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2925,7 +2789,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-08-15": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2939,7 +2802,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-08-21": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2953,7 +2815,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-08-28": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2967,7 +2828,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-09-04": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2981,7 +2841,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-09-10": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -2995,7 +2854,6 @@
   },
   "/clickstack/observability/demo-days/2026/2026-09-17": {
     "observabilityOnly": [],
-    "openSourceOnly": [],
     "variants": [
       [
         "Open Source",
@@ -3004,133 +2862,6 @@
       [
         "ClickHouse Observability",
         "/clickstack/observability/demo-days/2026/2026-09-17"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-09-24": {
-    "observabilityOnly": [],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-09-24"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-09-24"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-10-01": {
-    "observabilityOnly": [],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-10-01"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-01"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-10-08": {
-    "observabilityOnly": [],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-10-08"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-08"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-10-15": {
-    "observabilityOnly": [
-      "source-level-access-control-for-promql-sources"
-    ],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-10-15"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-15"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-10-22": {
-    "observabilityOnly": [],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-10-22"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-10-22"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-11-12": {
-    "observabilityOnly": [
-      "mcp-server-connections-without-custom-headers",
-      "datadog-agent-setup-in-getting-started"
-    ],
-    "openSourceOnly": [
-      "organization-api-keys"
-    ],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-11-12"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-11-12"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-11-20": {
-    "observabilityOnly": [
-      "version-aware-app-builder",
-      "faster-app-builds-with-fewer-tokens"
-    ],
-    "openSourceOnly": [],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-11-20"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-11-20"
-      ]
-    ]
-  },
-  "/clickstack/observability/demo-days/2026/2026-12-04": {
-    "observabilityOnly": [
-      "building-observability-apps-through-mcp",
-      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
-    ],
-    "openSourceOnly": [
-      "restricting-organization-api-keys-to-mcp-or-the-external-api"
-    ],
-    "variants": [
-      [
-        "Open Source",
-        "/clickstack/demo-days/2026/2026-12-04"
-      ],
-      [
-        "ClickHouse Observability",
-        "/clickstack/observability/demo-days/2026/2026-12-04"
       ]
     ]
   }
@@ -3172,9 +2903,7 @@
       if (existing) existing.remove();
       document.querySelectorAll('#content h2[id]').forEach(function (heading) {
         var variants = features.variants.filter(function (variant) {
-          // A feature in one product only drops the other product's pill.
-          var hidden = variant[0] === 'Open Source' ? features.observabilityOnly : features.openSourceOnly;
-          return hidden.indexOf(heading.id) === -1;
+          return variant[0] !== 'Open Source' || features.observabilityOnly.indexOf(heading.id) === -1;
         }).map(function (variant) {
           return [variant[0], variant[1] + '#' + heading.id];
         });
