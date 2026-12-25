@@ -277,8 +277,20 @@ private:
         if (nested_condition_only_null)
             return false;
         for (size_t pos : nested_condition_positions)
-            if (!assert_cast<const ColumnUInt8 &>(*columns[pos]).getData()[row_num])
+        {
+            const IColumn * condition = columns[pos];
+            /// The condition of `-If` is `Nullable(UInt8)` for nested functions that handle `Nullable` arguments
+            /// themselves (`RESPECT NULLS`): the generic `Null` adapter is skipped for them, so the column stays
+            /// `Nullable` here. A `NULL` condition rejects the row, as in `AggregateFunctionIf`.
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(condition))
+            {
+                if (nullable->isNullAt(row_num))
+                    return false;
+                condition = &nullable->getNestedColumn();
+            }
+            if (!assert_cast<const ColumnUInt8 &>(*condition).getData()[row_num])
                 return false;
+        }
         return true;
     }
 
