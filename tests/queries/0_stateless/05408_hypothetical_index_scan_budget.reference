@@ -29,11 +29,13 @@ unsupported	The estimate of at least one candidate used a sample of index window
 -- max_rows_to_read lowers the budget, and a limit below the smallest sample leaves the estimate unsupported
 marks: 60
 With idx_c (minmax, hypothetical):
-empirical_status: unsupported
-empirical_reason: The estimate would read 6000 rows, over its share of 5940 rows: max_rows_to_read = 6000 less the 60 rows that the statement read before the estimates (a sample keeps at least ~30 index windows and one per part)
+marks: 40
+empirical_status: ok
+sampled_marks: 30 / 120
 With idx_d (minmax, hypothetical):
+marks: 60
 empirical_status: unsupported
-empirical_reason: The estimate would read 12000 rows, over its share of 5940 rows: max_rows_to_read = 6000 less the 60 rows that the statement read before the estimates (a sample keeps at least ~30 index windows and one per part)
+empirical_reason: The estimate would read 12000 rows, over max_rows_to_read = 6000 (a sample keeps at least ~30 index windows and one per part)
 -- the window of a shorter last run stands for fewer windows, so the estimate holds the real granules
 33 / 303	['3','3','53']	3	1
 -- windows with different marks count with their marks, so the estimate holds the real granules

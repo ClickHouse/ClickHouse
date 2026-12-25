@@ -424,29 +424,15 @@ QueryPlanPtr createRemotePlanFragmentForParallelReplicas(
     if (contextAllowsBlocksMarshalling(*context))
         plan_fragment->addStep(std::make_unique<BlocksMarshallingStep>(plan_fragment->getCurrentHeader()));
 
-    /// The limits of all reads split across replicas, checked against the progress the remote replicas report.
-    /// Not of a JOIN's broadcast side: without parallel replicas it is read first, so its limits miss the other side.
-    auto storage_limits = std::make_shared<StorageLimitsList>();
-    VectorWithMemoryTracking<QueryPlan::Node *> reading_nodes;
-    collectReadFromMergeTreeSteps(plan_fragment->getRootNode(), reading_nodes);
-    for (auto * reading_node : reading_nodes)
-    {
-        const auto & reading = typeid_cast<const ReadFromMergeTree &>(*reading_node->step);
-        if (!reading.isParallelReadingFromReplicas())
-            continue;
-        if (const auto & limits = reading.getQueryInfo().storage_limits)
-            storage_limits->insert(storage_limits->end(), limits->begin(), limits->end());
-    }
+    /// Serialize the fragment now, while a referenced `FutureSetFromSubquery` (e.g. `WHERE x IN (SELECT ...)`)
+    /// still holds its query plan. This runs during `applyParallelReplicas`, before `addStepsToBuildSets`
+    /// moves that plan out (`QueryPlan::optimize`), so the shipped fragment captures the subquery plan; at
+    /// execution `Connection::sendQueryPlan` reuses these cached bytes. Mirrors the eager `ensureSerialized`
+    /// on the query-tree-based path in `ClusterProxy::executeQueryWithParallelReplicas`.
+    plan_fragment->ensureSerialized(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
     auto read_from_remote = std::make_unique<ReadFromParallelReplicasStep>(
-        std::move(plan_fragment),
-        cluster,
-        coordinator,
-        context,
-        connection_pools,
-        std::move(storage_limits),
-        exclude_pool_index,
-        cluster->getShardsInfo().at(0).pool);
+        std::move(plan_fragment), cluster, coordinator, context, connection_pools, exclude_pool_index, cluster->getShardsInfo().at(0).pool);
 
     auto query_plan = std::make_unique<QueryPlan>();
     query_plan->addStep(std::move(read_from_remote));

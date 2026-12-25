@@ -410,9 +410,6 @@ def test_database_replicated_with_internal_replication(started_cluster, async_in
         "async_insert": async_insert,
         "prefer_localhost_replica": prefer_localhost_replica,
     })
-    # The `INSERT` only puts the rows into the queue of the `Distributed` table (with `prefer_localhost_replica = 0`
-    # also the rows of the local shard), and `SYSTEM SYNC REPLICA` does not wait for that queue.
-    node1.query(f"SYSTEM FLUSH DISTRIBUTED {db_name}.distributed")
     node1.query(f"SYSTEM SYNC REPLICA ON CLUSTER default {db_name}.data_table")
 
     response = node1.query(f"SELECT a FROM {db_name}.distributed ORDER BY a")

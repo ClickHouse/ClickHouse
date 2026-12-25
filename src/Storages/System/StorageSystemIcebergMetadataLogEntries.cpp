@@ -31,16 +31,16 @@ extern const SettingsBool database_datalake_require_metadata_access;
 ColumnsDescription StorageSystemIcebergMetadataLogEntries::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"timestamp", make_intrusive<DataTypeDateTime64>(TIME_SCALE), "Date & time when this metadata file was made current."},
-        {"file", make_intrusive<DataTypeString>(), "Path of the metadata file."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"timestamp", std::make_shared<DataTypeDateTime64>(TIME_SCALE), "Date & time when this metadata file was made current."},
+        {"file", std::make_shared<DataTypeString>(), "Path of the metadata file."},
         {"latest_snapshot_id",
-         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
          "Id of the latest snapshot at the time of this metadata file."},
-        {"latest_schema_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "Schema id of the latest snapshot."},
+        {"latest_schema_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "Schema id of the latest snapshot."},
         {"latest_sequence_number",
-         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
          "Sequence number of the latest snapshot."}};
 }
 
@@ -57,8 +57,9 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
     context_copy->setSettings(settings_copy);
 
     const auto access = context_copy->getAccess();
-    const bool check_databases = !access->isGranted(AccessType::SHOW_DATABASES);
-    const bool check_tables = !access->isGranted(AccessType::SHOW_TABLES);
+
+    if (!access->isGranted(AccessType::SHOW_TABLES))
+        return;
 
     auto log = getLogger("SystemIcebergMetadataLogEntries");
 
@@ -70,13 +71,10 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
             /// Table was dropped while acquiring the lock, skipping table
             return;
 
-        auto object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip);
+        auto * object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip).get();
 
         if (!object_storage || !object_storage->isIcebergStorage())
-        {
-            LOG_DEBUG(log, "Skipping {}.{} (engine {}): not a loaded Iceberg table", database_name, table_name, storage->getName());
             return;
-        }
 
         if (auto iceberg_metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage->getExternalMetadata(context_copy));
             iceberg_metadata)
@@ -118,15 +116,11 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
         const auto database_name_filter = extractNameFilter(predicate, "database", context_copy);
         MutableColumnPtr database_column = ColumnString::create();
         for (const auto & [name, db] : catalog.getDatabases({.with_datalake_catalogs = true, .with_remote_databases = false}))
-        {
-            if (name == DatabaseCatalog::TEMPORARY_DATABASE || (check_databases && !access->isGranted(AccessType::SHOW_DATABASES, name)))
-                continue;
             if (!database_name_filter || database_name_filter(name))
                 database_column->insert(name);
-        }
 
         Block databases_block{
-            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
+            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, databases_block, context_copy);
         return databases_block;
@@ -151,16 +145,14 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
 
             for (const auto & table_details : database->getLightweightTablesIteratorWithHint(context_copy, {}, true, tables_filter))
             {
-                if (check_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_details.name))
-                    continue;
                 database_column->insert(database_name);
                 table_column->insert(table_details.name);
             }
         }
 
         Block filtered_block{
-            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
-            {std::move(table_column), make_intrusive<DataTypeString>(), "table"},
+            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
+            {std::move(table_column), std::make_shared<DataTypeString>(), "table"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context_copy);
         return filtered_block;
@@ -178,6 +170,9 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
         const String database_name{databases.getDataAt(i)};
         const String table_name{tables.getDataAt(i)};
 
+        if (!access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+            continue;
+
         DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(database_name);
         if (!database)
             continue;
@@ -188,10 +183,7 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
         {
             storage = database->tryGetTable(table_name, context_copy);
             if (!storage)
-            {
-                LOG_DEBUG(log, "Skipping {}.{}: table unavailable", database_name, table_name);
                 continue;
-            }
         }
         catch (...)
         {
@@ -211,8 +203,8 @@ Block StorageSystemIcebergMetadataLogEntries::getFilterSampleBlock() const
 {
 #if USE_AVRO
     return {
-        {{}, make_intrusive<DataTypeString>(), "database"},
-        {{}, make_intrusive<DataTypeString>(), "table"},
+        {{}, std::make_shared<DataTypeString>(), "database"},
+        {{}, std::make_shared<DataTypeString>(), "table"},
     };
 #else
     return {};

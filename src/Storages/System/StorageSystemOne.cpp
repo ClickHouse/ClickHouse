@@ -11,7 +11,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -26,7 +25,7 @@ StorageSystemOne::StorageSystemOne(const StorageID & table_id_)
     StorageInMemoryMetadata storage_metadata;
     /// This column doesn't have a comment, because otherwise it will be added to all tables created via:
     /// CREATE TABLE test (dummy UInt8) ENGINE = Distributed(`default`, `system.one`)
-    storage_metadata.setColumns(ColumnsDescription({{"dummy", make_intrusive<DataTypeUInt8>()}}));
+    storage_metadata.setColumns(ColumnsDescription({{"dummy", std::make_shared<DataTypeUInt8>()}}));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
@@ -34,8 +33,8 @@ StorageSystemOne::StorageSystemOne(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemOne::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -79,7 +78,6 @@ void ReadFromSystemOneStep::serialize(Serialization &) const
 
 QueryPlanStepPtr ReadFromSystemOneStep::deserialize(Deserialization & ctx)
 {
-    checkSystemOneHeader(*ctx.output_header, "ReadFromSystemOne");
     return std::make_unique<ReadFromSystemOneStep>(ctx.output_header);
 }
 
@@ -106,7 +104,13 @@ namespace DB
 void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry);
 void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("ReadFromSystemOne", &ReadFromSystemOneStep::deserialize);
+    /// Declared with the version that introduced the step rather than the default "since version 0":
+    /// an older peer does not know the name, so the registry must not write it into a stream below
+    /// that version.
+    registry.registerStep(
+        "ReadFromSystemOne",
+        &ReadFromSystemOneStep::deserialize,
+        {{0, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SYSTEM_SOURCE_STEPS}});
 }
 
 }

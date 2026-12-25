@@ -27,11 +27,9 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "1"},{"label": "السماح باستخدام العروض المُجسَّدة مع النسخ المتماثلة المتوازية"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "1"},{"label": "السماح باستخدام العروض المادية مع النسخ المتماثلة المتوازية"}]}]} />
 
-يتيح للاستعلامات التي تقرأ من عرض مُجسَّد استخدام النسخ المتماثلة المتوازية، إذ يُنفَّذ الاستعلام حينئذٍ على جدول الهدف الخاص بالعرض المُجسَّد.
-
-لا تستخدم العروض المُجسَّدة القابلة للتحديث النسخ المتماثلة المتوازية أيًّا كانت قيمة هذا الإعداد.
+السماح باستخدام العروض المادية مع النسخ المتماثلة المتوازية
 
 ## parallel_replicas_allow_merge_tables {#parallel_replicas_allow_merge_tables}
 
@@ -135,16 +133,6 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 إذا كانت القيمة true، فسيستخدم ClickHouse خوارزمية النسخ المتماثلة المتوازية أيضًا مع جداول MergeTree غير المُكرَّرة
 
-## parallel_replicas_for_object_storage_tables {#parallel_replicas_for_object_storage_tables}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لقراءة الجداول التي تستخدم محرك تخزين كائني عبر النسخ المتماثلة المتوازية."}]}]} />
-
-يقرأ جدولًا يستخدم محرك تخزين كائني تتوفر له دالة جدول من نوع `-Cluster` (`S3`، `AzureBlobStorage`، `HDFS`، `Iceberg`، `IcebergS3`، `IcebergAzure`، `IcebergHDFS`، `IcebergLocal`، `DeltaLake`، `DeltaLakeS3`، `DeltaLakeAzure`، `Hudi`، `Paimon`، `PaimonS3`، `PaimonAzure`، `PaimonHDFS`) عبر النسخ المتماثلة في `cluster_for_parallel_replicas`، على غرار ما يفعله `parallel_replicas_for_cluster_engines` مع دوال الجداول. ليس لهذا الإعداد أي تأثير إذا كان `parallel_replicas_for_cluster_engines` معطّلًا.
-
-لا تشارك النسخة المتماثلة في القراءة إلا إذا كان الجدول موجودًا عليها، ويجب أن يكون تعريف الجدول متطابقًا على جميع النسخ المتماثلة.
-
 ## parallel_replicas_for_queries_with_multiple_tables {#parallel_replicas_for_queries_with_multiple_tables}
 
 <BetaBadge />
@@ -173,9 +161,7 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.9"},{"label": "0"},{"label": "استخدام الخطة المحلية للنسخة المتماثلة المحلية في استعلام يستخدم النسخ المتماثلة المتوازية"}]}, {"id": "row-2","items": [{"label": "24.11"},{"label": "1"},{"label": "استخدام الخطة المحلية للنسخة المتماثلة المحلية في استعلام يستخدم النسخ المتماثلة المتوازية"}]}, {"id": "row-3","items": [{"label": "24.10"},{"label": "1"},{"label": "استخدام الخطة المحلية للنسخة المتماثلة المحلية في استعلام يستخدم النسخ المتماثلة المتوازية"}]}]} />
 
-في الاستعلام الذي يستخدم النسخ المتماثلة المتوازية، ينفّذ المُبادِر نصيبه من القراءة عبر خطة تنفيذ الاستعلام مبنية محليًا بدلًا من إرسال استعلام إلى نفسه عبر الشبكة، مما يُجنّبه العبء الإضافي لرحلة الذهاب والإياب عبر الشبكة. لا يُستخدم إلا إذا كان `parallel_replicas_prefer_local_replica` مفعّلًا.
-
-لا يُتخذ القرار التلقائي بشأن استخدام النسخ المتماثلة المتوازية (راجع `automatic_parallel_replicas_mode`) إلا إذا كان هذا الإعداد مفعّلًا.
+إنشاء الخطة المحلية للنسخة المتماثلة المحلية
 
 ## parallel_replicas_mark_segment_size {#parallel_replicas_mark_segment_size}
 
@@ -209,9 +195,7 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
 
-تحديد ما إذا كانت النسخ المتماثلة المتوازية ستُستخدم وأين، وذلك بتحليل خطة تنفيذ الاستعلام بدلًا من التحليل المستند إلى شجرة الاستعلام. ونتيجةً لذلك، يُرسَل جزء من الخطة إلى النسخ المتماثلة البعيدة بدلًا من استعلام SQL. تجريبي.
-
-لا تقبل النسخ المتماثلة جزءًا من الخطة مُرسَلًا من خادم آخر إلا إذا كان العنقود المحدد في [cluster&#95;for&#95;parallel&#95;replicas](/ar/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) يحتوي على `secret` موحّد بين جميع خوادمه، أو إذا كان إعداد الخادم `process_query_plan_packet` مفعّلًا عليها. وإلا فإن الاستعلام الذي يستخدم النسخ المتماثلة المتوازية يفشل مع الخطأ `SUPPORT_IS_DISABLED`. وبالنسبة إلى جدول `Distributed` أو دالتي الجدول `cluster` و`remote` المطبّقتين على عنقود مُسمّى، فإن ذلك العنقود هو الذي يحتاج إلى `secret`.
+تحديد ما إذا كانت النسخ المتماثلة المتوازية ستُستخدم وأين، وذلك بتحليل خطة الاستعلام بدلًا من التحليل المستند إلى شجرة الاستعلام. ونتيجةً لذلك، يُرسَل جزء من الخطة إلى النسخ المتماثلة البعيدة بدلًا من استعلام SQL. تجريبي.
 
 لا يؤثر هذا الإعداد في عملية `INSERT SELECT` الموزَّعة ([parallel&#95;distributed&#95;insert&#95;select](/ar/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2)، التي تُرسِل عملية `INSERT` بأكملها كاستعلام إلى كل نسخة متماثلة: فالنسخة المتماثلة التي تنفّذ ذلك الاستعلام تقرأ البيانات باستخدام التنفيذ المستند إلى شجرة الاستعلام، ولذا يستخدمه المُبادِر أيضًا لأنه يشارك بوصفه نسخة متماثلة إضافية.
 

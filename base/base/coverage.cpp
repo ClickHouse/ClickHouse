@@ -1,7 +1,5 @@
 #include "coverage.h"
 
-#include <base/sanitizer_defs.h>
-
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
 
@@ -96,8 +94,8 @@ namespace
 {
 
 /// FNV-64 hash matching LLVM's IndexedInstrProf::ComputeHash / __llvm_profile_str2hash.
-static uint64_t NO_SANITIZE_UNSIGNED_OVERFLOW fnv64(const char * s) __attribute__((xray_never_instrument));
-static uint64_t NO_SANITIZE_UNSIGNED_OVERFLOW fnv64(const char * s)
+static uint64_t fnv64(const char * s) __attribute__((xray_never_instrument));
+static uint64_t fnv64(const char * s)
 {
     uint64_t h = 0xcbf29ce484222325ULL;
     for (; *s; ++s) { h ^= static_cast<uint8_t>(*s); h *= 0x100000001b3ULL; }
@@ -227,7 +225,7 @@ std::vector<CovCounter> getCurrentCoveredNameRefs()
             reinterpret_cast<const char *>(data) + reinterpret_cast<intptr_t>(data->CounterPtr));
 
         /// Validate the entire counter array fits within the counters section.
-        if (entry_counter < cnts_begin || entry_counter > cnts_end || data->NumCounters > static_cast<size_t>(cnts_end - entry_counter))
+        if (entry_counter < cnts_begin || entry_counter + data->NumCounters > cnts_end)
             continue;
 
         /// Skip functions that were never entered — branch counters inside them

@@ -29,17 +29,28 @@ pip install hyperdx-opentelemetry
 opentelemetry-bootstrap -a install
 ```
 
-### تهيئة متغيرات البيئة {#configure-environment-variables}
+### تكوين متغيرات البيئة {#configure-environment-variables}
 
-بعد ذلك، ستحتاج إلى تهيئة متغيرات البيئة التالية في الـ shell لديك لإرسال بيانات القياس عن بُعد إلى ClickStack عبر OpenTelemetry Collector:
+بعد ذلك، ستحتاج إلى تكوين متغيرات البيئة التالية في الـ shell لديك لإرسال بيانات القياس عن بُعد إلى ClickStack عبر OpenTelemetry Collector:
 
-```shell
-export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
-OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>
-```
+<Tabs>
+  <Tab title="Managed ClickStack">
+    ```shell
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
+    ```
+  </Tab>
 
-*يُستخدم متغير البيئة `OTEL_SERVICE_NAME` للتعرّف على خدمتك في واجهة مستخدم ClickStack، ويمكن أن يكون أي اسم تريده.*
+  <Tab title="ClickStack Open Source">
+    ```shell
+    export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
+    ```
+  </Tab>
+</Tabs>
+
+*يُستخدم متغير البيئة `OTEL_SERVICE_NAME` للتعرّف على خدمتك في تطبيق HyperDX، ويمكن أن يكون أي اسم تريده.*
 
 ### شغّل التطبيق باستخدام وكيل OpenTelemetry لبايثون {#run-the-application-with-otel-python-agent}
 
@@ -113,7 +124,7 @@ logger.setLevel(logging.DEBUG)
 
 تعرض حزمة OpenTelemetry SDK الخاصة بـ بايثون عادةً الأخطاء في وحدة التحكم عند
 حدوثها. ومع ذلك، إذا لم تواجه أي أخطاء ولكن لاحظت أن بياناتك لا
-تظهر في واجهة مستخدم ClickStack كما هو متوقع، فيمكنك تفعيل وضع Debug.
+تظهر في HyperDX كما هو متوقع، فيمكنك تفعيل وضع Debug.
 عند تفعيل وضع Debug، ستُطبع جميع بيانات القياس عن بُعد في وحدة التحكم،
 مما يتيح لك التحقق مما إذا كان تطبيقك مهيأً بشكل صحيح لإرسال
 البيانات المتوقعة.

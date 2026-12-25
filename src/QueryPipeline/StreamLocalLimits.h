@@ -1,7 +1,7 @@
 #pragma once
 #include <QueryPipeline/SizeLimits.h>
 #include <QueryPipeline/ExecutionSpeedLimits.h>
-#include <Common/ListWithMemoryTracking.h>
+#include <list>
 
 namespace DB
 {
@@ -43,6 +43,6 @@ struct StorageLimits
     SizeLimits leaf_limits;
 };
 
-using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
+using StorageLimitsList = std::list<StorageLimits>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 }

@@ -27,14 +27,6 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
     max = std::max(time, max);
 }
 
-void MergeTreeDataPartTTLInfo::updateZeroAsNever(time_t time)
-{
-    if (time)
-        update(time);
-    else
-        max = NEVER;
-}
-
 void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_info)
 {
     if (other_info.min && (!min || other_info.min < min))
@@ -52,7 +44,7 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     for (const auto & [name, ttl_info] : other_infos.columns_ttl)
     {
         columns_ttl[name].update(ttl_info);
-        updatePartMinMaxColumnTTL(ttl_info);
+        updatePartMinMaxTTL(ttl_info);
     }
 
     for (const auto & [name, ttl_info] : other_infos.rows_where_ttl)
@@ -78,7 +70,6 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     updatePartMinMaxTTL(table_ttl);
 
     delete_ttl_applied_at = std::max(delete_ttl_applied_at, other_infos.delete_ttl_applied_at);
-    group_by_ttl_applied_at = std::max(group_by_ttl_applied_at, other_infos.group_by_ttl_applied_at);
     recompression_ttl_applied_at = std::max(recompression_ttl_applied_at, other_infos.recompression_ttl_applied_at);
 }
 
@@ -86,7 +77,6 @@ void MergeTreeDataPartTTLInfos::resetBounds()
 {
     MergeTreeDataPartTTLInfos reset;
     reset.delete_ttl_applied_at = delete_ttl_applied_at;
-    reset.group_by_ttl_applied_at = group_by_ttl_applied_at;
     reset.recompression_ttl_applied_at = recompression_ttl_applied_at;
     *this = std::move(reset);
 }
@@ -105,9 +95,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto col : columns) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            /// A TTL before 1970 is negative.
-            ttl_info.min = col["min"].getInt();
-            ttl_info.max = col["max"].getInt();
+            ttl_info.min = col["min"].getUInt();
+            ttl_info.max = col["max"].getUInt();
 
             if (col.has("finished"))
                 ttl_info.ttl_finished = col["finished"].getUInt();
@@ -115,14 +104,14 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
             String name = col["name"].getString();
             columns_ttl.emplace(name, ttl_info);
 
-            updatePartMinMaxColumnTTL(ttl_info);
+            updatePartMinMaxTTL(ttl_info);
         }
     }
     if (json.has("table"))
     {
         const JSON & table = json["table"];
-        table_ttl.min = table["min"].getInt();
-        table_ttl.max = table["max"].getInt();
+        table_ttl.min = table["min"].getUInt();
+        table_ttl.max = table["max"].getUInt();
 
         if (table.has("finished"))
             table_ttl.ttl_finished = table["finished"].getUInt();
@@ -135,8 +124,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto elem : json_part) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            ttl_info.min = elem["min"].getInt();
-            ttl_info.max = elem["max"].getInt();
+            ttl_info.min = elem["min"].getUInt();
+            ttl_info.max = elem["max"].getUInt();
 
             if (elem.has("finished"))
                 ttl_info.ttl_finished = elem["finished"].getUInt();
@@ -183,7 +172,6 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     };
 
     delete_ttl_applied_at = read_time("delete_ttl_applied_at");
-    group_by_ttl_applied_at = read_time("group_by_ttl_applied_at");
     recompression_ttl_applied_at = read_time("recompression_ttl_applied_at");
 }
 
@@ -212,7 +200,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         }
         writeString("]", out);
     }
-    if (table_ttl.initialized())
+    if (table_ttl.min)
     {
         if (!columns_ttl.empty())
             writeString(",", out);
@@ -250,7 +238,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         writeString("]", out);
     };
 
-    bool is_first = columns_ttl.empty() && !table_ttl.initialized();
+    bool is_first = columns_ttl.empty() && !table_ttl.min;
     if (!moves_ttl.empty())
     {
         write_infos(moves_ttl, "moves", is_first);
@@ -291,7 +279,6 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
     };
 
     write_time(delete_ttl_applied_at, "delete_ttl_applied_at");
-    write_time(group_by_ttl_applied_at, "group_by_ttl_applied_at");
     write_time(recompression_ttl_applied_at, "recompression_ttl_applied_at");
 
     writeString("}", out);
@@ -324,6 +311,14 @@ bool hasAnyNonFinishedTTLInMap(const TTLInfoMap & map)
 
 }
 
+bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedRowTTLs() const
+{
+    if (table_ttl.initialized() && !table_ttl.finished())
+        return true;
+
+    return hasAnyNonFinishedTTLInMap(rows_where_ttl) || hasAnyNonFinishedTTLInMap(group_by_ttl);
+}
+
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedColumnTTLs() const
 {
     return hasAnyNonFinishedTTLInMap(columns_ttl);
@@ -339,68 +334,6 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedColumnTTL() const
                 min_ttl = info.min;
 
     return min_ttl;
-}
-
-bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedRowDeleteTTLs() const
-{
-    if (table_ttl.initialized() && !table_ttl.finished())
-        return true;
-
-    return hasAnyNonFinishedTTLInMap(rows_where_ttl);
-}
-
-time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedRowDeleteTTL() const
-{
-    time_t min_ttl = 0;
-
-    auto update_min = [&](const MergeTreeDataPartTTLInfo & info)
-    {
-        if (info.initialized() && !info.finished() && info.min && (!min_ttl || info.min < min_ttl))
-            min_ttl = info.min;
-    };
-
-    update_min(table_ttl);
-    for (const auto & [name, info] : rows_where_ttl)
-        update_min(info);
-
-    return min_ttl;
-}
-
-bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedGroupByTTLs() const
-{
-    return hasAnyNonFinishedTTLInMap(group_by_ttl);
-}
-
-time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByTTL() const
-{
-    time_t min_ttl = 0;
-
-    for (const auto & [name, info] : group_by_ttl)
-        if (info.initialized() && !info.finished())
-            if (info.min && (!min_ttl || info.min < min_ttl))
-                min_ttl = info.min;
-
-    return min_ttl;
-}
-
-time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
-{
-    /// A row with the TTL of 0 never expires and is not in the bounds, so it is not waited for.
-    /// `TTLAggregationAlgorithm` marks the TTL finished for the part by the same `max`.
-    time_t min_of_max_ttl = 0;
-
-    for (const auto & [name, info] : group_by_ttl)
-    {
-        if (!info.initialized() || info.finished())
-            continue;
-
-        /// `max` stays zero when all the TTLs of the part are before 1970: then all of them have expired, as `min` has.
-        const time_t max_ttl = info.max ? info.max : info.min;
-        if (!min_of_max_ttl || max_ttl < min_of_max_ttl)
-            min_of_max_ttl = max_ttl;
-    }
-
-    return min_of_max_ttl;
 }
 
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedTTLs() const

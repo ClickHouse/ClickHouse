@@ -4,7 +4,7 @@
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerWithNamesAndTypes.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Core/Defines.h>
 #include <Core/Field.h>
@@ -21,19 +21,10 @@ namespace ErrorCodes
 /// Bound number of columns in header so user cannot reserve() arbitrarily large amount of memory
 static constexpr auto TOO_MANY_COLUMNS_MESSAGE = "Suspiciously many columns in RowBinary header: {}";
 
-/// A new serialization of the type of a skipped column, also stored in `cached` if the type has no subtypes and no dynamic subcolumns.
-[[nodiscard]] static NO_INLINE SerializationPtr createSkipSerialization(const IDataType & type, SerializationPtr & cached)
-{
-    auto serialization = type.getDefaultSerialization();
-    if (!type.haveSubtypes() && !type.hasDynamicSubcolumnsData())
-        cached = serialization;
-    return serialization;
-}
-
 template <bool with_defaults>
-BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, const IRowInputFormat::Params & params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
+BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, IRowInputFormat::Params params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes<BinaryFormatReader<with_defaults>>(
-        std::move(header),
+        header,
         in_,
         params_,
         true,
@@ -83,7 +74,6 @@ bool BinaryRowInputFormat<with_defaults>::readRow(DB::MutableColumns & columns, 
 template <bool with_defaults>
 BinaryFormatReader<with_defaults>::BinaryFormatReader(ReadBuffer & in_, const FormatSettings & format_settings_) : FormatWithNamesAndTypesReader(in_, format_settings_)
 {
-    format_settings.binary.read_nonzero_bool_as_true = true;
 }
 
 template <bool with_defaults>
@@ -102,7 +92,6 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readHeaderRo
 template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readNames()
 {
-    read_serializations.clear();
     readVarUInt(read_columns, *in);
     if (read_columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, TOO_MANY_COLUMNS_MESSAGE, read_columns);
@@ -113,7 +102,6 @@ template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
 {
     read_data_types.clear();
-    read_serializations.clear();
     read_data_types.reserve(read_columns);
     VectorWithMemoryTracking<String> type_names;
     if (format_settings.binary.decode_types_in_binary_format)
@@ -121,7 +109,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
         type_names.reserve(read_columns);
         for (size_t i = 0; i < read_columns; ++i)
         {
-            read_data_types.push_back(decodeStoredDataType(*in, format_settings.binary.max_binary_type_complexity));
+            read_data_types.push_back(decodeDataType(*in, format_settings.binary.max_binary_type_complexity));
             type_names.push_back(read_data_types.back()->getName());
         }
     }
@@ -129,10 +117,9 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
     {
         type_names = readHeaderRow();
         for (const auto & type_name : type_names)
-            read_data_types.push_back(getStoredDataType(type_name));
+            read_data_types.push_back(DataTypeFactory::instance().get(type_name));
     }
 
-    read_serializations.assign(read_data_types.size(), nullptr);
     return type_names;
 }
 
@@ -196,7 +183,7 @@ void BinaryFormatReader<with_defaults>::skipTypes()
 template <bool with_defaults>
 void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
 {
-    if (file_column >= read_serializations.size())
+    if (file_column >= read_data_types.size())
         throw Exception(ErrorCodes::CANNOT_SKIP_UNKNOWN_FIELD,
                         "Cannot skip unknown field in RowBinary format, because its type is unknown");
 
@@ -209,11 +196,7 @@ void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
     }
 
     Field field;
-    auto & serialization = read_serializations[file_column];
-    if (serialization)
-        serialization->deserializeBinary(field, *in, format_settings);
-    else
-        createSkipSerialization(*read_data_types[file_column], serialization)->deserializeBinary(field, *in, format_settings);
+    read_data_types[file_column]->getDefaultSerialization()->deserializeBinary(field, *in, format_settings);
 }
 
 BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -224,9 +207,6 @@ BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuf
 void registerInputFormatRowBinary(FormatFactory & factory);
 void registerInputFormatRowBinary(FormatFactory & factory)
 {
-    /// A row is read with the types of the read, there is no way to skip it without them.
-    const auto num_rows_depend_on_header = [](const FormatSettings &) { return true; };
-
     auto register_func = [&](const String & format_name, bool with_names, bool with_types)
     {
         factory.registerInputFormat(format_name, [with_names, with_types](
@@ -237,7 +217,6 @@ void registerInputFormatRowBinary(FormatFactory & factory)
         {
             return std::make_shared<BinaryRowInputFormat<false>>(buf, std::make_shared<const Block>(sample), params, with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
-        factory.registerNumRowsDependOnColumnNamesChecker(format_name, num_rows_depend_on_header);
     };
 
     registerWithNamesAndTypes("RowBinary", register_func);
@@ -251,7 +230,6 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, false, false, settings);
     }, /*supports_reset_parser=*/ true);
-    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithDefaults", num_rows_depend_on_header);
 
     factory.registerInputFormat("RowBinaryWithNamesAndTypesAndDefaults", [](
          ReadBuffer & buf,
@@ -261,7 +239,6 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, /*with_names=*/true, /*with_types=*/true, settings);
     }, /*supports_reset_parser=*/ true);
-    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithNamesAndTypesAndDefaults", num_rows_depend_on_header);
 
     factory.setDocumentation("RowBinary", Documentation{
         .description = R"DOCS_MD(
@@ -307,9 +284,9 @@ Then, the data can be examined with a hex editor.
 
 An **unsigned little-endian** variable-width integer encoding used to encode the length of variable-size data types such as `String`, `Array` and `Map`. A sample implementation can be found on the [LEB128 wiki page](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer).
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
 
-All integer types are encoded with an appropriate number of bytes as **little-endian**. Signed types (`Int8` through `Int512`) use **two's complement** representation. Most languages support extracting such integers from byte arrays, using either built-in tools, or well-known libraries. For `Int128`/`Int256`/`Int512` and `UInt128`/`UInt256`/`UInt512` (16, 32 and 64 bytes), which exceed most languages' native integer sizes, custom deserialization may be required.
+All integer types are encoded with an appropriate number of bytes as **little-endian**. Signed types (`Int8` through `Int256`) use **two's complement** representation. Most languages support extracting such integers from byte arrays, using either built-in tools, or well-known libraries. For `Int128`/`Int256` and `UInt128`/`UInt256`, which exceed most languages' native integer sizes, custom deserialization may be required.
 
 ### Bool {#bool}
 
@@ -317,7 +294,6 @@ Boolean values are encoded as a single byte, and can be deserialized similarly t
 
 - `0` is `false`
 - `1` is `true`
-- any other value is read as `true`
 
 ### Float32, Float64 {#float32-float64}
 
@@ -356,7 +332,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // 1.25 as BFloat16
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
 
 Decimal types are represented as **little-endian** integers with respective bit width.
 
@@ -364,7 +340,6 @@ Decimal types are represented as **little-endian** integers with respective bit 
 - `Decimal64` - 8 bytes, or `Int64`.
 - `Decimal128` - 16 bytes, or `Int128`.
 - `Decimal256` - 32 bytes, or `Int256`.
-- `Decimal512` - 64 bytes, or `Int512`.
 
 When deserializing a Decimal value, the whole and fractional parts can be derived using the following pseudocode:
 
@@ -1691,23 +1666,6 @@ void registerRowBinaryWithNamesAndTypesSchemaReader(FormatFactory & factory)
     {
         return std::make_shared<BinaryWithNamesAndTypesSchemaReader>(buf, settings);
     });
-
-    auto get_additional_info = [](const FormatSettings & settings)
-    {
-        return fmt::format("read_json_as_string={}", settings.binary.read_json_as_string);
-    };
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinary", get_additional_info);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNames", get_additional_info);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithDefaults", get_additional_info);
-
-    auto get_additional_info_with_types = [](const FormatSettings & settings)
-    {
-        return fmt::format(
-            "read_json_as_string={}, decode_types_in_binary_format={}, with_types_use_header={}",
-            settings.binary.read_json_as_string, settings.binary.decode_types_in_binary_format, settings.with_types_use_header);
-    };
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypes", get_additional_info_with_types);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypesAndDefaults", get_additional_info_with_types);
 }
 
 

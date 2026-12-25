@@ -2,15 +2,12 @@
 
 #include <Core/Names.h>
 #include <IO/ReadBuffer.h>
-#include <Storages/Kafka/Clients/GroupConsumer.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <boost/circular_buffer.hpp>
+#include <cppkafka/cppkafka.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
-
-#include <algorithm>
-#include <map>
 
 namespace CurrentMetrics
 {
@@ -25,21 +22,13 @@ namespace Poco
 namespace DB
 {
 
+using ConsumerPtr = std::shared_ptr<cppkafka::Consumer>;
 using LoggerPtr = std::shared_ptr<Poco::Logger>;
 
-/// A consumer of the `Kafka` table engine: a member of the consumer group of the table.
-///
-/// It is a wrapper around `Kafka::GroupConsumer` that keeps what the engine needs on top of it:
-/// the batch of polled messages that is being parsed, the offsets to commit when the block is
-/// written, and the statistics for `system.kafka_consumers`.
-///
-/// The object lives as long as the table. The group consumer inside is created on first use and
-/// closed when the consumer is not used for a while (see `kafka_consumers_pool_ttl_ms`).
 class KafkaConsumer : public IKafkaExceptionInfoSink
 {
 public:
     using Stat = StorageKafkaUtils::ConsumerStatistics;
-    using GroupConsumerPtr = std::shared_ptr<Kafka::GroupConsumer>;
 
     KafkaConsumer(
         LoggerPtr log_,
@@ -53,28 +42,12 @@ public:
 
     ~KafkaConsumer() override;
 
-    /// `statistics_interval` is how often the statistics JSON for `system.kafka_consumers` is
-    /// refreshed; zero disables it.
-    /// `transport_factory` is for the tests: the connections of the client to brokers that live in memory.
-    void createConsumer(
-        Kafka::ClientConfig client_config,
-        Kafka::GroupConsumerConfig group_config,
-        std::chrono::milliseconds statistics_interval_,
-        Kafka::TransportFactory transport_factory = {});
-    /// The three methods below are called by the storage under its mutex, and only for a consumer that is not in use.
-    bool hasConsumer() const { return consumer != nullptr; }
-    /// Detaches the group consumer. The caller closes it (`Kafka::GroupConsumer::close`), which
-    /// leaves the group and can take a while, without holding the mutex of the storage.
-    GroupConsumerPtr moveConsumer();
-    /// For the task of the storage that keeps the sessions of the consumers alive.
-    GroupConsumerPtr getGroupConsumer() const { return consumer; }
+    void createConsumer(cppkafka::Configuration consumer_config);
+    bool hasConsumer() const { return consumer.get() != nullptr; }
+    ConsumerPtr && moveConsumer();
 
     void commit(); // Commit all processed messages.
-    /// Join the consumer group, if the consumer is not a member already.
-    /// `reading_cancelled` is the flag of the one who reads (a query that is cancelled, for example): when it
-    /// is set, a poll does not wait for the brokers, as when the table is being stopped. It is only for
-    /// the polls: the commits of the offsets, and the request to leave the group, are not interrupted.
-    void subscribe(const std::atomic<bool> & reading_cancelled);
+    void subscribe(); // Subscribe internal consumer to topics.
 
     // used during exception processing to restart the consumption from last committed offset
     // Notes: duplicates can appear if the some data were already flushed
@@ -103,43 +76,27 @@ public:
 
     bool isStalled() const { return stalled_status != NOT_STALLED; }
 
-    /// How many polls with the timeout of the consumer fit in the time of the last poll, one at least.
-    /// A poll lasts longer than its timeout when a broker does not answer (the client waits for it in the thread
-    /// that polls), and the one who counts the polls without messages counts the time that a block waits for them.
-    size_t lastPollAttempts() const { return std::max<size_t>(1, last_poll_elapsed_ms / std::max<size_t>(1, poll_timeout)); }
-
     void storeLastReadMessageOffset();
     void resetToLastCommitted(const char * msg);
 
     /// Polls batch of messages from Kafka and returns read buffer containing the next message or
-    /// nullptr when there are no messages to process. For `reading_cancelled` see `subscribe`.
-    ReadBufferPtr consume(const std::atomic<bool> & reading_cancelled);
+    /// nullptr when there are no messages to process.
+    ReadBufferPtr consume();
 
     // Return values for the message that's being read.
-    String currentTopic() const { return *current[-1].topic; }
-    /// The key and the payload are views into the message: they are valid until the next one is consumed.
-    std::string_view currentKey() const
-    {
-        const auto & key = current[-1].record.key;
-        return key ? std::string_view(*key) : std::string_view();
-    }
-    auto currentOffset() const { return current[-1].record.offset; }
-    auto currentPartition() const { return current[-1].partition; }
-    /// Milliseconds since the epoch; nothing if the message has no timestamp.
-    std::optional<Int64> currentTimestampMs() const
-    {
-        const auto timestamp_ms = current[-1].record.timestamp_ms;
-        return timestamp_ms >= 0 ? std::optional{timestamp_ms} : std::nullopt;
-    }
-    const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].record.headers; }
-    std::string_view currentPayload() const
-    {
-        const auto & value = current[-1].record.value;
-        return value ? std::string_view(*value) : std::string_view();
-    }
-
+    String currentTopic() const { return current[-1].get_topic(); }
+    String currentKey() const { return current[-1].get_key(); }
+    auto currentOffset() const { return current[-1].get_offset(); }
+    auto currentPartition() const { return current[-1].get_partition(); }
+    auto currentTimestamp() const { return current[-1].get_timestamp(); }
+    const auto & currentHeaderList() const { return current[-1].get_header_list(); }
+    const cppkafka::Buffer & currentPayload() const { return current[-1].get_payload(); }
     void setExceptionInfo(const std::string & text, bool with_stacktrace) override;
-
+    void setRDKafkaStat(const std::string & stat_json_string)
+    {
+        std::lock_guard<std::mutex> lock(rdkafka_stat_mutex);
+        rdkafka_stat = stat_json_string;
+    }
     void inUse() { in_use = true; }
     void notInUse()
     {
@@ -156,9 +113,8 @@ public:
     std::string getMemberId() const;
 
 private:
-    using Messages = std::vector<Kafka::ConsumedRecord>;
+    using Messages = std::vector<cppkafka::Message>;
     using ExceptionsBuffer = StorageKafkaUtils::ConsumerStatistics::ExceptionsBuffer;
-    using Clock = std::chrono::steady_clock;
     CurrentMetrics::Increment metric_increment{CurrentMetrics::KafkaConsumers};
 
     enum StalledStatus
@@ -171,55 +127,35 @@ private:
         ERRORS_RETURNED
     };
 
-    /// The callbacks of the group consumer reach this object through the link, and only while
-    /// `owner` is set: the group consumer is closed after it is detached (see `moveConsumer`), on
-    /// another thread, when this object can already serve a new group consumer or can be destroyed.
-    struct CallbackLink
-    {
-        std::mutex mutex;
-        KafkaConsumer * owner = nullptr;
-    };
+    // order is important, need to be destructed *after* consumer
+    mutable std::mutex rdkafka_stat_mutex;
+    std::string rdkafka_stat;
 
-    mutable std::mutex statistics_mutex;
-    /// The statistics JSON, see `StorageKafkaUtils::ConsumerStatistics::rdkafka_stat`.
-    std::string statistics_json;
-    Clock::time_point statistics_updated_at{};
-    std::chrono::milliseconds statistics_interval{0};
-
-    GroupConsumerPtr consumer;
-    std::shared_ptr<CallbackLink> callback_link;
-    /// For the statistics.
-    String client_id;
-
+    ConsumerPtr consumer;
     LoggerPtr log;
     const size_t batch_size = 1;
     const size_t poll_timeout = 0;
     const size_t skip_bytes = 0;
     size_t offsets_stored = 0;
-    /// True after the first `subscribe`: the consumer is, or is going to be, a member of the group.
-    bool subscribed = false;
     bool current_subscription_valid = false;
 
     StalledStatus stalled_status = NO_MESSAGES_RETURNED;
 
     bool intermediate_commit = true;
     size_t waited_for_assignment = 0;
-    /// How long the last poll took, see `lastPollAttempts`.
-    size_t last_poll_elapsed_ms = 0;
 
     const std::atomic<bool> & stopped;
 
+    // order is important, need to be destructed *before* consumer
     Messages messages;
     Messages::const_iterator current;
 
-    std::optional<std::vector<Kafka::TopicPartition>> assignment;
+    // order is important, need to be destructed *before* consumer
+    std::optional<cppkafka::TopicPartitionList> assignment;
     const Names topics;
 
-    /// For every partition, the offset after the last message that was parsed: what `commit` commits.
-    std::map<Kafka::TopicPartition, Int64> stored_offsets;
-
     /// Offset of the first message of the current, not-yet-durably-committed block
-    std::map<Kafka::TopicPartition, Int64> block_start_offsets;
+    cppkafka::TopicPartitionList block_start_offsets;
 
     /// system.kafka_consumers data is retrieved asynchronously
     ///  so we have to protect exceptions_buffer
@@ -238,18 +174,12 @@ private:
     /// Last used time (for TTL)
     std::atomic<UInt64> last_used_usec = 0;
 
-    void onAssigned(const std::vector<Kafka::TopicPartition> & topic_partitions);
-    void onRevoked(const std::vector<Kafka::TopicPartition> & topic_partitions);
-    void onError(const Kafka::Exception & e);
-    void detachCallbacks();
-
-    void doPoll(const std::atomic<bool> & reading_cancelled);
+    void doPoll();
     void cleanUnprocessed();
     void cleanAssignment();
     void resetIfStopped();
     ReadBufferPtr getNextMessage();
-    void trackCurrentBlockStart(const Kafka::ConsumedRecord & message);
-    void updateStatistics();
+    void trackCurrentBlockStart(const cppkafka::Message & message);
 };
 
 }

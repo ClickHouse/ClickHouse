@@ -570,7 +570,7 @@ GeoJSONRowInputFormat::GeoJSONRowInputFormat(
     SharedHeader header_,
     Params params_,
     const FormatSettings & format_settings_)
-    : IRowInputFormat(std::move(header_), in_, std::move(params_))
+    : IRowInputFormat(header_, in_, std::move(params_))
     , format_settings(format_settings_)
 {
     const auto & header = getPort().getHeader();
@@ -925,7 +925,7 @@ NamesAndTypesList GeoJSONExternalSchemaReader::readSchema()
     return {
         /// `id` is `Nullable` so that a feature with an absent or explicit `"id": null` member is
         /// stored as NULL, kept distinct from a feature whose `id` is an explicit empty string `""`.
-        {"id", makeNullable(make_intrusive<DataTypeString>())},
+        {"id", makeNullable(std::make_shared<DataTypeString>())},
         {"geometry", DataTypeFactory::instance().get("Geometry")},
         /// `properties` is `Nullable` so that an explicit GeoJSON `"properties": null` is preserved
         /// as NULL rather than being indistinguishable from a default (empty) JSON object.

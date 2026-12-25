@@ -4,9 +4,6 @@
 #include <Interpreters/FileCache/FileSegment.h>
 #include <IO/IReadableWriteBuffer.h>
 #include <Disks/IO/CachedOnDiskWriteBufferFromFile.h>
-#include <Common/LoggingFormatStringHelpers.h>
-
-#include <optional>
 
 namespace DB
 {
@@ -26,10 +23,6 @@ public:
 
     void nextImpl() override;
 
-    /// Reserves `size` bytes of the segment ahead of the writes, which then take their space from the reservation
-    /// instead of reserving it. Returns false on a refusal, after which the segment is not to be written.
-    static bool reserveAhead(FileSegment & file_segment, size_t size, FileCacheReserveStat & reserve_stat, std::string & failure_reason);
-
     std::string getFileName() const override { return file_segment->getPath(); }
 
     void sync() override;
@@ -45,20 +38,6 @@ public:
 
 protected:
     void finalizeImpl() override;
-
-    struct NoSpace
-    {
-        PreformattedMessage reason;
-        /// The bytes at the beginning of the buffer that were written to the file segment.
-        size_t written_bytes = 0;
-    };
-
-    /// Writes the data of the buffer to the file segment. If the cache has no space for the data,
-    /// writes nothing and returns the reason: the file segment then keeps what was written to it
-    /// before and takes no more writes, and the data is still in the buffer.
-    /// With `stop_on_no_space_left_on_device`, the same happens when the filesystem of the cache has no space
-    /// for the data, except that the file segment keeps the part of the data that was written before the error.
-    std::optional<NoSpace> tryWriteToFileSegment(bool stop_on_no_space_left_on_device = false);
 
 private:
 

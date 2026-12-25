@@ -201,8 +201,8 @@ public:
     // Remove all jobs of this task from AsyncLoader.
     void remove();
 
-    /// Return the final jobs in this tasks. This job subset should be used as `dependencies` for dependent jobs or tasks,
-    /// for example: `auto load_task = loadSomethingAsync(async_loader, load_after_task.goals(), something);`.
+    // Return the final jobs in this tasks. This job subset should be used as `dependencies` for dependent jobs or tasks:
+    //   auto load_task = loadSomethingAsync(async_loader, load_after_task.goals(), something);
     [[nodiscard]] const LoadJobSet & goals() const { return goal_jobs.empty() ? jobs : goal_jobs; }
 
     AsyncLoader & loader;
@@ -333,7 +333,7 @@ private:
     };
 
 public:
-    AsyncLoader(const std::vector<PoolInitializer> & pool_initializers, bool log_failures_, bool log_progress_, bool log_events_);
+    AsyncLoader(std::vector<PoolInitializer> pool_initializers, bool log_failures_, bool log_progress_, bool log_events_);
 
     // WARNING: all tasks instances should be destructed before associated AsyncLoader.
     ~AsyncLoader();
@@ -421,7 +421,7 @@ public:
 private:
     void checkCycle(const LoadJobSet & jobs, std::unique_lock<std::mutex> & lock);
     String checkCycle(const LoadJobPtr & job, LoadJobSet & left, LoadJobSet & visited, std::unique_lock<std::mutex> & lock);
-    void finish(const LoadJobPtr & job, LoadStatus status, const std::exception_ptr & reason, std::unique_lock<std::mutex> & lock);
+    void finish(const LoadJobPtr & job, LoadStatus status, std::exception_ptr reason, std::unique_lock<std::mutex> & lock);
     void gatherNotScheduled(const LoadJobPtr & job, LoadJobSet & jobs, std::unique_lock<std::mutex> & lock);
     void prioritize(const LoadJobPtr & job, size_t new_pool_id, std::unique_lock<std::mutex> & lock);
     void enqueue(Info & info, const LoadJobPtr & job, std::unique_lock<std::mutex> & lock);

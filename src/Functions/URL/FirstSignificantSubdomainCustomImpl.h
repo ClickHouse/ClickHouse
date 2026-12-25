@@ -60,7 +60,7 @@ public:
     }
 
     static void vector(FirstSignificantSubdomainCustomLookup & tld_lookup,
-        ColumnString::CharsView data, ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data, const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
     {

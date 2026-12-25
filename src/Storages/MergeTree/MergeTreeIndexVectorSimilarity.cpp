@@ -7,7 +7,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/BitHelpers.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/setThreadName.h>
 #include <Common/formatReadable.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
@@ -24,8 +23,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/castColumn.h>
-#include <base/sleep.h>
-#include <base/unit.h>
 
 #include <atomic>
 #include <cmath>
@@ -60,11 +57,6 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt64 max_build_vector_similarity_index_thread_pool_size;
-}
-
-namespace FailPoints
-{
-    extern const char slowdown_vector_similarity_index_load[];
 }
 
 namespace ErrorCodes
@@ -168,40 +160,24 @@ void USearchIndexWithSerialization::serialize(WriteBuffer & ostr) const
 
 void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
 {
-    static constexpr size_t cancellation_check_interval_bytes = 1_MiB;
-    size_t bytes_since_cancellation_check = cancellation_check_interval_bytes;
-    std::exception_ptr exception;
-
-    auto callback = [&istr, &bytes_since_cancellation_check, &exception](void * from, size_t n)
+    auto callback = [&istr](void * from, size_t n)
     {
-        /// USearch may call callback from noexcept function, so the exception is rethrown after `load_from_stream` returns
+        /// USearch may call callback from noexcept function
         try
         {
-            if (bytes_since_cancellation_check >= cancellation_check_interval_bytes)
-            {
-                CurrentThread::checkIfNotCancelled();
-                bytes_since_cancellation_check = 0;
-                fiu_do_on(FailPoints::slowdown_vector_similarity_index_load, { sleepForMilliseconds(3000); });
-            }
             istr.readStrict(reinterpret_cast<char *>(from), n);
-            bytes_since_cancellation_check += n;
             return true;
         }
         catch (...)
         {
-            exception = std::current_exception();
+            tryLogCurrentException("VectorSimilarityIndex", "An error while deserializing USearch index");
             return false;
         }
     };
 
     if (auto result = Base::load_from_stream(callback); !result)
-    {
-        const char * error = result.error.release();
-        if (exception)
-            std::rethrow_exception(exception);
         /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
-    }
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", result.error.release());
 
     /// USearch pre-allocates internal data structures for at most N threads. This makes the implicit assumption that the caller (this
     /// class) uses at most this number of threads. The problem here is that there is no such guarantee in ClickHouse because of potential
@@ -379,7 +355,7 @@ void checkVectorIsSane(
 }
 
 template <typename Column>
-void updateImpl(const ColumnArray * column_array, ColumnArray::OffsetsView column_array_offsets, USearchIndexWithSerializationPtr & index, size_t dimensions, [[maybe_unused]] unum::usearch::scalar_kind_t scalar_kind, size_t rows)
+void updateImpl(const ColumnArray * column_array, const ColumnArray::Offsets & column_array_offsets, USearchIndexWithSerializationPtr & index, size_t dimensions, [[maybe_unused]] unum::usearch::scalar_kind_t scalar_kind, size_t rows)
 {
     const auto & column_array_data = column_array->getData();
     const auto & column_array_data_float = typeid_cast<const Column &>(column_array_data);
@@ -409,7 +385,7 @@ void updateImpl(const ColumnArray * column_array, ColumnArray::OffsetsView colum
         /// under sanitizers. Without this check, KILL QUERY or cancelling a merge cannot stop the index building.
         CurrentThread::checkIfNotCancelled();
 
-        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[static_cast<ssize_t>(row) - 1]];
+        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[row - 1]];
 
         checkVectorIsSane(&value, dimensions, scalar_kind, ErrorCodes::INCORRECT_DATA, "indexed vector");
 
@@ -578,7 +554,7 @@ MergeTreeIndexConditionVectorSimilarity::MergeTreeIndexConditionVectorSimilarity
             throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Setting 'vector_search_index_fetch_multiplier' must be greater or equal to {} and less or equal to {}", MIN_INDEX_FETCH_MULTIPLIER, MAX_INDEX_FETCH_MULTIPLIER);
 }
 
-bool MergeTreeIndexConditionVectorSimilarity::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr &, const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
+bool MergeTreeIndexConditionVectorSimilarity::mayBeTrueOnGranule(MergeTreeIndexGranulePtr, const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "mayBeTrueOnGranule is not supported for vector similarity indexes");
 }
@@ -622,13 +598,6 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
         parameters->reference_vector.data(), parameters->reference_vector.size(),
         granule->scalar_kind, ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
 
-    /// An index holds at most UInt32 max entries.
-    if (parameters->limit > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "The LIMIT of a vector search ({}) exceeds the maximum number of entries in a vector similarity index ({}). "
-            "Use a smaller LIMIT, or a lower 'max_limit_for_vector_search_queries' so that the query does not use the index",
-            parameters->limit, std::numeric_limits<UInt32>::max());
-
     size_t limit = parameters->limit;
     if (parameters->additional_filters_present || is_rescoring)
     {
@@ -644,10 +613,7 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
     /// The way to do this in USearch is to call index_dense_gt::change_expansion_search. Unfortunately, this introduces a need to
     /// synchronize index access, see https://github.com/unum-cloud/usearch/issues/500. As a workaround, we extended USearch' search method
     /// to accept a custom expansion_add setting. The config value is only used on the fly, i.e. not persisted in the index.
-    /// Values above the index size cannot change the result, they would only size the candidate buffers of the search.
-    const size_t max_neighbours = index->size();
-    auto search_result = index->search(parameters->reference_vector.data(), std::min(limit, max_neighbours),
-        USearchIndex::any_thread(), false, std::min(expansion_search, max_neighbours));
+    auto search_result = index->search(parameters->reference_vector.data(), limit, USearchIndex::any_thread(), false, expansion_search);
     if (!search_result)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Could not search in vector similarity index. Error: {}", search_result.error.release());
 
@@ -732,7 +698,7 @@ MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snaps
     return std::make_shared<MergeTreeIndexVectorSimilarity>(std::move(metadata_snapshot), index, dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
 }
 
-void vectorSimilarityIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
+void vectorSimilarityIndexValidator(const IndexDescription & index, bool /* attach */, const MergeTreeSettings & /*settings*/)
 {
     FieldVector args = getFieldsFromIndexArgumentsAST(index.arguments);
     const bool has_three_args = (args.size() == 3);

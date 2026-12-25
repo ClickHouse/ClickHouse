@@ -2,14 +2,10 @@
 #include <shared_mutex>
 #include <Processors/TopKThresholdTracker.h>
 #include <Columns/Collator.h>
-#include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/CompareHelper.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
-#include <Common/findExtreme.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -28,51 +24,6 @@ constexpr T sentinel(int direction)
         return direction == 1 ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
 }
 
-/// The first row that sorts first, for the column types `findExtreme*Index` supports; nullopt for others.
-template <typename... ColumnTypes>
-std::optional<size_t> findBestRowOfNumbers(const IColumn & column, int direction)
-{
-    std::optional<size_t> best_row;
-    auto try_column = [&]<typename ColumnType>(std::type_identity<ColumnType>)
-    {
-        const auto * typed_column = typeid_cast<const ColumnType *>(&column);
-        if (!typed_column)
-            return false;
-        const auto * data = typed_column->getData().data();
-        best_row = direction > 0 ? findExtremeMinIndex(data, 0, typed_column->size())
-                                 : findExtremeMaxIndex(data, 0, typed_column->size());
-        return true;
-    };
-    (try_column(std::type_identity<ColumnTypes>{}) || ...);
-    return best_row;
-}
-
-}
-
-int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const
-{
-    const int res = sort_desc.collator
-        ? lhs.compareAtWithCollation(lhs_row, rhs_row, rhs, sort_desc.nulls_direction, *sort_desc.collator)
-        : lhs.compareAt(lhs_row, rhs_row, rhs, sort_desc.nulls_direction);
-    return sort_desc.direction * res;
-}
-
-size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
-{
-    chassert(!column.empty());
-    if (!sort_desc.collator)
-    {
-        if (auto best_row = findBestRowOfNumbers<
-                ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-                ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, sort_desc.direction))
-            return *best_row;
-    }
-
-    size_t best_row = 0;
-    for (size_t row = 1; row < column.size(); ++row)
-        if (compareRows(column, row, column, best_row) < 0)
-            best_row = row;
-    return best_row;
 }
 
 template <typename T>
@@ -143,21 +94,6 @@ bool TopKThresholdTrackerNumeric<T>::isValueInsideThreshold(const Field & value)
     return !CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction);
 }
 
-template <typename T>
-bool TopKThresholdTrackerNumeric<T>::isValueStrictlyInsideThreshold(const Field & value) const
-{
-    T current = threshold.load(std::memory_order_relaxed);
-    if (current == sentinel<T>(sort_desc.direction))
-        return true;
-
-    T candidate = value.safeGet<T>();
-
-    if (sort_desc.direction == 1)
-        return CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction);
-
-    return CompareHelper<T>::greater(candidate, current, sort_desc.nulls_direction);
-}
-
 template class TopKThresholdTrackerNumeric<UInt64>;
 template class TopKThresholdTrackerNumeric<Int64>;
 template class TopKThresholdTrackerNumeric<Float64>;
@@ -203,16 +139,6 @@ bool TopKThresholdTrackerGeneric::isValueInsideThreshold(const Field & value) co
         return false;
 
     return true;
-}
-
-bool TopKThresholdTrackerGeneric::isValueStrictlyInsideThreshold(const Field & value) const
-{
-    if (!is_set)
-        return true;
-
-    std::shared_lock lock(mutex);
-    int cmp = compareFields(value, threshold);
-    return sort_desc.direction == 1 ? cmp < 0 : cmp > 0;
 }
 
 Field TopKThresholdTrackerGeneric::getValue() const
