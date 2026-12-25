@@ -713,11 +713,13 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
                     if (anyReachableNode({condition}, is_runtime_filter_id))
                         continue;
                     SipHash hash;
+                    /// With the values of large constants: each analysis folds a constant on its own, so the columns
+                    /// holding them differ even when the values are equal. This runs only once the plan was chosen.
                     condition->updateHash(
                         hash,
                         /*build_independent=*/true,
                         /*input_header=*/nullptr,
-                        /*with_variable_size_constant_values=*/false,
+                        /*with_variable_size_constant_values=*/true,
                         /*for_autopr_plan_matching=*/true);
                     conditions.insert(hash.get128());
                 }

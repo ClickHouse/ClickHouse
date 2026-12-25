@@ -70,6 +70,16 @@ JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x + a.c < 1000000)
 SETTINGS log_comment = 'above_join_2';
 
+-- A constant over 1 KiB, which each analysis computes on its own: the values are equal, so the plan is adopted.
+SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
+JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
+WHERE o.k < concat('05', repeat('0', 3000))
+SETTINGS log_comment = 'large_1';
+SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
+JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
+WHERE o.k < concat('05', repeat('0', 3000))
+SETTINGS log_comment = 'large_2';
+
 -- `generateRandomStructure` is not deterministic even within a query, so every analysis folds it to a value of its
 -- own. Whichever key the filter selects, exactly one row has it. The keys of the two analyses can coincide, so the
 -- filter also compares `j` with a whole structure: no row has it, and two structures almost never coincide.
@@ -92,7 +102,7 @@ SELECT log_comment,
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  AND log_comment IN ('same_2', 'random_2')
+  AND log_comment IN ('same_2', 'large_2', 'random_2')
   AND query_id = initial_query_id
 ORDER BY log_comment;
 
