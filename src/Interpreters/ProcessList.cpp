@@ -259,8 +259,11 @@ ProcessList::EntryPtr ProcessList::insert(
                                 max_size);
         }
 
-        if (!is_unlimited_query)
+        auto check_query_kind_limits = [&]
         {
+            if (is_unlimited_query)
+                return;
+
             QueryAmount amount = getQueryKindAmount(query_kind);
             if (max_insert_queries_amount && query_kind == IAST::QueryKind::Insert && amount >= max_insert_queries_amount)
                 throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
@@ -270,7 +273,9 @@ ProcessList::EntryPtr ProcessList::insert(
                 throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
                                 "Too many simultaneous select queries. Maximum: {}, current: {}",
                                 max_select_queries_amount, amount);
-        }
+        };
+
+        check_query_kind_limits();
 
         {
             /**
@@ -353,6 +358,9 @@ ProcessList::EntryPtr ProcessList::insert(
                                         "Query with id = {} is already running and can't be stopped",
                                         client_info.current_query_id);
                     }
+
+                    /// The replaced query may be of another kind, and queries of this kind could start while the wait released `mutex`.
+                    check_query_kind_limits();
                 }
             }
         }
