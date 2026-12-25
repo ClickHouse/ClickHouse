@@ -1937,24 +1937,8 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
 
             if (expressions.hasJoin())
             {
-                if (expressions.join->isFilled())
-                {
-                    QueryPlanStepPtr filled_join_step
-                        = std::make_unique<FilledJoinStep>(query_plan.getCurrentHeader(), expressions.join, settings[Setting::max_block_size]);
-
-                    filled_join_step->setStepDescription("JOIN");
-                    query_plan.addStep(std::move(filled_join_step));
-                }
-                else
-                {
-                    auto joined_plan = query_analyzer->getJoinedPlan();
-
-                    if (!joined_plan)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no joined plan for query");
-
-                    /// The physical `JoinStep` is made from `JoinStepLogical` only.
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The old query analysis was removed, it cannot execute a JOIN");
-                }
+                /// The physical join steps are made from `JoinStepLogical` only.
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The old query analysis was removed, it cannot execute a JOIN");
             }
 
             if (expressions.hasWhere())

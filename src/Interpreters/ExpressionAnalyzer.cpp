@@ -966,20 +966,8 @@ JoinPtr SelectQueryExpressionAnalyzer::makeJoin(
 
     const auto & analyzed_join = syntax->analyzed_join;
 
-    if (auto storage = analyzed_join->getStorageJoin())
-    {
-        auto joined_block_actions = analyzed_join->createJoinedBlockActions(getContext(), getPreparedSets());
-        NamesWithAliases required_columns_with_aliases = analyzed_join->getRequiredColumns(
-            Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-        Names original_right_column_names;
-        for (auto & pr : required_columns_with_aliases)
-            original_right_column_names.push_back(pr.first);
-
-        auto right_columns = storage->getRightSampleBlock().getColumnsWithTypeAndName();
-        std::tie(left_convert_actions, right_convert_actions) = analyzed_join->createConvertingActions(left_columns, right_columns, getContext());
-        return storage->getJoinLocked(analyzed_join, getContext(), original_right_column_names);
-    }
+    if (analyzed_join->getStorageJoin())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The old query analysis was removed, it cannot execute a JOIN with a Join table");
 
     joined_plan = buildJoinedPlan(getContext(), getPreparedSets(), join_element, *analyzed_join, query_options);
 

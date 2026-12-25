@@ -13,6 +13,7 @@
 namespace DB
 {
 
+struct PhysicalJoinDescription;
 class TableJoin;
 class HashJoin;
 using HashJoinPtr = std::shared_ptr<HashJoin>;
@@ -50,10 +51,18 @@ public:
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
 
-    /// Return instance of HashJoin holding lock that protects from insertions to StorageJoin.
-    /// HashJoin relies on structure of hash table that's why we need to return it with locked mutex.
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const;
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
+    /// Checks that the hash table of this table can execute the join, and replaces the right keys of the join by the key
+    /// columns of the table, in the order of the table.
+    void bindJoin(PhysicalJoinDescription & description) const;
+
+    /// Protects the hash table from changes. A join relies on its structure, so a query holds the lock to its end.
+    TableLockHolder lockForJoin(const String & query_id, std::chrono::milliseconds acquire_timeout) const;
+
+    /// A join over the hash table of this table, with its own flags of the used rows. The lock is from `lockForJoin`,
+    /// the join keeps it.
+    HashJoinPtr createJoin(std::shared_ptr<TableJoin> table_join_, const Names & column_names, const TableLockHolder & lock) const;
+    /// The same join, but without the data: only to get its header and its properties.
+    HashJoinPtr createEmptyJoin(std::shared_ptr<TableJoin> table_join_, const Names & column_names) const;
 
     /// Get result type for function "joinGet(OrNull)"
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;

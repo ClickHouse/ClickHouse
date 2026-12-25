@@ -222,13 +222,6 @@ private:
     /// Original name -> name. Only renamed columns.
     std::unordered_map<String, String> renames;
 
-    /// Map column name to actual key name that can be an alias.
-    /// Example: SELECT r.id as rid from t JOIN r ON t.id = rid
-    /// Map: r.id -> rid
-    /// Required only for StorageJoin to map join keys back to original column names.
-    /// (workaround for ExpressionAnalyzer)
-    std::unordered_map<String, String> right_key_aliases;
-
     VolumePtr tmp_volume;
 
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -293,7 +286,6 @@ public:
 
     JoinKind kind() const;
     JoinStrictness strictness() const;
-    bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
     const SizeLimits & sizeLimits() const { return size_limits; }
 
     VolumePtr getGlobalTemporaryVolume() { return tmp_volume; }
@@ -505,15 +497,12 @@ public:
     const NamesAndTypesList & columnsAddedByJoin() const { return columns_added_by_join; }
 
     /// StorageJoin overrides key names (cause of different names qualification)
-    void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
-    void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
 
     Block getRequiredRightKeys(const Block & right_table_keys, std::vector<String> & keys_sources) const;
 
     void setUsingPromotedRightKeys(NameSet keys) { using_promoted_right_keys = std::move(keys); }
 
     String renamedRightColumnName(const String & name) const;
-    String renamedRightColumnNameWithAlias(const String & name) const;
     void setRename(const String & from, const String & to);
 
     void resetKeys();

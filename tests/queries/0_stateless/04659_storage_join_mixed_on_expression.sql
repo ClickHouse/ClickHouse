@@ -7,11 +7,11 @@
 SET join_algorithm = 'hash';
 -- join_use_nulls is load-bearing: the Join engine captures it at CREATE time from the global
 -- context while the query reads the session value, so a session join_use_nulls = 1 makes
--- getJoinLocked reject every LEFT or FULL join against the engine with its own
+-- bindJoin reject every LEFT or FULL join against the engine with its own
 -- "needs the same join_use_nulls setting" error, upstream of the guard under test.
 SET join_use_nulls = 0;
 -- enable_parallel_replicas is load-bearing: with parallel replicas the Join engine is read as a
--- plain source and sent to the replicas as a temporary table, so getJoinLocked is not called at
+-- plain source and sent to the replicas as a temporary table, so bindJoin is not called at
 -- all and none of its rejections apply, neither the new one nor the pre-existing ones.
 SET enable_parallel_replicas = 0;
 
@@ -127,7 +127,7 @@ SELECT 'K1 oracle', t1.a, mem_right.a FROM t1 INNER JOIN mem_right ON (t1.key = 
 SELECT 'K2 equi', count() FROM t1 LEFT JOIN sj_all_left ON (t1.key = sj_all_left.key);
 -- A left-only condition is folded into the join mask, not into a mixed expression.
 SELECT 'K3 left-only', count() FROM t1 LEFT JOIN sj_all_left ON (t1.key = sj_all_left.key) AND (t1.a < 3);
--- Not a Join-engine table, so getJoinLocked is never called.
+-- Not a Join-engine table, so bindJoin is never called.
 SELECT 'K4 mergetree', count() FROM t1 LEFT JOIN mt_right ON (t1.key = mt_right.key) AND (t1.a < mt_right.a);
 SELECT 'K6 joinGet', joinGet('sj_any_left', 'a', 'k1');
 SELECT 'K7 any', count() FROM t1 ANY LEFT JOIN sj_any_left ON (t1.key = sj_any_left.key);

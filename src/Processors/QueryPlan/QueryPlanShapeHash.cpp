@@ -467,24 +467,18 @@ void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block 
     }
 }
 
-/// What a join step computes, in the same form for `JoinStep` and `FilledJoinStep`.
-struct JoinShape
+/// What a join step computes.
+void hashJoin(
+    const PhysicalJoinDescription & join,
+    const JoinAlgorithmTraits & algorithm,
+    const Block * left_header,
+    const Block * right_header,
+    SipHash & hash)
 {
-    String algorithm;
-    JoinKind kind;
-    JoinStrictness strictness;
-    ASOFJoinInequality asof_inequality;
-    VectorWithMemoryTracking<PhysicalJoinClause> clauses;
-    Names columns_added_by_join;
-    ExpressionActionsPtr mixed_condition;
-};
-
-void hashJoin(const JoinShape & join, const Block * left_header, const Block * right_header, SipHash & hash)
-{
-    hashString(join.algorithm, hash);
-    hash.update(join.kind);
-    hash.update(join.strictness);
-    if (join.strictness == JoinStrictness::Asof)
+    hashString(algorithm.name, hash);
+    hash.update(join.getKind());
+    hash.update(join.getStrictness());
+    if (join.getStrictness() == JoinStrictness::Asof)
         hash.update(join.asof_inequality);
 
     hash.update(join.clauses.size());
@@ -506,8 +500,9 @@ void hashJoin(const JoinShape & join, const Block * left_header, const Block * r
     }
 
     /// Columns added from the right side: by position, or by name for a table the join reads itself.
-    hash.update(join.columns_added_by_join.size());
-    for (const auto & name : join.columns_added_by_join)
+    const auto columns_added_by_join = join.getColumnsAddedByJoin();
+    hash.update(columns_added_by_join.size());
+    for (const auto & name : columns_added_by_join)
         hashColumn(name, right_header, hash);
 
     /// A condition over both sides, evaluated by the join.
@@ -780,53 +775,18 @@ void hashStep(const JoinStep & join, SipHash & hash)
 {
     const auto & input_headers = join.getInputHeaders();
     const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
-
-    const auto & description = join.getDescription();
-    const JoinShape shape
-    {
-        .algorithm = join.getAlgorithmTraits().name,
-        .kind = description.getKind(),
-        .strictness = description.getStrictness(),
-        .asof_inequality = description.asof_inequality,
-        .clauses = description.clauses,
-        .columns_added_by_join = description.getColumnsAddedByJoin(),
-        .mixed_condition = description.mixed_condition,
-    };
-    hashJoin(shape, firstInputHeader(join), right_header, hash);
+    hashJoin(join.getDescription(), join.getAlgorithmTraits(), firstInputHeader(join), right_header, hash);
 }
 
 void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 {
-    const auto & join = checkedRef(filled_join.getJoin(), "join");
-    const auto & table_join = join.getTableJoin();
-
-    JoinShape shape
-    {
-        .algorithm = join.getName(),
-        .kind = table_join.kind(),
-        .strictness = table_join.strictness(),
-        .asof_inequality = table_join.getAsofInequality(),
-        .clauses = {},
-        .columns_added_by_join = table_join.columnsAddedByJoin().getNames(),
-        .mixed_condition = table_join.getMixedJoinExpression(),
-    };
-    for (const auto & table_join_clause : table_join.getClauses())
-    {
-        auto & clause = shape.clauses.emplace_back();
-        for (size_t i = 0; i < table_join_clause.keysCount(); ++i)
-            clause.addKey(
-                table_join_clause.key_names_left[i],
-                table_join_clause.key_names_right[i],
-                table_join_clause.nullsafe_compare_key_indexes.contains(i));
-        std::tie(clause.left_filter_column, clause.right_filter_column) = table_join_clause.condColumnNames();
-    }
-    hashJoin(shape, firstInputHeader(filled_join), nullptr, hash);
+    const auto & description = filled_join.getDescription();
+    hashJoin(description, filled_join.getAlgorithmTraits(), firstInputHeader(filled_join), nullptr, hash);
 
     /// The `Join` table on the right side.
-    const auto storage_join = table_join.getStorageJoin();
-    hash.update(storage_join != nullptr);
-    if (storage_join)
-        hashStorageID(storage_join->getStorageID(), hash);
+    hash.update(description.right_join_table.has_value());
+    if (description.right_join_table)
+        hashStorageID(description.right_join_table->storage->getStorageID(), hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)

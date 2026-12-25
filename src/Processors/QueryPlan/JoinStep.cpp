@@ -59,7 +59,9 @@ struct JoinActionsDescription
     ExpressionActionsPtr mixed_condition;
 };
 
-JoinActionsDescription getJoinActionsDescription(const JoinStep & step, const ExplainFormatSettings & settings)
+/// `Step` is `JoinStep` or `FilledJoinStep`.
+template <typename Step>
+JoinActionsDescription getJoinActionsDescription(const Step & step, const ExplainFormatSettings & settings)
 {
     const auto & description = step.getDescription();
     return
@@ -71,23 +73,6 @@ JoinActionsDescription getJoinActionsDescription(const JoinStep & step, const Ex
         .asof_inequality = description.asof_inequality,
         .clauses = settings.pretty ? description.formatClausesPretty(settings) : description.formatClauses(),
         .mixed_condition = description.mixed_condition,
-    };
-}
-
-JoinActionsDescription getJoinActionsDescription(const FilledJoinStep & step, const ExplainFormatSettings & settings)
-{
-    const auto & join = *step.getJoin();
-    const auto & table_join = join.getTableJoin();
-    const auto & clauses = table_join.getClauses();
-    return
-    {
-        .kind = table_join.kind(),
-        .strictness = table_join.strictness(),
-        .algorithm = join.getName(),
-        .constant_condition = table_join.getJoinExpressionValue(),
-        .asof_inequality = table_join.getAsofInequality(),
-        .clauses = settings.pretty ? TableJoin::formatClausesPretty(clauses, settings) : TableJoin::formatClauses(clauses, /*short_format=*/ true),
-        .mixed_condition = table_join.getMixedJoinExpression(),
     };
 }
 
@@ -706,20 +691,41 @@ static ITransformingStep::Traits getStorageJoinTraits()
     };
 }
 
-FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_)
+FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, PhysicalJoinDescription description_, SelectedJoinAlgorithm algorithm_)
+    : FilledJoinStep(input_header_, description_, algorithm_, createJoinPrototype(description_, algorithm_))
+{
+}
+
+FilledJoinStep::FilledJoinStep(
+    const SharedHeader & input_header_,
+    PhysicalJoinDescription description_,
+    SelectedJoinAlgorithm algorithm_,
+    const JoinPtr & prototype)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, join_)),
+        std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, prototype)),
         getStorageJoinTraits())
-    , join(std::move(join_))
-    , max_block_size(max_block_size_)
+    , description(std::move(description_))
+    , algorithm(std::move(algorithm_))
+    , algorithm_traits(JoinAlgorithmTraits::of(*prototype))
 {
-    if (!join->isFilled())
+    if (!isFilledJoin(algorithm.type))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep expects Join to be filled");
 }
 
 void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    auto join = createJoin(description, algorithm);
+    if (!join->isFilled())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep expects Join to be filled");
+    /// `optimizeReadInOrder` relies on it.
+    chassert(join->preservesLeftBlockOrder());
+    executed_join = join;
+
+    /// Besides making the header, it checks the types of the keys and initializes the join.
+    const auto join_header = JoiningTransform::transformHeader(*input_headers.front(), join);
+    assertBlocksHaveEqualStructure(join_header, *output_header, "FilledJoinStep");
+
     QueryExecutionCounters::addExecutedJoin(*join);
 
     bool default_totals = false;
@@ -736,13 +742,15 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
         auto counter = on_totals ? nullptr : finish_counter;
-        return std::make_shared<JoiningTransform>(header, output_header, join, max_block_size, on_totals, default_totals, counter, match_counter);
+        return std::make_shared<JoiningTransform>(
+            header, output_header, join, description.join_settings.max_block_size, on_totals, default_totals, counter, match_counter);
     });
 }
 
 void FilledJoinStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
+    auto prototype = createJoinPrototype(description, algorithm);
+    output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), prototype));
 }
 
 StepAnalyzer FilledJoinStep::makeAnalyzer() const
@@ -751,18 +759,21 @@ StepAnalyzer FilledJoinStep::makeAnalyzer() const
 
     /// A filled join always keeps the storage on the right and never carries an estimation.
     JoinAnalysisInputs join_inputs;
-    join_inputs.kind = join->getTableJoin().kind();
-    join_inputs.strictness = join->getTableJoin().strictness();
+    join_inputs.kind = description.getKind();
+    join_inputs.strictness = description.getStrictness();
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {
         return analyzeJoinStep(context, std::move(report), inputs);
     };
 
-    if (!join->getTableJoin().collectAnalyzeStats())
+    if (description.join_settings.join_analyze_mode == JoinAnalyzeMode::None)
         return analyzer;
 
-    analyzer.reporter = [join_ptr = join](StepProcessors) { return join_ptr->getAnalysisReport(); };
+    if (!executed_join)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep is analyzed before its pipeline is built");
+
+    analyzer.reporter = [join_ptr = executed_join](StepProcessors) { return join_ptr->getAnalysisReport(); };
 
     return analyzer;
 }

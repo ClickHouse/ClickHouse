@@ -250,12 +250,10 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
         }
         if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
         {
-            const auto & filled_join = *join_step->getJoin();
-            const auto & table_join = filled_join.getTableJoin();
-            join = {table_join.kind(), table_join.strictness(), filled_join.canPreserveLeftBlockOrder()};
-            /// FilledJoinStep is expected to preserve left block order, thus no need to call
-            /// keepLeftPipelineInOrder. It also doesn't resize or modify the pipeline.
-            chassert(filled_join.preservesLeftBlockOrder());
+            const auto & description = join_step->getDescription();
+            join = {description.getKind(), description.getStrictness(), join_step->getAlgorithmTraits().can_preserve_left_block_order};
+            /// FilledJoinStep always preserves left block order (it checks this when it makes the join), thus no need
+            /// to call keepLeftPipelineInOrder. It also doesn't resize or modify the pipeline.
         }
 
         if (join)

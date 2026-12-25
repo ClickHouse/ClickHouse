@@ -26,7 +26,6 @@
 #include <Dictionaries/IDictionary.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DirectJoin.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -137,16 +136,14 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
     return table_sides;
 }
 
-static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
-    SharedHeader & right_table_expression_header)
+static bool isDirectJoinSupported(const std::shared_ptr<TableJoin> & table_join, const PhysicalJoinDescription & description)
 {
     if (!table_join->isEnabledAlgorithm(JoinAlgorithm::DIRECT))
-        return {};
+        return false;
 
-    auto storage = table_join->getStorageKeyValue();
+    const auto & storage = description.right_key_value_storage;
     if (!storage)
-        return {};
+        return false;
 
     bool allowed_inner = isInner(table_join->kind()) && table_join->strictness() == JoinStrictness::All;
     bool allowed_left = isLeft(table_join->kind()) && (table_join->strictness() == JoinStrictness::Any ||
@@ -154,12 +151,12 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
                                                           table_join->strictness() == JoinStrictness::Semi ||
                                                           table_join->strictness() == JoinStrictness::Anti);
     if (!allowed_inner && !allowed_left)
-        return {};
+        return false;
 
     /// `DirectKeyValueJoin` looks rows up by the equality key only and never evaluates a mixed
     /// (cross-side non-equi) `ON` condition, so accepting one here would silently drop it.
     if (table_join->getMixedJoinExpression())
-        return {};
+        return false;
 
     const auto & clauses = table_join->getClauses();
     bool only_one_key = clauses.size() == 1 &&
@@ -171,21 +168,24 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
         clauses[0].analyzer_right_filter_condition_column_name.empty();
 
     if (!only_one_key)
-        return {};
+        return false;
 
     const String & key_name = clauses[0].key_names_right[0];
 
-    auto table_column_name_it = right_table_expression.column_mapping.find(key_name);
-    if (table_column_name_it == right_table_expression.column_mapping.end())
-        return {};
+    const auto & right_header = *description.right_header;
+    const auto & storage_column_names = description.right_storage_column_names;
+
+    auto table_column_name_it = storage_column_names.find(key_name);
+    if (table_column_name_it == storage_column_names.end())
+        return false;
 
     const auto & storage_primary_key = storage->getPrimaryKey();
     if (storage_primary_key.size() != 1 || storage_primary_key[0] != table_column_name_it->second)
-        return {};
+        return false;
 
     /// Verify the right join key type matches the storage primary key type.
     ///
-    /// `tryDirectJoin` chooses `DirectKeyValueJoin` based on the right key NAME matching the
+    /// `isDirectJoinSupported` chooses `DirectKeyValueJoin` based on the right key NAME matching the
     /// storage's primary key name. The legacy `JOIN ... USING` planner path
     /// (`buildQueryPlanForJoinNodeLegacy`) inserts a "Cast JOIN USING columns" plan step
     /// that casts the right side to the join's common supertype while preserving the column
@@ -197,54 +197,34 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     ///
     /// We strip `Nullable` and `LowCardinality` wrappers on both sides to match the
     /// equivalence semantics used by `getByKeys` itself (e.g. `StorageEmbeddedRocksDB::getByKeys`).
-    if (!right_table_expression_header->has(key_name))
-        return {};
+    if (!right_header.has(key_name))
+        return false;
 
     const auto storage_sample_block = storage->getSampleBlock({});
     if (!storage_sample_block.has(table_column_name_it->second))
-        return {};
+        return false;
 
     auto right_key_type = removeNullable(recursiveRemoveLowCardinality(
-        right_table_expression_header->getByName(key_name).type));
+        right_header.getByName(key_name).type));
     auto storage_primary_key_type = removeNullable(recursiveRemoveLowCardinality(
         storage_sample_block.getByName(table_column_name_it->second).type));
 
     if (!right_key_type->equals(*storage_primary_key_type))
-        return {};
+        return false;
 
-    /** For right table expression during execution columns have unique name.
-      * Direct key value join implementation during storage querying must use storage column names.
-      *
-      * Example:
-      * CREATE DICTIONARY test_dictionary (id UInt64, value String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'test_dictionary_table')) LIFETIME(0);
-      * SELECT t1.id FROM test_table AS t1 INNER JOIN test_dictionary AS t2 ON t1.id = t2.id;
-      *
-      * Unique execution name for `id` column from right table expression `test_dictionary AS t2` for example can be `t2.id_0`.
-      * Storage column name is `id`.
-      *
-      * Here we create header for right table expression with original storage column names.
-      */
-    Block right_table_expression_header_with_storage_column_names;
-
-    Block right_table_expression_header_ = *right_table_expression_header;
-
-    for (const auto & right_table_expression_column : right_table_expression_header_)
+    for (const auto & column : right_header)
     {
-        auto column_mapping_it = right_table_expression.column_mapping.find(right_table_expression_column.name);
-        if (column_mapping_it == right_table_expression.column_mapping.end())
-            return {};
+        auto it = storage_column_names.find(column.name);
+        if (it == storage_column_names.end())
+            return false;
 
         /// `getByKeys` cannot return a column absent from the storage sample block, and its result is
         /// re-indexed against this header by position, so that column's slot would get another's data.
-        if (!storage_sample_block.has(column_mapping_it->second))
-            return {};
-
-        auto right_table_expression_column_with_storage_column_name = right_table_expression_column;
-        right_table_expression_column_with_storage_column_name.name = column_mapping_it->second;
-        right_table_expression_header_with_storage_column_names.insert(right_table_expression_column_with_storage_column_name);
+        if (!storage_sample_block.has(it->second))
+            return false;
     }
 
-    return std::make_shared<DirectKeyValueJoin>(table_join, right_table_expression_header_, storage, right_table_expression_header_with_storage_column_names);
+    return true;
 }
 
 QueryTreeNodePtr getJoinExpressionFromNode(const JoinNode & join_node)
@@ -468,10 +448,9 @@ JoinAlgorithmParams::JoinAlgorithmParams(
     lock_acquire_timeout = lock_acquire_timeout_;
 }
 
-FilledJoinOrAlgorithm chooseJoinAlgorithm(
+SelectedJoinAlgorithm chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
-    SharedHeader right_table_expression_header,
+    const PhysicalJoinDescription & description,
     const JoinAlgorithmParams & params)
 {
     if (table_join->getMixedJoinExpression()
@@ -483,26 +462,16 @@ FilledJoinOrAlgorithm chooseJoinAlgorithm(
     }
 
     /// JOIN with Join engine.
-    if (auto storage = table_join->getStorageJoin())
+    if (description.right_join_table)
     {
-        Names required_column_names;
-        NameSet required_column_names_set;
-
-        for (const auto & result_column : *right_table_expression_header)
+        for (const auto & column : *description.right_header)
         {
-            auto source_column_name_it = right_table_expression.column_mapping.find(result_column.name);
-            if (source_column_name_it == right_table_expression.column_mapping.end())
-
+            if (!description.right_storage_column_names.contains(column.name))
                 throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                     "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
-                    fmt::join(storage->getKeyNames(), ", "), result_column.name);
-
-            table_join->setRename(source_column_name_it->second, result_column.name);
-            if (required_column_names_set.insert(source_column_name_it->second).second)
-                required_column_names.push_back(source_column_name_it->second);
+                    fmt::join(description.right_join_table->storage->getKeyNames(), ", "), column.name);
         }
-
-        return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, required_column_names);
+        return SelectedJoinAlgorithm{.type = PhysicalJoinAlgorithm::JoinEngine};
     }
 
     /** We have only one way to execute a CROSS JOIN and joins with constant predicate - with `ConstantJoin`.
@@ -518,15 +487,15 @@ FilledJoinOrAlgorithm chooseJoinAlgorithm(
     if (table_join->kind() == JoinKind::Paste)
         return SelectedJoinAlgorithm{.type = PhysicalJoinAlgorithm::Paste};
 
-    auto selected = makeSelectedJoinAlgorithm(*table_join, *right_table_expression_header, params);
+    auto selected = makeSelectedJoinAlgorithm(*table_join, *description.right_header, params);
 
     for (auto algorithm : table_join->getEnabledJoinAlgorithms())
     {
         /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
         if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
         {
-            if (JoinPtr direct_join = tryDirectJoin(table_join, right_table_expression, right_table_expression_header))
-                return direct_join;
+            if (isDirectJoinSupported(table_join, description))
+                return SelectedJoinAlgorithm{.type = PhysicalJoinAlgorithm::Direct};
         }
 
         if (auto type = trySelectJoinAlgorithm(algorithm, table_join, params))

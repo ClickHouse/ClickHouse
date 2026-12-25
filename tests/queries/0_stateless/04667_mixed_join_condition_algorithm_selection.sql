@@ -183,7 +183,7 @@ SELECT 'dict LEFT ANY, no settings', count(), sum(d.a) FROM t3 LEFT ANY JOIN dic
 
 SELECT 'dict LEFT ALL, no settings', count(), sum(d.a) FROM t3 LEFT JOIN dict AS d ON (t3.key = d.key) AND (t3.a * 10 < d.a);
 
--- tryDirectJoin also admits Left + Semi and Left + Anti, so these two Semi/Anti shapes reach
+-- isDirectJoinSupported also admits Left + Semi and Left + Anti, so these two Semi/Anti shapes reach
 -- a declining predicate with no non-default setting at all. No pair satisfies the residual,
 -- so SEMI keeps no left row and ANTI keeps all three.
 SELECT 'dict LEFT SEMI, no settings', count() FROM t3 LEFT SEMI JOIN dict AS d ON (t3.key = d.key) AND (t3.a * 10 < d.a);

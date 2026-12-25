@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Interpreters/ConstantJoin.h>
+#include <Interpreters/DirectJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GraceHashJoin.h>
@@ -14,6 +15,7 @@
 #include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Storages/StorageJoin.h>
 
 namespace DB
 {
@@ -97,6 +99,11 @@ std::shared_ptr<TableJoin> makeTableJoin(const PhysicalJoinDescription & descrip
     table_join->setJoinOperator(description.join_operator);
     if (description.right_key_value_storage)
         table_join->setStorageJoin(description.right_key_value_storage);
+    if (description.right_join_table)
+    {
+        table_join->setStorageJoin(description.right_join_table->storage);
+        table_join->setUsingPromotedRightKeys(description.right_join_table->using_promoted_right_keys);
+    }
     if (description.constant_condition)
         table_join->setJoinExpressionValue(*description.constant_condition);
 
@@ -115,7 +122,52 @@ std::shared_ptr<TableJoin> makeTableJoin(const PhysicalJoinDescription & descrip
     return table_join;
 }
 
-JoinPtr createJoin(const PhysicalJoinDescription & description, const SelectedJoinAlgorithm & algorithm)
+static JoinPtr createDirectJoin(const PhysicalJoinDescription & description, std::shared_ptr<TableJoin> table_join)
+{
+    /** For right table expression during execution columns have unique name.
+      * Direct key value join implementation during storage querying must use storage column names.
+      *
+      * Example:
+      * CREATE DICTIONARY test_dictionary (id UInt64, value String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'test_dictionary_table')) LIFETIME(0);
+      * SELECT t1.id FROM test_table AS t1 INNER JOIN test_dictionary AS t2 ON t1.id = t2.id;
+      *
+      * Unique execution name for `id` column from right table expression `test_dictionary AS t2` for example can be `t2.id_0`.
+      * Storage column name is `id`.
+      *
+      * Here we create header for right table expression with original storage column names.
+      */
+    Block header_with_storage_column_names;
+    for (auto column : *description.right_header)
+    {
+        column.name = description.right_storage_column_names.at(column.name);
+        header_with_storage_column_names.insert(std::move(column));
+    }
+
+    return std::make_shared<DirectKeyValueJoin>(
+        std::move(table_join), *description.right_header, description.right_key_value_storage, header_with_storage_column_names);
+}
+
+static JoinPtr createJoinFromJoinEngine(
+    const PhysicalJoinDescription & description, std::shared_ptr<TableJoin> table_join, bool is_prototype)
+{
+    /// The hash table has the columns of the table, the join renames them in the result.
+    Names storage_column_names;
+    NameSet unique_storage_column_names;
+    for (const auto & column : *description.right_header)
+    {
+        const auto & storage_column_name = description.right_storage_column_names.at(column.name);
+        table_join->setRename(storage_column_name, column.name);
+        if (unique_storage_column_names.insert(storage_column_name).second)
+            storage_column_names.push_back(storage_column_name);
+    }
+
+    const auto & [storage, lock, _] = *description.right_join_table;
+    if (is_prototype)
+        return storage->createEmptyJoin(std::move(table_join), storage_column_names);
+    return storage->createJoin(std::move(table_join), storage_column_names, lock);
+}
+
+static JoinPtr createJoinImpl(const PhysicalJoinDescription & description, const SelectedJoinAlgorithm & algorithm, bool is_prototype)
 {
     auto table_join = makeTableJoin(description);
     if (!algorithm.row_store_candidate_columns.empty())
@@ -172,8 +224,17 @@ JoinPtr createJoin(const PhysicalJoinDescription & description, const SelectedJo
             return std::make_shared<ConstantJoin>(table_join, right_header, algorithm.any_take_last_row);
         case PhysicalJoinAlgorithm::Paste:
             return std::make_shared<PasteJoin>(table_join, right_header);
+        case PhysicalJoinAlgorithm::Direct:
+            return createDirectJoin(description, std::move(table_join));
+        case PhysicalJoinAlgorithm::JoinEngine:
+            return createJoinFromJoinEngine(description, std::move(table_join), is_prototype);
     }
     UNREACHABLE();
+}
+
+JoinPtr createJoin(const PhysicalJoinDescription & description, const SelectedJoinAlgorithm & algorithm)
+{
+    return createJoinImpl(description, algorithm, /*is_prototype=*/ false);
 }
 
 JoinPtr createJoinPrototype(const PhysicalJoinDescription & description, SelectedJoinAlgorithm algorithm)
@@ -181,7 +242,7 @@ JoinPtr createJoinPrototype(const PhysicalJoinDescription & description, Selecte
     /// The join reserves its hash table from the statistics.
     algorithm.stats_collecting_params.build.disable();
     algorithm.stats_collecting_params.match.disable();
-    return createJoin(description, algorithm);
+    return createJoinImpl(description, algorithm, /*is_prototype=*/ true);
 }
 
 }

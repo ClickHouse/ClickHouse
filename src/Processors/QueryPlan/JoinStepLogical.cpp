@@ -1858,26 +1858,22 @@ static void addSortingForMergeJoin(
     add_sorting(right_node, key_names_right, JoinTableSide::Right);
 }
 
-static void constructPhysicalStep(
+static void constructFilledJoinStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_after_join_actions,
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
-    JoinPtr join_ptr,
-    const JoinSettings & join_settings,
+    PhysicalJoinDescription description,
+    SelectedJoinAlgorithm algorithm,
     QueryPlan::Nodes & nodes)
 {
-    if (!join_ptr->isFilled())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Join is not filled");
-
     node.children.resize(1);
 
     auto * join_left_node = node.children[0];
     makeExpressionNodeOnTopOf(*join_left_node, std::move(left_pre_join_actions), nodes, makeDescription("Left Join Actions"));
 
-    auto filled_join_step = std::make_unique<FilledJoinStep>(join_left_node->step->getOutputHeader(), join_ptr, join_settings.max_block_size);
-    node.step = std::move(filled_join_step);
+    node.step = std::make_unique<FilledJoinStep>(join_left_node->step->getOutputHeader(), std::move(description), std::move(algorithm));
     node.step->setStepDescription("Filled JOIN");
 
     if (!right_after_join_actions.getNodes().empty())
@@ -2155,6 +2151,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         prepared_join_storage = std::move(logical_lookup->getPreparedJoinStorage());
         description.right_key_value_storage = prepared_join_storage.storage_key_value;
+        if (prepared_join_storage.storage_join)
+            description.right_join_table.emplace().storage = prepared_join_storage.storage_join;
+        description.right_storage_column_names = std::move(prepared_join_storage.column_mapping);
     }
 
     auto & join_expression = join_operator.expression;
@@ -2731,59 +2730,48 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 description.right_computed_columns.insert(output->result_name);
     }
 
-    /// The checks of the algorithms take a `TableJoin`, and so does the join of a prepared storage. For any other join
-    /// it is not kept: the physical step makes a new one from the description.
-    auto table_join = makeTableJoin(description);
-    if (logical_lookup && prepared_join_storage.storage_join)
+    ActionsDAG right_type_correction_actions;
+    if (description.right_join_table)
     {
-        table_join->setStorageJoin(prepared_join_storage.storage_join);
+        right_type_correction_actions = JoinExpressionActions::getSubDAG(
+            actions_after_join
+                | std::views::transform([&](const auto * action) { return JoinActionRef(action, expression_actions); })
+                | std::views::filter([](const auto & action) { return action.fromRight() && action.getNode()->type != ActionsDAG::ActionType::INPUT; }));
 
         /// Right keys of the Join engine whose output type is corrected after the join (USING
         /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
         /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
         /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
-        NameSet using_promoted_right_keys;
-        for (const auto * action : actions_after_join)
-        {
-            JoinActionRef action_ref(action, expression_actions);
-            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight())
-                using_promoted_right_keys.insert(action->result_name);
-        }
-        table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
+        for (const auto * action : right_type_correction_actions.getOutputs())
+            description.right_join_table->using_promoted_right_keys.insert(action->result_name);
     }
 
-    auto filled_join_or_algorithm
-        = chooseJoinAlgorithm(table_join, prepared_join_storage, description.right_header, join_algorithm_params);
+    /// The checks of the algorithms take a `TableJoin`. It is not kept: the physical step makes a new one from the description.
+    auto table_join = makeTableJoin(description);
+    auto algorithm = chooseJoinAlgorithm(table_join, description, join_algorithm_params);
+
+    if (algorithm.type == PhysicalJoinAlgorithm::JoinEngine)
+    {
+        auto & [storage, lock, _] = *description.right_join_table;
+        storage->bindJoin(description);
+        lock = storage->lockForJoin(join_algorithm_params.initial_query_id, join_algorithm_params.lock_acquire_timeout);
+    }
 
     QueryPlanNode node;
     node.children = std::move(children);
     String residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
-    if (auto * algorithm = std::get_if<SelectedJoinAlgorithm>(&filled_join_or_algorithm))
+    const auto residual_filter = std::make_pair(residual_filter_condition_name, can_remove_residual_filter);
+    if (isFilledJoin(algorithm.type))
     {
-        constructPhysicalStep(
-            node, std::move(left_dag), std::move(right_dag), std::move(residual_dag), std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
-            std::move(description), std::move(*algorithm), optimization_settings, sorting_settings, nodes, std::move(logical_join_info));
+        constructFilledJoinStep(
+            node, std::move(left_dag), std::move(right_type_correction_actions), std::move(residual_dag), residual_filter,
+            std::move(description), std::move(algorithm), nodes);
     }
     else
     {
-        ActionsDAG right_type_correction_actions;
-        if (logical_lookup && prepared_join_storage.storage_join)
-        {
-            right_type_correction_actions = JoinExpressionActions::getSubDAG(
-                actions_after_join
-                    | std::views::transform([&](const auto * action) { return JoinActionRef(action, expression_actions); })
-                    | std::views::filter([](const auto & action) { return action.fromRight() && action.getNode()->type != ActionsDAG::ActionType::INPUT; }));
-        }
-
         constructPhysicalStep(
-            node,
-            std::move(left_dag),
-            std::move(right_type_correction_actions),
-            std::move(residual_dag),
-            std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
-            std::get<JoinPtr>(std::move(filled_join_or_algorithm)),
-            join_settings,
-            nodes);
+            node, std::move(left_dag), std::move(right_dag), std::move(residual_dag), residual_filter,
+            std::move(description), std::move(algorithm), optimization_settings, sorting_settings, nodes, std::move(logical_join_info));
     }
     return node;
 }

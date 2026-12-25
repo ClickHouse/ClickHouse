@@ -373,7 +373,6 @@ void TableJoin::addDisjunct()
 void TableJoin::addOnKeys(ASTPtr & left_table_ast, ASTPtr & right_table_ast, bool null_safe_comparison)
 {
     addKey(left_table_ast->getColumnName(), right_table_ast->getAliasOrColumnName(), left_table_ast, right_table_ast, null_safe_comparison);
-    right_key_aliases[right_table_ast->getColumnName()] = right_table_ast->getAliasOrColumnName();
 }
 
 /// @return how many times right key appears in ON section.
@@ -695,22 +694,6 @@ void TableJoin::addJoinedColumnsAndCorrectTypesImpl(TColumns & left_columns, boo
             left_columns.emplace_back(nullptr, col.type, col.name);
         else
             left_columns.emplace_back(col.name, col.type);
-}
-
-bool TableJoin::sameStrictnessAndKind(JoinStrictness strictness_, JoinKind kind_) const
-{
-    if (strictness_ == strictness() && kind_ == kind())
-        return true;
-
-    /// Compatibility: old ANY INNER == new SEMI LEFT
-    if (strictness_ == JoinStrictness::Semi && isLeft(kind_) &&
-        strictness() == JoinStrictness::RightAny && isInner(kind()))
-        return true;
-    if (strictness() == JoinStrictness::Semi && isLeft(kind()) &&
-        strictness_ == JoinStrictness::RightAny && isInner(kind_))
-        return true;
-
-    return false;
 }
 
 bool TableJoin::oneDisjunct() const
@@ -1150,14 +1133,6 @@ String TableJoin::renamedRightColumnName(const String & name) const
     if (const auto it = renames.find(name); it != renames.end())
         return it->second;
     return name;
-}
-
-String TableJoin::renamedRightColumnNameWithAlias(const String & name) const
-{
-    auto renamed = renamedRightColumnName(name);
-    if (const auto it = right_key_aliases.find(renamed); it != right_key_aliases.end())
-        return it->second;
-    return renamed;
 }
 
 void TableJoin::setRename(const String & from, const String & to)

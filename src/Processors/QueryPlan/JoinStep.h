@@ -166,19 +166,19 @@ public:
     PrimaryKeySharding primary_key_sharding;
 };
 
-/// Special step for the case when Join is already filled.
-/// For StorageJoin and Dictionary.
+/// Special step for the case when there is nothing to build: the right side is a table with the `Join` engine or a
+/// key-value storage, such as a dictionary. The step has only the left input.
 ///
-/// Intentionally does not implement `clone` (unlike `JoinStep`): `join` wraps state that is
-/// already filled from the storage, and `IJoin::clone` constructs an empty join to be refilled
-/// rather than copying the filled state, while sharing the pointer between two plans would let
-/// two executions accumulate per-run lookup state (e.g. join-used flags of RIGHT/FULL joins).
-/// `IN`-subquery plans with this step take the destructive fallback in
+/// Like `JoinStep`, it makes the `IJoin` when the pipeline is built. The lock of a table with the `Join` engine is in the
+/// description, so the hash table is the same as when the join was planned.
+///
+/// Does not implement `clone`: the plan of the join before its conversion cannot be cloned either, see
+/// `JoinStepLogicalLookup`. `IN`-subquery plans with this step take the destructive fallback in
 /// `FutureSetFromSubquery::buildOrderedSetInplace`.
 class FilledJoinStep : public ITransformingStep
 {
 public:
-    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_);
+    FilledJoinStep(const SharedHeader & input_header_, PhysicalJoinDescription description_, SelectedJoinAlgorithm algorithm_);
 
     [[nodiscard]] String getName() const override { return "FilledJoin"; }
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
@@ -186,15 +186,27 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] const JoinPtr & getJoin() const { return join; }
+    [[nodiscard]] const PhysicalJoinDescription & getDescription() const { return description; }
+    [[nodiscard]] const JoinAlgorithmTraits & getAlgorithmTraits() const { return algorithm_traits; }
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
 private:
+    /// The prototype gives the header and the traits, it is not kept.
+    FilledJoinStep(
+        const SharedHeader & input_header_,
+        PhysicalJoinDescription description_,
+        SelectedJoinAlgorithm algorithm_,
+        const JoinPtr & prototype);
+
     void updateOutputHeader() override;
 
-    JoinPtr join;
-    size_t max_block_size;
+    PhysicalJoinDescription description;
+    SelectedJoinAlgorithm algorithm;
+    JoinAlgorithmTraits algorithm_traits;
+
+    /// The join of the pipeline built from this step, for `makeAnalyzer`. Not set before `transformPipeline`.
+    JoinPtr executed_join;
 };
 
 }

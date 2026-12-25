@@ -832,11 +832,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             return {logical_join->getJoinOperator().kind, logical_join->getJoinOperator().strictness};
 
         /// The joins are logical in this pass, unless the plan was already optimized, like the one of a sealed view.
-        if (join)
-            return {join->getDescription().getKind(), join->getDescription().getStrictness()};
-
-        const auto & table_join = filled_join->getJoin()->getTableJoin();
-        return {table_join.kind(), table_join.strictness()};
+        const auto & description = join ? join->getDescription() : filled_join->getDescription();
+        return {description.getKind(), description.getStrictness()};
     }();
 
     const auto & left_stream_input_header = child->getInputHeaders().front();

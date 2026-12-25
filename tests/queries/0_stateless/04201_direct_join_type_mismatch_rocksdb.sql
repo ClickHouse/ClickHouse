@@ -4,12 +4,12 @@
 -- Bug: when the right key of an INNER/LEFT JOIN against an EmbeddedRocksDB table
 -- has a name matching the storage's primary key but a different type, the legacy
 -- USING-join planner path inserted an inline cast that preserved the column name.
--- `tryDirectJoin` then matched the (post-cast) column name against the storage's
+-- `isDirectJoinSupported` then matched the (post-cast) column name against the storage's
 -- primary key name and chose `DirectKeyValueJoin`, which passed the supertype-cast
 -- key to `StorageEmbeddedRocksDB::getByKeys`. That triggered the
 -- "Primary key type mismatch" `LOGICAL_ERROR`.
 --
--- Fix: in `tryDirectJoin`, after the name match, also verify the right key's plan
+-- Fix: in `isDirectJoinSupported`, after the name match, also verify the right key's plan
 -- type matches the storage's primary key type (modulo `Nullable`/`LowCardinality`
 -- wrapping, matching `getByKeys`'s own equivalence). On mismatch, decline direct
 -- join so the planner falls back to `HashJoin`, which handles type conversion.
@@ -79,8 +79,8 @@ FROM (
 WHERE explain LIKE '%Algorithm:%';
 
 -- The remaining cases lock in the `LEFT JOIN ... USING (key)` strictness paths
--- (`allowed_left` accepts `ANY`/`ALL`/`SEMI`/`ANTI` in `tryDirectJoin`). Each case
--- triggers the same `tryDirectJoin` -> `StorageEmbeddedRocksDB::getByKeys` path
+-- (`allowed_left` accepts `ANY`/`ALL`/`SEMI`/`ANTI` in `isDirectJoinSupported`). Each case
+-- triggers the same `isDirectJoinSupported` -> `StorageEmbeddedRocksDB::getByKeys` path
 -- that crashed for the `INNER JOIN` cases above; without the fix they all abort
 -- with the "Primary key type mismatch" exception.
 

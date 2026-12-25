@@ -8,6 +8,7 @@
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
+#include <Storages/TableLockHolder.h>
 
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@ class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class IKeyValueEntity;
+class StorageJoin;
 class TableJoin;
 struct ExplainFormatSettings;
 
@@ -49,6 +51,16 @@ struct PhysicalJoinClause
     void addKey(const String & left, const String & right, bool null_safe) { keys.push_back({left, right, null_safe}); }
 
     [[nodiscard]] Names getKeyNames(JoinTableSide side) const;
+};
+
+/// The table with the `Join` engine on the right side of a join. Its hash table is used as is.
+struct JoinEngineTable
+{
+    std::shared_ptr<StorageJoin> storage;
+    /// Taken when the join is planned: the hash table must not change until the end of the query.
+    TableLockHolder lock;
+    /// See `TableJoin::setUsingPromotedRightKeys`.
+    NameSet using_promoted_right_keys;
 };
 
 /// What a physical join computes, without the algorithm. Unlike in `JoinStepLogical`, the expressions
@@ -82,8 +94,13 @@ struct PhysicalJoinDescription
     /// Right columns that an expression computes, see `TableJoin::setRightColumnComputed`.
     NameSet right_computed_columns;
 
-    /// The right side is a key-value storage that the join reads as an ordinary stream.
+    /// The right side is a key-value storage. Only the `Direct` algorithm looks the keys up in it, for the other
+    /// ones it is an ordinary stream.
     std::shared_ptr<const IKeyValueEntity> right_key_value_storage;
+    /// The right side is a table with the `Join` engine. The right keys are then the key columns of the table, in their order.
+    std::optional<JoinEngineTable> right_join_table;
+    /// From the columns of `right_header` to the columns of the storage. Empty if the right side is not a prepared storage.
+    UnorderedMapWithMemoryTracking<String, String> right_storage_column_names;
 
     VolumePtr tmp_volume;
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -112,7 +129,17 @@ enum class PhysicalJoinAlgorithm : uint8_t
     /// `CROSS` join and a join with a constant condition.
     Constant,
     Paste,
+    /// Lookups in a key-value storage, there is no right stream.
+    Direct,
+    /// The hash table of a table with the `Join` engine, there is no right stream.
+    JoinEngine,
 };
+
+/// Whether the join has only the left input, see `FilledJoinStep`.
+inline bool isFilledJoin(PhysicalJoinAlgorithm algorithm)
+{
+    return algorithm == PhysicalJoinAlgorithm::Direct || algorithm == PhysicalJoinAlgorithm::JoinEngine;
+}
 
 /// The algorithm chosen for a join and everything the choice decided about its execution.
 struct SelectedJoinAlgorithm
@@ -162,7 +189,8 @@ std::shared_ptr<TableJoin> makeTableJoin(const PhysicalJoinDescription & descrip
 /// Makes a new join with an empty state.
 JoinPtr createJoin(const PhysicalJoinDescription & description, const SelectedJoinAlgorithm & algorithm);
 
-/// Makes a join that is never executed, to get the header and the traits. It does not reserve memory for the hash table.
+/// Makes a join that is never executed, to get the header and the traits. It does not reserve memory for the hash table,
+/// and does not use the data of a table with the `Join` engine.
 JoinPtr createJoinPrototype(const PhysicalJoinDescription & description, SelectedJoinAlgorithm algorithm);
 
 }

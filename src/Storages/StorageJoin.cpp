@@ -15,6 +15,7 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>
+#include <Processors/QueryPlan/PhysicalJoinDescription.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
@@ -280,42 +281,48 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     }
 }
 
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const
+static bool isSameJoinType(JoinKind left_kind, JoinStrictness left_strictness, JoinKind right_kind, JoinStrictness right_strictness)
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (!analyzed_join->sameStrictnessAndKind(strictness, kind))
+    if (left_kind == right_kind && left_strictness == right_strictness)
+        return true;
+
+    /// Compatibility: old ANY INNER == new SEMI LEFT
+    auto is_semi_left = [](JoinKind kind, JoinStrictness strictness) { return isLeft(kind) && strictness == JoinStrictness::Semi; };
+    auto is_old_any_inner = [](JoinKind kind, JoinStrictness strictness) { return isInner(kind) && strictness == JoinStrictness::RightAny; };
+    return (is_semi_left(left_kind, left_strictness) && is_old_any_inner(right_kind, right_strictness))
+        || (is_old_any_inner(left_kind, left_strictness) && is_semi_left(right_kind, right_strictness));
+}
+
+void StorageJoin::bindJoin(PhysicalJoinDescription & description) const
+{
+    if (!isSameJoinType(description.getKind(), description.getStrictness(), kind, strictness))
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Table '{}' has incompatible type of JOIN", getStorageID().getNameForLogs());
 
-    if ((analyzed_join->forceNullableRight() && !use_nulls) ||
-        (!analyzed_join->forceNullableRight() && isLeftOrFull(analyzed_join->kind()) && use_nulls))
+    /// `join_use_nulls` changes the right columns of LEFT and FULL joins only.
+    if (isLeftOrFull(description.getKind()) && description.join_use_nulls != use_nulls)
         throw Exception(
             ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Table {} needs the same join_use_nulls setting as present in LEFT or FULL JOIN",
             getStorageID().getNameForLogs());
 
-    if (analyzed_join->getClauses().size() != 1)
+    if (description.clauses.size() != 1)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "JOIN keys should match to the Join engine keys [{}]",
                         fmt::join(getKeyNames(), ", "));
 
-    const auto & join_on = analyzed_join->getOnlyClause();
-    if (join_on.on_filter_condition_left || join_on.on_filter_condition_right)
-        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "ON section of JOIN with filter conditions is not implemented");
-
-    /// The prebuilt join is reused as is (see reuseJoinedData below), so it cannot serve an
+    /// The prebuilt join is reused as is (see `createJoin`), so it cannot serve an
     /// expression the query derived: the names are unqualified, the saved block has a different
     /// layout and the maps variant may differ.
-    if (analyzed_join->getMixedJoinExpression())
+    if (description.mixed_condition)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition involving columns from both tables is not implemented for the Join table engine");
 
-    const auto & key_names_right = join_on.key_names_right;
-    const auto & key_names_left = join_on.key_names_left;
-    if (key_names.size() != key_names_right.size() || key_names.size() != key_names_left.size())
+    auto & keys = description.clauses.front().keys;
+    if (key_names.size() != keys.size())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Number of keys in JOIN ON section ({}) doesn't match number of keys in Join engine ({})",
-            key_names_right.size(), key_names.size());
+            keys.size(), key_names.size());
 
-    /* Resort left keys according to right keys order in StorageJoin
+    /* Sort the keys according to the order of keys in StorageJoin
      * We can't change the order of keys in StorageJoin
      * because the hash table was already built with tuples serialized in the order of key_names.
      * If we try to use the same hash table with different order of keys,
@@ -328,45 +335,51 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
      * ```
      * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
      */
-    Names left_key_names_resorted;
+    VectorWithMemoryTracking<PhysicalJoinClause::Key> sorted_keys;
+    sorted_keys.reserve(keys.size());
     for (const auto & key_name : key_names)
     {
-        const auto & renamed_key = analyzed_join->renamedRightColumnNameWithAlias(key_name);
-        /// find position of renamed_key in key_names_right
-        auto it = std::find(key_names_right.begin(), key_names_right.end(), renamed_key);
-        if (it == key_names_right.end())
+        auto it = std::ranges::find_if(keys, [&](const auto & key)
+        {
+            auto name_it = description.right_storage_column_names.find(key.right);
+            return name_it != description.right_storage_column_names.end() && name_it->second == key_name;
+        });
+        if (it == keys.end())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        const size_t key_position = std::distance(key_names_right.begin(), it);
-        left_key_names_resorted.push_back(key_names_left[key_position]);
+
+        /// The hash table has the names of the table. The join gives the result columns the names from the query.
+        sorted_keys.push_back({.left = it->left, .right = key_name, .null_safe = it->null_safe});
     }
-
-    /// Set qualified identifiers to original names (table.column -> column).
-    /// It's required because storage join stores non-qualified names.
-    /// Qualifies will be added by join implementation (TableJoin contains a rename mapping).
-    analyzed_join->setRightKeys(key_names);
-    analyzed_join->setLeftKeys(left_key_names_resorted);
-    Block right_sample_block;
-    for (const auto & name : required_columns_names)
-        right_sample_block.insert(getRightSampleBlock().getByName(name));
-    HashJoinPtr join_clone
-        = HashJoin::create(analyzed_join, std::make_shared<const Block>(std::move(right_sample_block)), HashJoinBuildLayout::oneBucket(1));
-
-    RWLockImpl::LockHolder holder = lockTimed(rwlock, RWLockImpl::Read, query_id, acquire_timeout);
-    join_clone->setLock(holder);
-    join_clone->reuseJoinedData(*join);
-
-    return join_clone;
+    keys = std::move(sorted_keys);
 }
 
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const
+TableLockHolder StorageJoin::lockForJoin(const String & query_id, std::chrono::milliseconds acquire_timeout) const
 {
-    const String query_id = context ? context->getInitialQueryId() : RWLockImpl::NO_QUERY;
-    const std::chrono::milliseconds acquire_timeout
-        = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
+    return lockTimed(rwlock, RWLockImpl::Read, query_id, acquire_timeout);
+}
 
-    return getJoinLocked(analyzed_join, query_id, acquire_timeout, required_columns_names);
+HashJoinPtr StorageJoin::createEmptyJoin(std::shared_ptr<TableJoin> table_join_, const Names & column_names) const
+{
+    const Block table_sample_block = getRightSampleBlock();
+    Block right_sample_block;
+    for (const auto & name : column_names)
+        right_sample_block.insert(table_sample_block.getByName(name));
+    return HashJoin::create(
+        std::move(table_join_), std::make_shared<const Block>(std::move(right_sample_block)), HashJoinBuildLayout::oneBucket(1));
+}
+
+HashJoinPtr StorageJoin::createJoin(
+    std::shared_ptr<TableJoin> table_join_, const Names & column_names, const TableLockHolder & lock) const
+{
+    if (!lock)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} is not locked for a JOIN", getStorageID().getNameForLogs());
+
+    auto result = createEmptyJoin(std::move(table_join_), column_names);
+    result->setLock(lock);
+    result->reuseJoinedData(*join);
+    return result;
 }
 
 void StorageJoin::insertBlock(const Block & block, ContextPtr context)
