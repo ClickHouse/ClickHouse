@@ -1,6 +1,7 @@
 #include <Common/EnvironmentChecks.h>
 #include <Common/IO.h>
 #include <base/clickhouseGetEnv.h>
+#include <base/defines.h>
 
 #include "config.h"
 
@@ -265,11 +266,12 @@ std::vector<uintptr_t> checkLoadedObjects()
     /// In a build with OpenSSL FIPS, the FIPS provider is loaded with `dlopen` (which is allowed only in this build,
     /// see `programs/main.cpp`) according to the OpenSSL configuration. It happens in the initialization
     /// of OpenSSL by a global constructor, before `main`. The provider is not a dependency of the binary.
-    auto is_openssl_fips_provider = []([[maybe_unused]] const LoadedObject & object)
+    auto is_openssl_fips_provider = [](const LoadedObject & object)
     {
 #if USE_OPENSSL_FIPS
         return object.name == "fips.so";
 #else
+        UNUSED(object);
         return false;
 #endif
     };
