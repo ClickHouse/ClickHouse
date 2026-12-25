@@ -55,6 +55,7 @@ namespace Setting
     extern const SettingsBool group_by_top_k_optimization_shared_boundary;
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
     extern const SettingsBool distributed_plan_execute_locally;
+    extern const SettingsBool aggregation_in_order_split_by_primary_key_ranges;
     extern const SettingsUInt64 distributed_execution_formats_version;
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool allow_experimental_gpu_aggregation;
@@ -361,6 +362,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     creating_set_partitions_independently = from[Setting::query_plan_enable_optimizations] && from[Setting::allow_creating_set_partitions_independently];
     optimize_sorting_by_input_stream_properties = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_sorting_by_input_stream_properties];
     aggregation_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_aggregation_in_order];
+    aggregation_in_order_split_by_primary_key_ranges = from[Setting::aggregation_in_order_split_by_primary_key_ranges];
     gpu_aggregation = from[Setting::allow_experimental_gpu_aggregation];
     optimize_aggregation_in_order_limit = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_aggregation_in_order_limit];
     optimize_projection = from[Setting::optimize_use_projections];

@@ -5806,6 +5806,12 @@ Maximal total size in bytes of the blocks buffered ahead when reading a single p
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
 Maximal size of block in bytes accumulated during aggregation in order of primary key. Lower block size allows to parallelize more final merge stage of aggregation.
 )", 0) \
+    DECLARE(Bool, aggregation_in_order_split_by_primary_key_ranges, false, R"(
+Splits the read of an aggregation in order (see `optimize_aggregation_in_order`) into ranges of the leading primary key columns that are `GROUP BY` keys also when the ranges of the parts overlap or a key has thousands of rows. Every range is read from all the parts and aggregated by its own thread, without a final merge.
+
+Without this setting, such a read is not split. The threads that read the later keys wait for the thread that reads the smallest ones, so one thread often reads most of the largest part. The split helps when reading or aggregating the rows is expensive, as in PromQL queries over many time series. When both are cheap, merging the rows of the parts in every range can cost more than it saves.
+)", 0, \
+        {"27.1", false, false, "New setting to split the read of an aggregation in order into ranges of the primary key also when the parts overlap."}) \
     DECLARE(UInt64, read_in_order_two_level_merge_threshold, 100, R"(
 Minimal number of parts to read to run preliminary merge step during multithread reading in order of primary key.
 )", 0) \

@@ -2523,7 +2523,7 @@ void optimizeAggregationInOrder(
 
 /// `FinishAggregatingInOrderTransform` takes the smallest keys of all streams on one thread, so streams of disjoint key ranges
 /// run one after another. Layers by a primary key prefix that the keys determine share no group and need no merge.
-static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPlan::Node & node)
+static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPlan::Node & node, bool split_any_parts)
 {
     const auto & params = aggregating.getParams();
     /// With a pushed-down limit the merged streams stop after the first keys, while every layer would aggregate its own.
@@ -2576,11 +2576,11 @@ static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPl
 
     /// The range filter of a layer needs its merged stream sorted by every column it compares, so only the prefix read in order.
     prefix = std::min(prefix, reading->getInputOrder()->used_prefix_of_sorting_key_size);
-    if (prefix > 0 && splitReadInOrderIntoLayers(prefix, *reading, /*apply=*/true, /*like_streams=*/true))
+    if (prefix > 0 && splitReadInOrderIntoLayers(prefix, *reading, /*apply=*/true, /*like_streams=*/!split_any_parts))
         aggregating.skipMerging();
 }
 
-void optimizeAggregationInOrderLayers(QueryPlan::Node & node)
+void optimizeAggregationInOrderLayers(QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto * aggregating = typeid_cast<AggregatingStep *>(node.step.get());
     if (!aggregating || node.children.size() != 1)
@@ -2588,7 +2588,7 @@ void optimizeAggregationInOrderLayers(QueryPlan::Node & node)
 
     if (!aggregating->hasUniqExactInOrder())
     {
-        splitGroupByInOrderIntoLayers(*aggregating, node);
+        splitGroupByInOrderIntoLayers(*aggregating, node, optimization_settings.aggregation_in_order_split_by_primary_key_ranges);
         return;
     }
 

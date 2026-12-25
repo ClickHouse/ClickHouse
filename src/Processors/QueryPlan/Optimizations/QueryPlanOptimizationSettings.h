@@ -183,6 +183,7 @@ struct QueryPlanOptimizationSettings
     bool limit_by_in_order;
     bool optimize_sorting_by_input_stream_properties;
     bool aggregation_in_order;
+    bool aggregation_in_order_split_by_primary_key_ranges;
     /// `allow_experimental_gpu_aggregation`: an aggregation over a `MergeTree` table is read and computed on the device.
     bool gpu_aggregation = false;
     bool optimize_projection;
