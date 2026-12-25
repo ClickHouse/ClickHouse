@@ -240,6 +240,7 @@ public:
         [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
+        [[nodiscard]] bool isParquetPart() const;
 
         void read(
             Stage & first_stage,

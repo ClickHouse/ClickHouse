@@ -1,0 +1,11 @@
+materialized
+Parquet	4	3
+Parts: 1 | Granules: 1
+hypothetical
+status:       applicable
+verdict:      too close to call
+materialized, one-row batches
+Parts: 1 | Granules: 1
+hypothetical, one-row batches
+status:       applicable
+verdict:      too close to call

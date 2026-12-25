@@ -94,6 +94,10 @@ struct WriteOptions
     /// Write a named `Tuple` whose element names are fields of the `FILE` logical type as a
     /// `FILE`-annotated group. See getFileLogicalTypeElementTypes.
     bool write_file_logical_type = false;
+
+    /// The value of `created_by` in the metadata of the file. If empty, it is the version and the build of ClickHouse.
+    /// A fixed value makes the file independent of the build, see `MergeTreeDataPartWriterParquet`.
+    String created_by;
 };
 
 /// Iceberg optionality of complex containers, which is not recoverable from the ClickHouse type:
@@ -232,6 +236,10 @@ void prepareColumnForWrite(
     ColumnChunkWriteStates * out_columns_to_write, SchemaElements * out_schema = nullptr, const std::optional<ColumnNameToFieldId> & column_field_ids = std::nullopt,
     const IcebergOptionality & iceberg_optionality = {});
 
+/// Changes the compression of a column chunk prepared by `prepareColumnForWrite`, before `writeColumnChunkBody`.
+/// Allows the leaves of one ClickHouse column to be compressed differently.
+void setColumnChunkCompression(ColumnChunkWriteState & state, CompressionMethod compression, int compression_level);
+
 void writeFileHeader(FileWriteState & file, WriteBuffer & out);
 
 /// Encodes a column chunk, without the footer.
@@ -249,10 +257,12 @@ void finalizeColumnChunkAndWriteFooter(
 
 void finalizeRowGroup(FileWriteState & file, size_t num_rows, const WriteOptions & options, WriteBuffer & out);
 
+/// `key_value_metadata` is added to the key-value metadata of the file.
 void writeFileFooter(FileWriteState & file,
     SchemaElements schema,
     const WriteOptions & options,
     WriteBuffer & out,
-    const Block & header);
+    const Block & header,
+    const std::vector<std::pair<String, String>> & key_value_metadata = {}); /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 }

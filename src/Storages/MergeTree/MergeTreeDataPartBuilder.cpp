@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
+#include <Storages/MergeTree/MergeTreeDataPartParquet.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
@@ -98,6 +99,9 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
                 data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
         case PartType::Compact:
             return std::make_shared<MergeTreeDataPartCompact>(
+                data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
+        case PartType::Parquet:
+            return std::make_shared<MergeTreeDataPartParquet>(
                 data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
         default:
             throw Exception(ErrorCodes::UNKNOWN_PART_TYPE,
