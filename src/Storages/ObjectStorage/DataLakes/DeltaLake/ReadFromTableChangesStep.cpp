@@ -13,7 +13,7 @@ namespace DB
 namespace
 {
 
-class DeltaLakeTableChangesSource final : public ISource
+class DeltaLakeTableChangesSource : public ISource
 {
 public:
     DeltaLakeTableChangesSource(
@@ -28,7 +28,17 @@ public:
 
     Chunk generate() override
     {
-        return table_changes->next();
+        /// A batch without rows is not the end of the change data feed, so it is skipped.
+        /// An empty chunk would finish the source, and the rest of the changes would be lost.
+        while (!isCancelled())
+        {
+            auto chunk = table_changes->next();
+            if (!chunk.has_value())
+                return {};
+            if (chunk->hasRows())
+                return std::move(*chunk);
+        }
+        return {};
     }
 
     void onFinish() override { }

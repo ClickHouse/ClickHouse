@@ -50,12 +50,14 @@ NativeReader::NativeReader(
     const Block & header_,
     UInt64 server_revision_,
     std::optional<FormatSettings> format_settings_,
-    BlockMissingValues * block_missing_values_)
+    BlockMissingValues * block_missing_values_,
+    ISerialization::KindSet allowed_kinds_)
     : istr(istr_)
     , header(header_)
     , server_revision(server_revision_)
     , format_settings(std::move(format_settings_))
     , block_missing_values(block_missing_values_)
+    , allowed_kinds(allowed_kinds_)
 {
 }
 
@@ -73,13 +75,34 @@ NativeReader::NativeReader(ReadBuffer & istr_, UInt64 server_revision_,
         return;
 
     index_column_it = index_block_it->columns.begin();
+    setHeaderFromIndex();
+}
 
-    /// Initialize header from the index.
-    for (const auto & column : index_block_it->columns)
+void NativeReader::setHeaderFromIndex()
+{
+    /// The blocks of a file with an index do not always have the same types of columns: for example, the data file
+    /// of a `StripeLog` table can contain blocks restored from a backup of a table with another definition,
+    /// and the backup of a `Memory` table contains its blocks as they are. So the header describes the current block,
+    /// and the reader of the file converts the blocks to the types it needs.
+    const auto & index_columns = index_block_it->columns;
+
+    bool is_same = header.columns() == index_columns.size();
+    for (size_t i = 0; is_same && i < index_columns.size(); ++i)
+    {
+        const auto & header_column = header.getByPosition(i);
+        is_same = header_column.name == index_columns[i].name && header_column.type->getName() == index_columns[i].type;
+    }
+
+    if (is_same)
+        return;
+
+    Block new_header;
+    for (const auto & column : index_columns)
     {
         auto type = DataTypeFactory::instance().get(column.type);
-        header.insert(ColumnWithTypeAndName{ type, column.name });
+        new_header.insert(ColumnWithTypeAndName{ type, column.name });
     }
+    header = std::move(new_header);
 }
 
 void NativeReader::resetParser()
@@ -90,7 +113,7 @@ void NativeReader::resetParser()
 
 void NativeReader::readData(
     const ISerialization & serialization,
-    IColumn & column,
+    ColumnPtr & column,
     ReadBuffer & istr,
     const FormatSettings * format_settings,
     size_t rows,
@@ -121,13 +144,13 @@ void NativeReader::readData(
     ISerialization::DeserializeBinaryBulkStatePtr state;
 
     serialization.deserializeBinaryBulkStatePrefix(settings, state, nullptr);
-    serialization.deserializeBinaryBulkWithMultipleStreams(column, rows, settings, state, nullptr);
+    serialization.deserializeBinaryBulkWithMultipleStreams(column, 0, rows, settings, state, nullptr);
 
-    if (column.size() != rows)
+    if (column->size() != rows)
         throw Exception(
             ErrorCodes::CANNOT_READ_ALL_DATA,
             "Cannot read all data in NativeReader. Rows read: {}. Rows expected: {}",
-            column.size(),
+            column->size(),
             rows);
 }
 
@@ -174,6 +197,7 @@ Block NativeReader::read()
     }
     else
     {
+        setHeaderFromIndex();
         columns = index_block_it->num_columns;
         rows = index_block_it->num_rows;
     }
@@ -205,7 +229,7 @@ Block NativeReader::read()
         String type_name;
         if (format_settings && format_settings->native.decode_types_in_binary_format)
         {
-            column.type = decodeDataType(istr, format_settings->binary.max_binary_type_complexity);
+            column.type = decodeDataType(istr);
             type_name = column.type->getName();
         }
         else
@@ -217,16 +241,15 @@ Block NativeReader::read()
         setVersionToAggregateFunctions(column.type, true, server_revision);
 
         SerializationPtr serialization;
-        MutableColumnPtr read_column;
+        ColumnPtr read_column;
 
         if (server_revision >= DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION)
         {
             /// NativeReader must enable all supported serializations (e.g. nullable sparse) here. Since it operates on
             /// in-memory state, it should be able to handle all possible serialization variants.
-            auto info = column.type->createSerializationInfo(SerializationInfoSettings::enableAllSupportedSerializations(
-                server_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION));
+            auto info = column.type->createSerializationInfo(SerializationInfoSettings::enableAllSupportedSerializations());
 
-            UInt8 has_custom = 0;
+            UInt8 has_custom;
             readBinary(has_custom, istr);
             if (has_custom)
                 info->deserializeFromKindsBinary(istr, allowed_kinds);
@@ -257,7 +280,7 @@ Block NativeReader::read()
         {
             const auto * format = format_settings ? &*format_settings : nullptr;
             NameAndTypePair name_and_type = {column.name, column.type};
-            readData(*serialization, *read_column, istr, format, rows, &name_and_type, &avg_value_size_hints);
+            readData(*serialization, read_column, istr, format, rows, &name_and_type, &avg_value_size_hints);
         }
 
         column.column = std::move(read_column);
@@ -274,16 +297,7 @@ Block NativeReader::read()
 
                 if (!header_column.type->equals(*column.type))
                 {
-                    /// In the event of the same aggregate function but of a different variant (e.g. Window vs Aggregate),
-                    /// we should try to convert and read, since the difference in `Window` vs `Aggregate` is not a
-                    /// user-facing type difference but rather an internal implementation detail.
-                    /// This can happen when external sort spills blocks to disk: the header carries the Window variant from the query plan,
-                    /// but `NativeReader` deserializes the type name and resolves it via `AggregateFunctionFactory`, which always produces the
-                    /// Aggregation variant.
-                    const auto * header_agg_type = typeid_cast<const DataTypeAggregateFunction *>(header_column.type.get());
-                    bool convertible_agg_variant = header_agg_type && header_agg_type->equalsIgnoringVariant(*column.type);
-
-                    if ((format_settings && format_settings->native.allow_types_conversion) || convertible_agg_variant)
+                    if (format_settings && format_settings->native.allow_types_conversion)
                     {
                         try
                         {
@@ -305,14 +319,6 @@ Block NativeReader::read()
                         column.column = recursiveLowCardinalityTypeConversion(column.column, column.type, header_column.type);
                     }
 
-                    column.type = header_column.type;
-                }
-                else if (!haveSameAggregateStateVersions(*header_column.type, *column.type))
-                {
-                    /// `equals` ignores the state version of `AggregateFunction` types, e.g. a version `0` state
-                    /// from an older writer read into a `AggregateFunction(1, uniq, UInt64)` header, where the query
-                    /// expects the version of the header. So relabel the column with the header type.
-                    column.column = relabelAggregateStateVersions(column.column, header_column.type);
                     column.type = header_column.type;
                 }
             }
@@ -366,7 +372,7 @@ Block NativeReader::read()
     }
 
     if (res.rows() != rows)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Row count mismatch after deserialization, got: {}, expected: {}", res.rows(), rows);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Row count mismatch after deserialization, got: {}, expected: {}", res.rows(), rows);
 
     return res;
 }

@@ -3,7 +3,9 @@
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
+#include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -55,6 +57,8 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         bool traverse_top_to_bottom = getDerived().shouldTraverseTopToBottom();
         if (!traverse_top_to_bottom)
             visitChildren(query_tree_node);
@@ -136,27 +140,20 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         auto current_scope_context_ptr = current_context;
-        bool is_subquery_node = false;
         SCOPE_EXIT(
             current_context = std::move(current_scope_context_ptr);
-            if (is_subquery_node)
-                --subquery_depth;
+            --subquery_depth;
         );
 
         if (auto * query_node = query_tree_node->template as<QueryNode>())
-        {
             current_context = query_node->getContext();
-            is_subquery_node = true;
-        }
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
-        {
             current_context = union_node->getContext();
-            is_subquery_node = true;
-        }
 
-        if (is_subquery_node)
-            ++subquery_depth;
+        ++subquery_depth;
 
         getDerived().enterImpl(query_tree_node);
 

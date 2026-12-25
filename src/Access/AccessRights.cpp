@@ -38,6 +38,10 @@ namespace
             if (left.full_name.size() != right.full_name.size())
                 return left.full_name.size() < right.full_name.size();
 
+            /// Wildcards before exact names: `db*` covers `db`, so its element must be applied first.
+            if (left.wildcard != right.wildcard)
+                return left.wildcard;
+
             /// Grants before partial revokes.
             if (left.is_partial_revoke != right.is_partial_revoke)
                 return right.is_partial_revoke; /// if left is grant, right is partial revoke, we assume left < right
@@ -427,7 +431,7 @@ public:
     {
         auto next_level = static_cast<Level>(level + 1);
 
-        Node * child = nullptr;
+        Node * child;
         if constexpr (sizeof...(Args) == 0)
             /// In order to grant/revoke a wildcard grant we need to update flags on the leaf's parent and not the actual leaf.
             child = &getLeaf(name, next_level, /* return_parent_node= */ wildcard);
@@ -464,7 +468,7 @@ public:
     {
         auto next_level = static_cast<Level>(level + 1);
 
-        Node * child = nullptr;
+        Node * child;
         if constexpr (sizeof...(Args) == 0)
             /// In order to grant/revoke a wildcard grant we need to update flags on the leaf's parent and not the actual leaf.
             child = &getLeaf(name, next_level, /* return_parent_node= */ wildcard);
@@ -692,12 +696,10 @@ public:
         }
     }
 
-    std::vector<Filter> getFilters(std::string_view parameter) const
+    std::vector<Filter> getFilters(std::string_view parameter)
     {
         std::vector<Filter> res;
-        /// `tryGetLeaf` returns by value and its light copy shares `children` with this tree,
-        /// so the node must outlive the loop: bind it to a named local, never to `auto &`.
-        const auto node = tryGetLeaf(parameter, GLOBAL_WITH_PARAMETER);
+        auto & node = getLeaf(parameter, GLOBAL_WITH_PARAMETER);
         for (auto it = node.begin(); it != node.end(); ++it)
             res.emplace_back(it->flags, it.getPath());
 
@@ -1359,8 +1361,8 @@ void AccessRights::grantImpl(const AccessFlags & flags, const Args &... args)
 template <bool with_grant_option, bool wildcard>
 void AccessRights::grantImplHelper(const AccessRightsElement & element)
 {
-    chassert(!element.is_partial_revoke);
-    chassert(!element.grant_option || with_grant_option);
+    assert(!element.is_partial_revoke);
+    assert(!element.grant_option || with_grant_option);
 
     if (element.isGlobalWithParameter())
     {
@@ -1462,7 +1464,7 @@ void AccessRights::revokeImpl(const AccessFlags & flags, const Args &... args)
 template <bool grant_option, bool wildcard>
 void AccessRights::revokeImplHelper(const AccessRightsElement & element)
 {
-    chassert(!element.grant_option || grant_option);
+    assert(!element.grant_option || grant_option);
     if (element.isGlobalWithParameter())
     {
         if (element.anyParameter())
@@ -1563,7 +1565,11 @@ AccessRights AccessRights::getGrantableRights() const
             continue;
 
         if (element.is_partial_revoke)
+        {
+            /// A right with a revoked grant option is not grantable, so remove the right itself.
+            element.grant_option = false;
             result.revoke(element);
+        }
         else
             result.grant(element);
     }
@@ -1607,7 +1613,7 @@ bool AccessRights::containsImpl(const AccessRights & other) const
 template <bool grant_option, bool wildcard>
 bool AccessRights::isGrantedImplHelper(const AccessRightsElement & element) const
 {
-    chassert(!element.grant_option || grant_option);
+    assert(!element.grant_option || grant_option);
     if (element.isGlobalWithParameter())
     {
         if (element.anyParameter())
@@ -1772,8 +1778,8 @@ void AccessRights::modifyFlags(const ModifyFlagsFunction & function)
     if (!root)
         return;
 
-    bool flags_added = false;
-    bool flags_removed = false;
+    bool flags_added;
+    bool flags_removed;
     root->modifyFlags(function, false, flags_added, flags_removed);
     if (flags_removed && root_with_grant_option)
         root_with_grant_option->makeIntersection(*root);

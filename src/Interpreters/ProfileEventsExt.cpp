@@ -2,7 +2,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
+#include <Common/ConcurrentBoundedQueue.h>
 #include <Core/Block.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnArray.h>
@@ -13,12 +13,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 namespace ProfileEvents
@@ -108,17 +107,6 @@ static void dumpMemoryTracker(ProfileEventsSnapshot const & snapshot, DB::Mutabl
     columns[i]->insert(snapshot.peak_memory_usage);
 }
 
-static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
-{
-    size_t i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
-    columns[i]->insert(snapshot.temp_data_on_disk_usage);
-}
-
 DB::Block getSampleBlock()
 {
     using namespace DB;
@@ -136,6 +124,22 @@ DB::Block getSampleBlock()
         temp_columns.emplace_back(name_and_type.type, name_and_type.name);
 
     return Block(std::move(temp_columns));
+}
+
+void checkBlockStructure(const DB::Block & block)
+{
+    using namespace DB;
+
+    static const Block sample_block = getSampleBlock();
+
+    /// Not `blocksHaveEqualStructure`: a sparse column of the expected type is as unusable for the
+    /// consumers as a column of another type.
+    if (!blocksHaveIdenticalStructure(sample_block, block))
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block with profile events: {}, expected: {}",
+            block.dumpStructure(),
+            sample_block.dumpStructure());
 }
 
 DB::Block getProfileEvents(
@@ -161,22 +165,13 @@ DB::Block getProfileEvents(
         group_snapshot.current_time = time(nullptr);
         group_snapshot.memory_usage = thread_group->memory_tracker.get();
         group_snapshot.peak_memory_usage = thread_group->memory_tracker.getPeak();
-        group_snapshot.temp_data_on_disk_usage = 0;
-        if (auto query_context = thread_group->query_context.lock())
-        {
-            /// Report only the per-query scope (not the root scope, which would aggregate across all queries).
-            auto temp_data_on_disk = query_context->getTempDataOnDisk();
-            auto shared_temp_data_on_disk = query_context->getSharedTempDataOnDisk();
-            if (temp_data_on_disk && temp_data_on_disk != shared_temp_data_on_disk)
-                group_snapshot.temp_data_on_disk_usage = static_cast<Int64>(temp_data_on_disk->currentCompressedSize());
-        }
         auto group_counters = thread_group->performance_counters.getPartiallyAtomicSnapshot();
         auto prev_group_snapshot = last_sent_snapshots.find(0);
         group_snapshot.counters =
             prev_group_snapshot != last_sent_snapshots.end()
             ? CountersIncrement(group_counters, prev_group_snapshot->second)
             : CountersIncrement(group_counters);
-        new_snapshots.emplace(0, std::move(group_counters));
+        new_snapshots[0] = std::move(group_counters);
     }
     last_sent_snapshots = std::move(new_snapshots);
 
@@ -185,7 +180,6 @@ DB::Block getProfileEvents(
 
     dumpProfileEvents(group_snapshot, columns, host_name);
     dumpMemoryTracker(group_snapshot, columns, host_name);
-    dumpTempDataOnDiskUsage(group_snapshot, columns, host_name);
 
     Block curr_block;
 
@@ -193,6 +187,11 @@ DB::Block getProfileEvents(
     /// after the queue creation decision was already made during connection setup.
     while (profile_queue && profile_queue->tryPop(curr_block))
     {
+        /// The blocks of the queue are the packets of other servers. They are checked where they are
+        /// received (see `Connection::receiveProfileEvents`), but the columns are appended below by position
+        /// and without a check of their types, so whatever has put a block into the queue, it must fit.
+        checkBlockStructure(curr_block);
+
         auto curr_columns = curr_block.getColumns();
         for (size_t j = 0; j < curr_columns.size(); ++j)
             columns[j]->insertRangeFrom(*curr_columns[j], 0, curr_columns[j]->size());
