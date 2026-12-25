@@ -307,6 +307,33 @@ WHERE event_date >= yesterday() AND name = 'WindowTopKPrefilterTransform' AND qu
         AND log_comment = '05218_window_top_k_prefilter_skew_retry' AND type = 'QueryFinish'
 );
 
+SELECT '-- 40 a chunk of 950001 partitions is examined in 15 parts of up to 65536 partitions, so the prefilter fits';
+SELECT '--     into the memory limit that the query fits into without it. Each part keeps 2 rows of the large partition.';
+SELECT count(), sum(o) FROM (SELECT p, o, rank() OVER (PARTITION BY p ORDER BY o) AS rk FROM (SELECT number % 20 = 0 ? 0 : number AS p, number AS o FROM numbers(1000000))) WHERE rk <= 2
+SETTINGS query_plan_window_top_k_prefilter = 0, max_threads = 1, max_block_size = 1000000, max_memory_usage = 100000000;
+SELECT count(), sum(o) FROM (SELECT p, o, rank() OVER (PARTITION BY p ORDER BY o) AS rk FROM (SELECT number % 20 = 0 ? 0 : number AS p, number AS o FROM numbers(1000000))) WHERE rk <= 2
+SETTINGS query_plan_window_top_k_prefilter = 1, max_threads = 1, max_block_size = 1000000, max_memory_usage = 100000000,
+    log_processors_profiles = 1, log_queries = 1, log_comment = '05218_window_top_k_prefilter_parts';
+SYSTEM FLUSH LOGS query_log, processors_profile_log;
+SELECT '40 rows in and out', sum(input_rows), sum(output_rows) FROM system.processors_profile_log
+WHERE event_date >= yesterday() AND name = 'WindowTopKPrefilterTransform' AND query_id IN
+(
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase()
+        AND log_comment = '05218_window_top_k_prefilter_parts' AND type = 'QueryFinish'
+);
+SELECT '-- 41 a chunk of one-row partitions is given up in its second part, and the next chunk is still pruned.';
+SELECT count() FROM (SELECT p, rank() OVER (PARTITION BY p ORDER BY o) AS rk FROM (SELECT number < 300000 ? number + 1 : 0 AS p, number AS o FROM numbers(600000))) WHERE rk <= 4
+SETTINGS max_threads = 1, max_block_size = 300000, log_processors_profiles = 1, log_queries = 1, log_comment = '05218_window_top_k_prefilter_parts_retry';
+SYSTEM FLUSH LOGS query_log, processors_profile_log;
+SELECT '41 rows in and out', sum(input_rows), sum(output_rows) FROM system.processors_profile_log
+WHERE event_date >= yesterday() AND name = 'WindowTopKPrefilterTransform' AND query_id IN
+(
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase()
+        AND log_comment = '05218_window_top_k_prefilter_parts_retry' AND type = 'QueryFinish'
+);
+
 DROP TABLE t_wtkp_ord;
 DROP TABLE t_wtkp_dyn;
 DROP TABLE t_wtkp_var;

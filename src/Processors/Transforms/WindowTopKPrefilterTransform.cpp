@@ -20,6 +20,9 @@ using PartitionMap = HashMap<UInt128, size_t, UInt128TrivialHash>;
 
 constexpr size_t no_partition = std::numeric_limits<size_t>::max();
 
+/// A chunk with more partitions is examined in parts with separate state, so the memory does not grow with their number.
+constexpr size_t max_partitions = 65536;
+
 }
 
 WindowTopKPrefilterTransform::WindowTopKPrefilterTransform(
@@ -102,98 +105,109 @@ void WindowTopKPrefilterTransform::transform(Chunk & chunk)
         return true;
     };
 
-    /// A hash collision can only over-forward, so the partition key type needs no restriction: a row whose key
-    /// differs from its bucket's first row is forwarded, and one key split across two buckets leaves each bucket
-    /// keeping the best `top_k` of a subset.
-    PartitionMap hash_to_partition;
-    PaddedPODArray<size_t> row_partition(num_rows);
+    PaddedPODArray<size_t> row_partition;
+    row_partition.reserve(std::min(num_rows, max_partitions));
     PaddedPODArray<size_t> partition_first_row;
     PaddedPODArray<size_t> partition_rows;
-    /// Rows that arrived to a partition already holding `top_k` rows: only these can be dropped.
-    size_t over_bound_rows = 0;
 
-    for (size_t row = 0; row < num_rows; ++row)
-    {
-        SipHash hash;
-        for (const auto * column : partition_columns)
-            column->updateHashWithValue(row, hash);
-
-        PartitionMap::LookupResult bucket = nullptr;
-        bool inserted = false;
-        hash_to_partition.emplace(hash.get128(), bucket, inserted);
-        if (inserted)
-        {
-            bucket->getMapped() = partition_first_row.size();
-            partition_first_row.push_back(row);
-            partition_rows.push_back(0);
-
-            /// Still in the first quarter, the heaps of the partitions seen could hold 90% of the chunk and under 10% of
-            /// its rows so far could be dropped: forward the rest unchanged and skip the next chunks for an interval
-            /// that doubles each time.
-            if (row + 1 >= profitability_window && 4 * (row + 1) <= num_rows
-                && 10 * partition_first_row.size() * top_k >= 9 * num_rows && 10 * over_bound_rows < row + 1)
-            {
-                chunks_to_skip = skip_interval;
-                skip_interval = std::max<UInt64>(1, 2 * skip_interval);
-                return;
-            }
-        }
-
-        const size_t partition = bucket->getMapped();
-        if (!inserted && !same_partition(row, partition_first_row[partition]))
-        {
-            row_partition[row] = no_partition;
-            continue;
-        }
-
-        row_partition[row] = partition;
-        if (++partition_rows[partition] > top_k)
-            ++over_bound_rows;
-    }
-
-    skip_interval = 0;
-
-    /// A partition with at most `top_k` rows here keeps all of them, so only the larger ones need a heap.
     size_t kept_rows = num_rows;
-    if (over_bound_rows > 0)
+    /// Over all parts so far; the over-bound rows arrived to a partition already holding `top_k` rows, and only they can be
+    /// dropped.
+    size_t chunk_partitions = 0;
+    size_t chunk_over_bound_rows = 0;
+
+    for (size_t begin = 0, end = 0; begin < num_rows; begin = end)
     {
+        /// A hash collision can only over-forward, so the partition key type needs no restriction: a row whose key
+        /// differs from its bucket's first row is forwarded, and one key split across two buckets leaves each bucket
+        /// keeping the best `top_k` of a subset.
+        PartitionMap hash_to_partition;
+        row_partition.clear();
+        partition_first_row.clear();
+        partition_rows.clear();
+        const size_t over_bound_rows_before = chunk_over_bound_rows;
+
+        for (; end < num_rows && partition_first_row.size() < max_partitions; ++end)
+        {
+            const size_t row = end;
+
+            SipHash hash;
+            for (const auto * column : partition_columns)
+                column->updateHashWithValue(row, hash);
+
+            PartitionMap::LookupResult bucket = nullptr;
+            bool inserted = false;
+            hash_to_partition.emplace(hash.get128(), bucket, inserted);
+            if (inserted)
+            {
+                bucket->getMapped() = partition_first_row.size();
+                partition_first_row.push_back(row);
+                partition_rows.push_back(0);
+                ++chunk_partitions;
+
+                /// Still in the first quarter, the heaps of the partitions seen could hold 90% of the chunk and under 10% of
+                /// its rows so far could be dropped: forward the chunk unchanged and skip the next chunks for an interval
+                /// that doubles each time.
+                if (row + 1 >= profitability_window && 4 * (row + 1) <= num_rows
+                    && 10 * chunk_partitions * top_k >= 9 * num_rows && 10 * chunk_over_bound_rows < row + 1)
+                {
+                    chunks_to_skip = skip_interval;
+                    skip_interval = std::max<UInt64>(1, 2 * skip_interval);
+                    return;
+                }
+            }
+
+            const size_t partition = bucket->getMapped();
+            if (!inserted && !same_partition(row, partition_first_row[partition]))
+            {
+                row_partition.push_back(no_partition);
+                continue;
+            }
+
+            row_partition.push_back(partition);
+            if (++partition_rows[partition] > top_k)
+                ++chunk_over_bound_rows;
+        }
+
+        /// A partition with at most `top_k` rows here keeps all of them, so only the larger ones need a heap.
+        if (chunk_over_bound_rows == over_bound_rows_before)
+            continue;
+
+        if (kept_rows == num_rows)
+            filter.assign(num_rows, static_cast<UInt8>(1));
+
         /// Row indices into the live chunk, arranged as a heap whose front is the worst of the best `top_k`.
         VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> heaps(partition_rows.size());
 
-        filter.resize(num_rows);
-        kept_rows = 0;
-
-        for (size_t row = 0; row < num_rows; ++row)
+        for (size_t row = begin; row < end; ++row)
         {
-            const size_t partition = row_partition[row];
-            UInt8 keep = 1;
+            const size_t partition = row_partition[row - begin];
+            if (partition == no_partition || partition_rows[partition] <= top_k)
+                continue;
 
-            if (partition != no_partition && partition_rows[partition] > top_k)
+            auto & heap = heaps[partition];
+            if (heap.size() < top_k)
             {
-                auto & heap = heaps[partition];
-                if (heap.size() < top_k)
-                {
-                    heap.push_back(row);
-                    std::push_heap(heap.begin(), heap.end(), is_better);
-                }
-                else if (is_better(row, heap.front()))
-                {
-                    std::pop_heap(heap.begin(), heap.end(), is_better);
-                    heap.back() = row;
-                    std::push_heap(heap.begin(), heap.end(), is_better);
-                }
-                else if (is_better(heap.front(), row))
-                {
-                    keep = 0;
-                }
-                /// Otherwise the row ties with the heap's worst entry, so it shares that entry's rank and has to be
-                /// forwarded - but it must not displace anything.
+                heap.push_back(row);
+                std::push_heap(heap.begin(), heap.end(), is_better);
             }
-
-            filter[row] = keep;
-            kept_rows += keep;
+            else if (is_better(row, heap.front()))
+            {
+                std::pop_heap(heap.begin(), heap.end(), is_better);
+                heap.back() = row;
+                std::push_heap(heap.begin(), heap.end(), is_better);
+            }
+            else if (is_better(heap.front(), row))
+            {
+                filter[row] = 0;
+                --kept_rows;
+            }
+            /// Otherwise the row ties with the heap's worst entry, so it shares that entry's rank and has to be
+            /// forwarded - but it must not displace anything.
         }
     }
+
+    skip_interval = 0;
 
     observed_rows += num_rows;
     skipped_rows += num_rows - kept_rows;

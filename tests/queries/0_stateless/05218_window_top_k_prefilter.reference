@@ -343,3 +343,11 @@ nan	nan	2
 39b rows dropped	1
 16394
 39c rows in and out	40000	24596
+-- 40 a chunk of 950001 partitions is examined in 15 parts of up to 65536 partitions, so the prefilter fits
+--     into the memory limit that the query fits into without it. Each part keeps 2 rows of the large partition.
+950002	475000000020
+950002	475000000020
+40 rows in and out	1000000	950030
+-- 41 a chunk of one-row partitions is given up in its second part, and the next chunk is still pruned.
+300004
+41 rows in and out	600000	300004
