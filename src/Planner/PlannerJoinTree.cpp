@@ -1796,8 +1796,7 @@ void pushOrderByIntoView(
     }
 
     /// Clone and add ORDER BY/LIMIT to the view's inner query.
-    /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE,
-    /// etc.) by going through SortNode::toAST instead of rebuilding the AST.
+    /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE, etc.).
     ASTPtr modified = inner->clone();
     sel = modified->as<ASTSelectWithUnionQuery>()->list_of_selects->children[0]->as<ASTSelectQuery>();
 
@@ -1845,9 +1844,8 @@ void pushOrderByIntoView(
     /// query may fail (e.g. `SQL SECURITY DEFINER`, table functions, missing
     /// access); in that case we conservatively skip the optimization.
     ///
-    /// The pushed key is resolved again in the scope of the view, where the name of an
-    /// output column without an alias (e.g. `plus(a, 1)`) can belong to a source column
-    /// or to nothing. Only push when every key resolves to the output column itself.
+    /// The pushed key is resolved in the scope of the view, where the name of an output column
+    /// without an alias (e.g. `plus(a, 1)`) can belong to a source column or to nothing.
     try
     {
         auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
