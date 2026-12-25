@@ -104,6 +104,28 @@ SYSTEM FLUSH LOGS query_log;
 SELECT read_rows FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05873_read_time_g4' AND type = 'QueryFinish';
 
+-- Under parallel replicas a read task evaluates the indexes over its own marks, which rarely start at the first mark of the part.
+SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
+    parallel_replicas_for_non_replicated_merge_tree = 1, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_evaluate_skip_indexes_per_task = 1, use_skip_indexes_on_data_read = 1, use_indexes_refiner_in_read_pools = 0;
+SELECT count(), sum(k) FROM t_pk WHERE k = 9999 OR b = 9999
+SETTINGS parallel_replicas_mark_segment_size = 16, log_comment = '05873_per_task';
+SELECT count(), sum(k) FROM t_g4 WHERE k = 9999 OR b = 9999
+SETTINGS parallel_replicas_mark_segment_size = 128, max_threads = 2, log_comment = '05873_per_task_g4';
+SET enable_parallel_replicas = 0;
+
+SYSTEM FLUSH LOGS query_log;
+SELECT i.log_comment, sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) > 0, sum(q.read_rows) < 1000
+FROM system.query_log AS q
+INNER JOIN
+(
+    SELECT query_id, log_comment FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment LIKE '05873_per_task%'
+) AS i ON q.initial_query_id = i.query_id
+WHERE q.type = 'QueryFinish' AND NOT q.is_initial_query
+GROUP BY i.log_comment
+ORDER BY i.log_comment;
+
 DROP TABLE t_pk;
 DROP TABLE t_two;
 DROP TABLE t_group;
