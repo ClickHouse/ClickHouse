@@ -3004,6 +3004,20 @@ struct ToRelativeDayNumImpl
     using FactorTransform = ZeroTransform;
 };
 
+/// Factor transform for `toRelativeHourNum`. `DateLUTImpl::toRelativeHourNum` uses different formulas
+/// for times before and after the Unix epoch (in whole-hour time zones the pre-epoch values are shifted
+/// by +24 hours, so `1969-12-31 23:00:00 UTC` gives 23 and `1970-01-01 00:00:00 UTC` gives 0).
+/// The values are kept for compatibility, because they are stored in existing partition and sorting keys,
+/// but the function is monotonic only on each side of the epoch, not on a range that crosses it.
+struct ToRelativeHourNumEpochSideTransform
+{
+    static constexpr auto name = "ToRelativeHourNumEpochSide";
+    static UInt16 execute(Int64 t, const DateLUTImpl &) { return t >= 0; }
+    static UInt16 execute(UInt32, const DateLUTImpl &) { return 1; }
+    static UInt16 execute(Int32 d, const DateLUTImpl & time_zone) { return time_zone.toDate(ExtendedDayNum(d)) >= 0; }
+    static UInt16 execute(UInt16 d, const DateLUTImpl & time_zone) { return time_zone.toDate(ExtendedDayNum(d)) >= 0; }
+};
+
 template <ResultPrecision precision_>
 struct ToRelativeHourNumImpl
 {
@@ -3040,7 +3054,7 @@ struct ToRelativeHourNumImpl
     }
     static constexpr bool hasPreimage() { return false; }
 
-    using FactorTransform = ZeroTransform;
+    using FactorTransform = ToRelativeHourNumEpochSideTransform;
 };
 
 template <ResultPrecision precision_>

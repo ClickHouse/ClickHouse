@@ -1,20 +1,15 @@
--- 1. Monotonicity across epoch (UTC, America/New_York, Europe/London, Asia/Kolkata)
-America/New_York	1
-Asia/Kolkata	1
-Europe/London	1
-UTC	1
--- 2. Pre-epoch UTC values clamp to 0 (matching toRelativeMinuteNum)
-1969-12-31 20:00:00.000	0
-1969-12-31 23:00:00.000	0
-1969-12-31 23:59:59.999	0
+-- 1. Values are unchanged
+1969-12-31 20:00:00.000	20
+1969-12-31 23:00:00.000	23
+1969-12-31 23:59:59.999	23
 1970-01-01 00:00:00.000	0
 1970-01-01 01:00:00.000	1
-1970-01-01 02:00:00.000	2
--- 3. MergeTree PARTITION BY toRelativeHourNum(d) range pruning (UTC)
-4	4
--- 4. MergeTree ORDER BY d primary-key pruning (UTC)
-3	3	0	0
--- 5. Date32 ORDER BY d primary-key pruning (America/New_York)
-3	3
--- 6. Extended results & dateDiff remain consistent
-0	0	2
+-- 2. PARTITION BY toRelativeHourNum(d): range across the epoch and equality on a pre-epoch row
+4	1	3
+-- 3. ORDER BY d, condition on toRelativeHourNum(d)
+1	1	3
+-- 4. Date32 ORDER BY d (America/New_York)
+2	2
+-- 5. ReplacingMergeTree ORDER BY toRelativeHourNum(d) keeps distinct pre-epoch keys
+1969-12-31 21:00:00	1
+1969-12-31 22:00:00	2
