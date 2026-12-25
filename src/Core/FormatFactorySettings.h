@@ -197,7 +197,7 @@ Treat inserted enum values in TSV formats as enum indices.
 )", 0) \
     DECLARE(Bool, input_format_null_as_default, true, R"(
 Enables or disables the initialization of [NULL](/reference/syntax#literals) fields with [default values](/reference/statements/create/table#default_values), if data type of these fields is not [nullable](/reference/data-types/nullable).
-If column type is not nullable and this setting is disabled, then inserting `NULL` causes an exception. If column type is nullable, then `NULL` values are inserted as is, regardless of this setting.
+If column type is not nullable and this setting is disabled, then inserting `NULL` causes an exception. If column type is nullable, or is [Dynamic](/reference/data-types/dynamic) or [Variant](/reference/data-types/variant), which store `NULL` themselves, then `NULL` values are inserted as is, regardless of this setting.
 
 This setting is applicable for most input formats.
 

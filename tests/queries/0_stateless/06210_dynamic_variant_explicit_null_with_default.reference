@@ -1,0 +1,35 @@
+Values
+1	\N	None	\N	None	7
+2	42	UInt8	d	String	7
+3	ab	String	ab	String	3
+4	\N	None	\N	None	7
+JSONEachRow
+1	\N	None	\N	None	7
+2	42	UInt8	d	String	7
+JSONCompactEachRow
+1	\N	None	\N	None	7
+CSV
+1	\N	None	\N	None	7
+TSV
+1	\N	None	\N	None	7
+TSVRaw
+1	\N	None	\N	None	7
+CustomSeparated
+1	\N	None	\N	None	7
+CustomSeparated Quoted
+1	\N	None	\N	None	7
+CustomSeparated JSON
+1	\N	None	\N	None	7
+CustomSeparated CSV
+1	\N	None	\N	None	7
+Regexp
+1	\N	None	\N	None	7
+TSKV
+1	\N	None	\N	None	7
+2	42	UInt8	d	String	7
+MySQLDump
+1	\N	None	\N	None	7
+JSONStringsEachRow
+1	\N	None	7
+Freeform
+app:	\N	None
