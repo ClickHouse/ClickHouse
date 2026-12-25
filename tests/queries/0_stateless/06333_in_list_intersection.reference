@@ -18,7 +18,7 @@ WHERE __table1.x = 2
 -- other types
 WHERE __table1.s = \'2\'
 WHERE (__table1.lc = \'2\') AND (__table1.y = 1)
-WHERE __table1.d IN (\'2024-01-03\', \'2024-01-04\')
+WHERE __table1.d IN _CAST((\'2024-01-03\', \'2024-01-04\'), \'Tuple(Date, Date)\')
 WHERE __table1.e = _CAST(2, \'Enum8(\\\'a\\\' = 1, \\\'b\\\' = 2, \\\'c\\\' = 3)\')
 -- kept: one list, lists of different expressions, a float, a Nullable, a constant that is not a value of the type,
 -- excluded lists alone, a chain of equalities alone, a subquery, a non-deterministic function

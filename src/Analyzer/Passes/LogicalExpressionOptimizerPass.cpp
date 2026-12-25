@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -1549,6 +1550,39 @@ static AddComparisonFilterResult addComparisonFilter(
 using IndexedNode = std::pair<size_t, QueryTreeNodePtr>;
 using IndexedNodes = std::vector<IndexedNode>;
 
+/// A constant and its value converted to the type of the expression that it is compared with.
+using ConvertedConstant = std::pair<const ConstantNode *, Field>;
+
+static QueryTreeNodePtr makeInList(const std::vector<ConvertedConstant> & constants, const DataTypePtr & expression_type)
+{
+    const auto value_type = removeNullable(expression_type);
+    const auto * enum_type = dynamic_cast<const IDataTypeEnum *>(value_type.get());
+    const DataTypePtr element_type = enum_type ? make_intrusive<DataTypeString>() : value_type;
+
+    Tuple values;
+    values.reserve(constants.size());
+    DataTypes types;
+    types.reserve(constants.size());
+    for (const auto & [constant, converted_value] : constants)
+    {
+        /// The type of an `Enum` is its whole definition, too long to repeat for every value.
+        if (isEnum(removeNullable(removeLowCardinality(constant->getResultType()))) && !isVariant(value_type))
+        {
+            values.push_back(enum_type ? Field(enum_type->castToName(converted_value)) : converted_value);
+            types.push_back(element_type);
+        }
+        else
+        {
+            /// Deriving the type from the `Field` value instead would collapse `DateTime` to `UInt32` and so on,
+            /// and the list would hold different values than the comparisons it replaces.
+            values.push_back(constant->getValue());
+            types.push_back(constant->getResultType());
+        }
+    }
+
+    return std::make_shared<ConstantNode>(std::move(values), make_intrusive<DataTypeTuple>(std::move(types)));
+}
+
 /// Convert surviving notEquals chains to NOT IN when the chain is long enough.
 /// Output is appended to `output` with original indices for deterministic sorting.
 static void convertNotEqualsChainToNotIn(
@@ -1587,10 +1621,8 @@ static void convertNotEqualsChainToNotIn(
         const auto expr_type = removeLowCardinality(expression.node->getResultType());
 
         size_t min_index = not_equals_entries.front().first;
-        Tuple args;
-        args.reserve(not_equals_entries.size());
-        DataTypes tuple_element_types;
-        tuple_element_types.reserve(not_equals_entries.size());
+        std::vector<ConvertedConstant> constants;
+        constants.reserve(not_equals_entries.size());
         bool all_constants_convert_losslessly = true;
         for (auto & [idx, not_equals] : not_equals_entries)
         {
@@ -1606,12 +1638,11 @@ static void convertNotEqualsChainToNotIn(
                 chassert(literal);
             }
 
-            args.push_back(literal->getValue());
-            tuple_element_types.push_back(literal->getResultType());
-
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-            if (!tryConvertToColumnType(literal, expr_type, context))
+            if (auto converted_value = tryConvertToColumnType(literal, expr_type, context))
+                constants.emplace_back(literal, std::move(*converted_value));
+            else
                 all_constants_convert_losslessly = false;
         }
 
@@ -1621,10 +1652,7 @@ static void convertNotEqualsChainToNotIn(
             continue;
         }
 
-        /// Carry the resolved constant types over: deriving them from the `Field` values instead
-        /// would collapse `DateTime` to `UInt32`, an Enum to its underlying integer and so on, and
-        /// the resulting `notIn` would compare different values than the notEquals it replaces.
-        auto rhs_node = std::make_shared<ConstantNode>(std::move(args), make_intrusive<DataTypeTuple>(std::move(tuple_element_types)));
+        auto rhs_node = makeInList(constants, expr_type);
 
         auto not_in_function = std::make_shared<FunctionNode>(*not_in_function_name);
         not_in_function->markAsOperator();
@@ -3144,16 +3172,34 @@ private:
             const auto expression_type = removeLowCardinality(expression.node->getResultType());
             const bool is_single_value = values.size() == 1;
             const String function_name = is_single_value ? "equals" : *in_function_name;
+            /// The type of an `Enum` is its whole definition, so the values of a list are written by name.
+            const auto * enum_type = dynamic_cast<const IDataTypeEnum *>(expression_type.get());
+            const bool is_enum_list = enum_type && !is_single_value;
+            if (is_enum_list)
+            {
+                for (auto & value : values)
+                    value = enum_type->castToName(value);
+            }
             /// An integer and a string are written as the literal, the other types need the type of the expression.
-            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
+            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type) || is_enum_list;
             /// A literal that is not negative is unsigned.
-            if (is_single_value && values.front().getType() == Field::Types::Int64 && values.front().safeGet<Int64>() >= 0)
-                values.front() = static_cast<UInt64>(values.front().safeGet<Int64>());
-            auto constant = is_single_value
-                ? (is_plain_literal ? std::make_shared<ConstantNode>(std::move(values.front()))
-                                    : std::make_shared<ConstantNode>(std::move(values.front()), expression_type))
-                : std::make_shared<ConstantNode>(
-                    Tuple(values.begin(), values.end()), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
+            if (is_single_value || is_plain_literal)
+            {
+                for (auto & value : values)
+                {
+                    if (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() >= 0)
+                        value = static_cast<UInt64>(value.safeGet<Int64>());
+                }
+            }
+            Field constant_value = is_single_value ? values.front() : Field(Tuple(values.begin(), values.end()));
+            std::shared_ptr<ConstantNode> constant;
+            if (is_plain_literal)
+                constant = std::make_shared<ConstantNode>(std::move(constant_value));
+            else if (is_single_value)
+                constant = std::make_shared<ConstantNode>(std::move(constant_value), expression_type);
+            else
+                constant = std::make_shared<ConstantNode>(
+                    std::move(constant_value), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
 
             auto intersection = std::make_shared<FunctionNode>(function_name);
             intersection->markAsOperator();
@@ -3865,10 +3911,8 @@ private:
                 const auto * variant = typeid_cast<const DataTypeVariant *>(&type);
                 return isDynamic(type) || (variant && variant->getVariants().size() > 1);
             };
-            Tuple args;
-            args.reserve(equals_functions.size());
-            DataTypes tuple_element_types;
-            /// first we create tuple from RHS of equals functions
+            std::vector<ConvertedConstant> constants;
+            constants.reserve(equals_functions.size());
             for (const auto & equals : equals_functions)
             {
                 is_any_nullable |= removeLowCardinality(equals->getResultType())->isNullable();
@@ -3884,13 +3928,12 @@ private:
                     chassert(literal);
                 }
 
-                args.push_back(literal->getValue());
-                tuple_element_types.push_back(literal->getResultType());
-
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
-                if (!tryConvertToColumnType(literal, expr_type, getContext()))
+                if (auto converted_value = tryConvertToColumnType(literal, expr_type, getContext()))
+                    constants.emplace_back(literal, std::move(*converted_value));
+                else
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
@@ -3903,7 +3946,7 @@ private:
                 continue;
             }
 
-            auto rhs_node = std::make_shared<ConstantNode>(std::move(args), make_intrusive<DataTypeTuple>(std::move(tuple_element_types)));
+            auto rhs_node = makeInList(constants, expr_type);
 
             auto in_function = std::make_shared<FunctionNode>(*in_function_name);
             in_function->markAsOperator();

@@ -1,0 +1,60 @@
+-- a Date is compared with a DateTime
+2024-01-02
+2024-01-02
+2024-01-03
+2024-01-03
+2024-01-04
+2024-01-04
+-- chains of = and of != in an aggregate function
+6	6
+6	6
+6	6
+10	2
+10	2
+6	6
+6	6
+6
+-- one integer of each list is of a wider type than its literal
+4	8
+4	8
+4	8
+4	8
+4	8
+2	10
+4	8
+-- a chain in a key of GROUP BY
+0	6
+1	6
+-- intersected lists
+4
+4
+4
+6
+-- long lists
+12
+8
+-- the chains become lists
+WHERE __table1.i32 IN _CAST((1, 2, -1), \'Tuple(Int32, Int32, Int32)\')
+WHERE __table1.i32 NOT IN _CAST((1, 2, -1), \'Tuple(Int32, Int32, Int32)\')
+-- a shard does not fold a cast of 1 MiB or more, so such a list is sent without its type
+1
+1	0
+8
+-- a list whose literal keeps its type is sent as it is written
+WHERE __table1.i64 IN (0, 255, 256, 65535, 65536, 4294967295, 4294967296, 18446744073709551615, -1, -128, -129, -32768, -32769, -2147483648, -2147483649, -9223372036854775808, 1.5, true, NULL)
+WHERE (__table1.i64, __table1.lc) IN ((1, \'a\'), (-300, \'b\'))
+WHERE __table1.e IN (\'b\', \'c\')
+WHERE __table1.e IN (\'a\', \'b\', \'d\')
+WHERE __table1.e NOT IN (\'a\', \'b\', \'d\')
+WHERE toString(__table1.e) IN (\'a\', \'b\', \'d\')
+-- an Enum constant goes to the list in the type of the expression
+6	6
+10	2
+WHERE __table1.i32 IN _CAST((1, 2, 4), \'Tuple(Int32, Int32, Int32)\')
+WHERE __table1.e IN (\'a\', \'b\', \'d\')
+-- an Enum in a tuple is compared by name with a String and by value with an Enum
+4	8
+4	8
+-- a chain that is kept can have an Enum value that is not in the definition
+2
+4

@@ -8,6 +8,7 @@
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Common/SipHash.h>
@@ -30,6 +31,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <algorithm>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -55,6 +57,41 @@ bool holdsInteger(const Field & value)
     else
         return value.getType() == Field::Types::Int64 && value.safeGet<Int64>() >= std::numeric_limits<T>::min()
             && value.safeGet<Int64>() <= std::numeric_limits<T>::max();
+}
+
+bool isTypeOfLiteral(const Field & value, const DataTypePtr & type)
+{
+    /// `Bool` is written as `true` or `false`.
+    if (type->hasCustomName())
+        return isBool(type) && holdsInteger<UInt8>(value) && value.safeGet<UInt64>() <= 1;
+
+    /// The parser gives an integer the smallest type that holds it, a signed one only if it is negative.
+    const bool is_negative = value.getType() == Field::Types::Int64 && value.safeGet<Int64>() < 0;
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8: return holdsInteger<UInt8>(value);
+        case TypeIndex::UInt16: return holdsInteger<UInt16>(value) && !holdsInteger<UInt8>(value);
+        case TypeIndex::UInt32: return holdsInteger<UInt32>(value) && !holdsInteger<UInt16>(value);
+        case TypeIndex::UInt64: return holdsInteger<UInt64>(value) && !holdsInteger<UInt32>(value);
+        case TypeIndex::Int8: return is_negative && holdsInteger<Int8>(value);
+        case TypeIndex::Int16: return is_negative && holdsInteger<Int16>(value) && !holdsInteger<Int8>(value);
+        case TypeIndex::Int32: return is_negative && holdsInteger<Int32>(value) && !holdsInteger<Int16>(value);
+        case TypeIndex::Int64: return is_negative && !holdsInteger<Int32>(value);
+        case TypeIndex::Float64: return value.getType() == Field::Types::Float64;
+        case TypeIndex::String: return value.getType() == Field::Types::String;
+        case TypeIndex::Nullable: return type->onlyNull() && value.isNull();
+        case TypeIndex::Tuple:
+        {
+            checkStackSize();
+
+            const auto & tuple_type = assert_cast<const DataTypeTuple &>(*type);
+            if (tuple_type.hasExplicitNames() || value.getType() != Field::Types::Tuple)
+                return false;
+            return std::ranges::equal(value.safeGet<Tuple>(), tuple_type.getElements(), isTypeOfLiteral);
+        }
+        default: return false;
+    }
 }
 
 /// Whether the size-1 column of `type` built from `value` holds exactly `value`, i.e. `convertFieldToType` leaves it
@@ -451,6 +488,26 @@ DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
     }
 
     return applyVisitor(FieldToDataType(), value);
+}
+
+bool ConstantNode::literalKeepsType() const
+{
+    const auto type = getResultType();
+    const auto deferred_values = tryGetDeferredValues();
+    if (!deferred_values)
+        return isTypeOfLiteral(getValue(), type);
+
+    bool keeps_type = true;
+    const auto & element_types = getElementTypes(type);
+    forEachDeferredElement(*deferred_values, element_types, [&]<typename T>(size_t i, T element)
+    {
+        if constexpr (!is_string_element<T>)
+        {
+            using Integer = std::conditional_t<std::is_unsigned_v<T>, UInt64, Int64>;
+            keeps_type = keeps_type && isTypeOfLiteral(Field(static_cast<Integer>(element)), element_types[i]);
+        }
+    });
+    return keeps_type;
 }
 
 bool ConstantNode::receivedFromInitiatorServer() const
