@@ -1,0 +1,3 @@
+Tuple(AggregateFunction(sum, UInt8), UInt64)
+Tuple(AggregateFunction(sum, UInt8), UInt64)
+UInt8
