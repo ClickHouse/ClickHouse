@@ -86,6 +86,11 @@ public:
     /// a `TimeSeries` table, its target, or a table behind that target.
     static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
 
+    /// Throws if the ALTER changes or removes the `DEFAULT` of the column `id` of the inner tags table of a `TimeSeries` table:
+    /// the stored identifiers were calculated with that expression.
+    static void checkAlterOfInnerTableIsPossible(
+        const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
+
     void readImpl(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -169,6 +174,9 @@ private:
     /// see `clearCachesOfTablesWritingTo`.
     void registerInnerTargets();
     void unregisterInnerTargets();
+
+    /// Whether the table is the inner tags table of a `TimeSeries` table of this server, whatever its name is now.
+    static bool isInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context);
 
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;

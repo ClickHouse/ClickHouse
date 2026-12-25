@@ -1,0 +1,40 @@
+-- the DEFAULT is changed or removed
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id REMOVE DEFAULT: refused, same
+MODIFY COLUMN id UInt64 MATERIALIZED cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 MATERIALIZED sipHash64(tags): refused, same
+RENAME COLUMN tags TO labels: refused, same
+ADD COLUMN x UInt8, MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+-- the DEFAULT stays
+MODIFY COLUMN id CODEC(ZSTD(3)): accepted, same
+COMMENT COLUMN id 'The identifier': accepted, same
+MODIFY COLUMN id UInt64: accepted, same
+MODIFY COLUMN id UInt64 DEFAULT sipHash64(tags): accepted, same
+MODIFY COLUMN IF EXISTS no_such_column DEFAULT 1: accepted, same
+ADD COLUMN extra UInt8: accepted, same
+RENAME COLUMN extra TO renamed_extra: accepted, same
+-- through an alias
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id CODEC(ZSTD(1)): accepted, same
+-- the inner table is renamed
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+-- id is not in the sorting key
+MODIFY COLUMN id UInt64 ALIAS cityHash64(tags): refused, same
+MODIFY COLUMN id UInt64 EPHEMERAL: refused, same
+RENAME COLUMN id TO identifier: refused, same
+CLEAR COLUMN id: accepted, same
+DROP COLUMN id: refused, same
+-- the generated DEFAULT
+MODIFY COLUMN id <generated type and DEFAULT>: accepted, same
+MODIFY COLUMN id REMOVE DEFAULT: refused, same
+-- a database without UUIDs
+MODIFY COLUMN id DEFAULT cityHash64(tags): refused, same
+MODIFY COLUMN id CODEC(ZSTD(3)): accepted, same
+-- an ordinary table
+MODIFY COLUMN id DEFAULT cityHash64(tags): accepted, changed
+MODIFY COLUMN id REMOVE DEFAULT: accepted, changed
+-- an external tags table
+MODIFY COLUMN id DEFAULT cityHash64(tags): accepted, changed
+-- the setting id_generator of an earlier version
+id_generator = 'sipHash64(tags)'

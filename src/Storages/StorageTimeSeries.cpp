@@ -6,6 +6,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
@@ -40,6 +41,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -82,6 +84,7 @@ namespace TimeSeriesSetting
 
 namespace ErrorCodes
 {
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -99,7 +102,7 @@ namespace
     /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
     /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
     /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
-    /// found here stay usable while the mutex is held. Only their names are taken under the mutex.
+    /// found here stay usable while the mutex is held. Only their names and targets are read under the mutex.
     struct InnerTargetOwners
     {
         std::mutex mutex;
@@ -637,6 +640,91 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
         /// of a table which doesn't write here costs only a repeated write of its rows.
         insertAtEnd(tables_to_visit, DatabaseCatalog::instance().getReferentialDependents(id));
     }
+}
+
+bool StorageTimeSeries::isInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context)
+{
+    if (table_id.hasUUID())
+    {
+        auto & inner_target_owners = getInnerTargetOwners();
+        std::lock_guard lock{inner_target_owners.mutex};
+        auto [begin, end] = inner_target_owners.owners.equal_range(table_id.uuid);
+        for (auto it = begin; it != end; ++it)
+        {
+            const auto * target = it->second->tryGetTarget(ViewTarget::Tags);
+            if (target && target->is_inner_table && target->table_id.uuid == table_id.uuid)
+                return true;
+        }
+    }
+
+    /// In a database without UUIDs an inner table is known by its name.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    if (!database)
+        return false;
+
+    auto owner = castStorage<StorageTimeSeries>(tryGetOwnerStorage(database, table_id.table_name, local_context), DeferredTable::Skip);
+    return owner && owner->isInnerTable(ViewTarget::Tags) && owner->tryGetTargetTableID(ViewTarget::Tags, local_context) == table_id;
+}
+
+void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
+    const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context)
+{
+    /// A replica must apply what its initiator has already committed.
+    if (isSecondaryDDLReplay(local_context))
+        return;
+
+    const auto * id_column = columns.tryGet(TimeSeriesColumnNames::ID);
+    if (!id_column)
+        return;
+
+    const auto & id_default = id_column->default_desc;
+
+    auto changes_id_default = [&](const AlterCommand & command)
+    {
+        if (command.ignore)
+            return false;
+
+        const bool is_id = command.column_name == TimeSeriesColumnNames::ID;
+
+        if (command.type == AlterCommand::MODIFY_COLUMN)
+        {
+            if (!is_id)
+                return false;
+            if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+                || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+                return true;
+            if (!command.default_expression)
+                return false;
+            ColumnDefault new_default;
+            new_default.kind = command.default_kind;
+            new_default.expression = command.default_expression;
+            return !(new_default == id_default);
+        }
+
+        if (command.type == AlterCommand::DROP_COLUMN)
+            return is_id && !command.clear && !command.partition;
+
+        if (command.type == AlterCommand::RENAME_COLUMN)
+        {
+            if (is_id)
+                return true;
+            /// The new name of the column is written to the expression.
+            IdentifierNameSet names;
+            if (id_default.expression)
+                id_default.expression->collectIdentifierNames(names);
+            return names.contains(command.column_name);
+        }
+
+        return false;
+    };
+
+    if (std::ranges::none_of(commands, changes_id_default) || !isInnerTagsTable(table_id, local_context))
+        return;
+
+    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+        "Cannot change or remove the DEFAULT expression of column `id` of the inner tags table of a TimeSeries table: "
+        "the same time series would get another identifier");
 }
 
 
@@ -1703,6 +1791,9 @@ The type and the `DEFAULT` expression used to generate identifiers can be custom
 CREATE TABLE my_table ENGINE=TimeSeries
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))
 ```
+
+The `DEFAULT` expression can't be changed later, because the same time series would get another identifier.
+Since version 27.1, an `ALTER` of the inner tags table which changes or removes this expression is refused.
 
 The `id` column can be of any comparable non-Nullable type. The `id` types declared in the samples and tags inner tables must match.
 

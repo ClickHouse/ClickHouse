@@ -3,6 +3,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -543,6 +544,7 @@ void StorageAlias::forwardAlter(
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
     target_storage->checkAlterIsPossible(commands, local_context);
+    StorageTimeSeries::checkAlterOfInnerTableIsPossible(target_storage_id, target_metadata->getColumns(), commands, local_context);
     if (auto * inner_alias = target_storage->as<StorageAlias>())
         inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));
     else
