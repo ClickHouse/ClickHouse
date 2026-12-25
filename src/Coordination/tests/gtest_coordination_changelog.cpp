@@ -1914,7 +1914,7 @@ public:
     static bool isLiveChangelog(const String & path)
     {
         const auto name = fs::path(path).filename().string();
-        return name.starts_with("changelog_") && path.find("detached") == String::npos;
+        return name.starts_with("changelog_") && !path.contains("detached");
     }
 
     void moveFile(const String & from_path, const String & to_path) override
