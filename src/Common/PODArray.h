@@ -369,7 +369,7 @@ public:
     }
 
     template <typename It1, typename It2>
-    void assertNotIntersects(It1 from_begin [[maybe_unused]], It2 from_end [[maybe_unused]])
+    void assertNotIntersects(It1 from_begin, It2 from_end)
     {
 #if !defined(NDEBUG)
         const char * ptr_begin = reinterpret_cast<const char *>(&*from_begin);
@@ -377,6 +377,8 @@ public:
 
         /// Also it's safe if the range is empty.
         chassert(!((ptr_begin >= c_start && ptr_begin < c_end) || (ptr_end > c_start && ptr_end <= c_end)) || (ptr_begin == ptr_end));
+#else
+        UNUSED(from_begin, from_end);
 #endif
     }
 
