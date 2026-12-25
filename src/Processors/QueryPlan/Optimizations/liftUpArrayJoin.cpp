@@ -67,7 +67,7 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         for (const auto & node : expression.getNodes())
             if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != pinned_columns.front())
                 split_nodes.insert(&node);
-        return expression.split(std::move(split_nodes), /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
+        return expression.split(split_nodes, /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
     }();
 
     /// No actions can be moved before ARRAY JOIN.

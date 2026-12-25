@@ -644,7 +644,7 @@ void ColumnFunction::applyReplacements(ColumnsWithTypeAndName & columns, Replace
     }
 }
 
-ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & reduced) const
+ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & reduced, bool keep_replicated) const
 {
     if (const auto * reduced_column = reduced.find(*this))
     {
@@ -692,7 +692,7 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
             for (auto & col : columns)
             {
                 if (const ColumnFunction * arg = checkAndGetShortCircuitArgument(col.column))
-                    col = arg->reduceImpl(dry_run, reduced);
+                    col = arg->reduceImpl(dry_run, reduced, /*keep_replicated=*/ true);
             }
         }
     }
@@ -706,10 +706,13 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
         ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
     res.column = function->execute(columns, res.type, elements_size, dry_run);
-    /// The result can be lazily replicated (ColumnReplicated), e.g. when the lambda just returns a captured column. Materialize it here so
-    /// consumers of reduce don't have to handle ColumnReplicated.
-    res.column = res.column->convertToFullColumnIfReplicated();
-    if (!columnMatchesType(*res.column, *res.type))
+    /// A nested ordinary function can execute on the distinct rows before replication.
+    /// Keep public results, shared cache entries and low-cardinality conversion materialized.
+    if (!keep_replicated || shared_node || recursively_convert_result_to_full_column_if_low_cardinality)
+        res.column = res.column->convertToFullColumnIfReplicated();
+
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(res.column.get());
+    if (!columnMatchesType(replicated ? *replicated->getNestedColumn() : *res.column, *res.type))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Unexpected return type from {}. Expected {}. Got {}",

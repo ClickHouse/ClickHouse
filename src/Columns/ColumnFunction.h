@@ -252,7 +252,7 @@ private:
     /// The positions of the replaced columns, with the new columns.
     using Replacements = VectorWithMemoryTracking<std::pair<size_t, ColumnWithTypeAndName>>;
 
-    ColumnWithTypeAndName reduceImpl(bool dry_run, ReducedColumns & reduced) const;
+    ColumnWithTypeAndName reduceImpl(bool dry_run, ReducedColumns & reduced, bool keep_replicated = false) const;
     /// Returns the replacements of the arguments of `function` that are already reduced, and of those inside its lazy executed arguments.
     /// A lazy executed argument of a short-circuit function stays lazy, because the function executes it only on some rows. One of
     /// `and`/`or` is not replaced: they execute the arguments that are not lazy first, so the lazy ones before it would get fewer rows.
