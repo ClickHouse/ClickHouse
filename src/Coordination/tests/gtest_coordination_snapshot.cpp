@@ -3147,18 +3147,21 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
             "Root node / of the snapshot");
     }
 
+    /// A path is written as its length and its bytes.
     /// `parentNodePath("xa")` is `xa`, so a walk up from it never reaches the root. The orphan `/a/b` starts such walks.
     expect_corrupted(
-        write_snapshot([&](auto & nodes)
-        {
-            add_node(nodes, "/a");
-            add_node(nodes, "/a/b");
-            nodes.removeCommittedNode("/a");
-            add_node(nodes, "xa");
-        }),
+        replace_bytes(
+            write_snapshot([&](auto & nodes)
+            {
+                add_node(nodes, "/a");
+                add_node(nodes, "/a/b");
+                nodes.removeCommittedNode("/a");
+                add_node(nodes, "/Z");
+            }),
+            "\x02/Z",
+            "\x02xa"),
         "Node path xa of the snapshot does not start with '/' or ends with '/'");
 
-    /// A path is written as its length and its bytes.
     const auto snapshot_with_path = [&](std::initializer_list<std::string_view> written_paths, std::string_view from, std::string_view to)
     {
         return replace_bytes(
