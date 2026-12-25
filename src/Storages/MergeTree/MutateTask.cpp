@@ -23,6 +23,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -731,7 +732,7 @@ static NameSet collectIndicesRebuiltByMutation(
                 old_type = part_column->type;
             else if (const auto * missing = serialization_infos.getMissingColumnInfo(markerName(command.column_name));
                      missing && !missing->type_name.empty())
-                old_type = DataTypeFactory::instance().get(missing->type_name);
+                old_type = getStoredDataType(missing->type_name);
 
             if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 type_changed_columns.insert(command.column_name);
@@ -5642,9 +5643,10 @@ bool MutateTask::prepare()
             && source_ttl_infos.columns_ttl.empty() && source_ttl_infos.rows_where_ttl.empty()
             && source_ttl_infos.moves_ttl.empty() && source_ttl_infos.recompression_ttl.empty()
             && source_ttl_infos.group_by_ttl.empty()
-            /// `MergeTreeDataPartTTLInfo::update` starts `max` at zero, so for a part whose TTL values are
-            /// all negative (before the epoch) the stored `max` is that zero sentinel rather than the real
-            /// maximum. Shifting it would record a bogus upper bound, so such a part is not eligible.
+            /// Older versions of `MergeTreeDataPartTTLInfo::update` started `max` at zero, and a zero TTL still
+            /// clamps `max` to zero, so for a part whose TTL values are all negative (before the epoch) the
+            /// stored `max` can be that zero sentinel rather than the real maximum. Shifting it would record
+            /// a bogus upper bound, so such a part is not eligible.
             && source_ttl_infos.table_ttl.max > 0;
 
         /// The delta proof below requires the part's stored TTL expression to shift the same column that
@@ -5973,8 +5975,11 @@ bool MutateTask::prepare()
 
         /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
-                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+        {
+            const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+            DeleteBitmapFileOps::removeClonedBitmaps(*part, sync);
+            ctx->hardlinked_files.hardlinks_from_source_part.erase(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
@@ -6418,8 +6423,7 @@ bool MutateTask::prepare()
 
         /// The UNIQUE KEY commit writes the result's bitmaps.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
-                ctx->files_to_rename.emplace_back(file.fileName(), "");
+            ctx->files_to_rename.emplace_back(DeleteBitmapFileOps::PACKED_FILE_NAME, "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state
