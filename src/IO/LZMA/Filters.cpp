@@ -27,7 +27,7 @@ ALWAYS_INLINE inline const UInt8 * findCallOrJump(const UInt8 * pos, const UInt8
 #if defined(__SSE2__)
     const __m128i mask = _mm_set1_epi8(static_cast<char>(0xFE));
     const __m128i opcode = _mm_set1_epi8(static_cast<char>(0xE8));
-    while (pos + 16 <= end)
+    while (end - pos >= 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
         UInt32 found = static_cast<UInt32>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(bytes, mask), opcode)));
@@ -38,7 +38,7 @@ ALWAYS_INLINE inline const UInt8 * findCallOrJump(const UInt8 * pos, const UInt8
 #elif CH_SIMD_ARM
     const uint8x16_t mask = vdupq_n_u8(0xFE);
     const uint8x16_t opcode = vdupq_n_u8(0xE8);
-    while (pos + 16 <= end)
+    while (end - pos >= 16)
     {
         uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(pos));
         uint8x16_t equal = vceqq_u8(vandq_u8(bytes, mask), opcode);
