@@ -10,6 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 samples_engine="AggregatingMergeTree SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, ratio_of_defaults_for_sparse_serialization = 1, enable_adaptive_codec_selection = 0,
     auto_statistics_types = '', default_compression_codec = ''"
+# 70 years: the fixed timestamps below stay inside the TTL of the recent samples table.
+recent_ttl="recent_samples_ttl_seconds = 2207520000"
 
 function show_inner_settings() # table
 {
@@ -34,17 +36,21 @@ function insert_and_show_codecs() # table
                  'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(index Int32, count Int64))))')
         FROM numbers(100);"
 
-    inner_table=$($CLICKHOUSE_CLIENT --param_table="$1" -q "
-        SELECT '.inner_id.samples.' || toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = {table:String}")
+    uuid=$($CLICKHOUSE_CLIENT --param_table="$1" -q "
+        SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = {table:String}")
 
-    $CLICKHOUSE_CLIENT --param_inner_table="$inner_table" -q "
-        OPTIMIZE TABLE {inner_table:Identifier} FINAL;
+    for kind in samples recentsamples
+    do
+        echo "$kind:"
+        $CLICKHOUSE_CLIENT --param_inner_table=".inner_id.$kind.$uuid" -q "
+            OPTIMIZE TABLE {inner_table:Identifier} FINAL;
 
-        SELECT replaceAll(substream, '%2E', '.') AS stream, arraySort(groupUniqArrayArray(mapKeys(codec_block_counts))) AS codecs
-        FROM mergeTreeCodecBlockCounts(currentDatabase(), {inner_table:String})
-        WHERE stream IN ('samples.timestamp', 'samples.value', 'histograms.timestamp', 'histograms.sum', 'histograms.count_int',
-                         'histograms.positive_int.index', 'bucket')
-        GROUP BY stream ORDER BY stream"
+            SELECT replaceAll(substream, '%2E', '.') AS stream, arraySort(groupUniqArrayArray(mapKeys(codec_block_counts))) AS codecs
+            FROM mergeTreeCodecBlockCounts(currentDatabase(), {inner_table:String})
+            WHERE stream IN ('samples.timestamp', 'samples.value', 'histograms.timestamp', 'histograms.sum', 'histograms.count_int',
+                             'histograms.positive_int.index', 'bucket')
+            GROUP BY stream ORDER BY stream"
+    done
 }
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_16, ts_16_copy, ts_declared"
@@ -52,14 +58,18 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_16, ts_16_copy, ts_declared"
 echo '-- The latest version'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts ENGINE = TimeSeries SAMPLES INNER ENGINE = $samples_engine"
+    CREATE TABLE ts ENGINE = TimeSeries SETTINGS $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine
+        RECENT SAMPLES INNER ENGINE = $samples_engine"
 show_inner_settings ts
 insert_and_show_codecs ts
 
 echo '-- Version 16'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts_16 ENGINE = TimeSeries SETTINGS version = 16 SAMPLES INNER ENGINE = $samples_engine"
+    CREATE TABLE ts_16 ENGINE = TimeSeries SETTINGS version = 16, $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine
+        RECENT SAMPLES INNER ENGINE = $samples_engine"
 show_inner_settings ts_16
 insert_and_show_codecs ts_16
 
@@ -72,7 +82,9 @@ show_inner_settings ts_16_copy
 echo '-- The declared value is kept'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts_declared ENGINE = TimeSeries SAMPLES INNER ENGINE = $samples_engine, min_bytes_for_declared_zstd_tail = 0"
+    CREATE TABLE ts_declared ENGINE = TimeSeries SETTINGS $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine, min_bytes_for_declared_zstd_tail = 0
+        RECENT SAMPLES INNER ENGINE = $samples_engine"
 show_inner_settings ts_declared
 insert_and_show_codecs ts_declared
 

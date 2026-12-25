@@ -86,7 +86,8 @@ SELECT
     countIf(event_type = 'MutatePart') >= 1 AS mutated,
     countIf(error != 0) AS errors
 FROM system.part_log
-WHERE database = currentDatabase() AND table = 't_zstd_tail_2' AND event_date >= yesterday();
+WHERE database = currentDatabase() AND table = 't_zstd_tail_2' AND event_date >= yesterday()
+    AND table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_zstd_tail_2');
 
 DROP VIEW tails;
 DROP VIEW hashes;

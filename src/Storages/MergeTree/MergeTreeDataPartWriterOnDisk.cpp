@@ -24,6 +24,7 @@
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
@@ -785,15 +786,23 @@ void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
     }
 }
 
-/// The declared codec with `LZ4` in place of its last stage if that is `ZSTD`, otherwise the declared codec itself.
-static ASTPtr replaceZSTDTailWithLZ4(const ASTPtr & declared_codec_desc)
+/// The declared codec with `LZ4` in place of its last stage if that is `ZSTD`, also inside `FirstApplicable` and `Multiple`.
+/// `FirstApplicable` still selects the same alternative: both codecs are applicable to every data type.
+static ASTPtr replaceZSTDTailWithLZ4(const ASTPtr & element)
 {
-    const auto & stages = declared_codec_desc->as<const ASTFunction &>().arguments->children;
-    if (CompressionCodecFactory::getCodecNameAndArguments(stages.back()).first != "ZSTD")
-        return declared_codec_desc;
+    const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+    if (equalsCaseInsensitive(name, "ZSTD"))
+        return make_intrusive<ASTIdentifier>("LZ4");
 
-    auto result = declared_codec_desc->clone();
-    result->as<ASTFunction &>().arguments->children.back() = make_intrusive<ASTIdentifier>("LZ4");
+    const bool is_first_applicable = CompressionCodecFirstApplicable::isFirstApplicable(element);
+    const bool is_chain = name == "CODEC" || equalsCaseInsensitive(name, "Multiple");
+    if (!arguments || arguments->children.empty() || !(is_first_applicable || is_chain))
+        return element;
+
+    auto result = element->clone();
+    auto & codecs = result->as<ASTFunction &>().arguments->children;
+    for (size_t i = is_chain ? codecs.size() - 1 : 0; i < codecs.size(); ++i)
+        codecs[i] = replaceZSTDTailWithLZ4(codecs[i]);
     return result;
 }
 

@@ -3,6 +3,15 @@ metricfamilies
 recentsamples	1073741824
 samples	1073741824
 tags	
+samples:
+bucket	['Delta, T64, LZ4']
+histograms.count_int	['T64, LZ4']
+histograms.positive_int.index	['Delta, LZ4']
+histograms.sum	['LZ4']
+histograms.timestamp	['Delta, T64, LZ4']
+samples.timestamp	['Delta, T64, LZ4']
+samples.value	['ALP, LZ4']
+recentsamples:
 bucket	['Delta, T64, LZ4']
 histograms.count_int	['T64, LZ4']
 histograms.positive_int.index	['Delta, LZ4']
@@ -15,6 +24,15 @@ metricfamilies
 recentsamples	
 samples	
 tags	
+samples:
+bucket	['Delta, T64, ZSTD']
+histograms.count_int	['T64, ZSTD']
+histograms.positive_int.index	['Delta, ZSTD']
+histograms.sum	['ZSTD']
+histograms.timestamp	['Delta, T64, ZSTD']
+samples.timestamp	['Delta, T64, ZSTD']
+samples.value	['ALP, ZSTD']
+recentsamples:
 bucket	['Delta, T64, ZSTD']
 histograms.count_int	['T64, ZSTD']
 histograms.positive_int.index	['Delta, ZSTD']
@@ -32,6 +50,7 @@ metricfamilies
 recentsamples	1073741824
 samples	0
 tags	
+samples:
 bucket	['Delta, T64, ZSTD']
 histograms.count_int	['T64, ZSTD']
 histograms.positive_int.index	['Delta, ZSTD']
@@ -39,3 +58,11 @@ histograms.sum	['ZSTD']
 histograms.timestamp	['Delta, T64, ZSTD']
 samples.timestamp	['Delta, T64, ZSTD']
 samples.value	['ALP, ZSTD']
+recentsamples:
+bucket	['Delta, T64, LZ4']
+histograms.count_int	['T64, LZ4']
+histograms.positive_int.index	['Delta, LZ4']
+histograms.sum	['LZ4']
+histograms.timestamp	['Delta, T64, LZ4']
+samples.timestamp	['Delta, T64, LZ4']
+samples.value	['ALP, LZ4']

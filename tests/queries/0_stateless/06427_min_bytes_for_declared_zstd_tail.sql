@@ -4,6 +4,7 @@ SET mutations_sync = 2;
 SET optimize_throw_if_noop = 1;
 
 DROP TABLE IF EXISTS t_zstd_tail;
+DROP TABLE IF EXISTS t_zstd_tail_as_written;
 DROP VIEW IF EXISTS tails;
 
 CREATE TABLE t_zstd_tail
@@ -143,6 +144,34 @@ ALTER TABLE t_zstd_tail MODIFY SETTING default_compression_codec = '';
 ALTER TABLE t_zstd_tail MODIFY TTL toDateTime(undeclared, 'UTC') + INTERVAL 130 YEAR RECOMPRESS CODEC(ZSTD(1));
 INSERT INTO t_zstd_tail SELECT number, toString(number), number, number FROM numbers(1000);
 SELECT * FROM tails;
+
+SELECT '-- Codecs that are stored as written: below the threshold, then at the threshold';
+CREATE TABLE t_zstd_tail_as_written
+(
+    id UInt64,
+    tuple Tuple(UInt32, UInt64) CODEC(Delta, zstd),
+    first_string String CODEC(FirstApplicable(T64, ZSTD(3))),
+    first_number UInt64 CODEC(FirstApplicable(Multiple(T64, zstd(3)), ZSTD(3)))
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_declared_zstd_tail = '1Gi', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    min_bytes_for_full_part_storage = 0, ratio_of_defaults_for_sparse_serialization = 1, enable_adaptive_codec_selection = 0,
+    auto_statistics_types = '', default_compression_codec = '',
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 0,
+    vertical_merge_algorithm_min_bytes_to_activate = 0, vertical_merge_algorithm_min_columns_to_activate = 1,
+    max_bytes_to_merge_at_min_space_in_pool = 1, max_bytes_to_merge_at_max_space_in_pool = 1;
+INSERT INTO t_zstd_tail_as_written SELECT number, (number, number), toString(number), number FROM numbers(1000);
+SELECT column, arraySort(groupUniqArrayArray(mapKeys(codec_block_counts))) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_zstd_tail_as_written)
+WHERE column NOT LIKE '\\_%'
+GROUP BY column ORDER BY column;
+ALTER TABLE t_zstd_tail_as_written MODIFY SETTING min_bytes_for_declared_zstd_tail = 1;
+OPTIMIZE TABLE t_zstd_tail_as_written FINAL;
+SELECT column, arraySort(groupUniqArrayArray(mapKeys(codec_block_counts))) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_zstd_tail_as_written)
+WHERE column NOT LIKE '\\_%'
+GROUP BY column ORDER BY column;
+DROP TABLE t_zstd_tail_as_written;
 
 DROP VIEW tails;
 DROP TABLE t_zstd_tail;
