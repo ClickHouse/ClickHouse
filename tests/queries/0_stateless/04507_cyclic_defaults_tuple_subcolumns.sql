@@ -192,3 +192,21 @@ CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x U
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN b UInt32 DEFAULT a.x; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, j JSON DEFAULT CAST(concat('{"x":', toString(b), '}'), 'JSON'), b UInt32 DEFAULT j.x::UInt32) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+
+-- A column whose type comes from its default is bound with that type, so `e DEFAULT d.1` does not hide the cycle `a -> b -> a`,
+-- nor make a lambda parameter read the column of the same name.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x UInt32) DEFAULT tuple(b), b UInt32 DEFAULT a.x, d DEFAULT tuple(1), e DEFAULT d.1) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    id UInt32,
+    b UInt64 DEFAULT length(a),
+    a Array(UInt32) DEFAULT arrayMap(b -> b + 1, [1]),
+    d DEFAULT tuple(1),
+    e DEFAULT d.1
+) ENGINE = Memory;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id) VALUES (1);
+SELECT a, b, d, e FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- When the defaults do not analyse, a subcolumn still reads its column: here `b.1` reads `b` before its type is known.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a Tuple(x UInt32) DEFAULT tuple(b.1), b DEFAULT tuple(a.x)) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
