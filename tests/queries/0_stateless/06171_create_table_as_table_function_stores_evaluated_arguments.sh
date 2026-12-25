@@ -64,3 +64,5 @@ describe with_headers
 
 echo "--- the tables read what the user may read"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM attached UNION ALL SELECT * FROM with_headers"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE attached; DROP TABLE with_headers"

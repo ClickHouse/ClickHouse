@@ -47,3 +47,5 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.tables WHERE database = currentDatabase() ORDER BY name"
 
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM without_columns UNION ALL SELECT * FROM with_columns"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE without_columns; DROP TABLE with_columns"

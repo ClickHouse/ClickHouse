@@ -54,3 +54,5 @@ describe named
 
 echo "--- the table reads what the user may read"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM named"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE named"
