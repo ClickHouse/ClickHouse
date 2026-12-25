@@ -15,9 +15,12 @@ LOW="low_06426"
 OUTER_USER="outer_${CLICKHOUSE_DATABASE}"
 TARGET_USER="target_${CLICKHOUSE_DATABASE}"
 PROFILE="profile_${CLICKHOUSE_DATABASE}"
+HOLDER="holder_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
+    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '${HOLDER}' SYNC FORMAT Null" 2>/dev/null ||:
+    wait
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${OUTER_USER}, ${TARGET_USER}"
     $CLICKHOUSE_CLIENT -q "DROP SETTINGS PROFILE IF EXISTS ${PROFILE}"
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS $LOW"
@@ -38,6 +41,10 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE USER ${OUTER_USER}, ${TARGET_USER};
     GRANT IMPERSONATE ON ${TARGET_USER} TO ${OUTER_USER};
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t TO ${TARGET_USER};
+    GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${TARGET_USER};
+    GRANT TABLE ENGINE ON Memory TO ${TARGET_USER};
+    GRANT KILL QUERY ON *.* TO ${TARGET_USER};
+    GRANT SELECT ON system.processes TO ${TARGET_USER};
 "
 
 # The query slots admitted and the CPU slots granted in the workload `low`
@@ -67,3 +74,20 @@ execute_as_target "SETTINGS workload = '$LOW'"
 echo "--- the workload in the settings profile of the target user"
 $CLICKHOUSE_CLIENT -q "CREATE SETTINGS PROFILE ${PROFILE} SETTINGS workload = '$LOW' TO ${TARGET_USER}"
 execute_as_target ""
+
+echo "--- a metadata statement is not admitted"
+read -r slots_before _ <<< "$(low_requests)"
+$CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "EXECUTE AS ${TARGET_USER} CREATE TABLE ${CLICKHOUSE_DATABASE}.t2 (x UInt64) ENGINE = Memory"
+read -r slots_after _ <<< "$(low_requests)"
+echo "query slot: $((slots_after > slots_before))"
+
+echo "--- KILL QUERY is not admitted while the workload is full"
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $LOW IN $ALL SETTINGS max_concurrent_queries = 1"
+$CLICKHOUSE_CLIENT --query_id "${HOLDER}" -q "SELECT sleepEachRow(1) FROM numbers(300) SETTINGS workload = '$LOW', max_block_size = 1, function_sleep_max_microseconds_per_block = 0, max_execution_time = 300" >/dev/null 2>&1 &
+for _ in {1..300}
+do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")" -eq 1 ] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT --user "${OUTER_USER}" --workload_admission_timeout_ms 5000 -q "EXECUTE AS ${TARGET_USER} KILL QUERY WHERE query_id = '${HOLDER}' SYNC FORMAT Null" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
+echo "holder running: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")"
