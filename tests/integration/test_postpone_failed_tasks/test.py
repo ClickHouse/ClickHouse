@@ -248,11 +248,27 @@ def test_merge_backoff_cap_is_read_on_every_failure(started_cluster):
     assert int(node.count_in_log(FAILED_MERGE_LOG)) >= 10
     assert not node.contains_in_log(NON_REPLICATED_POSTPONE_MERGE_LOG)
 
-    # ... and raising the cap afterwards has to reach parts that have already failed.
+    # ... and enabling it has to reach parts that have already failed.
+    node.query(
+        "ALTER TABLE test_table MODIFY SETTING max_postpone_time_for_failed_merges_ms = 100"
+    )
+    assert node.wait_for_log_line(NON_REPLICATED_POSTPONE_MERGE_LOG, timeout=120)
+
+    # Raising the cap has to reach parts that failed under the lower one. After 14 failures
+    # the retries are 16s apart.
     node.query(
         "ALTER TABLE test_table MODIFY SETTING max_postpone_time_for_failed_merges_ms = 60000"
     )
-    assert node.wait_for_log_line(NON_REPLICATED_POSTPONE_MERGE_LOG, timeout=120)
+    failures = len(failure_times_ms(node, "test_table", "MergeParts"))
+    longest_delay = 0
+    start_time = time.monotonic()
+    while longest_delay < 10000 and time.monotonic() < start_time + 180:
+        time.sleep(1)
+        times = failure_times_ms(node, "test_table", "MergeParts")[failures - 1 :]
+        longest_delay = max((b - a for a, b in zip(times, times[1:])), default=0)
+    assert (
+        longest_delay >= 10000
+    ), f"raising the cap did not postpone the retries: {longest_delay} ms"
 
     node.query("DROP TABLE test_table SYNC")
 
