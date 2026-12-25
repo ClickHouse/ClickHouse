@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -54,6 +55,7 @@ struct SplitKey
 struct FirstRowsOfTasks
 {
     UInt64 limit = 0;
+    /// Empty: the rows are in one task and the first `limit` of them are right, but their order is not known.
     SortDescription order;
 };
 
@@ -227,6 +229,8 @@ private:
             return placementOfSorting(*sorting, std::move(inputs.front()));
         if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
             return placementOfActions(step, expression->getExpression(), std::move(inputs.front()));
+        if (const auto * filling = typeid_cast<const FillingStep *>(&step))
+            return placementOfFilling(*filling, std::move(inputs.front()));
 
         /// Every other step would use the first rows of the tasks as if they were all rows.
         for (const auto & input : inputs)
@@ -507,12 +511,37 @@ private:
         if (input.first_rows_of_tasks)
         {
             /// The tasks can have dropped rows that are equal to the last row, and `WITH TIES` returns them.
-            if (limit.withTies() || !hasFirstRows(*input.first_rows_of_tasks, needed_rows, input.sorted_by))
+            const auto & first_rows = *input.first_rows_of_tasks;
+            const bool has_needed_rows = first_rows.order.empty()
+                ? needed_rows != 0 && needed_rows <= first_rows.limit
+                : hasFirstRows(first_rows, needed_rows, input.sorted_by);
+            if (limit.withTies() || !has_needed_rows)
             {
                 failNoLimitAbove(limit);
                 return {};
             }
             input.first_rows_of_tasks.reset();
+        }
+        return input;
+    }
+
+    Placement placementOfFilling(const FillingStep & filling, Placement input)
+    {
+        if (!input.isOneTask())
+        {
+            fail(filling, "needs all rows in one task, and its input is in {} tasks", input.tasks);
+            return {};
+        }
+        if (input.first_rows_of_tasks)
+        {
+            if (!hasFirstRows(*input.first_rows_of_tasks, input.first_rows_of_tasks->limit, input.sorted_by))
+            {
+                failNoLimitAbove(filling);
+                return {};
+            }
+            /// The step only adds rows between the rows of its input, so its first rows need no more than the first rows of
+            /// the input. The new rows can break the order.
+            input.first_rows_of_tasks->order.clear();
         }
         return input;
     }
