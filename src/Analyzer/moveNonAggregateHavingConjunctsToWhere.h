@@ -30,6 +30,9 @@ class QueryNode;
   * in the scope of the query, like `sum(blockSize())`, or a function with observable side effects,
   * like `sum(sleepEachRow(0.001))`: it would be computed on fewer rows before aggregation. The compatibility rewrite of
   * the analyzer does not check it, like the legacy rewrite.
+  * With `keep_pre_aggregation_expressions`, conjuncts with a column or a function of a floating-point type also stay
+  * in `HAVING`: the aggregation replaces negative zeros in the keys by positive zeros, so `HAVING 1 / k > 0` sees
+  * the group `0` with the rows of `-0.`, which `WHERE` would remove.
   * Nothing is moved for `WITH CUBE`, `WITH ROLLUP`, `WITH TOTALS` and `GROUPING SETS`, because
   * there the result of `HAVING` depends on the super-aggregate rows or on the totals.
   */

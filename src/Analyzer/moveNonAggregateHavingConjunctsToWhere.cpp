@@ -261,6 +261,12 @@ bool hasRowSensitiveFunction(const QueryTreeNodePtr & node)
   * on the time zone of the server, which may differ between the shards and the initiator.
   * The right-hand side of the `GLOBAL IN` family is an exception: the initiator computes the set once and sends the same
   * temporary table to every server, so it is not server-dependent.
+  *
+  * With `keep_floating_point_conjuncts`, a conjunct also stays in `HAVING` if, outside of subqueries, it has a column
+  * or a function with a value of a floating-point type (also inside a container, like `Tuple(Float64)`).
+  * The aggregation replaces negative zeros in the keys by positive zeros, so `HAVING` sees a single group `0` for both
+  * `0.` and `-0.`, while `WHERE` sees the source values: `HAVING 1 / k > 0` keeps the group with all its rows,
+  * but `WHERE 1 / k > 0` removes the rows with `-0.` from it.
   */
 enum class HavingConjunctMoveAction
 {
@@ -274,7 +280,8 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(
     bool keep_server_dependent_conjuncts,
     bool keep_index_hint_conjuncts,
     bool abort_on_side_effects,
-    bool inspect_subqueries)
+    bool inspect_subqueries,
+    bool keep_floating_point_conjuncts)
 {
     HavingConjunctMoveAction verdict = HavingConjunctMoveAction::Move;
 
@@ -310,6 +317,11 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(
             && (current_type == QueryTreeNodeType::CONSTANT || current_type == QueryTreeNodeType::COLUMN
                 || current_type == QueryTreeNodeType::FUNCTION)
             && hasImplicitTimeZone(current->getResultType()))
+            keep_in_having();
+
+        if (keep_floating_point_conjuncts && !inside_subquery
+            && (current_type == QueryTreeNodeType::COLUMN || current_type == QueryTreeNodeType::FUNCTION)
+            && containsType(current->getResultType(), [](const DataTypePtr & nested) { return isFloat(nested); }))
             keep_in_having();
 
         if (auto * constant_node = current->as<ConstantNode>())
@@ -494,7 +506,8 @@ void moveNonAggregateHavingConjunctsToWhere(
         auto action = classifyHavingConjunctForMove(
             conjunct, keep_server_dependent_conjuncts, keep_index_hint_conjuncts,
             /*abort_on_side_effects=*/ keep_pre_aggregation_expressions,
-            /*inspect_subqueries=*/ keep_pre_aggregation_expressions || keep_server_dependent_conjuncts);
+            /*inspect_subqueries=*/ keep_pre_aggregation_expressions || keep_server_dependent_conjuncts,
+            /*keep_floating_point_conjuncts=*/ keep_pre_aggregation_expressions);
         if (action == HavingConjunctMoveAction::AbortRewrite)
             return;
         classifications.push_back(action);
