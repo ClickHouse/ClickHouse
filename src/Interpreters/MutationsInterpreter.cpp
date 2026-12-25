@@ -803,6 +803,19 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
     return part && part->hasBrokenProjection(name);
 }
 
+bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    if (!part || !part->hasStaleProjection(projection, table_columns))
+        return false;
+
+    /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
+    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    {
+        return part->tryGetColumnForTable(name, table_columns)
+            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    });
+}
+
 bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) const
 {
     return part && part->hasUnloadedProjection(name);
@@ -1734,7 +1747,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 continue;
             }
             const auto & projection = projections_desc.get(command.projection_name);
-            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
+            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name)
+                || source.shouldRebuildStaleProjection(projection, columns_desc))
             {
                 for (const auto & column : projection.required_columns)
                     dependencies.emplace(column, ColumnDependency::PROJECTION);
