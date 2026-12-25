@@ -85,6 +85,16 @@ SELECT 'db qualified selected', arraySort(groupArray(id)) FROM mut_tz_db_qual WH
 ALTER TABLE mut_tz_db_qual DELETE WHERE {CLICKHOUSE_DATABASE:Identifier}.mut_tz_db_qual.time = '2000-01-01 01:00:00';
 SELECT 'db qualified survivors', arraySort(groupArray(id)) FROM mut_tz_db_qual;
 
+-- A mutation of an Alias table runs on its target, whose name qualifies the column.
+DROP TABLE IF EXISTS mut_tz_alias SYNC;
+DROP TABLE IF EXISTS mut_tz_alias_target SYNC;
+CREATE TABLE mut_tz_alias_target (id UInt32, time DateTime) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE mut_tz_alias ENGINE = Alias(mut_tz_alias_target);
+INSERT INTO mut_tz_alias_target VALUES (1, toDateTime('2000-01-01 01:00:00')), (9, toDateTime('2000-01-01 01:00:00', 'UTC'));
+SELECT 'alias table selected', arraySort(groupArray(id)) FROM mut_tz_alias_target WHERE mut_tz_alias_target.time IN ('2000-01-01 01:00:00');
+ALTER TABLE mut_tz_alias DELETE WHERE mut_tz_alias_target.time IN ('2000-01-01 01:00:00');
+SELECT 'alias table survivors', arraySort(groupArray(id)) FROM mut_tz_alias_target;
+
 -- DateTime64 takes the scale-aware conversion.
 DROP TABLE IF EXISTS mut_tz_in_dt64 SYNC;
 CREATE TABLE mut_tz_in_dt64 (id UInt32, time DateTime64(3)) ENGINE = MergeTree ORDER BY id;
@@ -314,3 +324,5 @@ DROP TABLE mut_tz_in_dt64_before_1970 SYNC;
 DROP TABLE mut_tz_in_dt64_mixed SYNC;
 DROP TABLE mut_tz_in_tokyo SYNC;
 DROP TABLE mut_tz_in_tokyo_mixed SYNC;
+DROP TABLE mut_tz_alias SYNC;
+DROP TABLE mut_tz_alias_target SYNC;
