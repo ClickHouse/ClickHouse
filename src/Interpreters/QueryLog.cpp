@@ -32,6 +32,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/IPv6ToBinary.h>
 #include <Common/ProfileEvents.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -207,6 +208,21 @@ NamesAndAliases QueryLogElement::getNamesAndAliases()
 
 void QueryLogElement::appendToBlock(MutableColumns & columns) const
 {
+    if (!forwarded_row.empty())
+    {
+        if (forwarded_row.size() != columns.size())
+        {
+            /// Only a bug can cause this. The row is skipped, because an exception here loses the whole batch of the flush.
+            LOG_ERROR(getLogger("QueryLog"), "Skipping a forwarded row of system.query_log: it has {} columns, expected {}",
+                forwarded_row.size(), columns.size());
+            chassert(false, "A forwarded row of system.query_log has a wrong number of columns");
+            return;
+        }
+        for (size_t col = 0; col < columns.size(); ++col)
+            columns[col]->insert(forwarded_row[col]);
+        return;
+    }
+
     size_t i = 0;
 
     const auto & hostname = getFQDNOrHostName();
@@ -300,35 +316,17 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
-        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
     }
     else
     {
         typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
     }
 
-    {
-        /// Write into the subcolumns directly: IColumn::insert(Field) reaches
-        /// ColumnUnique::uniqueInsert(Field), which clones a whole ColumnString per boxed value.
-        /// Both key and value are LowCardinality here, so that would be two clones per entry.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
-        auto & offsets = column_map.getNestedColumn().getOffsets();
-        auto & tuple_column = column_map.getNestedData();
-        auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
-        auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
-
-        if (query_settings)
-        {
-            query_settings->forEach([&](std::string_view name, std::string_view value)
-            {
-                key_column.insertData(name.data(), name.size());
-                value_column.insertData(value.data(), value.size());
-            });
-        }
-
-        offsets.push_back(offsets.back() + (query_settings ? query_settings->size() : 0));
-    }
+    if (query_settings)
+        Settings::insertPackedStringIntoMapColumn(*query_settings, *columns[i++]);
+    else
+        typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
 
     {
         auto & column_aggregate_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
@@ -393,7 +391,7 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
     typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(uint8_t(query_result_cache_usage));
 
     {
-        /// Same as for Settings above: avoid boxing through Field. Only the key is LowCardinality.
+        /// Write into the subcolumns directly to avoid boxing through Field. Only the key is LowCardinality.
         auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
         auto & offsets = column_map.getNestedColumn().getOffsets();
         auto & tuple_column = column_map.getNestedData();

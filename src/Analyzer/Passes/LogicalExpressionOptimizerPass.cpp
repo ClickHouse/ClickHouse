@@ -13,10 +13,13 @@
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -343,6 +346,35 @@ static bool isImpliedIndexHint(const QueryTreeNodePtr & node)
     return index_hint && index_hint->isImplied();
 }
 
+/// The comparison rewrites decide by the order of the constants as `Field` values. For the plain types it is the order
+/// of the comparison functions. For the composite ones it is not: a `NULL` inside an array is the greatest element for
+/// the functions and the least one for `Field`, a `String` inside a tuple is compared with a `FixedString` after padding
+/// with zero bytes, and the type of a value inside a `Dynamic` is not in its `Field`.
+static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
+{
+    const WhichDataType which(removeNullable(removeLowCardinality(type)));
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
+/// The comparison rewrites convert the constant to the type of the expression and compare the values of this type.
+/// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
+/// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
+/// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
+/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto constant = removeNullable(removeLowCardinality(constant_type));
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_constant(constant);
+    if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
+        return expression->equals(*constant);
+    if (which_expression.isString())
+        return which_constant.isString();
+    return true;
+}
+
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
 static void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
 {
@@ -458,6 +490,15 @@ static bool isLessThanCompare(ComparisonFunction f)
 static bool isGreaterThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
+}
+
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
@@ -1006,6 +1047,238 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
     /// Greater vs less — swap to reuse the less-vs-greater branch above.
     chassert(isGreaterThanCompare(lf) && isLessThanCompare(rf));
     return invertComparisonResult(compareComparisonFilters(right, left));
+}
+
+/// The elements of a list are converted to the type of the expression here, and by the `IN` function when it builds
+/// its set. The two conversions give the same value for an element of the type of the expression, for an integer in
+/// a list for an integer or a decimal, and for a string in a list for a date, a time, an `Enum`, a `UUID` or an IP address.
+/// They do not for other pairs: a `String` is padded with zero bytes for a `FixedString`, and a value inside a `Dynamic`
+/// has lost its type. And a `Bool` is `true` or `false` for the function, which is `'true'` in a list for a `String`
+/// and 1 in a list for a number, while the constant itself can hold another number (`reinterpret(toUInt8(2), 'Bool')`).
+/// A type with a custom name, which `Bool` is, can convert a constant in its own way, and it can be a `Bool` inside,
+/// as `SimpleAggregateFunction(any, Bool)` is. Such a list is not used.
+static bool isListElementConvertedAsBySet(const DataTypePtr & expression_type, const DataTypePtr & element_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto element = removeNullable(removeLowCardinality(element_type));
+    if (expression->hasCustomName() || element->hasCustomName())
+        return false;
+    if (expression->equals(*element) && expression->getName() == element->getName())
+        return true;
+
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_element(element);
+    if (which_expression.isInteger())
+        return which_element.isInteger();
+    if (which_expression.isDecimal())
+        return which_element.isInteger() || which_element.isDecimal();
+    if (which_expression.isStringOrFixedString())
+        return false;
+    return which_element.isString();
+}
+
+static bool isLessValueOfList(const Field & lhs, const Field & rhs)
+{
+    return accurateLess(lhs, rhs);
+}
+
+/// Removes the values that repeat an earlier one; the values that stay keep their order. A list can be long, so
+/// the values are not compared each with each.
+static void removeRepeatedValuesOfList(std::vector<Field> & values)
+{
+    std::vector<size_t> order(values.size());
+    iota(order.data(), order.size(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return isLessValueOfList(values[lhs], values[rhs]); });
+
+    std::vector<bool> is_repeated(values.size());
+    bool has_repeated = false;
+    for (size_t i = 1; i < order.size(); ++i)
+    {
+        if (!isLessValueOfList(values[order[i - 1]], values[order[i]]))
+        {
+            is_repeated[order[i]] = true;
+            has_repeated = true;
+        }
+    }
+    if (!has_repeated)
+        return;
+
+    size_t size = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+        if (!is_repeated[i])
+            values[size++] = std::move(values[i]);
+    values.resize(size);
+}
+
+/// An operand `expr IN (constants)` or `expr NOT IN (constants)` of an AND chain, with the constants in the type of `expr`.
+struct InListOperand
+{
+    QueryTreeNodePtr expression;
+    std::vector<Field> values;
+    bool is_negative = false;
+};
+
+/// The values of `expr = c1 OR expr = c2 OR ...`, which is `expr IN (c1, c2, ...)`: a short chain is not rewritten to `IN`.
+static std::optional<InListOperand> tryGetInListOfEqualsChain(const FunctionNode & or_function, const ContextPtr & context)
+{
+    InListOperand result;
+    for (const auto & argument : or_function.getArguments().getNodes())
+    {
+        const auto * equals = argument->as<FunctionNode>();
+        if (!equals || equals->getFunctionName() != "equals" || isNullableOrLowCardinalityNullable(argument->getResultType()))
+            return {};
+
+        const auto & equals_arguments = equals->getArguments().getNodes();
+        const auto * lhs_constant = equals_arguments[0]->as<ConstantNode>();
+        const auto * rhs_constant = equals_arguments[1]->as<ConstantNode>();
+        if (static_cast<bool>(lhs_constant) == static_cast<bool>(rhs_constant))
+            return {};
+
+        const auto * constant = lhs_constant ? lhs_constant : rhs_constant;
+        const auto & expression = lhs_constant ? equals_arguments[1] : equals_arguments[0];
+        if (!result.expression)
+        {
+            if (!isTotallyOrderedType(expression->getResultType()))
+                return {};
+            result.expression = expression;
+        }
+        else if (!result.expression->isEqualLocal(*expression))
+            return {};
+
+        auto converted = constant->getValue().isNull() || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
+            ? std::nullopt
+            : tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), context);
+        if (!converted)
+            return {};
+        result.values.push_back(std::move(*converted));
+    }
+    removeRepeatedValuesOfList(result.values);
+    return result;
+}
+
+/// The expression of an operand that can be `expr [NOT] IN (constants)` or `expr = c1 OR expr = c2 OR ...`.
+/// The values are not looked at: the list can be long, and an operand that has nothing to be intersected with
+/// is left as it is. See `tryGetInListOperand` for what is a list.
+static QueryTreeNodePtr tryGetExpressionOfInList(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || isNullableOrLowCardinalityNullable(node->getResultType()))
+        return {};
+
+    const auto & name = function->getFunctionName();
+    const auto & arguments = function->getArguments().getNodes();
+    QueryTreeNodePtr expression;
+    if (name == "or")
+    {
+        const auto * equals = arguments.empty() ? nullptr : arguments.front()->as<FunctionNode>();
+        if (!equals || equals->getFunctionName() != "equals")
+            return {};
+        const auto & equals_arguments = equals->getArguments().getNodes();
+        const bool is_constant_on_left = equals_arguments[0]->as<ConstantNode>() != nullptr;
+        if (is_constant_on_left == (equals_arguments[1]->as<ConstantNode>() != nullptr))
+            return {};
+        expression = is_constant_on_left ? equals_arguments[1] : equals_arguments[0];
+    }
+    else if (name == "in" || name == "nullIn" || name == "notIn" || name == "notNullIn")
+    {
+        if (arguments.size() != 2 || !arguments[1]->as<ConstantNode>())
+            return {};
+        expression = arguments[0];
+    }
+    else
+        return {};
+
+    /// A `Bool` can hold a number that is not 0 or 1 (`reinterpret(toUInt8(2), 'Bool')`). A comparison sees the number,
+    /// and the `IN` function makes it `true`, so a list for such an expression is not what its comparisons are.
+    /// The same goes for every type with a custom name: it can be a `Bool` inside (`SimpleAggregateFunction(any, Bool)`),
+    /// and a constant of it, which is what a new list is made of, is converted in the way of that type.
+    if (!isTotallyOrderedType(expression->getResultType()) || removeLowCardinality(expression->getResultType())->hasCustomName())
+        return {};
+    return expression;
+}
+
+/// The values of `expr [NOT] IN (constants)` that are not NULL, converted to the type of `expr` without a loss.
+/// Returns nothing if the set is not a list of such constants, or if the function is not 0 or 1 for every row.
+static std::optional<InListOperand> tryGetInListOperand(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || isNullableOrLowCardinalityNullable(node->getResultType()))
+        return {};
+
+    const auto & name = function->getFunctionName();
+    if (name == "or")
+        return tryGetInListOfEqualsChain(*function, context);
+
+    const bool is_positive = name == "in" || name == "nullIn";
+    if (!is_positive && name != "notIn" && name != "notNullIn")
+        return {};
+
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * set = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
+    if (!set)
+        return {};
+
+    /// Equal values of the type are equal constants and the other way round: not so for a NaN and for a composite type.
+    const auto & expression = arguments[0];
+    const auto expression_type = removeLowCardinality(expression->getResultType());
+    if (!isTotallyOrderedType(expression_type))
+        return {};
+
+    /// The set is a tuple, an array, or a single value.
+    const auto & set_type = set->getResultType();
+    const auto & set_value = set->getValue();
+    std::vector<std::pair<const Field *, DataTypePtr>> elements;
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(set_type.get()))
+    {
+        const auto & tuple = set_value.safeGet<Tuple>();
+        if (tuple.size() != tuple_type->getElements().size())
+            return {};
+        for (size_t i = 0; i < tuple.size(); ++i)
+            elements.emplace_back(&tuple[i], tuple_type->getElements()[i]);
+    }
+    else if (const auto * array_type = typeid_cast<const DataTypeArray *>(set_type.get()))
+    {
+        for (const auto & element : set_value.safeGet<Array>())
+            elements.emplace_back(&element, array_type->getNestedType());
+    }
+    else
+        elements.emplace_back(&set_value, set_type);
+
+    InListOperand result{expression, {}, !is_positive};
+    result.values.reserve(elements.size());
+    for (const auto & [value, type] : elements)
+    {
+        if (value->isNull() || !isListElementConvertedAsBySet(expression_type, type))
+            return {};
+        auto converted = tryConvertFieldToTypeExact(*value, *expression_type, type.get());
+        if (converted.isNull())
+            return {};
+        result.values.push_back(std::move(converted));
+    }
+    removeRepeatedValuesOfList(result.values);
+    return result;
+}
+
+/// Whether `value op constant` holds for a filter of comparisons with a constant in the type of the value.
+static bool satisfiesComparisonFilter(const Field & value, const ComparisonFilterInfo & filter)
+{
+    const auto & constant = *filter.converted_value;
+    switch (filter.function)
+    {
+    case ComparisonFunction::EQUALS:
+        return accurateEquals(value, constant);
+    case ComparisonFunction::NOT_EQUALS:
+        return !accurateEquals(value, constant);
+    case ComparisonFunction::LESS:
+        return accurateLess(value, constant);
+    case ComparisonFunction::LESS_OR_EQUALS:
+        return accurateLessOrEqual(value, constant);
+    case ComparisonFunction::GREATER:
+        return accurateLess(constant, value);
+    case ComparisonFunction::GREATER_OR_EQUALS:
+        return accurateLessOrEqual(constant, value);
+    }
+    UNREACHABLE();
 }
 
 /// Rebuild the `original_node` of a filter after its `function` has been changed (e.g. by strengthening).
@@ -2357,6 +2630,7 @@ public:
             if (!function_node)
                 return;
             tryOptimizeCommonExpressions(maybe_node, *function_node, getContext());
+            tryExtractCommonDisjuncts(maybe_node);
         };
 
         // TODO: This optimization can also be applied to HAVING and QUALIFY clauses,
@@ -2377,6 +2651,230 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Factors the disjuncts that several conjuncts of a filter share out of them, if what is left of the conjuncts
+      * cannot hold together: `(A OR C) AND (B OR C)` is `C OR (A AND B)`, which is `C` if `A AND B` is always false.
+      * A conjunct that consists of the shared disjuncts alone implies the others: `C AND (B OR C)` is `C`.
+      * Otherwise the conjuncts are kept: separate conjuncts serve PREWHERE and index analysis better than their combination.
+      */
+    void tryExtractCommonDisjuncts(QueryTreeNodePtr & node)
+    {
+        const auto * and_node = node->as<FunctionNode>();
+        if (!and_node || and_node->getFunctionName() != "and")
+            return;
+
+        QueryTreeNodes conjuncts;
+        collectFlattenedLogicalArguments(*and_node, "and", conjuncts);
+
+        /// The disjuncts of every conjunct; a conjunct that is not an `or` is its own only disjunct.
+        std::vector<QueryTreeNodes> disjuncts(conjuncts.size());
+        size_t or_conjuncts = 0;
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            const auto * conjunct_function = conjuncts[i]->as<FunctionNode>();
+            if (conjunct_function && conjunct_function->getFunctionName() == "or")
+            {
+                collectFlattenedLogicalArguments(*conjunct_function, "or", disjuncts[i]);
+                ++or_conjuncts;
+            }
+            else
+                disjuncts[i].push_back(conjuncts[i]);
+        }
+
+        /// Dropping a conjunct also drops the rows of an `arrayJoin` inside it.
+        if (or_conjuncts == 0 || conjuncts.size() < 2 || hasFunctionNode(node, "arrayJoin"))
+            return;
+
+        CommonExpressionKeys keys;
+        std::vector<QueryTreeNodePtrWithLocalHashSet> disjunct_sets(conjuncts.size());
+        /// For every disjunct, the conjuncts it is in; the disjuncts are tried in the order they are written in.
+        QueryTreeNodePtrWithLocalHashMap<std::vector<size_t>> conjuncts_of_disjunct;
+        QueryTreeNodes disjuncts_in_order;
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            for (const auto & disjunct : disjuncts[i])
+            {
+                const auto & key = keys(disjunct);
+                if (!disjunct_sets[i].insert(key).second)
+                    continue;
+                auto [it, inserted] = conjuncts_of_disjunct.try_emplace(key);
+                if (inserted)
+                    disjuncts_in_order.push_back(disjunct);
+                it->second.push_back(i);
+            }
+        }
+
+        /// The conjunct that replaces a group of conjuncts, at the position of the first one of the group.
+        std::vector<QueryTreeNodePtr> replacements(conjuncts.size());
+        std::vector<bool> is_replaced(conjuncts.size(), false);
+        bool replaced_anything = false;
+        /// The groups that are kept as they are. Every disjunct that the conjuncts of a group share leads to the same
+        /// group, with the same answer.
+        SetWithMemoryTracking<VectorWithMemoryTracking<size_t>> kept_groups;
+
+        for (const auto & disjunct : disjuncts_in_order)
+        {
+            /// A hint is implied or not while it compares equal, and non-deterministic functions are left alone.
+            if (isImpliedIndexHint(disjunct) || hasNonDeterministicFunction(disjunct))
+                continue;
+
+            VectorWithMemoryTracking<size_t> group;
+            for (size_t i : conjuncts_of_disjunct.at(keys(disjunct)))
+                if (!is_replaced[i])
+                    group.push_back(i);
+            if (group.size() < 2 || kept_groups.contains(group))
+                continue;
+
+            /// The disjuncts that every conjunct of the group has, in the order of the first conjunct.
+            QueryTreeNodes common;
+            QueryTreeNodePtrWithLocalHashSet common_set;
+            for (const auto & candidate : disjuncts[group.front()])
+            {
+                const auto & key = keys(candidate);
+                const bool in_every_conjunct = std::ranges::all_of(group, [&](size_t i) { return disjunct_sets[i].contains(key); });
+                if (in_every_conjunct && !isImpliedIndexHint(candidate) && !hasNonDeterministicFunction(candidate)
+                    && common_set.insert(key).second)
+                    common.push_back(candidate);
+            }
+
+            /// What is left of every conjunct without the common disjuncts.
+            QueryTreeNodes rests;
+            bool has_empty_rest = false;
+            for (size_t i : group)
+            {
+                QueryTreeNodes rest;
+                for (const auto & candidate : disjuncts[i])
+                    if (!common_set.contains(keys(candidate)))
+                        rest.push_back(candidate);
+
+                if (rest.empty())
+                {
+                    has_empty_rest = true;
+                    break;
+                }
+
+                if (rest.size() == 1)
+                    rests.push_back(std::move(rest.front()));
+                else
+                {
+                    auto rest_node = std::make_shared<FunctionNode>("or");
+                    rest_node->markAsOperator();
+                    rest_node->getArguments().getNodes() = std::move(rest);
+                    resolveOrdinaryFunctionNodeByName(*rest_node, "or", getContext());
+                    rests.push_back(std::move(rest_node));
+                }
+            }
+
+            if (!has_empty_rest && !isAlwaysFalseConjunction(std::move(rests)))
+            {
+                kept_groups.insert(std::move(group));
+                continue;
+            }
+
+            QueryTreeNodePtr replacement;
+            if (common.size() == 1)
+                replacement = std::move(common.front());
+            else
+            {
+                auto common_node = std::make_shared<FunctionNode>("or");
+                common_node->markAsOperator();
+                common_node->getArguments().getNodes() = std::move(common);
+                resolveOrdinaryFunctionNodeByName(*common_node, "or", getContext());
+                replacement = std::move(common_node);
+            }
+
+            for (size_t i : group)
+                is_replaced[i] = true;
+            replacements[group.front()] = std::move(replacement);
+            replaced_anything = true;
+        }
+
+        if (!replaced_anything)
+            return;
+
+        QueryTreeNodes new_conjuncts;
+        new_conjuncts.reserve(conjuncts.size());
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            if (replacements[i])
+                new_conjuncts.push_back(std::move(replacements[i]));
+            else if (!is_replaced[i])
+                new_conjuncts.push_back(std::move(conjuncts[i]));
+        }
+
+        auto new_node = buildAndNodeWithResultType(std::move(new_conjuncts), node->getResultType(), getContext());
+        if (!new_node)
+            return;
+        node = std::move(new_node);
+
+        /// A factored disjunct can contradict another conjunct: `(x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1`.
+        if (const auto * new_and_node = node->as<FunctionNode>();
+            new_and_node && new_and_node->getFunctionName() == "and" && areComparisonsInTheOrderOfFields(*new_and_node))
+            tryOptimizeAndCompareNotEqualsChain(node);
+    }
+
+    /// The comparison rewrites must not decide on a conjunction that this rewrite has made, if one of its comparisons
+    /// is of values that are not compared in the order of `Field`, see `isComparedInTheOrderOfFields`, or is not
+    /// a comparison of values of one type, see `isConstantComparedInTypeOfExpression` (issue #116850).
+    static bool areComparisonsInTheOrderOfFields(const FunctionNode & and_node)
+    {
+        for (const auto & conjunct : and_node.getArguments().getNodes())
+        {
+            const auto * comparison = conjunct->as<FunctionNode>();
+            if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
+                continue;
+            const auto & lhs = comparison->getArguments().getNodes()[0];
+            const auto & rhs = comparison->getArguments().getNodes()[1];
+            const auto & lhs_type = lhs->getResultType();
+            const auto & rhs_type = rhs->getResultType();
+            if (!isComparedInTheOrderOfFields(lhs_type) || !isComparedInTheOrderOfFields(rhs_type))
+                return false;
+
+            /// A constant is compared with an expression, and two expressions are compared both ways in a chain.
+            const bool is_lhs_constant = lhs->as<ConstantNode>() != nullptr;
+            const bool is_rhs_constant = rhs->as<ConstantNode>() != nullptr;
+            if (!is_lhs_constant && !isConstantComparedInTypeOfExpression(lhs_type, rhs_type))
+                return false;
+            if (!is_rhs_constant && !isConstantComparedInTypeOfExpression(rhs_type, lhs_type))
+                return false;
+        }
+        return true;
+    }
+
+    /// Whether the conjunction of `conjuncts` is always false according to the comparison rewrites.
+    bool isAlwaysFalseConjunction(QueryTreeNodes conjuncts)
+    {
+        QueryTreeNodePtr conjunction;
+        {
+            auto and_node = std::make_shared<FunctionNode>("and");
+            and_node->markAsOperator();
+            and_node->getArguments().getNodes() = std::move(conjuncts);
+            resolveOrdinaryFunctionNodeByName(*and_node, "and", getContext());
+            /// The comparison rewrites look at the direct operands only.
+            auto flattened = getFlattenedLogicalExpression(*and_node, getContext());
+            conjunction = flattened ? std::move(flattened) : std::move(and_node);
+        }
+
+        if (!areComparisonsInTheOrderOfFields(conjunction->as<FunctionNode &>()))
+            return false;
+
+        const auto is_false = [&] { return tryGetBooleanConstant(conjunction) == std::optional<UInt64>(0); };
+        const auto is_and = [&]
+        {
+            const auto * function = conjunction->as<FunctionNode>();
+            return function && function->getFunctionName() == "and";
+        };
+
+        tryOptimizeAndCompareNotEqualsChain(conjunction);
+        if (is_false() || !is_and() || !getSettings()[Setting::optimize_and_compare_chain])
+            return is_false();
+
+        /// A contradiction can also follow from a chain of comparisons: `x = w AND w > 5 AND x < 3`.
+        tryOptimizeAndCompareChain(conjunction);
+        if (is_and())
+            tryOptimizeAndCompareNotEqualsChain(conjunction);
+        return is_false();
     }
 
     /** Optimize AND chains by analyzing comparison conditions on the same expression.
@@ -2418,6 +2916,15 @@ private:
         QueryTreeNodePtrWithLocalHashMap<QueryTreeNodeConstRawPtrWithLocalHashSet> not_equals_node_to_constants;
         QueryTreeNodePtrWithLocalHashMap<IndexedNodes> node_to_not_equals_functions;
 
+        /// The operands that can be `expr [NOT] IN (constants)`, by expression.
+        QueryTreeNodePtrWithLocalHashMap<IndexedNodes> in_list_candidates;
+        /// With filled-in keys (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL) the lists of the clauses after
+        /// aggregation are kept as they are written. The list that is left could be equal to a key, as `x = 0` for
+        /// `x IN (0, 1) AND x IN (0, 2)`, and read the filled-in value of the key instead of computing its own. And
+        /// a key that is rewritten is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool can_intersect_in_lists = enable_pruning && !is_join_expression
+            && (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()));
+
         /// Pass 1: iterate over AND operands, classify each as comparison-with-constant or other.
         IndexedNodes all_operands;
         bool found_conflict = false;
@@ -2428,6 +2935,19 @@ private:
             auto comparison_func = argument_function
                 ? toComparisonFunction(argument_function->getFunctionName())
                 : std::nullopt;
+
+            /// A list of constants for an expression: it is intersected with the other conditions on the expression below.
+            /// Not in the ON expression of a join, which has to keep its operands.
+            if (!comparison_func && can_intersect_in_lists)
+            {
+                if (auto expression = tryGetExpressionOfInList(argument);
+                    expression && !hasNonDeterministicFunction(expression) && !hasAggregateFunctionNodes(expression))
+                {
+                    in_list_candidates[expression].emplace_back(argument_index, argument);
+                    ++argument_index;
+                    continue;
+                }
+            }
 
             /// Not a comparison — keep as-is.
             if (!comparison_func)
@@ -2498,6 +3018,150 @@ private:
             ++argument_index;
         }
 
+        /// Intersect the lists of constants of an expression with each other and with the comparisons of the expression:
+        /// `x IN (1, 2, 3) AND x IN (2, 3, 4) AND x != 3` is `x = 2`, and `x IN (1, 2) AND x IN (3, 4)` is `false`.
+        bool any_in_list_modified = false;
+        for (auto & [expression, candidates] : in_list_candidates)
+        {
+            auto filters = filter_map.find(expression);
+            const bool has_comparisons = filters != filter_map.end()
+                && (!filters->second.range_filters.empty() || !filters->second.not_equals_filters.empty());
+
+            /// A list alone has nothing to be intersected with, and its values are not looked at.
+            if (candidates.size() == 1 && !has_comparisons)
+            {
+                all_operands.push_back(std::move(candidates.front()));
+                continue;
+            }
+
+            /// The lists with their values. An operand that is not a list of constants after all is kept as it is.
+            struct InListEntry
+            {
+                InListOperand in_list;
+                QueryTreeNodePtr node;
+                size_t index;
+            };
+            std::vector<InListEntry> entries;
+            for (auto & [candidate_index, candidate] : candidates)
+            {
+                if (auto in_list = tryGetInListOperand(candidate, getContext()))
+                    entries.push_back({std::move(*in_list), std::move(candidate), candidate_index});
+                else
+                    all_operands.emplace_back(candidate_index, std::move(candidate));
+            }
+
+            auto keep_as_they_are = [&]
+            {
+                for (auto & entry : entries)
+                    all_operands.emplace_back(entry.index, std::move(entry.node));
+            };
+
+            const auto first_positive = std::ranges::find_if(entries, [](const InListEntry & entry) { return !entry.in_list.is_negative; });
+
+            /// Without a list of the values that the expression can have there is nothing to intersect.
+            if (first_positive == entries.end() || (entries.size() == 1 && !has_comparisons))
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            /// The values of the lists are not compared with a constant that is not compared as a value of the type
+            /// of the expression, such as a `FixedString` of another length, which is compared after padding.
+            const auto is_padded = [&](const ComparisonFilterInfo & filter)
+            {
+                return !isConstantComparedInTypeOfExpression(expression.node->getResultType(), filter.constant_node->getResultType());
+            };
+            if (has_comparisons
+                && (std::ranges::any_of(filters->second.range_filters, is_padded)
+                    || std::ranges::any_of(filters->second.not_equals_filters, [&](const auto & filter) { return is_padded(filter.second); })))
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            /// The function for the list that is left: `transform_null_in` renames the `in` family during resolution.
+            const auto in_function_name = getInFunctionNameForPassCreatedNode("in", expression.node->getResultType(), getContext());
+            if (!in_function_name)
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            auto values = first_positive->in_list.values;
+            const size_t first_positive_size = values.size();
+            size_t index = first_positive->index;
+            for (const auto & entry : entries)
+            {
+                index = std::min(index, entry.index);
+                if (&entry == &*first_positive)
+                    continue;
+                /// Keep the values that are in every list, and that are in no excluded list.
+                auto sorted_values = entry.in_list.values;
+                std::sort(sorted_values.begin(), sorted_values.end(), isLessValueOfList);
+                std::erase_if(values, [&](const Field & value)
+                {
+                    const bool is_listed = std::binary_search(sorted_values.begin(), sorted_values.end(), value, isLessValueOfList);
+                    return is_listed == entry.in_list.is_negative;
+                });
+            }
+
+            /// The comparisons that the analysis above understood are implied by the values that satisfy them.
+            if (has_comparisons)
+            {
+                /// There are few range filters for an expression, as they prune each other, and any number of `!=`.
+                std::vector<Field> excluded_values;
+                excluded_values.reserve(filters->second.not_equals_filters.size());
+                for (const auto & [_, filter] : filters->second.not_equals_filters)
+                    excluded_values.push_back(*filter.converted_value);
+                std::sort(excluded_values.begin(), excluded_values.end(), isLessValueOfList);
+                std::erase_if(values, [&](const Field & value)
+                {
+                    return std::ranges::any_of(filters->second.range_filters, [&](const auto & filter) { return !satisfiesComparisonFilter(value, filter); })
+                        || std::binary_search(excluded_values.begin(), excluded_values.end(), value, isLessValueOfList);
+                });
+                for (const auto & filter : filters->second.range_filters)
+                    index = std::min(index, filter.original_index);
+                for (const auto & [_, filter] : filters->second.not_equals_filters)
+                    index = std::min(index, filter.original_index);
+                filters->second.range_filters.clear();
+                filters->second.not_equals_filters.clear();
+            }
+
+            any_in_list_modified = true;
+            if (values.empty())
+            {
+                found_conflict = true;
+                continue;
+            }
+
+            /// The first list as it is written, if every value of it is left.
+            if (values.size() == first_positive_size)
+            {
+                all_operands.emplace_back(index, std::move(first_positive->node));
+                continue;
+            }
+
+            const auto expression_type = removeLowCardinality(expression.node->getResultType());
+            const bool is_single_value = values.size() == 1;
+            const String function_name = is_single_value ? "equals" : *in_function_name;
+            /// An integer and a string are written as the literal, the other types need the type of the expression.
+            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
+            /// A literal that is not negative is unsigned.
+            if (is_single_value && values.front().getType() == Field::Types::Int64 && values.front().safeGet<Int64>() >= 0)
+                values.front() = static_cast<UInt64>(values.front().safeGet<Int64>());
+            auto constant = is_single_value
+                ? (is_plain_literal ? std::make_shared<ConstantNode>(std::move(values.front()))
+                                    : std::make_shared<ConstantNode>(std::move(values.front()), expression_type))
+                : std::make_shared<ConstantNode>(
+                    Tuple(values.begin(), values.end()), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
+
+            auto intersection = std::make_shared<FunctionNode>(function_name);
+            intersection->markAsOperator();
+            intersection->getArguments().getNodes() = {expression.node, std::move(constant)};
+            intersection->resolveAsFunction(FunctionFactory::instance().get(function_name, getContext()));
+            all_operands.emplace_back(index, std::move(intersection));
+        }
+
         /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
         /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
         /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
@@ -2543,7 +3207,7 @@ private:
         }
 
         /// Pass 2: collect surviving filters, separating notEquals for NOT IN conversion.
-        bool any_modified = false;
+        bool any_modified = any_in_list_modified;
         for (auto & [expression, filters] : filter_map)
         {
             /// The map iterates by value; restore the query order to keep the NOT IN tuple stable.
@@ -2613,9 +3277,12 @@ private:
             /// AND operator can have UInt8 or bool as its type.
             /// bool is used if a bool constant is at least one operand.
 
-            auto operand_type = and_operands[0]->getResultType();
             auto function_type = function_node.getResultType();
             chassert(!function_type->isNullable());
+
+            /// A value of type `Nothing` cannot be constructed, so an AND of that type is left as it is.
+            if (isNothing(function_type))
+                return;
 
             /// The sole remaining operand may be a bare numeric constant (e.g. `256`).
             /// A plain cast to UInt8 would silently truncate (e.g. 256 → 0),
@@ -2641,37 +3308,21 @@ private:
                 }
             }
 
-            if (!function_type->equals(*operand_type))
+            /// An operand standing in for the whole `AND` must yield 0 or 1, because `AND` would have
+            /// evaluated it as a boolean. A boolean function already does; anything else keeps the
+            /// `AND` and gains its identity operand, which booleanizes without a truncating cast.
+            const auto * operand_function = and_operands[0]->as<FunctionNode>();
+            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
+            if (operand_function_base && operand_function_base->isBooleanValued())
             {
-                if (WhichDataType(removeLowCardinality(operand_type)).isUInt8())
-                {
-                    /// Result of equality operator can be low cardinality, while AND always returns UInt8.
-                    /// In that case we replace `(lc = 1) AND (lc = 1)` with `(lc = 1) AS UInt8`.
-                    node = createCastFunction(std::move(and_operands[0]), function_type, getContext());
-                }
-                else
-                {
-                    /// The sole survivor can be an arbitrary numeric operand (e.g. `x` in
-                    /// `x AND i < 300` after the always-true comparison is pruned). `AND` evaluates
-                    /// operands as booleans, and a plain cast would truncate (`256::UInt32` -> 0),
-                    /// so rewrite to `operand != 0` instead.
-                    auto not_equals_node = std::make_shared<FunctionNode>("notEquals");
-                    not_equals_node->markAsOperator();
-                    not_equals_node->getArguments().getNodes().push_back(std::move(and_operands[0]));
-                    not_equals_node->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(0u));
-                    resolveOrdinaryFunctionNodeByName(*not_equals_node, "notEquals", getContext());
+                auto new_node = std::move(and_operands[0]);
+                if (!function_type->equals(*new_node->getResultType()))
+                    new_node = createCastFunction(std::move(new_node), function_type, getContext());
+                node = std::move(new_node);
+                return;
+            }
 
-                    QueryTreeNodePtr new_node = std::move(not_equals_node);
-                    if (!function_type->equals(*new_node->getResultType()))
-                        new_node = createCastFunction(std::move(new_node), function_type, getContext());
-                    node = std::move(new_node);
-                }
-            }
-            else
-            {
-                node = std::move(and_operands[0]);
-            }
-            return;
+            and_operands.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), function_type));
         }
 
         auto and_function_resolver = FunctionFactory::instance().get("and", getContext());
@@ -3003,7 +3654,7 @@ private:
                   QueryTreeNodePtr current,
                   const ConstantNode * constant,
                   CompareType type,
-                  ComparisonOrderDomain domain)
+                  const ComparisonOrderDomain & domain)
         {
             if (auto it = pairs.find(key_of(current)); it != pairs.end())
             {
