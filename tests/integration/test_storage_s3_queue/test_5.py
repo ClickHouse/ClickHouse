@@ -4394,3 +4394,68 @@ def test_background_commit_with_null_destination_view_advances_pointer(started_c
     node.query(f"DROP VIEW IF EXISTS {mv} SYNC")
     node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
     node.query(f"DROP TABLE IF EXISTS {sink} SYNC")
+
+
+def test_committing_select_constant_false_join_removed_queue_loopback(started_cluster):
+    """
+    A constant-false LEFT JOIN short-circuits the non-preserved queue's read step to
+    ReadNothingStep, but the queue was already registered in the query's
+    CommittingSelectLocks at plan build. The surviving reader's batch acquisition
+    took a unit for that queue too, with no reader to ever release it, so the
+    UNION ALL loopback branch reading the same queue waited on an orphan unit and
+    the wait-graph check rejected the query with QUERY_NOT_ALLOWED. The orphan
+    unit must be dropped when the last live reader finishes, so the query returns
+    zero and both queues stay readable.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    suffix = generate_random_string()
+    q1 = f"test_cfjoin_q1_{suffix}"
+    q2 = f"test_cfjoin_q2_{suffix}"
+    files_path1 = f"{q1}_data"
+    files_path2 = f"{q2}_data"
+
+    for name, files_path in ((q1, files_path1), (q2, files_path2)):
+        create_table(
+            started_cluster,
+            node,
+            name,
+            "ordered",
+            files_path,
+            format="x UInt64",
+            additional_settings={
+                "s3queue_buckets": 1,
+                "s3queue_processing_threads_num": 1,
+                "commit_on_select": 1,
+                "enable_hash_ring_filtering": 0,
+                "deduplication_v2": 0,
+            },
+        )
+
+    result = node.query(
+        f"""
+        SELECT count()
+        FROM (
+            SELECT a.x FROM {q1} AS a LEFT JOIN {q2} AS b ON a.x = b.x AND 1 = 2
+            UNION ALL
+            SELECT x FROM remote('127.0.0.1', currentDatabase(), '{q2}')
+        )
+        SETTINGS stream_like_engine_allow_direct_select = 1,
+                 prefer_localhost_replica = 0, make_distributed_plan = 0,
+                 query_plan_short_circuit_constant_false_join = 1,
+                 query_plan_remove_unused_joins = 0, max_threads = 4,
+                 max_execution_time = 10
+        """,
+        timeout=60,
+    )
+    assert 0 == int(result), f"expected 0 for empty queues, got {result!r}"
+
+    # Both queues remain readable and committing after the short-circuited query.
+    put_s3_file_content(started_cluster, f"{files_path1}/a.csv", b"1\n2\n")
+    put_s3_file_content(started_cluster, f"{files_path2}/a.csv", b"3\n4\n5\n")
+    assert 2 == int(node.query(f"SELECT count() FROM {q1}", timeout=60))
+    assert 3 == int(node.query(f"SELECT count() FROM {q2}", timeout=60))
+    assert 0 == int(node.query(f"SELECT count() FROM {q1}"))
+    assert 0 == int(node.query(f"SELECT count() FROM {q2}"))
+
+    node.query(f"DROP TABLE {q1} SYNC")
+    node.query(f"DROP TABLE {q2} SYNC")

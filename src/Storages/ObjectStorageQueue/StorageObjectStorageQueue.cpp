@@ -2697,6 +2697,25 @@ private:
                 queue_entry.unit_live = false;
                 decrementLocked(path_key, locks->key);
             }
+            /// A live unit with no reader belongs to a queue whose step optimization removed: the pipeline is built by
+            /// now, so every surviving step has registered. Drop such units once no reader remains, else a loopback
+            /// branch waiting on that queue blocks until this set is destroyed.
+            bool any_reader = false;
+            for (const auto & queue : locks->queues)
+                if (!queue.readers.empty())
+                {
+                    any_reader = true;
+                    break;
+                }
+            if (!any_reader)
+            {
+                for (auto & queue : locks->queues)
+                    if (queue.unit_live && queue.unit_reader == nullptr)
+                    {
+                        queue.unit_live = false;
+                        decrementLocked(queue.path_key, locks->key);
+                    }
+            }
         }
         cv.notify_all();
     }
@@ -3016,6 +3035,10 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::unitGated(const String & 
     for (const auto & queue : holder.queues)
         if (queue.path_key == path_key && queue.unit_live)
         {
+            /// No reader: an orphan unit of a step optimization removed, not a gated pipeline; it is dropped when
+            /// the last live reader finishes, so it must not count as a deadlock edge meanwhile.
+            if (!queue.unit_reader)
+                return false;
             /// A reader inside `generate()` is actively working (possibly on slow object-storage I/O): its unit is not a deadlock edge even without a produced block for the grace period, it will be released when the work finishes.
             /// Only a not-pulled (gated pipeline) idle holder counts.
             if (queue.unit_reader && queue.unit_reader->in_generate.load(std::memory_order_relaxed))
