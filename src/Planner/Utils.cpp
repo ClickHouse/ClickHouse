@@ -405,10 +405,8 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
-/// Calls of the query's own lambdas are already replaced by their bodies, so a call named like an aliased lambda is a call of the
-/// real function, but the receiver would take it for a call of the lambda. Strip the alias of such a lambda.
-/// An alias is visible in the `SELECT` or lambda body that defines it and below, but a `SELECT` with
-/// `enable_global_with_statement` turned off does not look above itself. Returns the functions called in the scope.
+/// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
+/// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
 NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const ContextPtr & context)
 {
     NameSet called_functions;
