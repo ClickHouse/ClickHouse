@@ -2,6 +2,8 @@
 x ⋈ q2 ⋈ q3
 -- the same with a `WHERE` condition between the first two tables merged into the second join
 x ⋈ q2 ⋈ q3
+-- two tables without a condition between them are not joined first when a part of a condition connects each to the third
+q2 ⋈ q3 ⋈ x
 -- the result
 1	123
 2	123

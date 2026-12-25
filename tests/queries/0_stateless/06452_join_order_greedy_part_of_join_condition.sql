@@ -66,6 +66,17 @@ FROM
 )
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
+SELECT '-- two tables without a condition between them are not joined first when a part of a condition connects each to the third';
+SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM
+(
+    EXPLAIN SELECT count()
+    FROM t_q2 AS q2
+    CROSS JOIN t_x AS x
+    INNER JOIN t_q3 AS q3 ON q2.c1 < q3.c1 AND x.c1 < q3.c1
+)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+
 SELECT '-- the result';
 SELECT q2.c2 AS k, count() AS n
 FROM t_x AS x

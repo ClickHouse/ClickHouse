@@ -109,6 +109,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
         std::shared_ptr<DPJoinEntry> best_plan = nullptr;
         bool best_plan_equi_connected = false;
         bool best_plan_whole_condition = false;
+        bool best_plan_connected = false;
         size_t best_i = 0;
         size_t best_j = 0;
 
@@ -144,7 +145,9 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                 /// cost: without an equi predicate the cost estimate is essentially a cross product
                 /// (a relation without a row estimate makes it look arbitrarily small), so such a
                 /// pair that happened to be evaluated first must not shadow valid equi-joined plans.
-                const bool same_rank = equi_connected == best_plan_equi_connected && whole_condition == best_plan_whole_condition;
+                /// A pair without any condition has none to be a part of, so it is compared by cost, as before.
+                const bool same_rank = equi_connected == best_plan_equi_connected
+                    && (!best_plan_connected || whole_condition == best_plan_whole_condition);
                 if (!best_plan || (equi_connected && !best_plan_equi_connected)
                     || (equi_connected == best_plan_equi_connected && whole_condition && !best_plan_whole_condition)
                     || (same_rank && current_cost < best_plan->cost))
@@ -171,6 +174,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                     best_plan->selectivity_assumes_unique_key = selectivity.assumesUniqueKey();
                     best_plan_equi_connected = equi_connected;
                     best_plan_whole_condition = whole_condition;
+                    best_plan_connected = connected;
                     best_i = i;
                     best_j = j;
                 }
