@@ -353,21 +353,40 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
             abort();
     }
 
-    int ret = std::atexit([]()
+    return 0;
+}
+
+/// `--wrap=exit` and `--wrap=main` send the calls of `exit` and `main`, also the ones in libFuzzer, here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+extern "C" [[noreturn]] void __real_exit(int status);
+extern "C" [[noreturn]] void __wrap_exit(int status);
+extern "C" int __real_main(int argc, char ** argv);
+extern "C" int __wrap_main(int argc, char ** argv);
+#pragma clang diagnostic pop
+
+/// Shut the server down before `exit` starts to destroy the static objects. An `atexit` handler is too late:
+/// the static objects created after its registration are destroyed first, and the server still uses them.
+extern "C" [[noreturn]] void __wrap_exit(int status)
+{
+    if (runner.has_value())
     {
         {
             std::lock_guard lock(mutex);
             state = FuzzerState::FINISHED;
         }
         cv.notify_one();
-        if (runner.has_value())
-            runner->join();
-    });
+        runner->join();
+    }
 
-    if (ret != 0)
-        abort();
+    __real_exit(status);
+}
 
-    return 0;
+/// libFuzzer returns from `main` in some modes (`-help=1`, `-jobs=N`). The call of `exit` that follows is inside
+/// the C library, and `--wrap` does not apply to it if the library is linked dynamically.
+extern "C" int __wrap_main(int argc, char ** argv)
+{
+    __wrap_exit(__real_main(argc, argv));
 }
 
 extern "C"
