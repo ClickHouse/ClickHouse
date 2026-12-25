@@ -311,16 +311,6 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
 
     state.update(static_cast<size_t>(union_mode));
 
-    if (!projection_column_display_names.empty())
-    {
-        state.update(projection_column_display_names.size());
-        for (const auto & display_name : projection_column_display_names)
-        {
-            state.update(display_name.size());
-            state.update(display_name);
-        }
-    }
-
     state.update(settings_changes.size());
     for (const auto & change : settings_changes)
     {

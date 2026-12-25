@@ -32,6 +32,7 @@
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
 
 namespace ProfileEvents
 {
@@ -149,6 +150,19 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     QueryTreeNodePtrWithHash node_with_hash(node_without_alias);
     auto str_hash = DB::toString(node_with_hash.hash);
 
+    /// The tuple takes its element names from the display names, which the tree hash does not include.
+    const auto & display_names = query_node ? query_node->getProjectionColumnDisplayNames() : union_node->getProjectionColumnDisplayNames();
+    if (!display_names.empty())
+    {
+        SipHash display_names_hash;
+        for (const auto & display_name : display_names)
+        {
+            display_names_hash.update(display_name.size());
+            display_names_hash.update(display_name);
+        }
+        str_hash += "_" + DB::toString(display_names_hash.get128());
+    }
+
     bool can_use_global_scalars = !only_analyze_subquery && !(context->getViewSource() && subtreeHasViewSource(node_without_alias.get(), *context));
 
     auto & scalars_cache = early_short_circuit_type_inference_in_process
@@ -242,8 +256,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         if (auto storage = getViewSourceIfRead(subquery_context, view_source_in_subqueries))
             replaceStorageInQueryTree(query_tree, subquery_context, storage);
         auto interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(query_tree, subquery_context, options);
-
-        const auto & display_names = query_node ? query_node->getProjectionColumnDisplayNames() : union_node->getProjectionColumnDisplayNames();
 
         auto wrap_with_nullable_or_tuple = [&display_names](Block & block)
         {
@@ -482,7 +494,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     auto & nearest_query_scope_query_node = nearest_query_scope->scope_node->as<QueryNode &>();
     auto & mutable_context = nearest_query_scope_query_node.getMutableContext();
 
-    auto scalar_query_hash_string = DB::toString(node_with_hash.hash) + (only_analyze_subquery ? "_analyze" : "");
+    auto scalar_query_hash_string = str_hash + (only_analyze_subquery ? "_analyze" : "");
 
     if (mutable_context->hasQueryContext())
         mutable_context->getQueryContext()->addScalar(scalar_query_hash_string, scalar_block);

@@ -456,15 +456,7 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         projection_column.type->updateHash(state);
     }
 
-    if (!projection_column_display_names.empty())
-    {
-        state.update(projection_column_display_names.size());
-        for (const auto & display_name : projection_column_display_names)
-        {
-            state.update(display_name.size());
-            state.update(display_name);
-        }
-    }
+    /// Display names are not hashed: `IN` sets are named by the hash, and a shard resolves the query with the internal names only.
 
     /// A resolved node has already applied these aliases to `projection_columns`.
     if (!isResolved())

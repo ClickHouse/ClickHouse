@@ -240,3 +240,8 @@ DESCRIBE (SELECT (SELECT 1 AS a, 2 AS b, * FROM (SELECT materialize(3) AS a, mat
 SELECT (SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_1_2`, (SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_2`;
 SELECT (SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_2`, (SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_1_2`;
 SELECT toTypeName((SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`) UNION DISTINCT SELECT 7, 0, 9)), toTypeName((SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`) UNION DISTINCT SELECT 7, 0, 9)) SETTINGS print_pretty_type_names = 0;
+
+-- The set of `IN` has the same name on the initiator and on the shards.
+SELECT number, (number, number) IN (SELECT a, a FROM (SELECT materialize(1) AS a) UNION ALL SELECT a, a FROM (SELECT materialize(2) AS a)) FROM remote('127.0.0.1,127.0.0.1', numbers(3)) ORDER BY ALL SETTINGS prefer_localhost_replica = 0;
+SELECT number, (number, number + 1) IN (SELECT 1 AS a, * FROM (SELECT materialize(2) AS a)) FROM remote('127.0.0.1,127.0.0.1', numbers(3)) ORDER BY ALL SETTINGS prefer_localhost_replica = 0;
+SELECT number, (number, number + 1) IN (SELECT * FROM (SELECT 1 AS a, * FROM (SELECT materialize(2) AS a))) FROM remote('127.0.0.1,127.0.0.1', numbers(3)) ORDER BY ALL SETTINGS prefer_localhost_replica = 0;
