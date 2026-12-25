@@ -141,6 +141,9 @@ protected:
     /// Progress of output stream
     Progress progress_out;
 
+    /// The shards the reads of the query skipped by `skip_unavailable_shards`; the query result cache refuses such results.
+    std::atomic<UInt64> skipped_shards { 0 };
+
     /// Profile events reported by the remote servers executing parts of this query. They are not
     /// part of the local counters of `thread_group` and are collected for the quotas over profile
     /// events; allocated on the first report.
@@ -332,6 +335,10 @@ public:
     CancellationCode cancelQuery(CancelReason reason, const std::exception_ptr & exception = nullptr);
 
     bool isKilled() const { return is_killed; }
+
+    void addSkippedShard() { ++skipped_shards; }
+
+    UInt64 getSkippedShards() const { return skipped_shards.load(std::memory_order_relaxed); }
 
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
     /// Always returns `UNDEFINED` when `isKilled` is false, so consult `isKilled` first.

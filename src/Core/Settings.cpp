@@ -7973,7 +7973,7 @@ expired, together with the files that only it references. The longer of this and
         {"26.5", 60 * 60 * 3, 60 * 60 * 3, "New setting"}) \
     DECLARE(Bool, use_query_cache, false, R"(
 If turned on, `SELECT` queries may utilize the [query cache](/concepts/features/performance/caches/query-cache). Parameters [enable_reads_from_query_cache](#enable_reads_from_query_cache)
-and [enable_writes_to_query_cache](#enable_writes_to_query_cache) control in more detail how the cache is used.
+and [enable_writes_to_query_cache](#enable_writes_to_query_cache) control in more detail how the cache is used. A result is not stored if [skip_unavailable_shards](#skip_unavailable_shards) made a read skip a shard, because the result may be incomplete; the next query is executed again instead.
 
 Possible values:
 

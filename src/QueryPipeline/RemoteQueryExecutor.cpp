@@ -1733,6 +1733,8 @@ void RemoteQueryExecutor::reportShardSkipped()
     shard_skip_reported = true;
 
     ProfileEvents::increment(ProfileEvents::DistributedShardsSkipped);
+    if (auto process_list_element = context->getProcessListElementSafe())
+        process_list_element->addSkippedShard();
 
     /// Throws `TOO_MANY_UNAVAILABLE_SHARDS` if the configured `max_skip_unavailable_shards_num` /
     /// `max_skip_unavailable_shards_ratio` limits are exceeded, so the safety bounds apply to every
