@@ -45,6 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 #include <Planner/PlannerProjection.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -872,8 +873,24 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+
+        /// Without a partition key the only keys of the implicit projection are part virtual columns.
+        /// If the filter needs any other input, `resolveMatchedInputs` cannot match it. Skip planning
+        /// the projection, keeping the same rejection path so `count()` can still use exact ranges.
+        const bool filter_needs_table_column = dag.filter_node && !metadata->hasPartitionKey()
+            && anyReachableNode({dag.filter_node}, [&](const ActionsDAG::Node * input)
+            {
+                return input->type == ActionsDAG::ActionType::INPUT && !key_virtual_columns.has(input->result_name);
+            });
+
+        AggregateProjectionInfo info;
+        std::optional<ActionsDAG> proj_dag;
+        if (!filter_needs_table_column)
+        {
+            info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
+            proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match);
+        }
+        if (proj_dag)
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);

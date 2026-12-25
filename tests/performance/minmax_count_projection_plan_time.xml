@@ -39,11 +39,24 @@
         SETTINGS index_granularity = 8192, add_minmax_index_for_numeric_columns = 0
     </create_query>
 
+    <create_query>
+        CREATE TABLE minmax_proj_unpartitioned (k UInt64) ENGINE = MergeTree ORDER BY k
+    </create_query>
+
     <fill_query>
         INSERT INTO minmax_proj_plan
             SELECT number, number % 2, intDiv(number, 100000) % 2, number, number, number * 1.5
             FROM numbers(200000)
     </fill_query>
+
+    <fill_query>
+        INSERT INTO minmax_proj_unpartitioned SELECT number FROM numbers(4096)
+    </fill_query>
+
+    <!-- The implicit projection stores `count()` but cannot evaluate a filter on `k`.
+         A filter on the part name can still use the projection. -->
+    <query>EXPLAIN PLAN SELECT count() FROM minmax_proj_unpartitioned WHERE k BETWEEN 1234 AND 2344 FORMAT Null</query>
+    <query>EXPLAIN PLAN SELECT count() FROM minmax_proj_unpartitioned WHERE _part != '' FORMAT Null</query>
 
     <query><![CDATA[
         EXPLAIN PLAN
@@ -91,4 +104,5 @@
     ]]></query>
 
     <drop_query>DROP TABLE IF EXISTS minmax_proj_plan</drop_query>
+    <drop_query>DROP TABLE IF EXISTS minmax_proj_unpartitioned</drop_query>
 </test>
