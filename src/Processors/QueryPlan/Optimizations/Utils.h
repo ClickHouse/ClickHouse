@@ -82,6 +82,9 @@ enum class FilterResult
 /// True if the subtree can produce totals, also through a remote server, the query result cache or a nested plan.
 [[nodiscard]] bool canProduceTotals(QueryPlan::Node & root);
 
+/// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
+[[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
+
 /// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
 [[nodiscard]] std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);

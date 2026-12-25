@@ -16,7 +16,6 @@
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::GPU
@@ -40,14 +39,6 @@ std::optional<GPUElementType> elementTypeOf(const IDataType & type)
     }
 }
 
-GPUElementType elementTypeOrThrow(const IDataType & type)
-{
-    if (const auto element_type = elementTypeOf(type))
-        return *element_type;
-
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
-}
-
 std::optional<GPUElementType> filterElementTypeOf(const IDataType & type)
 {
     switch (type.getTypeId())
@@ -57,38 +48,6 @@ std::optional<GPUElementType> filterElementTypeOf(const IDataType & type)
         case TypeIndex::DateTime: return GPUElementType::UInt32;
         default: return elementTypeOf(type);
     }
-}
-
-std::vector<GPUElementType> filterElementTypesOrThrow(const DataTypes & types)
-{
-    std::vector<GPUElementType> element_types;
-    element_types.reserve(types.size());
-    for (const auto & type : types)
-    {
-        const auto element_type = filterElementTypeOf(*type);
-        if (!element_type)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} in a `WHERE` on the GPU", type->getName());
-        element_types.push_back(*element_type);
-    }
-    return element_types;
-}
-
-std::vector<GPUElementType> elementTypesOrThrow(const DataTypes & types)
-{
-    std::vector<GPUElementType> element_types;
-    element_types.reserve(types.size());
-    for (const auto & type : types)
-        element_types.push_back(elementTypeOrThrow(*type));
-    return element_types;
-}
-
-std::vector<size_t> elementSizesOf(const std::vector<GPUElementType> & element_types)
-{
-    std::vector<size_t> sizes;
-    sizes.reserve(element_types.size());
-    for (const GPUElementType element_type : element_types)
-        sizes.push_back(sizeOf(element_type));
-    return sizes;
 }
 
 std::optional<GPUCodec> codecOf(UInt8 method_byte)
@@ -218,19 +177,6 @@ std::optional<GPUAggregationKind> aggregationOf(const String & aggregate_functio
     return {};
 }
 
-String aggregationName(GPUAggregationKind aggregation)
-{
-    switch (aggregation)
-    {
-        case GPUAggregationKind::Sum: return "sum";
-        case GPUAggregationKind::Min: return "min";
-        case GPUAggregationKind::Max: return "max";
-        case GPUAggregationKind::Count: return "count";
-        case GPUAggregationKind::Mean: return "avg";
-    }
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown GPU aggregation {}", aggregation);
-}
-
 std::optional<GPUElementType> keyElementTypeOf(const IDataType & type)
 {
     if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(&type))
@@ -247,27 +193,13 @@ std::optional<GPUElementType> keyElementTypeOf(const IDataType & type)
     return elementTypeOf(type);
 }
 
-bool isStringKey(const IDataType & type)
-{
-    return isString(type);
-}
-
-std::optional<GPUElementType> collectElementTypeOf(const IDataType & type)
-{
-    if (isStringKey(type))
-        return GPUElementType::String;
-    if (typeid_cast<const DataTypeFixedString *>(&type))
-        return keyElementTypeOf(type);
-    return filterElementTypeOf(type);
-}
-
 std::vector<GPUElementType> groupByKeysOrThrow(const DataTypes & key_types)
 {
     std::vector<GPUElementType> keys;
     keys.reserve(key_types.size());
     for (const auto & key_type : key_types)
     {
-        if (isStringKey(*key_type))
+        if (isString(*key_type))
         {
             keys.push_back(GPUElementType::String);
             continue;
@@ -291,18 +223,17 @@ bool canAggregateOnDevice(const IDataType * argument_type, const IDataType & res
             return grouped && elementTypeOf(result_type) == GPUElementType::UInt64;
         case GPUAggregationKind::Mean:
         {
-            /// cuDF sums for `avg` in the argument's width: 64-bit integers overflow, a `Float32` loses precision.
+            /// cuDF sums for `avg` in the argument's width, where 64-bit integers overflow. A `Float32` is summed as a `Float64`.
             const auto element_type = argument_type ? elementTypeOf(*argument_type) : std::nullopt;
-            return grouped && element_type && *element_type != GPUElementType::Float32
+            return grouped && element_type
                 && (!isInteger(*element_type) || sizeOf(*element_type) <= 4)
                 && elementTypeOf(result_type) == GPUElementType::Float64;
         }
         case GPUAggregationKind::Sum:
         {
+            /// The device sums a `Float32` as a `Float64`, as ClickHouse does.
             const auto element_type = argument_type ? elementTypeOf(*argument_type) : std::nullopt;
-            /// cuDF groups a sum of a `Float32` into a `Float32`, where ClickHouse sums it into a `Float64`.
-            return element_type && !(grouped && *element_type == GPUElementType::Float32)
-                && elementTypeOf(result_type) == sumResultTypeFor(*element_type);
+            return element_type && elementTypeOf(result_type) == sumResultTypeFor(*element_type);
         }
         case GPUAggregationKind::Min:
         case GPUAggregationKind::Max:
@@ -329,7 +260,7 @@ bool canAggregateOnDevice(
 
     for (const auto & key_type : key_types)
     {
-        if (isStringKey(*key_type))
+        if (isString(*key_type))
             continue;
         const auto key_element_type = keyElementTypeOf(*key_type);
         if (!key_element_type || !isInteger(*key_element_type))

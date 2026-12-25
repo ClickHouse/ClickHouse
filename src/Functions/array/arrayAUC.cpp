@@ -240,10 +240,10 @@ public:
                     nested_array_offsets_type->getName());
         }
 
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeFloat64>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeFloat64>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -346,7 +346,7 @@ private:
     const size_t array_partial_offsets_arg_index = is_pr ? 2 : 3;
     const size_t array_partial_offsets_size = is_pr ? 3 : 4;
 
-    static bool isConstBoolColumn(ColumnWithTypeAndName argument)
+    static bool isConstBoolColumn(const ColumnWithTypeAndName & argument)
     {
         if (!isBool(argument.type))
             return false;

@@ -10,11 +10,11 @@
 #include <Common/Exception.h>
 #include <Common/RadixSort.h>
 #include <Common/randomSeed.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 
 namespace DB
@@ -49,7 +49,7 @@ inline double randomUnitOpen(pcg64 & rng)
 IColumn::Permutation randomPermutation(pcg64 & rng, size_t n)
 {
     IColumn::Permutation permutation(n);
-    std::iota(permutation.begin(), permutation.end(), 0);
+    iota(permutation.data(), permutation.size(), size_t{0});
     for (size_t i = n; i > 1; --i)
         std::swap(permutation[i - 1], permutation[randomBelow(rng, i)]);
     return permutation;
@@ -400,7 +400,7 @@ void ReservoirSampleTransform::compact()
         if (column)
             column = IColumn::mutate(column->index(*indices, 0));
 
-    std::iota(slots.begin(), slots.end(), 0);
+    iota(slots.data(), slots.size(), UInt64{0});
     data_rows = slots.size();
 }
 

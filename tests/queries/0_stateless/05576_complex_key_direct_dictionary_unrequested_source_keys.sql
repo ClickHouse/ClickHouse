@@ -44,7 +44,6 @@ SETTINGS join_algorithm = 'direct', join_use_nulls = 0;
 -- The other join algorithms do not probe `hasKeys`: they read the whole dictionary and match the keys by their
 -- own rules, so one batch with all four keys is enough for them. The hash-based algorithms treat `-0.` and `0.`
 -- as one key and compare NaNs by their bits. `partial_merge` compares the keys as numbers, where all NaNs are equal.
--- `full_sorting_merge` cannot have a dictionary as the right table.
 SELECT 'hash JOIN';
 SELECT l.n, d.v
 FROM (SELECT number AS n, [0., -0., nan, reinterpretAsFloat64(toUInt64(9221120237041090561))][number + 1] AS k FROM numbers(4)) AS l

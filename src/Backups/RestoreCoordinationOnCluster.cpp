@@ -4,7 +4,7 @@
 #include <Backups/BackupCoordinationStageSync.h>
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/CreateQueryUUIDs.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -53,9 +53,9 @@ RestoreCoordinationOnCluster::RestoreCoordinationOnCluster(
     , current_host_index(BackupCoordinationOnCluster::findCurrentHostIndex(current_host, all_hosts))
     , process_list_element(process_list_element_)
     , log(getLogger("RestoreCoordinationOnCluster"))
-    , with_retries(log, get_zookeeper_, keeper_settings, process_list_element_, [root_zookeeper_path_](Coordination::ZooKeeperWithFaultInjection::Ptr zk) { zk->sync(root_zookeeper_path_); })
+    , with_retries(log, std::move(get_zookeeper_), keeper_settings, process_list_element_, [root_zookeeper_path_](Coordination::ZooKeeperWithFaultInjection::Ptr zk) { zk->sync(root_zookeeper_path_); })
     , cleaner(/* is_restore = */ true, zookeeper_path, with_retries, log)
-    , stage_sync(/* is_restore = */ true, zkutil::joinZooKeeperPath(zookeeper_path, "stage"), current_host, all_hosts, allow_concurrent_restore_, concurrency_counters_, with_retries, schedule_, process_list_element_, log)
+    , stage_sync(/* is_restore = */ true, zkutil::joinZooKeeperPath(zookeeper_path, "stage"), current_host, all_hosts, allow_concurrent_restore_, concurrency_counters_, with_retries, std::move(schedule_), process_list_element_, log)
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)
@@ -85,6 +85,8 @@ void RestoreCoordinationOnCluster::createRootNodes()
             zk->createIfNotExists(zookeeper_path + "/repl_workload_entities_acquired", "");
             zk->createIfNotExists(zookeeper_path + "/repl_named_collections_acquired", "");
             zk->createIfNotExists(zookeeper_path + "/repl_named_collections", "");
+            zk->createIfNotExists(zookeeper_path + "/repl_sql_defined_handlers_acquired", "");
+            zk->createIfNotExists(zookeeper_path + "/repl_sql_defined_handlers", "");
             zk->createIfNotExists(zookeeper_path + "/keeper_map_tables", "");
             zk->createIfNotExists(zookeeper_path + "/rocksdb_tables", "");
             zk->createIfNotExists(zookeeper_path + "/table_uuids", "");
@@ -299,6 +301,58 @@ Strings RestoreCoordinationOnCluster::getReplicatedNamedCollectionsDirs(const St
 bool RestoreCoordinationOnCluster::doesInitiatorCheckNamedCollectionsRestoreRights() const
 {
     return stage_sync.doesInitiatorTakeNamedCollectionsAccessDecisions();
+}
+
+bool RestoreCoordinationOnCluster::acquireReplicatedSQLDefinedHandlers(const String & replication_id)
+{
+    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedSQLDefinedHandlers");
+    bool result = false;
+    with_retries.retryLoop("acquireReplicatedSQLDefinedHandlers",
+        [&](const WithRetries::FaultyKeeper & zk)
+        {
+            String path = zookeeper_path + "/repl_sql_defined_handlers_acquired/" + escapeForFileName(replication_id);
+            result = claimNode(zk, path, toString(current_host_index));
+        });
+    return result;
+}
+
+void RestoreCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir");
+    with_retries.retryLoop("addReplicatedSQLDefinedHandlersDir",
+        [&](const WithRetries::FaultyKeeper & zk)
+        {
+            String path = zookeeper_path + "/repl_sql_defined_handlers/" + escapeForFileName(replication_id);
+            zk->createIfNotExists(path, "");
+            path += "/" + current_host;
+            zk->createIfNotExists(path, dir_path);
+        });
+}
+
+Strings RestoreCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs");
+    Strings dirs;
+    with_retries.retryLoop("getReplicatedSQLDefinedHandlersDirs",
+        [&](const WithRetries::FaultyKeeper & zk)
+        {
+            dirs.clear();
+            String path = zookeeper_path + "/repl_sql_defined_handlers/" + escapeForFileName(replication_id);
+            if (!zk->exists(path))
+                return; /// No host sharing this storage found handlers in the backup.
+            for (const String & host_id : zk->getChildren(path))
+            {
+                String dir = zk->get(path + "/" + host_id);
+                if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())
+                    dirs.push_back(dir);
+            }
+        });
+    return dirs;
+}
+
+bool RestoreCoordinationOnCluster::doesInitiatorCheckSQLDefinedHandlersRestoreRights() const
+{
+    return stage_sync.doesInitiatorCheckSQLDefinedHandlersRestoreRights();
 }
 
 bool RestoreCoordinationOnCluster::acquireInsertingDataForKeeperMap(const String & root_zk_path, const String & table_unique_id)

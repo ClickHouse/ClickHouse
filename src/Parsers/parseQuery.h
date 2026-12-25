@@ -21,6 +21,9 @@ struct ParserDiagnostics
     /// The token the error message points at ("failed at position N" counts from its begin).
     /// Only filled in when parsing fails; for an empty query it is the end-of-stream token.
     Token error_token{};
+
+    /// How many times the parser has backtracked: it is limited by `max_parser_backtracks`.
+    size_t backtracks = 0;
 };
 
 /// Parse query or set 'out_error_message'.
