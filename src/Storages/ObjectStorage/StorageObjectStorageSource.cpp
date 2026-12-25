@@ -1116,10 +1116,8 @@ Chunk StorageObjectStorageSource::generate()
 void StorageObjectStorageSource::addTotalRowsApproxFromMetadata(const ObjectInfo & object_info)
 {
     /// A file split into buckets is read by several readers, so its number of rows would be counted
-    /// once per bucket. Buckets which only leave out the row groups the query condition cache proved
-    /// to have no match are read by a single reader. A lazily materialized read only reads the rows
-    /// already counted by the main read.
-    if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
+    /// once per bucket. A lazily materialized read only reads the rows already counted by the main read.
+    if (object_info.file_bucket_info)
         return;
     if (object_info.rows_to_read)
         return;
