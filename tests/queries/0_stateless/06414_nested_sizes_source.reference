@@ -52,6 +52,7 @@ UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, one by one	2	100
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, on the fly	1	1	[]
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, queued	1	1
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, one by one	1	1
+between two ALTERs	1
 added after the ALTER, pending	1	[]
 added after the ALTER, after it materialized	1	[]
 subcolumn of a stored tuple, prefetch = 0	0	[]	([])
@@ -132,6 +133,7 @@ UPDATE x = 10 + length(`n.b`) WHERE 1, DROP COLUMN `n.a`, one by one	2	100
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, on the fly	1	1	[]
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, queued	1	1
 DELETE WHERE length(`n.b`) = 0, DROP COLUMN `n.a`, one by one	1	1
+between two ALTERs	1
 added after the ALTER, pending	1	[]
 added after the ALTER, after it materialized	1	[]
 subcolumn of a stored tuple, prefetch = 0	0	[]	([])

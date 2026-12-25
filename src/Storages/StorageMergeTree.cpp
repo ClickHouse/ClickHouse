@@ -3498,12 +3498,19 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
 
             /// `MutateTask` removes a dropped (or cleared) column, index or projection from the result part after all
             /// other commands, so a later mutation that writes it again must not be squashed into the same task.
-            /// Neither must a later mutation read the array sizes of a `Nested` member that is not an array anymore.
+            if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename(); }))
+                break;
+
+            /// All commands of a task read the array sizes of a `Nested` that the first of them needs. If the member that gives
+            /// them is not an array anymore, a later mutation must not read them.
             if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command)
                 {
-                    return command.isDropOrRename()
-                        || (command.type == MutationCommand::READ_COLUMN && !isArray(command.data_type)
-                            && !Nested::splitName(command.column_name).second.empty());
+                    return command.type == MutationCommand::READ_COLUMN && !isArray(command.data_type)
+                        && !Nested::splitName(command.column_name).second.empty();
+                })
+                && std::ranges::any_of(*commands, [](const MutationCommand & command)
+                {
+                    return AlterConversions::isNeededForOrder(command.type);
                 }))
                 break;
         }

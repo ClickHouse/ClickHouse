@@ -126,6 +126,24 @@ DROP TABLE t_sizes_order;
 {% endfor %}
 {% endfor %}
 
+-- Two members give the sizes, and an ALTER on each side of the mutation takes one of them away.
+DROP TABLE IF EXISTS t_sizes_between;
+CREATE TABLE t_sizes_between (id UInt64, `n.a` Array(UInt32), `n.c` Array(UInt32))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_between VALUES (1, [1, 2], [3, 4]), (2, [], []);
+ALTER TABLE t_sizes_between ADD COLUMN `n.b` Array(UInt32);
+
+SYSTEM STOP MERGES t_sizes_between;
+ALTER TABLE t_sizes_between MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_between DELETE WHERE length(`n.b`) = 0 SETTINGS mutations_sync = 0;
+ALTER TABLE t_sizes_between DROP COLUMN `n.c` SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t_sizes_between;
+ALTER TABLE t_sizes_between DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'between two ALTERs', id FROM t_sizes_between ORDER BY id;
+
+DROP TABLE t_sizes_between;
+
 -- A member added after the ALTER never had the sizes that it took away, so an older mutation that reads no member of the
 -- `Nested` does not bring them back.
 DROP TABLE IF EXISTS t_sizes_late;
