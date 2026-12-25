@@ -7,6 +7,8 @@
 #include <Common/quoteString.h>
 #include <Core/SortDescription.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -115,9 +117,7 @@ void CheckSortedTransform::transform(Chunk & chunk)
                 return;
             }
 
-            size_t block_end = block_begin + cancellation_poll_interval;
-            if (block_end > num_rows)
-                block_end = num_rows;
+            size_t block_end = std::min(block_begin + cancellation_poll_interval, num_rows);
 
             for (size_t i = block_begin; i < block_end; ++i)
             {
