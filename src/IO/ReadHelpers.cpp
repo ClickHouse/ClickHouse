@@ -1,5 +1,6 @@
 #include <Core/Defines.h>
-#include <base/hex.h>
+#include <Common/AllocatorWithMemoryTracking.h>
+#include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 #include <Common/memcpySmall.h>
@@ -11,21 +12,16 @@
 #include <IO/readFloatText.h>
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
+#include <Common/DateLUTImpl.h>
 #include <cstdint>
 #include <cstdlib>
 #include <bit>
 #include <utility>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <base/simd.h>
 
 #ifdef __SSE2__
     #include <emmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 
 namespace DB
@@ -43,6 +39,7 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_UUID;
     extern const int INCORRECT_DATA;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int TOO_DEEP_RECURSION;
@@ -214,6 +211,11 @@ void throwNumberWithoutDigits()
     throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number without any digits");
 }
 
+void throwIntegerTextOverflow()
+{
+    throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Integer is out of range of the destination type");
+}
+
 
 void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 {
@@ -222,7 +224,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -231,7 +233,7 @@ bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & bu
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
@@ -345,6 +347,12 @@ void readStringUntilNewlineInto(Vector & s, ReadBuffer & buf)
     readStringUntilCharsInto<'\n'>(s, buf);
 }
 
+template <typename Vector>
+void readStringUntilWhitespaceDelimiterInto(Vector & s, ReadBuffer & buf)
+{
+    readStringUntilCharsInto<' ', '\t', '\n', '\f', '\v', '\r'>(s, buf);
+}
+
 template void readStringUntilNewlineInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8> & s, ReadBuffer & buf);
 template void readStringUntilNewlineInto<String>(String & s, ReadBuffer & buf);
 
@@ -359,6 +367,12 @@ void readStringUntilWhitespace(String & s, ReadBuffer & buf)
 {
     s.clear();
     readStringUntilWhitespaceInto(s, buf);
+}
+
+void readStringUntilWhitespaceDelimiter(String & s, ReadBuffer & buf)
+{
+    s.clear();
+    readStringUntilWhitespaceDelimiterInto(s, buf);
 }
 
 void skipStringUntilWhitespace(ReadBuffer & buf)
@@ -456,7 +470,7 @@ template void readStringUntilEOFInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8
   * It is assumed that the cursor is located on the `\` symbol
   */
 template <typename Vector, typename ReturnType = void>
-static ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
+static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -526,6 +540,13 @@ bool parseComplexEscapeSequence(String & s, ReadBuffer & buf)
     return parseComplexEscapeSequence<String, bool>(s, buf);
 }
 
+/// Whether all four characters are hexadecimal digits. `unhex` maps any other character to `0xff`,
+/// so this costs four table lookups and a single comparison, without a branch per character.
+static inline bool isHex4(const char * data)
+{
+    return ((unhex(data[0]) | unhex(data[1]) | unhex(data[2]) | unhex(data[3])) & 0xF0) == 0;
+}
+
 template <typename Vector, typename ReturnType>
 static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool keep_bad_sequences)
 {
@@ -584,7 +605,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             {
                 for (size_t i = 0; i != 4; ++i)
                 {
-                    if (buf.eof() || *buf.position() == '"')
+                    if (buf.eof() || unhex(*buf.position()) > 0xF)
                     {
                         /// Save initial data without parsing of escape sequence.
                         s.push_back('\\');
@@ -600,10 +621,10 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
-                if (4 != buf.read(hex_code, 4))
+                if (4 != buf.read(hex_code, 4) || !isHex4(hex_code))
                     return error(
-                        "Cannot parse escape sequence: less than four bytes after \\u. In JSON input formats you can disable setting "
-                        "input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                        "Cannot parse escape sequence: less than four hexadecimal digits after \\u. In JSON input formats you can "
+                        "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
                         ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
             }
 
@@ -627,17 +648,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
+                auto restore_first_unicode = [&]()
+                {
+                    s.push_back('\\');
+                    s.push_back('u');
+                    for (char & c : hex_code)
+                        s.push_back(c);
+                };
+
                 /// Surrogate pair.
                 if (code_point >= 0xD800 && code_point <= 0xDBFF)
                 {
-                    auto restore_first_unicode = [&]()
-                    {
-                        s.push_back('\\');
-                        s.push_back('u');
-                        for (char & c : hex_code)
-                            s.push_back(c);
-                    };
-
                     if (keep_bad_sequences)
                     {
                         if (buf.eof() || *buf.position() != '\\')
@@ -670,7 +691,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     {
                         for (size_t i = 0; i != 4; ++i)
                         {
-                            if (buf.eof() || *buf.position() == '"')
+                            if (buf.eof() || unhex(*buf.position()) > 0xF)
                             {
                                 /// Save initial data without parsing of escape sequence.
                                 restore_first_unicode();
@@ -687,11 +708,11 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     }
                     else
                     {
-                        if (4 != buf.read(second_hex_code, 4))
+                        if (4 != buf.read(second_hex_code, 4) || !isHex4(second_hex_code))
                             return error(
-                                "Cannot parse escape sequence: less than four bytes after \\u of second part of surrogate pair. In JSON "
-                                "input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape "
-                                "sequences as is",
+                                "Cannot parse escape sequence: less than four hexadecimal digits after \\u of second part of surrogate "
+                                "pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to "
+                                "save bad escape sequences as is",
                                 ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
                     }
 
@@ -723,6 +744,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                         return ReturnType(true);
                     }
                 }
+                else if (code_point >= 0xDC00 && code_point <= 0xDFFF)
+                {
+                    if (!keep_bad_sequences)
+                        return error(
+                            "Cannot parse escape sequence: missing first part of surrogate pair. In JSON input formats you can "
+                            "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                            ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
+
+                    /// Save initial data without parsing of escape sequence.
+                    restore_first_unicode();
+                }
                 else
                 {
                     s.push_back(static_cast<char8_t>(((code_point >> 12) & 0x0F) | 0xE0));
@@ -744,7 +776,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
 
 
 template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
-void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
+NO_INLINE static void readEscapedStringIntoImplSlow(Vector & s, ReadBuffer & buf)
 {
     while (!buf.eof())
     {
@@ -783,8 +815,7 @@ void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
                 }
             }
         }
-
-        if constexpr (support_crlf)
+        else if constexpr (support_crlf)
         {
             if (*buf.position() == '\r')
             {
@@ -798,6 +829,30 @@ void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
             }
         }
     }
+}
+
+/// Most fields are short: find their end without calling `find_first_symbols`. The rest is a tail call, so this
+/// function needs no stack frame - with pointer authentication, no return address to sign for every field.
+template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
+void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData())
+    {
+        char * end = buf.position() + std::min<size_t>(buf.available(), 16);
+        for (char * pos = buf.position(); pos < end; ++pos)
+        {
+            if (*pos == '\t' || *pos == '\n')
+            {
+                appendToStringOrVector(s, buf, pos);
+                buf.position() = pos;
+                return;
+            }
+            if (*pos == '\\' || (support_crlf && *pos == '\r'))
+                break;
+        }
+    }
+
+    readEscapedStringIntoImplSlow<Vector, parse_complex_escape_sequence, support_crlf>(s, buf);
 }
 
 template <typename Vector, bool support_crlf>
@@ -1110,6 +1165,12 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
             return;
         }
 
+        /// The vector can already have other values, as the characters of a `ColumnString` do:
+        /// the trailing whitespace is trimmed only from what is appended here.
+        [[maybe_unused]] size_t size_before = 0;
+        if constexpr (WithResize<Vector>)
+            size_before = s.size();
+
         /// Unquoted case. Look for delimiter or \r (followed by '\n') or \n.
         while (!buf.eof())
         {
@@ -1121,7 +1182,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 auto rc = _mm_set1_epi8('\r');
                 auto nc = _mm_set1_epi8('\n');
                 auto dc = _mm_set1_epi8(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
                     __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(next_pos));
                     auto eq = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(bytes, rc), _mm_cmpeq_epi8(bytes, nc)), _mm_cmpeq_epi8(bytes, dc));
@@ -1132,14 +1193,14 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                         return;
                     }
                 }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-                auto rc = vdupq_n_u8('\r');
-                auto nc = vdupq_n_u8('\n');
-                auto dc = vdupq_n_u8(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+#elif CH_SIMD_ARM
+                const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
+                const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
+                const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
-                    uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(next_pos));
-                    auto eq = vorrq_u8(vorrq_u8(vceqq_u8(bytes, rc), vceqq_u8(bytes, nc)), vceqq_u8(bytes, dc));
+                    UInt8x16 bytes = simdLoad16(next_pos);
+                    UInt8x16 eq = simdEqual(bytes, rc) | simdEqual(bytes, nc) | simdEqual(bytes, dc);
                     uint64_t bit_mask = getNibbleMask(eq);
                     if (bit_mask)
                     {
@@ -1180,7 +1241,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                     * But in this case, it will be difficult to do this, so remove the trailing whitespace by ourself.
                     */
                     size_t size = s.size();
-                    while (size > 0 && (s[size - 1] == ' ' || s[size - 1] == '\t'))
+                    while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
                         --size;
 
                     s.resize(size);
@@ -1776,7 +1837,9 @@ ReturnType readDateTimeTextFallback(
         }
         datetime *= negative_multiplier;
 
-        if (too_short && negative_multiplier != -1)
+        /// A fractional part makes a short number a DT64 timestamp, see above.
+        const bool has_fractional_part = dt64_mode && !buf.eof() && *buf.position() == '.';
+        if (too_short && negative_multiplier != -1 && !has_fractional_part)
         {
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime");
@@ -2097,6 +2160,27 @@ bool trySkipJSONField(ReadBuffer & buf, std::string_view name_of_field, const Fo
 }
 
 
+template <typename Allocator>
+void readStringGrowing(std::basic_string<char, std::char_traits<char>, Allocator> & s, size_t size, ReadBuffer & buf)
+{
+    while (s.size() < size)
+    {
+        if (buf.eof())
+            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Cannot read all data. Bytes read: {}. Bytes expected: {}.", s.size(), size);
+
+        const size_t bytes_to_copy = std::min(size - s.size(), buf.available());
+        if (s.capacity() < s.size() + bytes_to_copy)
+            s.reserve(std::min(size, std::max(s.size() + bytes_to_copy, 2 * s.capacity())));
+        s.append(buf.position(), bytes_to_copy);
+        buf.position() += bytes_to_copy;
+    }
+}
+
+template void readStringGrowing<std::allocator<char>>(String & s, size_t size, ReadBuffer & buf);
+template void readStringGrowing<AllocatorWithMemoryTracking<char>>(
+    std::basic_string<char, std::char_traits<char>, AllocatorWithMemoryTracking<char>> & s, size_t size, ReadBuffer & buf);
+
 void readStringBinaryGrowing(String & s, ReadBuffer & buf, size_t max_string_size)
 {
     size_t size = 0;
@@ -2170,6 +2254,29 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
             ++buf.position();
             return;
         }
+    }
+}
+
+
+void skipBOMIfExists(ReadBuffer & buf)
+{
+    static constexpr std::string_view bom = "\xEF\xBB\xBF";
+
+    if (buf.eof())
+        return;
+
+    if (buf.available() >= bom.size())
+    {
+        if (std::string_view(buf.position(), bom.size()) == bom)
+            buf.position() += bom.size();
+        return;
+    }
+
+    if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
+    {
+        PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
+        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
+            peekable_buf->rollbackToCheckpoint();
     }
 }
 
@@ -2292,24 +2399,18 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     const size_t additional_bytes = current - in.position();
     const size_t new_bytes = old_bytes + additional_bytes;
 
-    /// There are no new bytes to add to memory.
-    /// No need to do extra stuff.
-    if (new_bytes == 0)
+    /// Nothing to append, and `in.position()` may be null.
+    if (additional_bytes == 0)
         return;
 
     chassert(in.position() + additional_bytes <= in.buffer().end());
-    memory.resize(new_bytes);
+    memory.resizeAmortized(new_bytes);
     memcpy(memory.data() + old_bytes, in.position(), additional_bytes);
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();
@@ -2602,14 +2703,62 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
+namespace
+{
+
+/// Whether `pos` starts `%2E` or `%25`, the two sequences that unescapeDotInJSONKey decodes.
+bool isEscapeInJSONKey(const char * pos, const char * end)
+{
+    return end - pos >= 3 && pos[0] == '%' && pos[1] == '2' && (pos[2] == 'E' || pos[2] == '5');
+}
+
+}
+
+void escapeDotInJSONKey(String & out, std::string_view key)
+{
+    /// `.` -> `%2E`, and `%` -> `%25` where it starts `%2E` or `%25`, so the result has no dots and decodes back
+    /// to the same key. A key without `.`, `%2E` and `%25` is its own escaped form.
+    const char * pos = key.data();
+    const char * const end = key.data() + key.size();
+    while (true)
+    {
+        const char * special = find_first_symbols<'.', '%'>(pos, end);
+        out.append(pos, special);
+        if (special == end)
+            break;
+        if (*special == '.')
+            out.append("%2E");
+        else if (isEscapeInJSONKey(special, end))
+            out.append("%25");
+        else
+            out.push_back('%');
+        pos = special + 1;
+    }
+}
+
 String escapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, ".", "%2E");
+    String res;
+    escapeDotInJSONKey(res, key);
+    return res;
 }
 
 String unescapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, "%2E", ".");
+    /// `%2E` -> `.` and `%25` -> `%`; any other `%` is kept as is.
+    String result;
+    result.reserve(key.size());
+    for (size_t i = 0; i < key.size(); ++i)
+    {
+        if (isEscapeInJSONKey(key.data() + i, key.data() + key.size()))
+        {
+            result += key[i + 2] == 'E' ? '.' : '%';
+            i += 2;
+        }
+        else
+            result += key[i];
+    }
+    return result;
 }
 
 namespace
@@ -2771,5 +2920,13 @@ void readDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { re
 bool tryReadDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { return readDateTime64AsNumberImpl<bool>(x, scale, buf); }
 void readDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { readDateTime64AsRawValueImpl<void>(x, buf); }
 bool tryReadDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { return readDateTime64AsRawValueImpl<bool>(x, buf); }
+
+bool isDateTimeText(std::string_view text)
+{
+    ReadBufferFromMemory buf(text);
+    DateTime64 value;
+    /// The scale does not change which text is accepted: extra fractional digits are skipped.
+    return tryReadDateTime64Text(value, /* scale */ 0, buf, DateLUT::instance("UTC")) && buf.eof();
+}
 
 }

@@ -79,6 +79,8 @@ struct MaterializedCTE
     const std::string cte_name;
     /// Temporary table name
     const std::string temporary_table_name;
+    /// The CTE is referenced from a recursive member of a recursive CTE, so it is never inlined.
+    bool is_referenced_from_recursive_cte_member = false;
     /// Query Plan for the CTE
     std::unique_ptr<QueryPlan> plan = {};
     /// The materialized CTEs this CTE's own body reads. Written only while planning, which is single-threaded.

@@ -19,7 +19,7 @@ from ci.defs.defs import BASE_BRANCH, SECRETS, RunnerLabels
 # CreateRelease runs it dispatched (which need that same scarce label) - a
 # self-contention that stalled a dry run for hours. `arm_small` is abundant, so
 # holding one slot while waiting is harmless. The artifact-readiness gate still
-# lists packages in S3 via `S3Helper` (boto3), which resolves credentials from
+# lists packages in S3 via praktika's `S3` (boto3), which resolves credentials from
 # the runner's IAM instance role - available on `arm_small`, so no release-maker
 # runner is needed just to read S3. The heavy release work runs in the dispatched
 # CreateRelease runs on `amd-release-maker`.
@@ -67,8 +67,13 @@ workflow = Workflow.Config(
     enable_slack_feed=True,
     enable_report=True,
     enable_cidb=False,
-    # 11:45 UTC daily, matching the legacy `45 11 * * *` schedule.
-    cron_schedules=["45 11 * * *"],
+    # 05:45 UTC daily. Off-peak on purpose: `push_master_bump` in
+    # ci/jobs/scripts/create_release.py pushes the post-release version bump
+    # directly to master, and every such move of the master tip makes GitHub's
+    # merge queue re-run CI for all queued pull requests. Firing during European
+    # working hours (the previous 11:45 UTC) burned a full round of merge-queue
+    # runs; 05:45 UTC is the quiet window (Europe pre-workday, US offline).
+    cron_schedules=["45 5 * * *"],
     inputs=[
         Workflow.Config.InputConfig(
             name="dry-run",

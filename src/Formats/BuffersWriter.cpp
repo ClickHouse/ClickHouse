@@ -14,7 +14,7 @@ namespace DB
 
 BuffersWriter::BuffersWriter(WriteBuffer & ostr_, SharedHeader header_, const FormatSettings & format_settings_)
     : ostr(ostr_)
-    , header(header_)
+    , header(std::move(header_))
     , format_settings(format_settings_)
 {
 }
@@ -42,7 +42,7 @@ void BuffersWriter::write(const Block & block)
 
         WriteBufferFromOwnString buffer;
 
-        NativeWriter::writeData(*serialization, column.column->convertToFullIfWrapped(), buffer, format_settings, 0, 0, format_settings.client_protocol_version);
+        NativeWriter::writeData(*serialization, column.column->convertToFullIfWrapped(), buffer, &format_settings, 0, 0, format_settings.client_protocol_version);
 
         /// Size of buffer in bytes (UInt64)
         UInt64 buffer_size = static_cast<UInt64>(buffer.count());
