@@ -11,7 +11,6 @@
 #include <Common/Base64.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/Exception.h>
-#include <Common/MD5.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -116,10 +115,11 @@ String RequestChecksum::calculateFlexibleChecksum(SeekableReadBuffer * body, Alg
 
 String RequestChecksum::calculateContentMD5(SeekableReadBuffer * body)
 {
-    MD5Hasher hasher;
-    forEachChunkOfBody(body, [&](const char * data, size_t size) { hasher.update(data, size); });
-    auto digest = hasher.finalize();
-    return base64Encode(String(reinterpret_cast<const char *>(digest.data()), digest.size()));
+    /// OpenSSL's MD5 is much faster than the portable `MD5Hasher`, and it is hashing every uploaded byte.
+    /// The caller sends `Content-MD5` only when `OpenSSLInitializer::isMD5Available`, so it is not used under FIPS.
+    MessageDigest digest(EVP_md5());
+    forEachChunkOfBody(body, [&](const char * data, size_t size) { digest.update(data, size); });
+    return base64Encode(digest.finalize());
 }
 
 RequestChecksum::Algorithm RequestChecksum::getUploadChecksumAlgorithm(const S3RequestSettings & request_settings, bool is_s3express_bucket)
