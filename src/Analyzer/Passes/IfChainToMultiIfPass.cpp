@@ -125,7 +125,7 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
 
         const auto & settings = getSettings();
-        /// As in `FunctionMultiIf::create`, because a receiver of a serialized plan builds the function there and compares the types.
+        /// A receiver of a serialized plan builds `multiIf` with `FunctionMultiIf::create` and compares the types.
         const bool use_low_cardinality_optimisation = settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]
             && !settings[Setting::optimize_if_transform_strings_to_enum];
         auto multi_if_resolver = createInternalMultiIfOverloadResolver(
@@ -142,7 +142,7 @@ public:
         if (!removeLowCardinality(multi_if_function->getResultType())->equals(*chain_type))
             return;
 
-        /// A shard resolves `multiIf` again and finds the same type, so the type of the chain has to be in the query.
+        /// A shard resolves `multiIf` again from the text of the query, so the type of the chain has to be in that text.
         QueryTreeNodePtr new_node = multi_if_function;
         if (!multi_if_function->getResultType()->equals(*chain_type))
             new_node = createCastFunction(std::move(new_node), chain_type, getContext());

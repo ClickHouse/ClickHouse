@@ -193,12 +193,10 @@ static bool filledInExpressionsHaveAnd(QueryNode & query_node)
     return false;
 }
 
-/// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on whether
-/// an argument is a constant. A shard resolves the types again from the text of the query, so an argument that was not a
-/// constant must not become one. Adds the `and` nodes inside such arguments under `root` to `result`, not descending into subqueries.
+/// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on which
+/// arguments are constants, and a shard resolves these types again from the text of the query.
 static void collectAndsThatTypesDependOn(const QueryTreeNodePtr & root, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & result)
 {
-    /// A node and whether it is inside such an argument.
     VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process{{root.get(), false}};
     std::array<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>, 2> visited;
     while (!nodes_to_process.empty())
@@ -216,8 +214,7 @@ static void collectAndsThatTypesDependOn(const QueryTreeNodePtr & root, Unordere
 
             if (name == "if" || name == "multiIf" || name == "transform")
             {
-                /// A condition decides the type only if all branches are constants: then the type is `LowCardinality` now.
-                /// A branch can become the last constant one.
+                /// A condition matters only if all branches are constants: then the type is `LowCardinality`. A branch always does.
                 const auto type = function_node->getResultType();
                 const bool is_string = isString(removeLowCardinalityAndNullable(type));
                 const auto & arguments = function_node->getArguments().getNodes();
@@ -236,8 +233,7 @@ static void collectAndsThatTypesDependOn(const QueryTreeNodePtr & root, Unordere
     }
 }
 
-/// The nodes of the query that must not become constants: the `and` nodes above. If there is one, also all the nodes of the
-/// clauses other than FROM, PREWHERE and WHERE: an expression and its copy in GROUP BY have to stay equal.
+/// An expression and its copy in GROUP BY have to stay equal, so one such `and` counts for all clauses but FROM and the filters.
 static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesKeepingConstness(QueryNode & query_node)
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> ands;
@@ -2222,7 +2218,6 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    /// Per enclosing query: the nodes that must not become constants, see `collectNodesKeepingConstness`.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_constness;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
