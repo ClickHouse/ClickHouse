@@ -116,9 +116,14 @@ SELECT '-- layouts read';
 SELECT sum(json.d.x) FROM t_merged SETTINGS log_comment = '05482_region', use_columns_cache = 0 FORMAT Null;
 SELECT sum(json.h.i) FROM t_merged SETTINGS log_comment = '05482_json_path', use_columns_cache = 0 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['ObjectTypedSharedDataRegionReads'] > 0, ProfileEvents['ObjectTypedSharedDataPlainLayoutReads'] > 0
+-- With parallel replicas a remote replica can do the whole read, so the counters are summed over all the queries of a read.
+SELECT log_comment, sum(ProfileEvents['ObjectTypedSharedDataRegionReads']) > 0, sum(ProfileEvents['ObjectTypedSharedDataPlainLayoutReads']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05482_region', '05482_json_path')
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id IN (
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
+        AND log_comment IN ('05482_region', '05482_json_path'))
+GROUP BY log_comment
 ORDER BY log_comment;
 
 CHECK TABLE t_one_block;

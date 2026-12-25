@@ -56,7 +56,7 @@
   *
   * The frames are un-poisoned for MSan, which does not see libc++ writing them.
   */
-inline std::span<void *> getStackTraceOfThrow([[maybe_unused]] const std::exception & e)
+inline std::span<void *> getStackTraceOfThrow(const std::exception & e)
 {
 #if STD_EXCEPTION_HAS_STACK_TRACE
     void ** frames = e.get_stack_trace_frames();
@@ -64,16 +64,19 @@ inline std::span<void *> getStackTraceOfThrow([[maybe_unused]] const std::except
     __msan_unpoison(frames, size * sizeof(frames[0]));
     return {frames, size};
 #else
+    UNUSED(e);
     return {};
 #endif
 }
 
 /// Make the throw-site stack trace of `from` the throw-site stack trace of `to`.
-inline void copyStackTraceOfThrow([[maybe_unused]] const std::exception & from, [[maybe_unused]] std::exception & to)
+inline void copyStackTraceOfThrow(const std::exception & from, std::exception & to)
 {
 #if STD_EXCEPTION_HAS_STACK_TRACE
     const auto trace = getStackTraceOfThrow(from);
     to.set_stack_trace(trace.data(), static_cast<int>(trace.size()));
+#else
+    UNUSED(from, to);
 #endif
 }
 
