@@ -935,7 +935,6 @@ private:
             });
     }
 
-    /// The rows that `countNullKeyRows` counts.
     size_t fillNullKeyRows(MutableColumns & columns)
     {
         const auto & null_maps = join->data->build_streams.front().nullmaps;
