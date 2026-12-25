@@ -136,8 +136,9 @@ private:
 
     /// The budget if the part is read with prefetch, else nullptr.
     [[nodiscard]] IndexPrefetchBudget * getPrefetchBudget() const;
-    /// Starts reading the first posting list segment that the queries need from `from_row` on, for each large list
-    /// not read by the analysis and not in the postings cache. The slots are kept in `postings_prefetch_slots`.
+    /// Starts reading the first posting list segment that the queries need from `from_row` on, for up to
+    /// `text_index_max_parallel_token_reads` large lists not read by the analysis and not in the postings cache.
+    /// The slots are kept in `postings_prefetch_slots`.
     void prefetchPostings(size_t from_row);
 
     /// The column's phrase stream, able to match rows from `begin` on.

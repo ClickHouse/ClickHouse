@@ -419,7 +419,9 @@ IndexPrefetchBudget * MergeTreeReaderTextIndex::getPrefetchBudget() const
 void MergeTreeReaderTextIndex::prefetchPostings(size_t from_row)
 {
     auto * budget = getPrefetchBudget();
-    if (!budget || !granule || !postings_serialization)
+    /// The first prefetched list is the one being read, so with 1 there is nothing to read at the same time.
+    const size_t max_prefetches = settings.text_index_max_parallel_token_reads;
+    if (!budget || max_prefetches <= 1 || !granule || !postings_serialization)
         return;
 
     const auto & analyzer = granule->getAnalyzer();
@@ -427,12 +429,15 @@ void MergeTreeReaderTextIndex::prefetchPostings(size_t from_row)
     const auto & index_id = granule->getIndexIdForCaches();
     AbslFlatHashSet<std::string_view> prefetched_tokens;
 
-    /// Returns false when the budget is exhausted.
+    /// Returns false when no more prefetches can be started.
     auto prefetch = [&](std::string_view token, const TokenPostingsInfo & token_info, size_t segment_idx, std::optional<TextIndexPostingsCacheKind> cache_kind)
     {
         const UInt64 offset = token_info.offsets[segment_idx];
         if (cache_kind && postings_cache && postings_cache->contains(TextIndexPostingsCache::hash(index_id, offset, static_cast<UInt8>(*cache_kind))))
             return true;
+
+        if (postings_prefetch_slots.size() >= max_prefetches)
+            return false;
 
         auto slot = budget->tryAcquire(/*share=*/ 1);
         if (!slot)
