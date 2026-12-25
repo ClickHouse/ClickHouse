@@ -5413,9 +5413,12 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
         && (!subchunk.null_map || encoded_values_to_read != subchunk.null_map->size() - prev_null_map_size))
     {
         const UInt8 leaf_null_def = column_info.levels.back().def - 1;
+        /// The struct at level `def + 1` is NULL, which is allowed if it is read as Nullable(Tuple(...)).
+        const auto & group_defs = column_info.nullable_group_defs;
         if (leaf_null_def > column_info.max_array_def)
             for (size_t i = prev_value_idx; i < page.value_idx; ++i)
-                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def
+                    && std::find(group_defs.begin(), group_defs.end(), page.def[i] + 1) == group_defs.end())
                     throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
     }
 

@@ -1873,7 +1873,7 @@ void SchemaConverter::planGroupNullMapDerivation()
         for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
         {
             PrimitiveColumnInfo & primitive = primitive_columns[i];
-            if (primitive.output_nullable || primitive.element_nulls_checked_by_group
+            if (primitive.output_nullable || primitive.output_holds_null || primitive.element_nulls_checked_by_group
                 || primitive.nullable_group_defs.empty()
                 || primitive.nullable_group_defs.back() != output.nullable_group_def)
                 continue;

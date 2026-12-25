@@ -383,6 +383,28 @@ SELECT c0 FROM file(currentDatabase() || '_04065_outer_null.parquet', 'Parquet',
 SELECT c0 FROM file(currentDatabase() || '_04065_inner_null_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Tuple(a Nullable(Int32)))))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 SELECT c0 FROM file(currentDatabase() || '_04065_inner_null_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Tuple(a Nullable(Int32)))))');
 
+-- A Geometry element holds a NULL of its own, so at null_as_default = 0 its NULL and a NULL of a Nullable
+-- struct around it are kept, while a NULL of a struct read as a plain Tuple is refused.
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_geo.parquet', 'Parquet', 'c0 Nullable(Tuple(g Nullable(String), b Int32))')
+    WITH unhex('010100000000000000000008400000000000001040') AS p
+    SELECT arrayJoin(CAST([tuple(p, 0), NULL, tuple(NULL, 2)], 'Array(Nullable(Tuple(g Nullable(String), b Int32)))'));
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_geo_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(g Nullable(String)))))')
+    SELECT CAST(tuple(NULL), 'Nullable(Tuple(inner Nullable(Tuple(g Nullable(String)))))');
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(g Nullable(String)))))')
+    SELECT CAST(NULL, 'Nullable(Tuple(inner Nullable(Tuple(g Nullable(String)))))');
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_geo_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Nullable(Tuple(g Nullable(String))))))')
+    WITH unhex('010100000000000000000008400000000000001040') AS p
+    SELECT arrayJoin(CAST([tuple([tuple(p), NULL, tuple(NULL)]), NULL, tuple([])], 'Array(Nullable(Tuple(arr Array(Nullable(Tuple(g Nullable(String)))))))'));
+
+SELECT c0 FROM file(currentDatabase() || '_04065_geo.parquet', 'Parquet', 'c0 Nullable(Tuple(g Geometry, b Int32))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(g Geometry))))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(g Geometry)))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_inner_null.parquet', 'Parquet', 'c0 Tuple(inner Nullable(Tuple(g Geometry)))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(g Geometry))))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(g Geometry)))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parquet', 'c0 Tuple(inner Nullable(Tuple(g Geometry)))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_geo_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Nullable(Tuple(g Geometry)))))') SETTINGS input_format_null_as_default = 0;
+
 -- An array between two nullable groups: the outer group's map is keyed on its own level, so a NULL
 -- struct stays distinct from a struct holding an empty array.
 INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_between.parquet', 'Parquet', 'c0 Nullable(Tuple(b Array(Nullable(Tuple(c UInt32)))))')
