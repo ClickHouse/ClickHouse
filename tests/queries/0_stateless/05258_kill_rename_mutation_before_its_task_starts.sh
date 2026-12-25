@@ -18,6 +18,9 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP" 2>/dev/null
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT rmt_merge_selecting_task_no_free_threads" 2>/dev/null
+    for table in t_compact t_compact_two_columns t_packed t_wide t_compact_marker t_compact_patch t_replicated t_live; do
+        $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS $table SYNC" 2>/dev/null
+    done
 }
 trap cleanup EXIT
 
