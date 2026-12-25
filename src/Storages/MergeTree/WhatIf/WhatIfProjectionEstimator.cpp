@@ -9,6 +9,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -124,6 +125,9 @@ struct ProjectionPartData
     /// by the values of a few rows of each block, see `binaryColumnBytesForRowGroups`, and which rows those are depends on the
     /// blocks it was fed and the order of their rows
     bool variable_binary_width = false;
+    /// the size of the first serialized value of each column stored in the binary format, kept across the batches of the part:
+    /// a batch can hold a single row, see `max_block_size`
+    UnorderedMapWithMemoryTracking<String, UInt32> binary_column_first_row_bytes;
     /// some layout of the part is that of a parquet part
     bool parquet_layout = false;
     /// a merge sizes the granules by what the part does not record: the memory it builds some states in, or the bytes of the parts it merges
@@ -227,17 +231,22 @@ void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & ro
             const auto column = removeSpecialRepresentations(elem.column->convertToFullColumnIfConst());
             const auto serialization = elem.type->getDefaultSerialization();
             const FormatSettings format_settings;
-            UInt32 first_row_bytes = 0;
+            std::optional<UInt32> first_row_bytes;
+            if (auto it = out.binary_column_first_row_bytes.find(elem.name); it != out.binary_column_first_row_bytes.end())
+                first_row_bytes = it->second;
             for (size_t i = 0; i < rows; ++i)
             {
                 NullWriteBuffer serialized;
                 serialization->serializeBinary(*column, i, serialized, format_settings);
                 serialized.finalize();
                 const auto bytes = static_cast<UInt32>(serialized.count());
-                if (i == 0)
+                if (!first_row_bytes)
+                {
                     first_row_bytes = bytes;
-                out.variable_binary_width |= bytes != first_row_bytes;
-                out.variable_width |= bytes != first_row_bytes;
+                    out.binary_column_first_row_bytes.emplace(elem.name, bytes);
+                }
+                out.variable_binary_width |= bytes != *first_row_bytes;
+                out.variable_width |= bytes != *first_row_bytes;
                 row_bytes[offset + i] += bytes;
             }
             continue;
