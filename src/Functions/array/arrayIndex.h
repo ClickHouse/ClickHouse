@@ -893,8 +893,7 @@ private:
       */
     [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
-        /// A constant needle that is not NULL is compared as a constant of the nested type. An `Interval` stays wrapped:
-        /// the wrapper leads to the generic path, the only one that converts different units before comparing.
+        /// A `Nullable(Interval)` takes the generic path, the only one that converts different units before comparing.
         if (const auto * needle_nullable = checkAndGetColumnConstData<ColumnNullable>(arguments[1].column.get());
             needle_nullable && !needle_nullable->isNullAt(0) && !isInterval(removeNullable(arguments[1].type)))
         {
