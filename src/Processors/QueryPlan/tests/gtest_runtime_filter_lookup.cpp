@@ -163,21 +163,12 @@ TEST(RuntimeFilterLookup, ExactContainsQueriesSet)
 
 TEST(RuntimeFilterLookup, FindRejectsProbeOfAnotherType)
 {
-    /// A shipped plan can pair a builder with a probe of another type. A single-value set would
-    /// compare the probe with its scalar value as if that value had the probe type.
     const auto type = makeUInt64Type();
-    RuntimeFilter filter(
-        /*filters_to_merge_=*/0,
-        makeRuntimeFilterConfig(),
-        RuntimeFilter::ExactContains(
-            type,
-            /*bytes_limit_=*/1_MiB,
-            /*exact_values_limit_=*/100));
-
+    RuntimeFilter filter(0, makeRuntimeFilterConfig(), RuntimeFilter::ExactContains(type, 1_MiB, 100));
     filter.insert(makeUInt64Column({1}));
     filter.finishInsert();
 
-    const auto tuple_type = std::make_shared<DataTypeTuple>(DataTypes{type});
+    const auto tuple_type = make_intrusive<DataTypeTuple>(DataTypes{type});
     const ColumnWithTypeAndName tuple_probe(ColumnTuple::create(Columns{makeUInt64Column({1, 2})}), tuple_type, "k");
     try
     {
@@ -189,41 +180,31 @@ TEST(RuntimeFilterLookup, FindRejectsProbeOfAnotherType)
         EXPECT_EQ(e.code(), ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT);
     }
 
-    /// `__applyFilter` passes the probe without `LowCardinality`, so a `LowCardinality` target type matches it.
-    const auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
-    RuntimeFilter low_cardinality_filter(
-        /*filters_to_merge_=*/0,
-        makeRuntimeFilterConfig(),
-        RuntimeFilter::ExactContains(
-            low_cardinality_type,
-            /*bytes_limit_=*/1_MiB,
-            /*exact_values_limit_=*/100));
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(string_type);
+    RuntimeFilter low_cardinality_filter(0, makeRuntimeFilterConfig(), RuntimeFilter::ExactContains(low_cardinality_type, 1_MiB, 100));
     auto build_values = low_cardinality_type->createColumn();
     build_values->insert(Field("a"));
     low_cardinality_filter.insert(std::move(build_values));
     low_cardinality_filter.finishInsert();
+
     auto probe_values = ColumnString::create();
     probe_values->insertData("a", 1);
     probe_values->insertData("b", 1);
-    expectMask(low_cardinality_filter.find(ColumnWithTypeAndName(std::move(probe_values), std::make_shared<DataTypeString>(), "k")), {1, 0});
+    expectMask(low_cardinality_filter.find(ColumnWithTypeAndName(std::move(probe_values), string_type, "k")), {1, 0});
 }
 
 TEST(RuntimeFilterLookup, PruningPredicateRejectsKeyOfAnotherType)
 {
-    /// A shipped plan can pair a `UInt64` builder with a probe on a `UInt8` column. The pruning predicate would
-    /// read that column with a set of the `UInt64` values.
-    const auto type = makeUInt64Type();
     auto filter = std::make_unique<RuntimeFilter>(
-        /*filters_to_merge_=*/0,
-        makeRuntimeFilterConfig(),
-        RuntimeFilter::Adaptive(type, makeGeometry(1_MiB, 100, 3, 1.0), std::nullopt, false));
+        0, makeRuntimeFilterConfig(), RuntimeFilter::Adaptive(makeUInt64Type(), makeGeometry(1_MiB, 100, 3, 1.0), std::nullopt, false));
     filter->enableIndexAnalysis();
     filter->insert(makeUInt64Column({1, 2}));
     auto lookup = createRuntimeFilterLookup();
     lookup->add("runtime_filter", "runtime_filter", std::move(filter));
 
     ActionsDAG key_dag;
-    key_dag.getOutputs().push_back(&key_dag.addInput("k", std::make_shared<DataTypeUInt8>()));
+    key_dag.getOutputs().push_back(&key_dag.addInput("k", make_intrusive<DataTypeUInt8>()));
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> descriptors{
         RuntimeFilterIndexAnalysisDescriptor("runtime_filter", std::move(key_dag))};
     ActionsDAG dag;

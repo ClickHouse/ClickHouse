@@ -666,14 +666,24 @@ String serializeBuildStep(
 
 TEST(RuntimeFilterSerialization, BuildStepCacheKeyOmitsRendezvousKey)
 {
-    auto first = makeBuildStep(/*with_topology=*/true, "key-1");
-    auto second = makeBuildStep(/*with_topology=*/true, "key-2");
+    for (const bool with_topology : {false, true})
+    {
+        auto first = makeBuildStep(with_topology, "key-1");
+        auto second = makeBuildStep(with_topology, "key-2");
 
-    QueryPlanSerializationSettings settings;
-    EXPECT_NE(
-        serializeBuildStep(first, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings),
-        serializeBuildStep(second, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings));
-    EXPECT_EQ(
-        serializeBuildStep(first, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true),
-        serializeBuildStep(second, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true));
+        QueryPlanSerializationSettings settings;
+        EXPECT_NE(
+            serializeBuildStep(first, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings),
+            serializeBuildStep(second, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings));
+        EXPECT_EQ(
+            serializeBuildStep(first, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true),
+            serializeBuildStep(second, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings, /*for_cache_key=*/true));
+        if (!with_topology)
+        {
+            const UInt64 prev_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LOCAL_RUNTIME_FILTER_KEY - 1;
+            EXPECT_EQ(
+                serializeBuildStep(first, prev_version, settings),
+                serializeBuildStep(second, prev_version, settings));
+        }
+    }
 }
