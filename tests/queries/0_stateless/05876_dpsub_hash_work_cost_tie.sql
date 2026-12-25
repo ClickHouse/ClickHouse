@@ -4,6 +4,7 @@
 
 SET query_plan_optimize_join_order_algorithm = 'dpsub';
 SET query_plan_optimize_join_order_limit = 10;
+SET query_plan_optimize_join_order_with_unknown_row_counts = 1; -- `r0` has no row count, and the cost-based search is what is tested
 SET query_plan_optimize_join_order_randomize = 0;
 SET query_plan_join_swap_table = 'auto';
 SET use_hash_table_stats_for_join_reordering = 0;
