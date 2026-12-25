@@ -78,7 +78,7 @@ SELECT min(i), max(i) FROM s3(s3_conn, filename = '05366/' || currentDatabase() 
 SELECT min(i), max(i), min(d), max(d) FROM url('http://localhost:11111/test/05366/' || currentDatabase() || '_1.parquet', Parquet) SETTINGS log_comment = '05366-url';
 SELECT min(i), max(i), min(d), max(d) FROM azureBlobStorage('DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;', 'cont05366', currentDatabase() || '_1.parquet', 'Parquet') SETTINGS log_comment = '05366-azure';
 SELECT min(i), max(i) FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '05366/' || currentDatabase() || '_{1,2}.parquet') SETTINGS log_comment = '05366-s3_cluster';
-SELECT min(i), max(i) FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '05366/' || currentDatabase() || '_1.parquet') SETTINGS cluster_table_function_split_granularity = 'bucket', log_comment = '05366-s3_cluster_bucket';
+SELECT min(i), max(i) FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '05366/' || currentDatabase() || '_1.parquet') SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0, log_comment = '05366-s3_cluster_bucket';
 
 -- The two rows built from the statistics of a file are not its row count: every file above was last read through
 -- statistics, so a cached count would be 2.
