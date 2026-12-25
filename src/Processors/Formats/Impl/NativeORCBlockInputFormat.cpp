@@ -3997,8 +3997,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                 = nested_table_name == header_column.name ? name_to_column_ptr.end() : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
             {
-                /// Keyed by the requested spelling: the hint below is built from the subcolumns requested under it.
-                if (!nested_tables.contains(nested_table_name))
+                /// Keyed by the file's spelling, so requests that differ only by case share one.
+                const String & resolved_nested_table_name = orc_nested_column_it->first;
+                if (!nested_tables.contains(resolved_nested_table_name))
                 {
                     NamesAndTypesList nested_columns;
                     for (const auto & name_and_type : header.getNamesAndTypesList())
@@ -4006,12 +4007,39 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         if (name_and_type.name.starts_with(nested_table_name + "."))
                             nested_columns.push_back(name_and_type);
                     }
-                    /// `collect` lists the requests it does not group, such as `size0`, before the grouped `Nested`.
-                    auto collected_columns = Nested::collect(nested_columns);
+
+                    const auto * orc_nested_type = orc_nested_column_it->second.second;
+                    /// The hint has the fields requested under the other spellings too. One that is requested under several
+                    /// spellings has the type requested under this one.
+                    if (case_insensitive_matching && !column_mapper)
+                    {
+                        auto find_field = [&](const String & subcolumn, DataTypePtr type)
+                        {
+                            bool ambiguous = false;
+                            return traverseDownORCTypeByName(subcolumn, orc_nested_type, type, /*ignore_case=*/true, &ambiguous);
+                        };
+
+                        UnorderedSetWithMemoryTracking<const ORC::Type *> hinted_fields;
+                        for (const auto & [name, type] : nested_columns)
+                            hinted_fields.insert(find_field(Nested::splitName(name).second, type));
+                        for (const auto & [name, type] : header.getNamesAndTypesList())
+                        {
+                            const auto [root, subcolumn] = Nested::splitName(name);
+                            if (subcolumn.empty() || root == nested_table_name || !boost::iequals(root, nested_table_name)
+                                || find_orc_column(root) != orc_nested_column_it)
+                                continue;
+                            const auto * field = find_field(subcolumn, type);
+                            if (field && hinted_fields.insert(field).second)
+                                nested_columns.emplace_back(Nested::concatenateName(nested_table_name, subcolumn), type);
+                        }
+                    }
+
+                    /// `collect` lists the requests it does not group, such as the `size0` of a list, before the grouped `Nested`.
+                    const auto collected_columns = Nested::collect(nested_columns);
                     auto nested_table_type = collected_columns.front().type;
-                    for (const auto & collected_column : collected_columns)
-                        if (collected_column.name == nested_table_name)
-                            nested_table_type = collected_column.type;
+                    for (const auto & [name, type] : collected_columns)
+                        if (orc_nested_type->getKind() == ORC::LIST && name == nested_table_name)
+                            nested_table_type = type;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
@@ -4045,12 +4073,12 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         column_mapper ? nested_table_name : String{})};
                     BlockPtr block_ptr = std::make_shared<Block>(cols);
                     auto column_extractor = std::make_shared<NestedColumnExtractHelper>(*block_ptr, case_insensitive_matching);
-                    nested_tables[nested_table_name] = {block_ptr, column_extractor};
+                    nested_tables[resolved_nested_table_name] = {block_ptr, column_extractor};
                 }
 
                 /// The requested spelling, not the file's one: the helper matches names
                 /// case-insensitively itself, and an exact element name outranks a folded match.
-                auto nested_column = nested_tables[nested_table_name].second->extractColumn(header_column.name);
+                auto nested_column = nested_tables[resolved_nested_table_name].second->extractColumn(header_column.name);
                 if (nested_column)
                 {
                     column = *nested_column;
