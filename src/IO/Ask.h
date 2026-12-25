@@ -15,6 +15,6 @@ namespace DB
 /// There are two implementations: use each of them where appropriate.
 /// The one with ReadBuffer/WriteBuffer is for Client application while
 /// the one with std::cin/std::cout is for helper scripts mostly.
-[[nodiscard]] bool ask(std::string question, ReadBuffer & in, WriteBuffer & out, bool default_yes = false);
-[[nodiscard]] bool ask(std::string question, bool default_yes = false);
+[[nodiscard]] bool ask(const std::string & question, ReadBuffer & in, WriteBuffer & out, bool default_yes = false);
+[[nodiscard]] bool ask(const std::string & question, bool default_yes = false);
 }
