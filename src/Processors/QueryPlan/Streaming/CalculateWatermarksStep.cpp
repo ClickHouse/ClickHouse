@@ -1,5 +1,5 @@
 #include <Processors/QueryPlan/Streaming/CalculateWatermarksStep.h>
-#include <Processors/Streaming/Watermarks/CalculateWatermarksTransform.h>
+#include <Processors/Streaming/CalculateWatermarksTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
 

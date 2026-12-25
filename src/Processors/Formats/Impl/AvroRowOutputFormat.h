@@ -4,7 +4,6 @@
 
 #if USE_AVRO
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Formats/FormatSchemaInfo.h>
@@ -24,7 +23,6 @@ class WriteBuffer;
 
 class AvroSerializerTraits;
 class ConfluentSchemaRegistry;
-/// `out` never counts a byte the encoder has not written, even when encoding throws in the middle of a row.
 class OutputStreamWriteBufferAdapter : public avro::OutputStream
 {
 public:
@@ -32,15 +30,13 @@ public:
 
     bool next(uint8_t ** data, size_t * len) override;
 
-    void backup(size_t len) override;
+    void backup(size_t len) override { out.position() -= len; }
 
-    [[nodiscard]] uint64_t byteCount() const override { return out.count() + reserved; }
-    void flush() override;
+    uint64_t byteCount() const override { return out.count(); }
+    void flush() override {}
 
 private:
     WriteBuffer & out;
-    /// Size of the span handed out by the last `next` that `out` does not count yet.
-    size_t reserved = 0;
 };
 
 
@@ -48,7 +44,7 @@ class AvroSerializer
 {
 public:
     AvroSerializer(const ColumnsWithTypeAndName & columns, std::unique_ptr<AvroSerializerTraits>, const FormatSettings & settings_, ColumnMapperPtr column_mapper_ = nullptr);
-    [[nodiscard]] const avro::ValidSchema & getSchema() const { return valid_schema; }
+    const avro::ValidSchema & getSchema() const { return valid_schema; }
     void serializeRow(const Columns & columns, size_t row_num, avro::Encoder & encoder);
 
     using SerializeFn = std::function<void(const IColumn & column, size_t row_num, avro::Encoder & encoder)>;
@@ -75,7 +71,7 @@ private:
     /// (Nullable/Variant), array and map wrappers so nested records also get ids. No-op without a mapper.
     void setIcebergFieldIds(const avro::NodePtr & node, const String & path);
 
-    VectorWithMemoryTracking<SerializeFn> serialize_fns;
+    std::vector<SerializeFn> serialize_fns;
     avro::ValidSchema valid_schema;
     std::unique_ptr<AvroSerializerTraits> traits;
     const FormatSettings & settings;

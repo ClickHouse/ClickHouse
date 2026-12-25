@@ -12,7 +12,7 @@ struct ExtractBool
 
     static UInt8 extract(const UInt8 * begin, const UInt8 * end)
     {
-        return end - begin >= 4 && 0 == strncmp(reinterpret_cast<const char *>(begin), "true", 4);
+        return begin + 4 <= end && 0 == strncmp(reinterpret_cast<const char *>(begin), "true", 4);
     }
 };
 

@@ -6,7 +6,6 @@
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <IO/ReadSettings.h>
 #include <Common/Logger.h>
-#include <Common/SecretString.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
@@ -95,7 +94,7 @@ public:
     };
 
     /// Function that finds an encryption key by its fingerprint.
-    using KeyFinderFunc = std::function<SecretString(UInt128 key_fingerprint, const String & path_for_logs)>;
+    using KeyFinderFunc = std::function<String(UInt128 key_fingerprint, const String & path_for_logs)>;
 
     ReadPipeline() = default;
     ReadPipeline(const ReadPipeline &) = default;
@@ -153,7 +152,7 @@ public:
     /// @param include_credentials_in_cache_key  When true, object storage credentials are
     ///        included in the cache key hash. Set to true for table engine reads (s3(...), etc.)
     ///        where different users may access the same path with different credentials.
-    /// @param include_etag_in_cache_key  When true, `StoredObject::cache_token_hash` is included in the
+    /// @param include_etag_in_cache_key  When true, `StoredObject::etag_hash` is included in the
     ///        cache key hash and pins an S3 cache fill, as table engine objects can be rewritten.
     void needDistributedCache(bool include_credentials_in_cache_key = false, bool include_etag_in_cache_key = false);
 
@@ -172,11 +171,6 @@ public:
     /// stage reads the header before the caller sets its range, so it bounds the source with this position first:
     /// otherwise the source request starts unbounded and is reopened when the caller sets the range.
     void setInitialReadUntilPosition(size_t position) { initial_read_until_position = position; }
-
-    /// For a caller that reads a range of the decrypted file. With a filesystem cache below, the decryption stage reads
-    /// the headers bounded to them (see `ReadBuffer::setReadBounds`) and lifts those bounds afterwards, so the caller's
-    /// own bounds, or none, apply to its reads.
-    void boundEncryptionHeaderRead() { bound_encryption_header_read = true; }
 
     /// Let the `ReaderExecutor` path reuse held source connections, bounded by this limit. When it is
     /// not set, the executor uses the stateless one-shot path.
@@ -255,7 +249,6 @@ private:
     std::optional<AsyncPrefetchStage> async_prefetch;
     VectorWithMemoryTracking<DecryptionStage> decryption_stages;
     std::optional<size_t> initial_read_until_position;
-    bool bound_encryption_header_read = false;
     /// Global encryption-header cache for the executor; null unless a random-object-key disk set it.
     std::shared_ptr<EncryptionHeaderCache> encryption_header_cache;
 

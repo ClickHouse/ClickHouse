@@ -4,12 +4,9 @@
 #include <base/chrono_io.h>
 
 #include <Common/CurrentMetrics.h>
-#include <Common/FailPoint.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProfiledLocks.h>
-#include <Common/ServerOwnedMemory.h>
-#include <base/sleep.h>
 
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
@@ -44,11 +41,6 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
-namespace FailPoints
-{
-    extern const char cache_dictionary_update_sleep[];
-}
-
 template <DictionaryKeyType dictionary_key_type>
 CacheDictionary<dictionary_key_type>::CacheDictionary(
     const StorageID & dict_id_,
@@ -80,12 +72,6 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
 
 template <DictionaryKeyType dictionary_key_type>
 CacheDictionary<dictionary_key_type>::~CacheDictionary()
-{
-    update_queue.stopAndWait();
-}
-
-template <DictionaryKeyType dictionary_key_type>
-void CacheDictionary<dictionary_key_type>::shutdown() const
 {
     update_queue.stopAndWait();
 }
@@ -415,10 +401,10 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKeys(
-    PaddedSpan<const KeyType> keys,
+    const PaddedPODArray<KeyType> & keys,
     const DictionaryStorageFetchRequest & request,
     const MutableColumns & fetched_columns,
-    PaddedSpan<const KeyState> key_index_to_state,
+    const PaddedPODArray<KeyState> & key_index_to_state,
     IColumn::Filter * default_mask) const
 {
     MutableColumns aggregated_columns = request.makeAttributesResultColumns();
@@ -466,10 +452,10 @@ MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKe
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumns(
-        PaddedSpan<const KeyType> keys,
+        const PaddedPODArray<KeyType> & keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
+        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask) const
@@ -566,7 +552,7 @@ Pipe CacheDictionary<dictionary_key_type>::read(const Names & column_names, size
         {
             auto keys = cache_storage_ptr->getCachedSimpleKeys();
             auto keys_column = getColumnFromPODArray(std::move(keys));
-            key_columns = {ColumnWithTypeAndName(keys_column, make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
+            key_columns = {ColumnWithTypeAndName(keys_column, std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
         }
         else
         {
@@ -646,8 +632,6 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
     {
         try
         {
-            fiu_do_on(FailPoints::cache_dictionary_update_sleep, { sleepForSeconds(5); });
-
             auto current_source_ptr = getSourceAndUpdateIfNeeded();
 
             Stopwatch watch;
@@ -662,13 +646,6 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
 
             Columns fetched_columns_during_update = fetch_request.makeAttributesResultColumnsNonMutable();
 
-            /// `stopAndWait` finishes the queue when the dictionary is destroyed or shut down, then the update is not needed.
-            auto check_cancellation = [this]
-            {
-                if (update_queue.isFinished())
-                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
-            };
-
             io.executeWithCallbacks([&]()
             {
                 DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
@@ -677,8 +654,6 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
                 Block block;
                 while (executor.pull(block))
                 {
-                    check_cancellation();
-
                     Columns key_columns;
                     key_columns.reserve(skip_keys_size_offset);
 
@@ -726,9 +701,7 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
             {
                 /// Lock for cache modification
                 ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
-                /// The cache storage is the dictionary's memory, not the source query's.
-                ServerOwnedMemoryScope server_owned;
-                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update, check_cancellation);
+                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update);
                 cache_storage_ptr->insertDefaultKeys(not_found_keys_in_source);
 
                 error_count = 0;

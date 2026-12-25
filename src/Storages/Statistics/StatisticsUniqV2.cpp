@@ -39,18 +39,16 @@ StatisticsUniqV2::~StatisticsUniqV2()
 void StatisticsUniqV2::build(const ColumnPtr & column)
 {
     const IColumn * raw_column_ptr = nullptr;
-    ColumnPtr used_dictionary;
 
-    /// For sparse columns an extra default value may be added. That is ok since the uniq count is an estimation.
+    /// For sparse and low cardinality columns an extra default
+    /// value may be added. That is ok since the uniq count is an estimation.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
         raw_column_ptr = &column_sparse->getValuesColumn();
     }
     else if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
     {
-        /// The dictionary may be shared or keep keys that no row uses anymore, so take only the used ones.
-        used_dictionary = column_low_cardinality->getMinimalDictionary(0, column_low_cardinality->size());
-        raw_column_ptr = used_dictionary.get();
+        raw_column_ptr = column_low_cardinality->getDictionary().getNestedColumn().get();
     }
     else
     {
@@ -86,7 +84,7 @@ bool StatisticsUniqV2::isCompatibleWith(const IStatistics & other) const
     return StatisticsUtils::isSame(*collector, *other_v2->collector);
 }
 
-void StatisticsUniqV2::serialize(WriteBuffer & buf, StatisticsFileVersion /*version*/)
+void StatisticsUniqV2::serialize(WriteBuffer & buf)
 {
     if (collector->getNestedFunction())
         writeBinary(true, buf);
@@ -132,7 +130,7 @@ bool uniqV2StatisticsValidator(const SingleStatisticsDescription & /*description
 {
     DataTypePtr inner_data_type = removeNullable(data_type);
     inner_data_type = removeLowCardinalityAndNullable(inner_data_type);
-    return inner_data_type->isValueRepresentedByNumber() || isStringOrFixedString(inner_data_type) || isUUID(inner_data_type);
+    return inner_data_type->isValueRepresentedByNumber() || isStringOrFixedString(inner_data_type);
 }
 
 StatisticsPtr uniqV2StatisticsCreator(const SingleStatisticsDescription & description, const DataTypePtr & data_type)

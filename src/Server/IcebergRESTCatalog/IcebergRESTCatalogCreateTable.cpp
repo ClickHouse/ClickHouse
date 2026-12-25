@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <Common/Exception.h>
-#include <IO/ReadHelpers.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
@@ -11,6 +10,7 @@
 
 #include <Poco/JSON/Array.h>
 
+#include <chrono>
 #include <set>
 #include <vector>
 
@@ -23,10 +23,8 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-namespace IcebergRESTCatalog
-{
-
 using namespace Iceberg;
+using namespace IcebergRESTCatalogJSON;
 
 namespace
 {
@@ -41,28 +39,12 @@ void collectFieldId(const Poco::JSON::Object & holder, const String & key, std::
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate field id {} in schema", id);
 }
 
-/// Types added in format version 3.
-bool isFormatVersion3Type(const String & name)
-{
-    return name == f_unknown || name == f_variant || name == f_timestamp_ns || name == f_timestamptz_ns
-        || name.starts_with(f_geometry) || name.starts_with(f_geography);
-}
-
-/// `required` is true when `type` belongs to a required field, list element or map value, or to a map key.
-void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, bool required, Int64 format_version, std::set<Int64> & ids)
+void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<Int64> & ids)
 {
     if (type.isString())
     {
-        const auto & name = type.extract<String>();
-        if (format_version < 3 && isFormatVersion3Type(name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg type '{}' requires format-version 3", name);
-
-        /// Type `unknown` holds only nulls.
-        if (required && name == f_unknown)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg type 'unknown' must be optional");
-
         /// Reuse type validation logic in IcebergSchemaProcessor.
-        IcebergSchemaProcessor::getSimpleType(name);
+        IcebergSchemaProcessor::getSimpleType(type.extract<String>());
         return;
     }
 
@@ -85,17 +67,8 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, bool requir
             validateString(*field_object, f_name);
             validateBoolean(*field_object, f_required);
 
-            /// Readers use `initial-default` for data files written before column.
-            /// TODO: with format version 3, allow defaults and keep `initial-default` of an existing column.
-            for (const auto & key : {f_initial_default, f_write_default})
-                if (!field_object->isNull(key))
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Field '{}' has '{}', which is not supported",
-                        field_object->getValue<String>(f_name), key);
-
             /// Validate nested fields.
-            collectAndValidateNestedFields(getValue(*field_object, f_type), field_object->getValue<bool>(f_required), format_version, ids);
+            collectAndValidateNestedFields(getValue(*field_object, f_type), ids);
         }
     }
     else if (kind == f_list)
@@ -103,21 +76,36 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, bool requir
         /// Validate the list's element-id, element-required, and element.
         collectFieldId(*object, f_element_id, ids);
         validateBoolean(*object, f_element_required);
-        collectAndValidateNestedFields(getValue(*object, f_element), object->getValue<bool>(f_element_required), format_version, ids);
+        collectAndValidateNestedFields(getValue(*object, f_element), ids);
     }
     else if (kind == f_map)
     {
         /// Validate key id and key type.
         collectFieldId(*object, f_key_id, ids);
-        collectAndValidateNestedFields(getValue(*object, f_key), /*required=*/ true, format_version, ids);
+        collectAndValidateNestedFields(getValue(*object, f_key), ids);
 
         /// Validate value id, nullability, and type.
         collectFieldId(*object, f_value_id, ids);
         validateBoolean(*object, f_value_required);
-        collectAndValidateNestedFields(getValue(*object, f_value), object->getValue<bool>(f_value_required), format_version, ids);
+        collectAndValidateNestedFields(getValue(*object, f_value), ids);
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown nested type '{}' in schema", kind);
+}
+
+/// Validates the schema of a new table and marks it as schema 0.
+/// Returns its field ids.
+std::set<Int64> prepareInitialSchema(Poco::JSON::Object::Ptr schema)
+{
+    if (!schema)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
+    if (schema->optValue<String>(f_type, f_struct) != f_struct)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
+    std::set<Int64> ids;
+    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), ids);
+    schema->set(f_type, f_struct);
+    schema->set(f_schema_id, 0);
+    return ids;
 }
 
 void validateTransform(const String & transform)
@@ -224,25 +212,6 @@ Int64 getLastPartitionId(const Poco::JSON::Object & spec)
 
 }
 
-std::set<Int64> validateSchema(Poco::JSON::Object::Ptr schema, Int64 format_version)
-{
-    if (!schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
-    if (schema->optValue<String>(f_type, f_struct) != f_struct)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
-    std::set<Int64> ids;
-    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), /*required=*/ true, format_version, ids);
-    schema->set(f_type, f_struct);
-    if (auto violation = IcebergSchemaProcessor::findSchemaViolation(*schema, /*is_table_schema=*/ true))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
-    return ids;
-}
-
-bool isSupportedFormatVersion(Int64 format_version)
-{
-    return format_version == 2 || format_version == 3;
-}
-
 /// Builds the metadata of a new table from the create-table request.
 Poco::JSON::Object::Ptr buildInitialTableMetadata(
     const String & uuid,
@@ -252,19 +221,15 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
     Poco::JSON::Object::Ptr write_order,
     std::map<String, String> properties)
 {
-    /// TODO: support format version 1.
-    Int64 format_version = 2;
+    /// TODO: support format version 3.
     if (auto it = properties.find(f_format_version); it != properties.end())
     {
-        if (!tryParse(format_version, it->second))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse format-version '{}'", it->second);
-        if (!isSupportedFormatVersion(format_version))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only format-version 2 and 3 are supported, got '{}'", it->second);
+        if (it->second != "2")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only format-version 2 is supported, got '{}'", it->second);
         properties.erase(it);
     }
 
-    const auto field_ids = validateSchema(schema, format_version);
-    schema->set(f_schema_id, 0);
+    const auto field_ids = prepareInitialSchema(schema);
     prepareInitialPartitionSpec(partition_spec, field_ids);
     prepareInitialSortOrder(write_order, field_ids);
 
@@ -274,15 +239,15 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
     Poco::JSON::Object::Ptr properties_json = new Poco::JSON::Object;
     for (const auto & [key, value] : properties)
         properties_json->set(key, value);
-    const auto now_ms = nowMs();
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
     /// Key order follows the Iceberg spec listing.
     Poco::JSON::Object::Ptr metadata = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
-    metadata->set(f_format_version, format_version);
+    metadata->set(f_format_version, 2);
     metadata->set(f_table_uuid, uuid);
     metadata->set(f_location, location);
     metadata->set(f_last_sequence_number, 0);
-    metadata->set(f_last_updated_ms, now_ms);
+    metadata->set(f_last_updated_ms, static_cast<Int64>(now_ms));
     metadata->set(f_last_column_id, last_column_id);
     metadata->set(f_current_schema_id, 0);
     metadata->set(f_schemas, makeArray(schema));
@@ -299,12 +264,7 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
     metadata->set(f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     metadata->set(f_statistics, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     metadata->set(f_partition_statistics, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
-    /// Format version 3 tracks row lineage. Row ids of a new table start at 0.
-    if (format_version >= 3)
-        metadata->set(f_next_row_id, 0);
     return metadata;
-}
-
 }
 
 }

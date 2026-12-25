@@ -1,25 +1,14 @@
 #include <algorithm>
 #include <chrono>
-#include <optional>
 
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ServerOwnedMemory.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
-#include <Common/memory.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Defines.h>
-#include <IO/UncompressedCache.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
-#include <Parsers/StorageID.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 
@@ -32,10 +21,6 @@ namespace ProfileEvents
 {
     extern const Event ColumnsCacheEvictedBytes;
     extern const Event ColumnsCacheEvictedEntries;
-    extern const Event ColumnsCacheFillWaits;
-    extern const Event ColumnsCacheFillWaitMicroseconds;
-    extern const Event ColumnsCacheFillWaitTimeouts;
-    extern const Event ColumnsCacheRedundantWrites;
 }
 
 namespace DB
@@ -51,123 +36,14 @@ size_t getDefaultColumnsCacheSize(size_t physical_server_memory, double size_to_
     return static_cast<size_t>(static_cast<double>(physical_server_memory) * size_to_ram_ratio);
 }
 
-String getColumnsCachePartName(const String & part_name, const String & parent_part_name)
-{
-    if (parent_part_name.empty())
-        return part_name;
-    return parent_part_name + ":" + part_name;
-}
-
-UInt128 getColumnsCacheColumnIdentity(
-    const UUID & table_uuid, const String & part_name, const String & column_name, UInt64 schema_identity, const String & name_in_part)
+UInt128 getColumnsCacheColumnIdentity(const UUID & table_uuid, const String & part_name, const String & column_name, UInt64 schema_identity)
 {
     SipHash hash;
     hash.update(table_uuid);
     hash.update(part_name);
     hash.update(column_name);
     hash.update(schema_identity);
-    hash.update(name_in_part);
     return hash.get128();
-}
-
-namespace
-{
-
-/// The server-owned columns of entries that are gone while a query still holds the column: an entry
-/// served whole shares its column with the read, see `IMergeTreeReader::serveRowsFromColumnsCacheEntry`.
-/// The memory has to be released under `MemoryTrackerBlockerInThread`, and the query would release it
-/// unblocked when it drops its reference, so the column is kept here until the query is done with it.
-/// Never destroyed: an entry can outlive every static.
-struct ParkedColumns
-{
-    std::mutex mutex;
-    std::vector<ColumnPtr> columns TSA_GUARDED_BY(mutex);
-    std::atomic<size_t> count{0};
-
-    /// Both block the global tracker too, so that their own allocations cannot reach `autoResize`, which
-    /// evicts entries and so parks columns itself. A free under the blocker still reaches the global
-    /// tracker, see `MemoryTracker::free`.
-    void park(ColumnPtr column)
-    {
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user(VariableContext::Global);
-        std::lock_guard lock(mutex);
-        columns.push_back(std::move(column));
-        count.store(columns.size(), std::memory_order_relaxed);
-    }
-
-    /// Release the columns nobody else holds any more. Nobody can take a new reference to a parked
-    /// column, so one whose only holder is this list stays so.
-    void releaseUnused()
-    {
-        if (count.load(std::memory_order_relaxed) == 0)
-            return;
-
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user(VariableContext::Global);
-        std::vector<ColumnPtr> unused;
-        {
-            if (!mutex.try_lock())
-                return;
-            std::lock_guard lock(mutex, std::adopt_lock);
-            auto in_use_end = std::partition(columns.begin(), columns.end(), [](const ColumnPtr & column) { return column->use_count() > 1; });
-            std::move(in_use_end, columns.end(), std::back_inserter(unused));
-            columns.erase(in_use_end, columns.end());
-            count.store(columns.size(), std::memory_order_relaxed);
-        }
-    }
-};
-
-ParkedColumns & parkedColumns()
-{
-    static auto * parked = new ParkedColumns;
-    return *parked;
-}
-
-/// What the query was charged for `column`: its data, and the column objects, as `operator new` charged them.
-/// A `LowCardinality` dictionary shared by N entries is counted N times, so the query is undercounted by up to
-/// N - 1 dictionaries while it runs (its user is not). Accepted: bounded by the dictionary size.
-size_t chargedBytesOfColumn(const IColumn & column)
-{
-    size_t bytes = column.allocatedBytes() + ::Memory::getActualAllocationSize(column.sizeOfObject());
-    column.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { bytes += ::Memory::getActualAllocationSize(subcolumn.sizeOfObject()); });
-    return bytes;
-}
-
-}
-
-std::shared_ptr<ColumnsCacheEntry> makeColumnsCacheEntry()
-{
-    /// Storage only: the destructor decides whether the column is the server's or the query's.
-    return std::allocate_shared<ColumnsCacheEntry>(ServerOwnedAllocator<ColumnsCacheEntry>{});
-}
-
-/// Only the root is checked for other holders: a subcolumn a query keeps past the eviction (e.g. from `assumeNotNull`)
-/// is released by that query, which is credited with it. Accepted: bounded by the subcolumn, and checking subcolumns
-/// would never release entries that share a dictionary.
-ColumnsCacheEntry::~ColumnsCacheEntry()
-{
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-    String().swap(part_name);
-    String().swap(column_name);
-    source.reset();
-
-    /// A column the query read and the cache did not admit is the query's, released as such.
-    if (!column || !owned_by_server.load(std::memory_order_relaxed))
-        return;
-
-    if (column->use_count() > 1)
-        parkedColumns().park(std::move(column));
-    else
-        column.reset();
-}
-
-std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id)
-{
-    if (storage_id.uuid != UUIDHelpers::Nil)
-        return storage_id.uuid;
-    /// The database name of the storages created by table functions, see `ITableFunction::getDatabaseName`.
-    if (storage_id.database_name == "_table_function")
-        return UUIDHelpers::Nil;
-    return std::nullopt;
 }
 
 ColumnsCacheStripes::ColumnsCacheStripes(size_t avg_rows_per_mark)
@@ -221,34 +97,26 @@ ColumnsCache::~ColumnsCache() = default;
 
 std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe)
 {
-    std::vector<Key> keys;
-    keys.reserve(end_stripe - first_stripe);
-    for (size_t stripe = first_stripe; stripe < end_stripe; ++stripe)
-        keys.push_back(Key{column_identity, stripe});
-    return getMany(keys);
-}
+    const size_t num_keys = end_stripe - first_stripe;
+    std::vector<MappedPtr> result(num_keys);
 
-std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const std::vector<Key> & keys)
-{
-    std::vector<MappedPtr> result(keys.size());
-
-    /// The keys spread over the shards; each shard is locked once for its keys.
+    /// The keys of a column spread over the shards; each shard is locked once for its keys.
     std::vector<std::vector<size_t>> positions_by_shard(shards.size());
-    for (size_t i = 0; i < keys.size(); ++i)
-        positions_by_shard[shardIndex(keys[i])].push_back(i);
+    for (size_t i = 0; i < num_keys; ++i)
+        positions_by_shard[shardIndex(Key{column_identity, first_stripe + i})].push_back(i);
 
-    std::vector<Key> shard_keys;
+    std::vector<Key> keys;
     for (size_t shard = 0; shard < shards.size(); ++shard)
     {
         const auto & positions = positions_by_shard[shard];
         if (positions.empty())
             continue;
 
-        shard_keys.clear();
+        keys.clear();
         for (size_t i : positions)
-            shard_keys.push_back(keys[i]);
+            keys.push_back(Key{column_identity, first_stripe + i});
 
-        auto entries = shards[shard]->getMany(shard_keys);
+        auto entries = shards[shard]->getMany(keys);
         for (size_t j = 0; j < positions.size(); ++j)
         {
             if (entries[j])
@@ -271,29 +139,21 @@ bool ColumnsCache::shouldAdmit()
     return (thread_local_rng() & ((UInt64(1) << log2) - 1)) == 0;
 }
 
-void ColumnsCache::accountAdmitted(size_t entries, size_t bytes)
+void ColumnsCache::accountAdmitted(size_t admitted)
 {
-    const size_t total_entries = recent_admitted.fetch_add(entries, std::memory_order_relaxed) + entries
-        + recent_evicted_unused.load(std::memory_order_relaxed);
-    const size_t total_bytes = recent_admitted_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes
-        + recent_evicted_unused_bytes.load(std::memory_order_relaxed);
-
-    /// See `ADMISSION_WINDOW`.
-    const bool window_is_over = total_entries >= ADMISSION_WINDOW
-        || (total_entries >= ADMISSION_WINDOW_MIN_ENTRIES && total_bytes >= effective_max_size_in_bytes.load(std::memory_order_relaxed));
-    if (!window_is_over)
+    const size_t total_admitted = recent_admitted.fetch_add(admitted, std::memory_order_relaxed) + admitted;
+    const size_t total_evicted_unused = recent_evicted_unused.load(std::memory_order_relaxed);
+    if (total_admitted + total_evicted_unused < ADMISSION_WINDOW)
         return;
 
     /// Several threads can get here at once; each of them adjusts by what it takes out of the
     /// counters, which is a fair enough approximation.
-    recent_admitted.store(0, std::memory_order_relaxed);
-    recent_evicted_unused.store(0, std::memory_order_relaxed);
-    const size_t window_admitted_bytes = recent_admitted_bytes.exchange(0, std::memory_order_relaxed);
-    const size_t window_evicted_unused_bytes = recent_evicted_unused_bytes.exchange(0, std::memory_order_relaxed);
-    if (window_admitted_bytes == 0)
+    const size_t window_admitted = recent_admitted.exchange(0, std::memory_order_relaxed);
+    const size_t window_evicted_unused = recent_evicted_unused.exchange(0, std::memory_order_relaxed);
+    if (window_admitted == 0)
         return;
 
-    const double unused_ratio = static_cast<double>(window_evicted_unused_bytes) / static_cast<double>(window_admitted_bytes);
+    const double unused_ratio = static_cast<double>(window_evicted_unused) / static_cast<double>(window_admitted);
     UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
     if (unused_ratio > 0.75 && log2 < MAX_ADMISSION_LOG2)
         admission_log2.store(log2 + 1, std::memory_order_relaxed);
@@ -328,11 +188,8 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
 
     /// Overlapping or adjacent: the union, made of the rows of the existing entry and the rows
     /// of the new one beyond it on either side. The same part, the same column and the same
-    /// schema, so the rows agree where the two overlap. The cache builds it, so it is the
-    /// server's from the start, not the query's that happens to write the other half: `setMany`
-    /// runs under `MemoryTrackerBlockerInThread`.
-    auto merged = makeColumnsCacheEntry();
-    merged->owned_by_server.store(true, std::memory_order_relaxed);
+    /// schema, so the rows agree where the two overlap.
+    auto merged = std::make_shared<ColumnsCacheEntry>();
     merged->table_uuid = existing->table_uuid;
     merged->part_name = existing->part_name;
     merged->column_name = existing->column_name;
@@ -347,7 +204,7 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
     /// The two runs can hold the same rows in different representations: the accumulated copy
     /// of a read is a clone of the column the read produced, and the same column of the same
     /// part is a `ColumnSparse` under one set of settings and a full column under another, which
-    /// is why `IMergeTreeReader::serveRowsFromColumnsCacheEntry` normalizes the serve path as well.
+    /// is why `MergeTreeReaderWide::serveRowsFromColumnsCache` normalizes the serve path as well.
     /// A sparse destination takes rows from a full source, but a full one cannot take them from
     /// a `ColumnSparse`, so make the source full when the destination is not sparse.
     ColumnPtr incoming_column = incoming->column;
@@ -368,32 +225,8 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
     return merged;
 }
 
-size_t ColumnsCache::setMany(const std::vector<MappedPtr> & entries, UInt64 expected_table_generation, std::vector<bool> * entries_resident)
+size_t ColumnsCache::setMany(const std::vector<MappedPtr> & entries, UInt64 expected_table_generation)
 {
-    /// What the cache allocates here - merged entries, the index, the cells of the shards - is the
-    /// server's. The columns the query read become the server's once admitted, but taking them off
-    /// the query has to wait until the blocker is gone: the memory the thread has not flushed to its
-    /// trackers yet would be flushed under the blocker, to the global tracker only.
-    size_t bytes_to_hand_over = 0;
-    size_t bytes_admitted = 0;
-    {
-        ServerOwnedMemoryScope not_charged_to_query_or_user;
-        bytes_admitted = setManyImpl(entries, expected_table_generation, bytes_to_hand_over, entries_resident);
-    }
-    if (bytes_to_hand_over)
-        handOverCurrentQueryMemoryToServer(bytes_to_hand_over);
-
-    /// The insertion evicts what does not fit, and the columns of entries evicted earlier may be free by now.
-    parkedColumns().releaseUnused();
-    return bytes_admitted;
-}
-
-size_t ColumnsCache::setManyImpl(
-    const std::vector<MappedPtr> & entries, UInt64 expected_table_generation, size_t & bytes_to_hand_over, std::vector<bool> * entries_resident)
-{
-    if (entries_resident)
-        entries_resident->assign(entries.size(), false);
-
     if (entries.empty())
         return 0;
 
@@ -427,33 +260,14 @@ size_t ColumnsCache::setManyImpl(
     /// the cache and read the granules on both sides of it - merge with each other as well.
     std::unordered_map<Key, size_t, ColumnsCacheKeyHash> position_by_key;
 
-    /// For `entries_resident`: the entries whose granules the cache holds already, and the position in `keys` of the
-    /// entry each of the others ends up in.
-    std::vector<bool> already_resident(entries.size());
-    std::vector<std::optional<size_t>> stored_at(entries.size());
-
     const size_t shard_max_size = shards.front()->maxSizeInBytes();
-    for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
+    for (const auto & entry : entries)
     {
-        const auto & entry = entries[entry_idx];
         auto position = position_by_key.find(entry->key);
-        const bool from_shard = position == position_by_key.end();
-        const MappedPtr existing = from_shard ? shardOf(entry->key).get(entry->key) : to_store[position->second];
+        const MappedPtr existing = position == position_by_key.end() ? shardOf(entry->key).get(entry->key) : to_store[position->second];
         auto merged = mergeEntries(existing, entry);
         if (!merged)
-        {
-            if (existing && existing->coversMarks(entry->first_mark, entry->end_mark))
-            {
-                if (from_shard)
-                {
-                    already_resident[entry_idx] = true;
-                    ProfileEvents::increment(ProfileEvents::ColumnsCacheRedundantWrites);
-                }
-                else
-                    stored_at[entry_idx] = position->second;
-            }
             continue;
-        }
 
         /// An entry whose weight exceeds the size limit of its shard would be evicted right after
         /// insertion. Reject it up front.
@@ -465,11 +279,9 @@ size_t ColumnsCache::setManyImpl(
         {
             to_store[position->second] = std::move(merged);
             weights[position->second] = weight;
-            stored_at[entry_idx] = position->second;
             continue;
         }
 
-        stored_at[entry_idx] = keys.size();
         position_by_key.emplace(merged->key, keys.size());
         keys.push_back(merged->key);
         to_store.push_back(std::move(merged));
@@ -477,11 +289,7 @@ size_t ColumnsCache::setManyImpl(
     }
 
     if (to_store.empty())
-    {
-        if (entries_resident)
-            *entries_resident = std::move(already_resident);
         return 0;
-    }
 
     /// Record the stripes before the entries are inserted, so that the eviction callback, which
     /// may run inside the insertion itself, always finds the bit to reset.
@@ -500,27 +308,18 @@ size_t ColumnsCache::setManyImpl(
     if (on_entries_staged_for_test)
         on_entries_staged_for_test();
 
-    /// An entry can fail admission: SLRU does not keep a probationary entry that does not fit
-    /// the space left by the protected segment, even when it is within the overall size limit.
-    /// In that case the eviction callback has already reset the bit. The entries the cache admits are the
-    /// server's from here on: their memory stops counting against the query and its user, and is released
-    /// as the server's, see `ColumnsCacheEntry::owned_by_server`. Handed over under the lock of the shard:
-    /// a concurrent write of the same stripe can replace the entry right after it, and the memory of an
-    /// entry the cache does not hold must stay the query's. A stale entry taken out below is handed over
-    /// too, the same as an entry evicted after its admission.
-    std::vector<bool> resident(keys.size());
     for (size_t i = 0; i < keys.size(); ++i)
-    {
-        resident[i] = shardOf(keys[i]).setAndContains(keys[i], to_store[i], [&]
-        {
-            auto & entry = *to_store[i];
-            if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
-                bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
-        });
-    }
+        shardOf(keys[i]).set(keys[i], to_store[i]);
 
     if (on_entries_inserted_for_test)
         on_entries_inserted_for_test();
+
+    /// An entry can fail admission: SLRU does not keep a probationary entry that does not fit
+    /// the space left by the protected segment, even when it is within the overall size limit.
+    /// In that case the eviction callback has already reset the bit.
+    std::vector<bool> resident(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i)
+        resident[i] = shardOf(keys[i]).contains(keys[i]);
 
     /// An invalidation can have happened between the check above and the insertion. The entries
     /// are then stale and nobody will look them up under this schema identity, but they would
@@ -563,12 +362,7 @@ size_t ColumnsCache::setManyImpl(
             ++entries_admitted;
         }
     }
-    accountAdmitted(entries_admitted, bytes_admitted);
-
-    if (entries_resident)
-        for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
-            (*entries_resident)[entry_idx] = already_resident[entry_idx] || (stored_at[entry_idx] && resident[*stored_at[entry_idx]]);
-
+    accountAdmitted(entries_admitted);
     return bytes_admitted;
 }
 
@@ -581,10 +375,7 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
         return;
 
     if (!mapped->used.load(std::memory_order_relaxed))
-    {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
-        parent.recent_evicted_unused_bytes.fetch_add(weight_loss, std::memory_order_relaxed);
-    }
 
     /// Runs under the mutex of the shard; `index_mutex` is taken second, see `part_index`.
     std::lock_guard lock(parent.index_mutex);
@@ -644,145 +435,8 @@ void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::
     }
 }
 
-void ColumnsCache::removeEntries(const std::vector<MappedPtr> & entries)
-{
-    /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-
-    std::vector<Key> keys;
-    keys.reserve(entries.size());
-    for (const auto & entry : entries)
-        keys.push_back(entry->key);
-    removeStaleEntries(keys, entries);
-
-    parkedColumns().releaseUnused();
-}
-
-bool ColumnsCache::containsAll(const std::vector<Key> & keys) const
-{
-    return std::ranges::all_of(keys, [&](const Key & key) { return shards[shardIndex(key)]->contains(key); });
-}
-
-ColumnsCacheFillClaims ColumnsCache::claimFills(
-    const std::vector<Key> & needed, const std::vector<Key> & to_claim, std::vector<ColumnsCacheFillPtr> & in_progress)
-{
-    in_progress.clear();
-    ColumnsCacheFillClaims result;
-    result.cache = this;
-    if (needed.empty() && to_claim.empty())
-        return result;
-
-    std::lock_guard lock(fills_mutex);
-    for (const auto & key : needed)
-    {
-        auto it = fills.find(key);
-        if (it != fills.end() && std::ranges::find(in_progress, it->second) == in_progress.end())
-            in_progress.push_back(it->second);
-    }
-
-    if (!in_progress.empty() || to_claim.empty())
-        return result;
-
-    /// Allocated before claiming anything: a key claimed but not recorded in `result` would never be released.
-    result.fill = std::allocate_shared<ColumnsCacheFill>(ServerOwnedAllocator<ColumnsCacheFill>{});
-    result.keys.reserve(to_claim.size());
-
-    /// The registry is the server's, whichever query grows it.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-    for (const auto & key : to_claim)
-    {
-        if (fills.try_emplace(key, result.fill).second)
-        {
-            result.keys.push_back(key);
-            ++claimed_keys;
-        }
-    }
-    return result;
-}
-
-void ColumnsCache::releaseFills(ColumnsCacheFillClaims & claims)
-{
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-    {
-        std::lock_guard lock(fills_mutex);
-        for (const auto & key : claims.keys)
-        {
-            chassert(fills.contains(key) && fills.at(key) == claims.fill);
-            fills.erase(key);
-        }
-        claimed_keys -= claims.keys.size();
-        ++released_fills;
-    }
-
-    {
-        std::lock_guard lock(claims.fill->mutex);
-        claims.fill->done = true;
-    }
-    claims.fill->done_cv.notify_all();
-}
-
-void ColumnsCache::waitForFills(const std::vector<ColumnsCacheFillPtr> & fills_to_wait, std::optional<UInt64> max_wait_ns)
-{
-    ProfileEvents::increment(ProfileEvents::ColumnsCacheFillWaits);
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ColumnsCacheFillWaitMicroseconds);
-    CPULeaseParkGuard cpu_park;
-
-    QueryStatusPtr query_status;
-    if (auto query_context = CurrentThread::tryGetQueryContext())
-        query_status = query_context->getProcessListElementSafe();
-
-    using Clock = std::chrono::steady_clock;
-    const auto deadline = max_wait_ns ? Clock::now() + std::chrono::nanoseconds(*max_wait_ns) : Clock::time_point::max();
-
-    for (const auto & fill : fills_to_wait)
-    {
-        std::unique_lock lock(fill->mutex);
-        /// In slices, to notice cancellation. Does not throw: the reader would take it for a broken part.
-        while (!fill->done_cv.wait_until(lock, std::min(Clock::now() + std::chrono::milliseconds(100), deadline), [&] { return fill->done; }))
-        {
-            if (Clock::now() >= deadline)
-            {
-                ProfileEvents::increment(ProfileEvents::ColumnsCacheFillWaitTimeouts);
-                return;
-            }
-            if (query_status && query_status->isKilled())
-                return;
-        }
-    }
-}
-
-double ColumnsCache::readNanosecondsPerValue() const
-{
-    const double nanoseconds = read_nanoseconds_average.load(std::memory_order_relaxed);
-    const double values = read_values_average.load(std::memory_order_relaxed);
-    return nanoseconds > 0 && values > 0 ? nanoseconds / values : DEFAULT_READ_NANOSECONDS_PER_VALUE;
-}
-
-void ColumnsCache::recordRead(double nanoseconds, double values)
-{
-    read_nanoseconds_average.store(
-        updateRunningAverage(read_nanoseconds_average.load(std::memory_order_relaxed), nanoseconds, 16), std::memory_order_relaxed);
-    read_values_average.store(
-        updateRunningAverage(read_values_average.load(std::memory_order_relaxed), values, 16), std::memory_order_relaxed);
-}
-
-ColumnsCacheFillClaims::ColumnsCacheFillClaims(ColumnsCacheFillClaims && other) noexcept
-    : cache(other.cache), fill(std::move(other.fill)), keys(std::move(other.keys))
-{
-    other.keys.clear();
-}
-
-ColumnsCacheFillClaims::~ColumnsCacheFillClaims()
-{
-    if (!keys.empty())
-        cache->releaseFills(*this);
-}
-
 void ColumnsCache::removeTable(const UUID & table_uuid)
 {
-    /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-
     /// Not under `index_mutex`: `maxSizeInBytes` of a shard takes the mutex of the shard.
     const bool disabled = shards.front()->maxSizeInBytes() == 0;
 
@@ -834,10 +488,8 @@ void ColumnsCache::removeTable(const UUID & table_uuid)
 
 void ColumnsCache::removePart(const UUID & table_uuid, const String & part_name)
 {
-    /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-
-    /// No invalidation stamp is advanced here, see the declaration.
+    /// No invalidation stamp is advanced here, see the declaration: the part is removed from
+    /// the cache only once no reader can hold it, so there is no deferred write to reject.
     std::vector<Key> keys_to_remove;
     {
         std::lock_guard lock(index_mutex);
@@ -863,9 +515,6 @@ bool ColumnsCache::containsPart(const UUID & table_uuid, const String & part_nam
 
 void ColumnsCache::clearAll()
 {
-    /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
-
     {
         std::lock_guard lock(index_mutex);
         global_generation = nextGeneration();
@@ -877,8 +526,6 @@ void ColumnsCache::clearAll()
 
     recent_admitted.store(0, std::memory_order_relaxed);
     recent_evicted_unused.store(0, std::memory_order_relaxed);
-    recent_admitted_bytes.store(0, std::memory_order_relaxed);
-    recent_evicted_unused_bytes.store(0, std::memory_order_relaxed);
     admission_log2.store(0, std::memory_order_relaxed);
 
     /// A write that started before the stamp was advanced cannot land after this point:
@@ -939,13 +586,9 @@ bool ColumnsCache::autoResize(Int64 memory_usage_signed, size_t memory_limit)
 {
     /// This is called from `MemoryTracker` when an allocation is about to exceed the limit;
     /// anything allocated here must not be tracked, or it would end up right back there.
-    /// The entries evicted below are the server's, and so is their release: a free under the
-    /// blocker still reaches the global tracker, see `MemoryTracker::free`.
+    /// The entries evicted below were allocated by the queries that read them, and tracked,
+    /// so their release is tracked as well: `MemoryTracker::free` is not affected by the blocker.
     MemoryTrackerBlockerInThread blocker(VariableContext::Global);
-
-    /// Called periodically by `MemoryWorker`, so this is where the columns of evicted entries that
-    /// queries no longer hold are released.
-    parkedColumns().releaseUnused();
 
     /// One resize at a time: the periodic one and the ones from allocations that hit the limit
     /// can coincide, and a resize that finds another in progress has nothing to add to it.
@@ -1028,7 +671,7 @@ std::vector<ColumnsCache::EntryMetadata> ColumnsCache::getAllEntriesMetadata()
             /// `bytes` reports the memory the entry retains, the same quantity the cache is bounded
             /// by, so that the sum over `system.columns_cache` can be compared with
             /// `columns_cache_size`. See `ColumnsCacheWeightFunction`.
-            result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.source, entry.row_begin, entry.rows, ColumnsCacheWeightFunction{}(entry)});
+            result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.row_begin, entry.rows, ColumnsCacheWeightFunction{}(entry)});
         }
     }
     return result;

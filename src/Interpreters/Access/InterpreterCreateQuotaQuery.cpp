@@ -10,7 +10,9 @@
 #include <Parsers/Access/ASTCreateQuotaQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <base/range.h>
-#include <algorithm>
+#include <boost/range/algorithm/find_if.hpp>
+#include <boost/range/algorithm/sort.hpp>
+#include <boost/range/algorithm/upper_bound.hpp>
 
 namespace DB
 {
@@ -77,7 +79,7 @@ namespace
             if (!query_limits.drop && duration.count() <= 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Quota interval duration must be positive, got {} seconds", duration.count());
 
-            auto it = std::ranges::find_if(quota_all_limits, [&](const Quota::Limits & x) { return x.duration == duration; });
+            auto it = boost::range::find_if(quota_all_limits, [&](const Quota::Limits & x) { return x.duration == duration; });
             if (query_limits.drop)
             {
                 if (it != quota_all_limits.end())
@@ -89,7 +91,10 @@ namespace
             {
                 /// We keep `all_limits` sorted by duration.
                 it = quota_all_limits.insert(
-                    std::ranges::upper_bound(quota_all_limits, duration, std::less{}, &Quota::Limits::duration),
+                    boost::range::upper_bound(
+                        quota_all_limits,
+                        duration,
+                        [](const std::chrono::seconds & lhs, const Quota::Limits & rhs) { return lhs < rhs.duration; }),
                     Quota::Limits{});
                 it->duration = duration;
             }
@@ -101,7 +106,6 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 quota_limits.max[quota_type_i] = query_limits.max[quota_type_i];
             }
-            quota_limits.profile_events_max = query_limits.profile_events_max;
         }
 
         if (override_to_roles)
@@ -137,11 +141,7 @@ BlockIO InterpreterCreateQuotaQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;

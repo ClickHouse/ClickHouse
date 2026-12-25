@@ -27,23 +27,14 @@ public:
     template <typename CharT>
     requires (sizeof(CharT) == 1)
     ReadBufferFromMemory(const CharT * buf, size_t size)
-        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0)
-    {
-        never_refills = true;
-    }
+        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0) {}
     explicit ReadBufferFromMemory(std::string_view str)
-        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0)
-    {
-        never_refills = true;
-    }
+        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0) {}
 
-    [[nodiscard]] bool isMemoryBuffer() const override { return true; }
+    bool isMemoryBuffer() const override { return true; }
 
-    template <PaddedBufferStorage Storage>
-    void setPaddedStorage(const Storage & storage, size_t storage_offset, size_t size)
-    {
-        BufferBase::setPaddedStorage(storage, storage_offset, size, 0);
-    }
+    /// The caller guarantees 15 readable bytes after the range, e.g. it is inside a `PaddedPODArray`.
+    void setPadded() { padded = true; }
 
     off_t seek(off_t off, int whence) override
     {
@@ -57,9 +48,6 @@ public:
 
 private:
     friend class ReadBufferFromMemoryHelper<ReadBufferFromMemory>;
-
-    /// `final`: `never_refills` makes `refill` skip `nextImpl`, so a subclass must not override it.
-    bool nextImpl() final { return false; }
 };
 
 class ReadBufferFromMemoryFileBase : public ReadBufferFromFileBase, private ReadBufferFromMemoryHelper<ReadBufferFromMemoryFileBase>

@@ -10,7 +10,6 @@
 #include <Core/Types.h>
 #include <IO/ReadBuffer.h>
 #include <Common/Logger.h>
-#include <Common/SecretString.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/URI.h>
@@ -52,7 +51,7 @@ public:
     struct ConnectionInfo
     {
         VectorWithMemoryTracking<String> http_proxy_urls;
-        SecretString oauth_token;
+        String oauth_token;
         String api_version = "v3";
         bool encode_utf8 = false;
         bool enable_heavy_proxy_redirection = true;
@@ -61,7 +60,7 @@ public:
     explicit YTsaurusClient(ContextPtr context_, const ConnectionInfo & connection_info_);
 
     /// Validates the OAuth token sent in the `Authorization` header with `HTTPHeaderFilter`.
-    static void checkHeaders(const ContextPtr & context, std::string_view oauth_token);
+    static void checkHeaders(const ContextPtr & context, const String & oauth_token);
 
     YTsaurusClient(const YTsaurusClient & other);
 
@@ -71,32 +70,11 @@ public:
 
     ReadBufferPtr lookupRows(const String & cypress_path, const Block & lookup_block_input, ThrottlerPtr lookup_throttler = nullptr);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const String & column_names_str, const YTsaurusSelectRowsOptions & options);
+    ReadBufferPtr selectRows(const String & cypress_path, const String& column_names_str);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName & columns, const YTsaurusSelectRowsOptions & options);
+    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName& columns);
 
     YTsaurusNodeType getNodeType(const String & cypress_path);
-
-    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
-
-    struct PaginationInfo
-    {
-        struct Tablet
-        {
-            String id;
-            UInt64 begin;
-            UInt64 end;
-        };
-
-        YTsaurusNodeType type = YTsaurusNodeType::ANOTHER;
-        String id;
-        Names column_names;
-        Names key_columns;
-        std::optional<UInt64> timestamp;
-        VectorWithMemoryTracking<Tablet> tablets;
-    };
-
-    PaginationInfo getPaginationInfo(const String & path);
 
     String startTx(size_t timeout_ms);
 
@@ -120,20 +98,18 @@ public:
 private:
     Poco::JSON::Object::Ptr getNodeMetadata(const String & cypress_path);
 
+    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
+
     YTsaurusNodeType getNodeTypeFromAttributes(const Poco::JSON::Object::Ptr & json_ptr);
 
     Poco::Dynamic::Var getMetadata(const String & path);
 
 
-    ReadBufferPtr createQueryRWBuffer(
-        const URI & uri,
-        ReadWriteBufferFromHTTP::OutStreamCallback out_callback,
-        const std::string & http_method,
-        std::string_view yson_parameters = {});
+    ReadBufferPtr createQueryRWBuffer(const URI & uri, const ReadWriteBufferFromHTTP::OutStreamCallback & out_callback, const std::string & http_method);
     /// `request_throttler` (if set) is consumed once per actual HTTP attempt, i.e. also for every retry against
     /// another http proxy, so a configured requests-per-second limit holds under proxy failover as well.
     ReadBufferPtr executeQuery(
-        const YTsaurusQueryPtr & query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
+        YTsaurusQueryPtr query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
 
     URI getHeavyProxyURI(const URI& uri);
 
@@ -154,7 +130,7 @@ class YTsaurusTableLock
 {
 public:
     YTsaurusTableLock(YTsaurusClientPtr client_, const String& cypress_path_, size_t transaction_timeout_ms);
-    [[nodiscard]] String getNodePath() const
+    String getNodePath() const
     {
         return node_cypress_path;
     }

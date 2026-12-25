@@ -1,3 +1,0 @@
-v_streaming_create_view_bounded	x	UInt64
-v_streaming_create_view_unbounded	x	UInt64
-v_streaming_create_view_unbounded	event_time	DateTime64(3)

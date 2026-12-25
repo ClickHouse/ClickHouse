@@ -5,7 +5,6 @@
 #include <vector>
 
 #include <Core/Joins.h>
-#include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB
@@ -52,7 +51,7 @@ using CorrelatedSubqueries = std::vector<CorrelatedSubquery>;
 
 struct CorrelatedSubtrees
 {
-    [[nodiscard]] bool notEmpty() const noexcept { return !subqueries.empty(); }
+    bool notEmpty() const noexcept { return !subqueries.empty(); }
 
     void assertEmpty(std::string_view reason) const;
 
@@ -64,8 +63,5 @@ void buildQueryPlanForCorrelatedSubquery(
     QueryPlan & query_plan,
     const CorrelatedSubquery & correlated_subquery,
     const SelectQueryOptions & select_query_options);
-
-/// Whether decorrelation in the query planned with `context` always buffers the outer input instead of cloning its plan.
-bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context);
 
 }

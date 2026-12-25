@@ -1,10 +1,10 @@
 #include <Access/AccessControl.h>
 #include <Access/UsersConfigAccessStorage.h>
 #include <Access/User.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <gtest/gtest.h>
+#include <sstream>
 
 using namespace DB;
 
@@ -12,7 +12,9 @@ namespace
 {
     Poco::AutoPtr<Poco::Util::XMLConfiguration> createConfigFromXML(const std::string & xml_content)
     {
-        return ConfigHelper::createFromXMLString(xml_content);
+        std::istringstream xml_stream(xml_content);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(xml_stream);
+        return config;
     }
 }
 
