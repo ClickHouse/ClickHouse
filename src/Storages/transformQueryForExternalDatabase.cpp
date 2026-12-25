@@ -23,7 +23,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/IStorage.h>
@@ -1342,7 +1342,7 @@ bool containsSourceColumn(const ASTPtr & node, const SourceColumnNames & source_
 
 String transformQueryForExternalDatabaseImpl(
     ASTPtr clone_query,
-    Names used_columns,
+    const Names & used_columns,
     const NamesAndTypesList & available_columns,
     IdentifierQuotingStyle identifier_quoting_style,
     LiteralEscapingStyle literal_escaping_style,
