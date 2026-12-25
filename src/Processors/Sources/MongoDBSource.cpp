@@ -285,7 +285,7 @@ T elementAsDecimal(const BSON::Element & value, const DataTypePtr & type, const 
     if (is_number && number == 0)
         return T(0);
 
-    T result;
+    T result{};
     ReadBufferFromString buf(text);
     if (!is_number || !SerializationDecimal<T>::tryReadText(result, buf, getDecimalPrecision(*type), getDecimalScale(*type)) || !buf.eof())
         throw Exception(
