@@ -366,15 +366,13 @@ def test_limit_pushdown(started_cluster):
     # `SHUFFLE` samples from all rows, so its LIMIT must stay local. InnoDB returns the rows in primary key order,
     # so a sample of the first 10 rows would have `max(id) = 10`.
     result, queries = run(
-        f"SELECT count(), max(id) > 10 FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 10)",
-        allow_experimental_shuffle_query=1,
+        f"SELECT count(), max(id) > 10 FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 10)"
     )
     assert result == "10\t1"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
     result, queries = run(
-        f"SELECT count() FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 5 OFFSET 3)",
-        allow_experimental_shuffle_query=1,
+        f"SELECT count() FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 5 OFFSET 3)"
     )
     assert result == "5"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
