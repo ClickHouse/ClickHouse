@@ -83,6 +83,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -1746,6 +1747,13 @@ private:
         if (params.only_merge)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: an aggregation that only merges states has no form in a plan document");
+        /// The planner removes constant keys, and without rows such an aggregation returns no row. An `aggregate` node without
+        /// keys would return one row.
+        const bool has_only_constant_keys = params.keys.empty() && params.empty_result_for_aggregation_by_empty_set
+            && !context->getSettingsRef()[Setting::empty_result_for_aggregation_by_empty_set];
+        if (has_only_constant_keys)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a `GROUP BY` with only constant keys has no form in a plan document");
 
         Names keys;
         Names result_columns;
