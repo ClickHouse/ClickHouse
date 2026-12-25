@@ -605,6 +605,7 @@ namespace FailPoints
     /// Fails the recording of a change of the detached namespace in `DetachedNamespaceRollback` once, like an
     /// allocation that fails while the undo record is prepared. The change itself must not have been made.
     extern const char merge_tree_leader_election_fail_recording_detached_change[];
+    extern const char merge_tree_leader_election_pause_after_publication_epoch_check[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
     /// background. Used to test that the loading is retried later instead of terminating the server.
     extern const char merge_tree_load_outdated_parts_retryable_error[];
@@ -11081,6 +11082,11 @@ static std::shared_lock<SharedMutex> lockPublicationAtEpoch(const MergeTreeData 
             part_name);
 
     data.assertWritableLeaderAtEpoch(epoch);
+
+    /// Test hook: an operation that has checked its epoch and holds the publication lock, before the rename. A takeover
+    /// by this instance that begins now must wait for the rename, so that its listing sees the published part.
+    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_leader_election_pause_after_publication_epoch_check);
+
     return publication_lock;
 }
 

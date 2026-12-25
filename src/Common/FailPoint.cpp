@@ -125,6 +125,7 @@ namespace DB
     REGULAR(merge_tree_leader_election_stale_lease_dedup_log_before_rotate) \
     REGULAR(merge_tree_leader_election_stale_lease_before_restore_detach_broken) \
     REGULAR(merge_tree_restored_part_load_failure) \
+    PAUSEABLE_ONCE(merge_tree_leader_election_pause_after_publication_epoch_check) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
