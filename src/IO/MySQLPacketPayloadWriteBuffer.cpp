@@ -1,5 +1,6 @@
 #include <Common/Exception.h>
 #include <IO/MySQLPacketPayloadWriteBuffer.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -25,8 +26,9 @@ void MySQLPacketPayloadWriteBuffer::startNewPacket()
     bytes_written = 0;
     total_left -= payload_length;
 
-    out.write(reinterpret_cast<char *>(&payload_length), 3);
-    out.write(sequence_id++);
+    const UInt32 header = static_cast<UInt32>(payload_length) | (static_cast<UInt32>(sequence_id) << 24);
+    writeBinaryLittleEndian(header, out);
+    ++sequence_id;
     bytes += 4;
 }
 

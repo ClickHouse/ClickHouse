@@ -82,7 +82,7 @@ public:
     uint64_t affected_rows;
     uint64_t last_insert_id;
     int16_t warnings = 0;
-    uint32_t status_flags;
+    uint16_t status_flags;
     String session_state_changes;
     String info;
 
@@ -104,8 +104,8 @@ class EOFPacket : public IMySQLWritePacket, public IMySQLReadPacket
 {
 public:
     UInt8 header = 0xfe;
-    int warnings;
-    int status_flags;
+    UInt16 warnings;
+    UInt16 status_flags;
 
 protected:
     [[nodiscard]] size_t getPayloadSize() const override;
@@ -124,7 +124,7 @@ class ERRPacket : public IMySQLWritePacket, public IMySQLReadPacket
 {
 public:
     UInt8 header = 0xff;
-    int error_code;
+    UInt16 error_code;
     String sql_state;
     String error_message;
 

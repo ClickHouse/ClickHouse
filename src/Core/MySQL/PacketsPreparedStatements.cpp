@@ -23,12 +23,12 @@ size_t PreparedStatementResponseOK::getPayloadSize() const
 
 void PreparedStatementResponseOK::writePayloadImpl(WriteBuffer & buffer) const
 {
-    buffer.write(reinterpret_cast<const char *>(&status), 1);
-    buffer.write(reinterpret_cast<const char *>(&statement_id), 4);
-    buffer.write(reinterpret_cast<const char *>(&num_columns), 2);
-    buffer.write(reinterpret_cast<const char *>(&num_params), 2);
-    buffer.write(reinterpret_cast<const char *>(&reserved_1), 1);
-    buffer.write(reinterpret_cast<const char *>(&warnings_count), 2);
+    writeBinary(status, buffer);
+    writeBinaryLittleEndian(statement_id, buffer);
+    writeBinaryLittleEndian(num_columns, buffer);
+    writeBinaryLittleEndian(num_params, buffer);
+    writeBinary(reserved_1, buffer);
+    writeBinaryLittleEndian(warnings_count, buffer);
     buffer.write(0x0); // RESULTSET_METADATA_NONE
 }
 
