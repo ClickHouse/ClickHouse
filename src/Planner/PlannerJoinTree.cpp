@@ -1795,67 +1795,6 @@ void pushOrderByIntoView(
             return;
     }
 
-    /// The pushed `ORDER BY`/`LIMIT` is evaluated by the view's inner query,
-    /// before `StorageView` converts the inner result to the view's declared
-    /// column structure (`StorageView::readImpl` adds a "Convert VIEW subquery
-    /// result to VIEW table structure" step). When a view declares a column type
-    /// that differs from the type produced by the inner expression — e.g.
-    /// `CREATE VIEW v (x String) AS SELECT toUInt64(id) AS x FROM dist` — the
-    /// conversion is not order-preserving: the inner query sorts numerically
-    /// (`2` before `10`), while the view's `String` output should sort
-    /// lexicographically (`'10'` before `'2'`). Pushing the sort/limit below the
-    /// conversion would truncate the wrong rows, so the outer query could no
-    /// longer recover the correct top-N.
-    ///
-    /// Only push when every `ORDER BY` column has the same type in the view's
-    /// declared structure and in the inner query's output. Resolving the inner
-    /// query may fail (e.g. `SQL SECURITY DEFINER`, table functions, missing
-    /// access); in that case we conservatively skip the optimization.
-    SharedHeader inner_header;
-    try
-    {
-        auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
-
-        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
-        /// below that boundary, so the amount of data read would depend on the rows the view hides.
-        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
-        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
-            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
-            return;
-
-        /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
-        view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
-
-        /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
-        /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
-        /// query context. The AST `SETTINGS` guard above only rejects `limit`/`offset`/
-        /// `prefer_column_name_to_alias` written in the view definition; it does not see
-        /// settings inherited through a `SQL SECURITY DEFINER` view's definer profile.
-        /// A definer profile `limit`/`offset` constrains which rows the view exposes
-        /// (just like an inner `LIMIT`/`OFFSET`), so re-sorting and truncating around it
-        /// changes the result; a definer profile `prefer_column_name_to_alias` reintroduces
-        /// the alias-vs-source-column ambiguity that the outer-context guard already excludes.
-        /// Check the effective context here and skip the pushdown when any of these is set.
-        const auto & view_settings = view_context->getSettingsRef();
-        if (view_settings[Setting::limit] != 0 || view_settings[Setting::offset] != 0 || view_settings[Setting::prefer_column_name_to_alias])
-            return;
-
-        inner_header = InterpreterSelectQueryAnalyzer::getSampleBlock(inner, view_context, SelectQueryOptions().analyze());
-    }
-    catch (const Exception &)
-    {
-        return;
-    }
-
-    for (const auto & node : order_list.getNodes())
-    {
-        const auto * col = node->as<SortNode>()->getExpression()->as<ColumnNode>();
-        if (!inner_header->has(col->getColumnName()))
-            return;
-        if (!col->getColumnType()->equals(*inner_header->getByName(col->getColumnName()).type))
-            return;
-    }
-
     /// Clone and add ORDER BY/LIMIT to the view's inner query.
     /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE,
     /// etc.) by going through SortNode::toAST instead of rebuilding the AST.
@@ -1888,6 +1827,85 @@ void pushOrderByIntoView(
     }
     sel->setExpression(ASTSelectQuery::Expression::ORDER_BY, order_ast);
     sel->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, outer->getLimit()->toAST());
+
+    /// The pushed `ORDER BY`/`LIMIT` is evaluated by the view's inner query,
+    /// before `StorageView` converts the inner result to the view's declared
+    /// column structure (`StorageView::readImpl` adds a "Convert VIEW subquery
+    /// result to VIEW table structure" step). When a view declares a column type
+    /// that differs from the type produced by the inner expression — e.g.
+    /// `CREATE VIEW v (x String) AS SELECT toUInt64(id) AS x FROM dist` — the
+    /// conversion is not order-preserving: the inner query sorts numerically
+    /// (`2` before `10`), while the view's `String` output should sort
+    /// lexicographically (`'10'` before `'2'`). Pushing the sort/limit below the
+    /// conversion would truncate the wrong rows, so the outer query could no
+    /// longer recover the correct top-N.
+    ///
+    /// Only push when every `ORDER BY` column has the same type in the view's
+    /// declared structure and in the inner query's output. Resolving the inner
+    /// query may fail (e.g. `SQL SECURITY DEFINER`, table functions, missing
+    /// access); in that case we conservatively skip the optimization.
+    ///
+    /// The pushed key is resolved again in the scope of the view, where the name of an
+    /// output column without an alias (e.g. `plus(a, 1)`) can belong to a source column
+    /// or to nothing. Only push when every key resolves to the output column itself.
+    try
+    {
+        auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+
+        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
+        /// below that boundary, so the amount of data read would depend on the rows the view hides.
+        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
+        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
+            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
+            return;
+
+        /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
+        view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
+
+        /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
+        /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
+        /// query context. The AST `SETTINGS` guard above only rejects `limit`/`offset`/
+        /// `prefer_column_name_to_alias` written in the view definition; it does not see
+        /// settings inherited through a `SQL SECURITY DEFINER` view's definer profile.
+        /// A definer profile `limit`/`offset` constrains which rows the view exposes
+        /// (just like an inner `LIMIT`/`OFFSET`), so re-sorting and truncating around it
+        /// changes the result; a definer profile `prefer_column_name_to_alias` reintroduces
+        /// the alias-vs-source-column ambiguity that the outer-context guard already excludes.
+        /// Check the effective context here and skip the pushdown when any of these is set.
+        const auto & view_settings = view_context->getSettingsRef();
+        if (view_settings[Setting::limit] != 0 || view_settings[Setting::offset] != 0 || view_settings[Setting::prefer_column_name_to_alias])
+            return;
+
+        /// Only the resolve passes: the optimization passes can drop or split sort keys.
+        InterpreterSelectQueryAnalyzer interpreter(modified, view_context, SelectQueryOptions().analyze().ignoreASTOptimizations());
+        const auto * view_query = interpreter.getQueryTree()->as<QueryNode>();
+        if (!view_query)
+            return;
+
+        const auto & view_columns = view_query->getProjectionColumns();
+        const auto & view_sort_keys = view_query->getOrderBy().getNodes();
+        const auto & outer_sort_keys = order_list.getNodes();
+        if (view_sort_keys.size() != outer_sort_keys.size())
+            return;
+
+        for (size_t i = 0; i < outer_sort_keys.size(); ++i)
+        {
+            const auto & col = outer_sort_keys[i]->as<SortNode &>().getExpression()->as<ColumnNode &>();
+            auto it = std::ranges::find(view_columns, col.getColumnName(), &NameAndTypePair::name);
+            if (it == view_columns.end())
+                return;
+            if (!col.getColumnType()->equals(*it->type))
+                return;
+
+            const auto & output_column = view_query->getProjection().getNodes()[it - view_columns.begin()];
+            if (!view_sort_keys[i]->as<SortNode &>().getExpression()->isEqual(*output_column, {.compare_aliases = false}))
+                return;
+        }
+    }
+    catch (const Exception &)
+    {
+        return;
+    }
 
     table_expression_query_info.view_query = modified;
 }

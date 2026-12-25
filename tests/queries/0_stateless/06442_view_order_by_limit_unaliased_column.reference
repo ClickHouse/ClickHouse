@@ -1,0 +1,25 @@
+source column with the same name	3	2
+function	4	50
+two keys	4	50
+literal	1	3
+APPLY	3	50
+alias	1
+1
+1
+2
+alias over a source column	1
+1
+1
+2
+subcolumn	1
+91
+91
+92
+redundant key	1
+0	0
+0	0
+1	-1
+not pushed	1
+1
+1
+2
