@@ -44,3 +44,8 @@ SYSTEM WAIT BLOBS CLEANUP '${cache_disk}';
 
 SELECT count() FROM system.background_schedule_pool WHERE log_name = '${cache_disk}::BlobKillerThread';
 "
+
+${CLICKHOUSE_CLIENT} --multiline -q "
+DROP TABLE reader SYNC;
+DROP TABLE writer SYNC;
+"
