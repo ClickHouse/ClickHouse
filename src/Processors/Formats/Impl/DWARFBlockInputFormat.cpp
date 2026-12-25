@@ -625,8 +625,7 @@ bool DWARFBlockInputFormat::loadInput()
         size_t offset = 0;
         if (file_in->isRegularLocalFile(&offset) && offset == 0)
         {
-            /// Truncating a mapped file during the parsing causes SIGBUS, and the server refuses to read files with `mmap`
-            /// for this reason. So map the file only if it is already read with `mmap`.
+            /// The server refuses to read files with `mmap`, because the truncation of a mapped file causes SIGBUS.
             if (dynamic_cast<MMapReadBufferFromFile *>(in))
             {
                 mapped_file.emplace(file_in->getFileName(), 0);
@@ -635,7 +634,6 @@ bool DWARFBlockInputFormat::loadInput()
                 return true;
             }
 
-            /// Growing the buffer by doubling would take up to three times the size of the file.
             if (auto file_size = file_in->tryGetFileSize())
                 file_contents.resize_exact(*file_size);
         }
