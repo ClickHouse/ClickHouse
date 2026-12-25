@@ -1207,7 +1207,8 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     IColumn & column,
     const String & field,
     std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-    const FormatSettings & settings) const
+    const FormatSettings & settings,
+    bool skip_numbers) const
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
@@ -1220,6 +1221,13 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     {
         for (size_t global_discr : order)
         {
+            if (skip_numbers)
+            {
+                const WhichDataType type(removeLowCardinality(*variant_types[global_discr]));
+                if (type.isNumber() || type.isInterval())
+                    continue;
+            }
+
             time_overflow_saturated = false;
             ReadBufferFromString variant_buf(field);
             auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
@@ -1606,6 +1614,11 @@ bool SerializationVariant::tryDeserializeTextJSONImpl(DB::IColumn & column, cons
     {
         return variant_serialization->tryDeserializeTextJSON(variant_column, buf, settings_);
     };
+
+    /// Numeric readers accept quoted boolean words as 1 or 0. During `Variant` inference
+    /// only unquoted JSON booleans should be converted to numbers.
+    if (field == R"("true")" || field == R"("false")")
+        return tryDeserializeVariantFromField(column, field, try_deserialize_variant, settings, /* skip_numbers */ true);
 
     return tryDeserializeImpl(column, field, check_for_null, try_deserialize_variant, settings);
 }
