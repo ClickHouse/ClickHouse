@@ -56,6 +56,8 @@ public:
 
     /// The value does not depend on the arguments. Without a constant in the plan, each server that gets a part of a
     /// distributed plan would create the function again and get another value.
+    /// The analyzer does not use this value when the argument has `arrayJoin` or an aggregate function: that call can still
+    /// have another value on each server.
     ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName &, const DataTypePtr & result_type) const override
     {
         /// The result type is `LowCardinality(UInt32)` for a `LowCardinality` argument.
