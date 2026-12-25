@@ -1,6 +1,7 @@
 <test>
     <!-- A single file of short lines keeps the segmentation thread busy. Read the column
-         so that count optimizations cannot bypass parallel parsing. -->
+         so that count optimizations cannot bypass parallel parsing. Long lines show the cost of the segmentation
+         per byte. Lines with an escape sequence show if it falls back to one line at a time. -->
     <settings>
         <max_threads>16</max_threads>
         <input_format_parallel_parsing>1</input_format_parallel_parsing>
@@ -12,7 +13,22 @@
         SETTINGS engine_file_truncate_on_insert = 1
     </fill_query>
 
+    <fill_query>
+        INSERT INTO FUNCTION file('parallel_parsing_long_lines.tsv', TSVRaw, 's String')
+        SELECT repeat('a', 1000) FROM numbers(300000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+
+    <fill_query>
+        INSERT INTO FUNCTION file('parallel_parsing_short_lines_with_escapes.tsv', TSV, 's String')
+        SELECT concat(toString(number % 1000), '\t1') FROM numbers(10000000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+
     <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', LineAsString, 's String')</query>
     <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', TSV, 's String')</query>
     <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', TSVRaw, 's String')</query>
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_long_lines.tsv', TSV, 's String')</query>
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_long_lines.tsv', TSVRaw, 's String')</query>
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines_with_escapes.tsv', TSV, 's String')</query>
 </test>

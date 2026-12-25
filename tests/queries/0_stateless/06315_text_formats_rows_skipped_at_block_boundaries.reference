@@ -30,6 +30,7 @@ empty_lines	14	9	9
 tsv_empty_lines	14	9	9
 Parallel parsing: the case, the number of blocks, the least and the most rows in a block
 crlf	42	3	3
+escape	42	3	3
 last_lf_cr	14	1	1
 lf_cr	42	3	3
 quote_after_space	84	3	3
@@ -37,6 +38,8 @@ quote_last	42	3	3
 quote_twice	42	3	3
 quoted_blocks	42	3	3
 quoted_lf	42	3	3
+tsv_crlf	42	3	3
+tsv_lf_cr	42	3	3
 No block of parallel parsing has more rows than a segment of 100 bytes
 1
 trailing	no rows skipped in batches

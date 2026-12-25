@@ -7,6 +7,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/verbosePrintString.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/FormatFactory.h>
@@ -992,61 +993,22 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
-    /// The loop below finds every quote and every end of a row with a separate search, which is slow for short
-    /// fields. So, at the start of a row, the next rows are skipped many at a time (see `skipRowsCSV`) if none
-    /// of them can end the segment: neither by the number of rows, nor by the size. The loop does the rest
-    /// as before: the rows that are not skipped, and the decision where the segment ends.
-    /// After the rows that are skipped, the loop finds the end of the next row, the one that the skipping has
-    /// stopped at. If too few rows are skipped to be worth it, or none, the loop also finds the ends of the rows
-    /// after it: of one, then of twice as many every time.
-    constexpr size_t min_rows_to_skip_at_once = 8;
-    constexpr size_t max_rows_to_find_one_by_one = 64;
     constexpr std::string_view special_characters = "\"\r\n";
     const char delimiter = settings.csv.delimiter;
     const bool can_skip_rows = !special_characters.contains(delimiter);
+    const auto skip_rows = [delimiter](const char * begin, const char * end, size_t rows)
+    {
+        return DelimitedTextFieldIndex::skipRowsCSV(begin, end, rows, delimiter);
+    };
+    RowSkipper row_skipper;
     bool at_row_start = true;
-    size_t rows_to_find_one_by_one = 0;
-    size_t next_rows_to_find_one_by_one = 1;
 
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
         if (at_row_start && can_skip_rows)
         {
-            if (rows_to_find_one_by_one)
-            {
-                --rows_to_find_one_by_one;
-            }
-            else
-            {
-                /// A skipped row ends before the last byte of the scanned text, so with the text scanned up to
-                /// `min_bytes - 1` bytes of the segment the size of the segment after the row is less than `min_bytes`.
-                const size_t segment_bytes = memory.size() + static_cast<size_t>(pos - in.position());
-                const size_t bytes_to_scan = segment_bytes + 1 < min_bytes
-                    ? std::min(static_cast<size_t>(in.buffer().end() - pos), min_bytes - segment_bytes - 1)
-                    : 0;
-                const size_t rows_to_skip = !max_rows
-                    ? std::numeric_limits<size_t>::max()
-                    : (max_rows > number_of_rows + 1 ? max_rows - number_of_rows - 1 : 0);
-
-                const auto skipped = DelimitedTextFieldIndex::skipRowsCSV(pos, pos + bytes_to_scan, rows_to_skip, delimiter);
-                if (skipped.rows)
-                {
-                    ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped.rows);
-                    number_of_rows += skipped.rows;
-                    pos = const_cast<char *>(skipped.end);
-                }
-
-                if (skipped.rows >= min_rows_to_skip_at_once)
-                {
-                    next_rows_to_find_one_by_one = 1;
-                }
-                else
-                {
-                    rows_to_find_one_by_one = next_rows_to_find_one_by_one;
-                    next_rows_to_find_one_by_one = std::min(next_rows_to_find_one_by_one * 2, max_rows_to_find_one_by_one);
-                }
-            }
-
+            if (const size_t skipped_rows = row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skip_rows))
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
             at_row_start = false;
         }
 

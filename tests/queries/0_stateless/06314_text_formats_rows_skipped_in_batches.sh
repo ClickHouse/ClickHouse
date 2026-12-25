@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The ends of the rows of `CSV` and `TabSeparated` are found many at a time, 64 bytes of the text in one step,
 # in two places where the rows are not parsed: when the rows of a file are counted (`count` without columns),
-# and when `CSV` data is split into segments for parallel parsing. Only the rows whose end every reader
+# and when the data is split into segments for parallel parsing. Only the rows whose end every reader
 # of the format finds in the same place are skipped like that; the rest is left to the reader of the format:
 # - `regular`, `crlf`: quoted values with quotes, delimiters and line feeds inside; rows that end with `\n` or `\r\n`;
 # - `lf_cr`: every row ends with `\n\r`, which is one end of a row, so no row is skipped that way;
@@ -65,17 +65,14 @@ do
     ${CLICKHOUSE_CLIENT} --query "
         SELECT count() FROM ${table} SETTINGS optimize_count_from_files = 0, ${SETTINGS}"
 
-    if [ "$format" = "CSV" ]
-    then
-        # The segments are small, so that there are many of them.
-        echo "${file}: with and without parallel parsing"
-        ${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}_parallel_${file}" --query "
-            SELECT count(), sum(cityHash64(*)) FROM ${table}
-            SETTINGS input_format_parallel_parsing = 1, max_threads = 4, max_parsing_threads = 4, min_chunk_bytes_for_parallel_parsing = 10000, ${SETTINGS}"
-        ${CLICKHOUSE_CLIENT} --query "
-            SELECT count(), sum(cityHash64(*)) FROM ${table}
-            SETTINGS input_format_parallel_parsing = 0, ${SETTINGS}"
-    fi
+    # The segments are small, so that there are many of them.
+    echo "${file}: with and without parallel parsing"
+    ${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}_parallel_${file}" --query "
+        SELECT count(), sum(cityHash64(*)) FROM ${table}
+        SETTINGS input_format_parallel_parsing = 1, max_threads = 4, max_parsing_threads = 4, min_chunk_bytes_for_parallel_parsing = 10000, ${SETTINGS}"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT count(), sum(cityHash64(*)) FROM ${table}
+        SETTINGS input_format_parallel_parsing = 0, ${SETTINGS}"
 done
 
 rm -f "${CLICKHOUSE_USER_FILES:?}/${NAME}"_*

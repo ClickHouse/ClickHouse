@@ -5,7 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The ends of the rows of `CSV` and `TabSeparated` are found 64 bytes of the text at a time when the rows are counted
-# and when `CSV` data is split into segments (see `06314_text_formats_rows_skipped_in_batches`). What a character
+# and when the data is split into segments (see `06314_text_formats_rows_skipped_in_batches`). What a character
 # means can depend on the previous one, which can be in the previous block of 64 bytes: a line feed after a carriage
 # return or after a backslash, a carriage return after a line feed, a quote after a quote. A block with nothing but
 # ordinary characters, delimiters and line feeds takes a shorter path, and it can follow or be inside any of these.
@@ -104,6 +104,10 @@ ${CLICKHOUSE_CLIENT} --query "
         SELECT name, _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_*.csv', CSV, 'a String, b String')
         WHERE ${SAMPLE} AND _file NOT LIKE '%\\_usual\\_cr\\_%'
         GROUP BY name, _file, n
+        UNION ALL
+        SELECT name, _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_*.tsv', TSV, 'a String, b String')
+        WHERE ${SAMPLE}
+        GROUP BY name, _file, n
     )
     GROUP BY name ORDER BY name
     SETTINGS input_format_parallel_parsing = 1, max_threads = 1, max_parsing_threads = 2, max_block_size = 3,
@@ -117,6 +121,10 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT max(c) <= 6 FROM
     (
         SELECT _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_crlf_*.csv', CSV, 'a String, b String')
+        WHERE ${SAMPLE}
+        GROUP BY _file, n
+        UNION ALL
+        SELECT _file, blockNumber() AS n, count() AS c FROM file('${NAME}_usual_*.tsv', TSV, 'a String, b String')
         WHERE ${SAMPLE}
         GROUP BY _file, n
     )

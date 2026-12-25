@@ -320,7 +320,7 @@ static std::pair<bool, size_t> segmentationEngine(ReadBuffer & in, DB::Memory<> 
     RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
-        row_skipper.skip<>(in, memory, pos, number_of_rows, min_bytes, 1, max_rows);
+        row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skipRowsEndingWithNewline);
 
         pos = find_first_symbols<'\n'>(pos, in.buffer().end());
         if (pos > in.buffer().end())

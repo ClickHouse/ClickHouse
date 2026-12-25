@@ -25,9 +25,15 @@ space_before_quote.csv: with and without parallel parsing
 regular.tsv: the number of rows, counted and parsed
 20000
 20000
+regular.tsv: with and without parallel parsing
+20000	15205113505592512888
+20000	15205113505592512888
 escapes.tsv: the number of rows, counted and parsed
 5000
 5000
+escapes.tsv: with and without parallel parsing
+5000	11645836590368141499
+5000	11645836590368141499
 count_crlf.csv	most rows skipped in batches
 count_escapes.tsv	most rows skipped in batches
 count_lf_cr.csv	no rows skipped in batches
@@ -35,6 +41,8 @@ count_regular.csv	most rows skipped in batches
 count_regular.tsv	most rows skipped in batches
 count_space_before_quote.csv	no rows skipped in batches
 parallel_crlf.csv	most rows skipped in batches
+parallel_escapes.tsv	most rows skipped in batches
 parallel_lf_cr.csv	no rows skipped in batches
 parallel_regular.csv	most rows skipped in batches
+parallel_regular.tsv	most rows skipped in batches
 parallel_space_before_quote.csv	no rows skipped in batches
