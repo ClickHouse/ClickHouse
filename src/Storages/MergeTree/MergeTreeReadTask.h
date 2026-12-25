@@ -264,6 +264,9 @@ public:
     Readers releaseReaders() { return std::move(readers); }
     [[nodiscard]] SkipIndexReadersOfPart * getSkipIndexReaders() const { return readers.skip_index_readers.get(); }
 
+    /// The task is over: see `IMergeTreeReader::finishColumnsCacheWrites`.
+    void finishColumnsCacheWrites();
+
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
     [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 

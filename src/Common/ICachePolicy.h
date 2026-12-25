@@ -41,6 +41,9 @@ public:
     [[nodiscard]] virtual size_t count() const = 0;
     [[nodiscard]] virtual size_t maxSizeInBytes() const = 0;
     [[nodiscard]] virtual size_t maxCount() const = 0;
+    /// The weight of the heaviest entry that `set` can put under `key` and keep, whether it adds the key or replaces the
+    /// entry under it: a heavier one is evicted at once, after the entries that are evicted to make room for it.
+    [[nodiscard]] virtual size_t maxSizeOfEntry(const Key & /*key*/) const { return maxSizeInBytes(); }
 
     virtual void setMaxCount(size_t /*max_count*/) = 0;
     virtual void setMaxSizeInBytes(size_t /*max_size_in_bytes*/) = 0;
@@ -56,6 +59,10 @@ public:
     /// E.g. doesn't move it to the front of LRU list.
     /// Not allowed to allocate memory (see PageCache::contains).
     [[nodiscard]] virtual bool contains(const Key & key) const = 0;
+
+    /// Like `get`, but doesn't consider it an "access", like `contains`: for a caller that looks at the
+    /// entry to decide whether to use it.
+    [[nodiscard]] virtual MappedPtr getWithoutAccess(const Key & key) const = 0;
 
     virtual void set(const Key & key, const MappedPtr & mapped) = 0;
 
