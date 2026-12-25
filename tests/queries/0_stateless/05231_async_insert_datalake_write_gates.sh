@@ -203,6 +203,71 @@ ${CLICKHOUSE_CLIENT} --allow_delta_lake_writes=1 --async_insert=1 --wait_for_asy
     -q "INSERT INTO t_src VALUES (10)"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_iceberg"
 
+# Each view that writes into an `Alias` starts an insert of its own behind it, so one table is written with two contexts.
+# The order of the views is not defined, so each definer is the refused one once.
+DEFINER_USER_2="definer_2_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE USER ${DEFINER_USER_2} IDENTIFIED WITH no_password;
+    GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${DEFINER_USER_2};
+    CREATE TABLE t_fork (id Int32) ENGINE = Null;
+    CREATE TABLE t_hop (id Int32) ENGINE = Null;
+    CREATE TABLE a_hop ENGINE = Alias('t_hop');
+    CREATE MATERIALIZED VIEW mv_hop TO t_iceberg AS SELECT id FROM t_hop;
+    CREATE MATERIALIZED VIEW mv_fork TO a_hop DEFINER = ${DEFINER_USER} SQL SECURITY DEFINER AS SELECT id FROM t_fork;
+    CREATE MATERIALIZED VIEW mv_fork_2 TO a_hop DEFINER = ${DEFINER_USER_2} SQL SECURITY DEFINER AS SELECT id FROM t_fork;
+"
+echo '-- iceberg behind an alias that two definer views share, one definer may not write: refused, whichever it is'
+for allowed in "1 0" "0 1"; do
+    read -r first second <<< "${allowed}"
+    ${CLICKHOUSE_CLIENT} -q "
+        ALTER USER ${DEFINER_USER} SETTINGS allow_insert_into_iceberg = ${first};
+        ALTER USER ${DEFINER_USER_2} SETTINGS allow_insert_into_iceberg = ${second};
+    "
+    QID="${CLICKHOUSE_DATABASE}_iceberg_fork_nowait_${first}"
+    ${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" --query_id="${QID}" \
+        -q "INSERT INTO t_fork VALUES (11)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
+    echo "-- rows queued by it: $(queued_rows t_fork "${QID}")"
+done
+
+echo '-- the same when both definers may write: accepted'
+${CLICKHOUSE_CLIENT} -q "
+    ALTER USER ${DEFINER_USER} SETTINGS allow_insert_into_iceberg = 1;
+    ALTER USER ${DEFINER_USER_2} SETTINGS allow_insert_into_iceberg = 1;
+"
+${CLICKHOUSE_CLIENT} --async_insert=1 --wait_for_async_insert=1 --parallel_view_processing=0 -q "INSERT INTO t_fork VALUES (12)"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_iceberg"
+
+# Without the `Alias` there is one insert, which writes `mv_hop` with the context of one of the two views only.
+# Which one is not defined, but it is the same in both insert modes.
+${CLICKHOUSE_CLIENT} -q "
+    DROP VIEW mv_fork SYNC; DROP VIEW mv_fork_2 SYNC;
+    CREATE MATERIALIZED VIEW mv_fork TO t_hop DEFINER = ${DEFINER_USER} SQL SECURITY DEFINER AS SELECT id FROM t_fork;
+    CREATE MATERIALIZED VIEW mv_fork_2 TO t_hop DEFINER = ${DEFINER_USER_2} SQL SECURITY DEFINER AS SELECT id FROM t_fork;
+"
+echo '-- iceberg behind a table that the two views share, one definer may not write: both insert modes agree'
+for allowed in "1 0" "0 1"; do
+    read -r first second <<< "${allowed}"
+    ${CLICKHOUSE_CLIENT} -q "
+        ALTER USER ${DEFINER_USER} SETTINGS allow_insert_into_iceberg = ${first};
+        ALTER USER ${DEFINER_USER_2} SETTINGS allow_insert_into_iceberg = ${second};
+    "
+    sync=$(${CLICKHOUSE_CLIENT} --async_insert=0 -q "INSERT INTO t_fork VALUES (13)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED')
+    async=$(${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" -q "INSERT INTO t_fork VALUES (13)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED')
+    [ "${sync}" == "${async}" ] && echo "agree" || echo "synchronous: '${sync}', asynchronous: '${async}'"
+done
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_fork"
+
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE t_loop (id Int32) ENGINE = Null;
+    CREATE TABLE a_loop ENGINE = Alias('t_loop');
+    CREATE MATERIALIZED VIEW mv_loop TO a_loop AS SELECT id FROM t_loop;
+"
+echo '-- a view that writes into its own source through an alias, both insert modes: refused'
+for mode in "--async_insert=0" "${ASYNC_NOWAIT[*]}"; do
+    # shellcheck disable=SC2086
+    ${CLICKHOUSE_CLIENT} ${mode} -q "INSERT INTO t_loop VALUES (1)" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'
+done
+
 # A refreshable view reads its source on its own schedule, so an insert into the source does not write it.
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_refresh_src (id Int32) ENGINE = Null;
@@ -321,9 +386,11 @@ ${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" -q "INSERT INTO mv_archive_column VALU
 ${CLICKHOUSE_CLIENT} -q "
     DROP VIEW mv_archive_no_insert SYNC; DROP VIEW mv_archive_column SYNC; DROP TABLE a_archive;
     DROP VIEW mv_gone_alias SYNC; DROP TABLE a_gone_src; DROP TABLE t_gone_outer;
+    DROP VIEW mv_fork SYNC; DROP VIEW mv_fork_2 SYNC; DROP VIEW mv_hop; DROP TABLE a_hop; DROP TABLE t_hop; DROP TABLE t_fork;
+    DROP VIEW mv_loop; DROP TABLE a_loop; DROP TABLE t_loop;
     DROP VIEW mv_iceberg_definer SYNC; DROP VIEW mv_delta; DROP VIEW mv_chain; DROP VIEW rmv_delta; DROP VIEW mv_gone;
     DROP TABLE a_src; DROP TABLE t_chain; DROP TABLE t_refresh_src; DROP TABLE t_gone_src; DROP TABLE t_src;
     DROP TABLE t_delta; DROP TABLE t_iceberg; DROP TABLE t_paimon; DROP TABLE t_sftp;
     DROP TABLE t_globs; DROP TABLE t_archive; DROP TABLE t_plain;
-    DROP USER ${DEFINER_USER}; DROP USER ${RESTRICTED_USER}; DROP USER ${COLUMN_USER}; DROP USER ${GONE_USER};
+    DROP USER ${DEFINER_USER}; DROP USER ${DEFINER_USER_2}; DROP USER ${RESTRICTED_USER}; DROP USER ${COLUMN_USER}; DROP USER ${GONE_USER};
 "

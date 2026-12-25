@@ -43,6 +43,19 @@ SUPPORT_IS_DISABLED
 2
 -- iceberg through a definer view on the source: the definer may write, the invoker session may not: accepted
 3
+-- iceberg behind an alias that two definer views share, one definer may not write: refused, whichever it is
+SUPPORT_IS_DISABLED
+-- rows queued by it: 0
+SUPPORT_IS_DISABLED
+-- rows queued by it: 0
+-- the same when both definers may write: accepted
+5
+-- iceberg behind a table that the two views share, one definer may not write: both insert modes agree
+agree
+agree
+-- a view that writes into its own source through an alias, both insert modes: refused
+TOO_DEEP_RECURSION
+TOO_DEEP_RECURSION
 -- delta through a refreshable view on the source, writes off: still accepted on the initiator
 -- accepted on the initiator: rc=0 output_lines=0
 -- paimon, asynchronous insert that does not wait: refused, not acknowledged

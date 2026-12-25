@@ -1,3 +1,4 @@
+#include <functional>
 #include <thread>
 #include <Storages/StorageMaterializedView.h>
 
@@ -55,6 +56,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <base/scope_guard.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -104,6 +106,7 @@ namespace ErrorCodes
     extern const int QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW;
     extern const int TOO_MANY_MATERIALIZED_VIEWS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int TOO_DEEP_RECURSION;
     extern const int UNKNOWN_TABLE;
     extern const int HAVE_DEPENDENT_OBJECTS;
 }
@@ -838,61 +841,68 @@ ContextPtr StorageMaterializedView::checkTargetInsertIsAllowed(const StoragePtr 
 
 void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePtr & table, ContextPtr query_context)
 {
-    struct Destination
+    using TableSet = UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+    /// The tables of the inserts that are being checked: the one of the query, and those that an `Alias` starts inside it.
+    TableSet insert_tables;
+
+    std::function<void(const StoragePtr &, const ContextPtr &)> check_insert = [&](const StoragePtr & into, const ContextPtr & insert_context)
     {
-        StoragePtr table;
-        ContextPtr context;
-        /// The context of the insert that writes `table`: its settings decide about the dependent views.
-        ContextPtr insert_context;
+        checkStackSize();
+        const auto & settings = insert_context->getSettingsRef();
+        if (settings[Setting::materialized_views_ignore_errors] || into->noPushingToViewsOnInserts())
+            return;
+        const auto into_id = into->getStorageID();
+        if (!insert_tables.insert(into_id).second)
+            throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "An insert into table {} writes into the same table again through its materialized views", into_id);
+        SCOPE_EXIT({ insert_tables.erase(into_id); });
+
+        VectorWithMemoryTracking<std::pair<StoragePtr, ContextPtr>> destinations{{into, insert_context}};
+        /// An insert writes each view with the context of the last path that leads to it. The last path is walked first here.
+        TableSet visited;
+        while (!destinations.empty())
+        {
+            auto [destination, destination_context] = std::move(destinations.back());
+            destinations.pop_back();
+            const auto destination_id = destination->getStorageID();
+
+            /// Each view that writes into an `Alias` starts an insert of its own into the target of the `Alias`.
+            if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()))
+            {
+                if (auto alias_target = alias->tryGetTargetTable())
+                    check_insert(alias_target, destination_context);
+            }
+
+            if (!visited.insert(destination_id).second)
+                continue;
+
+            /// A view written into directly writes into its target.
+            if (const auto * destination_view = dynamic_cast<const StorageMaterializedView *>(destination.get()))
+            {
+                auto target = destination_view->getTargetTable();
+                destinations.emplace_back(target, destination_view->checkTargetInsertIsAllowed(target, destination_context));
+                continue;
+            }
+
+            for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(destination_id))
+            {
+                auto storage = DatabaseCatalog::instance().tryGetTable(view_id, destination_context);
+                const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
+                if (!view)
+                    continue;
+                /// The flush skips a view that no longer reads this table, and one whose target is a view.
+                const auto view_metadata = view->IStorage::getInMemoryMetadataPtr(destination_context, false);
+                if (view_metadata->getSelectQuery().select_table_id != destination_id)
+                    continue;
+                auto target = view->tryGetTargetTable();
+                if (!target && !settings[Setting::ignore_materialized_views_with_dropped_target_table])
+                    throw Exception(ErrorCodes::UNKNOWN_TABLE, "Target table '{}' of view '{}' doesn't exist", view->getTargetTableId(), view_id);
+                if (!target || dynamic_cast<const StorageMaterializedView *>(target.get()))
+                    continue;
+                destinations.emplace_back(target, view->checkTargetInsertIsAllowed(target, destination_context));
+            }
+        }
     };
-    VectorWithMemoryTracking<Destination> destinations;
-    auto add_insert = [&](const StoragePtr & into, const ContextPtr & context)
-    {
-        if (!context->getSettingsRef()[Setting::materialized_views_ignore_errors] && !into->noPushingToViewsOnInserts())
-            destinations.push_back({into, context, context});
-    };
-    add_insert(table, query_context);
-
-    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
-    while (!destinations.empty())
-    {
-        auto [destination, destination_context, insert_context] = std::move(destinations.back());
-        destinations.pop_back();
-        const auto destination_id = destination->getStorageID();
-        if (!visited.insert(destination_id).second)
-            continue;
-
-        /// A view written into directly writes into its target, and an `Alias` too, with an insert of its own.
-        if (const auto * destination_view = dynamic_cast<const StorageMaterializedView *>(destination.get()))
-        {
-            auto target = destination_view->getTargetTable();
-            destinations.push_back({target, destination_view->checkTargetInsertIsAllowed(target, destination_context), insert_context});
-            continue;
-        }
-        if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()))
-        {
-            if (auto alias_target = alias->tryGetTargetTable())
-                add_insert(alias_target, destination_context);
-        }
-
-        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(destination_id))
-        {
-            auto storage = DatabaseCatalog::instance().tryGetTable(view_id, destination_context);
-            const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
-            if (!view)
-                continue;
-            /// The flush skips a view that no longer reads this table, and one whose target is a view.
-            const auto view_metadata = view->IStorage::getInMemoryMetadataPtr(destination_context, false);
-            if (view_metadata->getSelectQuery().select_table_id != destination_id)
-                continue;
-            auto target = view->tryGetTargetTable();
-            if (!target && !insert_context->getSettingsRef()[Setting::ignore_materialized_views_with_dropped_target_table])
-                throw Exception(ErrorCodes::UNKNOWN_TABLE, "Target table '{}' of view '{}' doesn't exist", view->getTargetTableId(), view_id);
-            if (!target || dynamic_cast<const StorageMaterializedView *>(target.get()))
-                continue;
-            destinations.push_back({target, view->checkTargetInsertIsAllowed(target, destination_context), insert_context});
-        }
-    }
+    check_insert(table, query_context);
 }
 
 void StorageMaterializedView::checkStatementCanBeForwarded() const
