@@ -2437,9 +2437,11 @@ horizontal.
 Maximum exponential backoff, in milliseconds, before retrying a failed mutation on the same data part. The delay increases after repeated failures and is capped by this value. Set to `0` to retry without postponement.
 )", 0) \
     DECLARE(UInt64, max_postpone_time_for_failed_merges_ms, 1ULL * 60 * 1000, R"(
-The maximum postpone time for failed merges of a non-replicated table. Set to 0 to retry a failed merge without any delay.
+Maximum exponential backoff, in milliseconds, before retrying a failed background merge of the same data parts of a non-replicated table. The delay increases after repeated failures and is capped by this value. Set to `0` to retry without postponement.
+
+An explicit `OPTIMIZE` is never postponed. Available since version 27.1.
 )", 0, \
-        {"26.12", 0, 60000, "New setting to postpone failed merges of a non-replicated table with exponential backoff. The previous value disables the backoff, restoring the pre-26.12 behavior of retrying a failed merge immediately."}) \
+        {"27.1", 0, 60000, "New setting to postpone failed merges of a non-replicated table with exponential backoff. The previous value disables the backoff, restoring the pre-27.1 behavior of retrying a failed merge immediately."}) \
     \
     DECLARE(UInt64, max_postpone_time_for_failed_replicated_fetches_ms, 1ULL * 60 * 1000, R"(
 Maximum exponential backoff, in milliseconds, before retrying a failed `GET_PART` task in a `ReplicatedMergeTree` replication queue. The delay increases after repeated failures and is capped by this value. Set to `0` to disable postponement.
