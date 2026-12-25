@@ -129,6 +129,10 @@ static void finalizeNode(QueryPlan::Node & node, ReadFromRemotePlanStep & placeh
             coordination->sort_description);
     }
 
+    /// The query text names the `Distributed` table, while the shipped plan reads its underlying table: a replica that
+    /// cannot read the plan must fail the query instead of executing the text, which may read another table.
+    read_from_remote->disallowQueryPlanSQLFallback();
+
     read_from_remote->setStepDescription("Read from remote replica");
 
     node.step = std::move(read_from_remote);

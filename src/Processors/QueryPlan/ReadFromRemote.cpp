@@ -806,7 +806,8 @@ void ReadFromRemote::addLazyPipe(
             my_stage = stage, my_storage = storage, my_shard_scope_identity = shard_scope_identity,
             add_agg_info, add_totals, add_extremes, async_read, async_query_sending,
             parallel_marshalling_threads,
-            top_k_coordinator = distributed_top_k_coordinator, participant]() mutable
+            top_k_coordinator = distributed_top_k_coordinator, participant,
+            my_allow_query_plan_sql_fallback = allow_query_plan_sql_fallback]() mutable
         -> QueryPipelineBuilder
     {
         auto current_settings = my_context->getSettingsRef();
@@ -918,6 +919,8 @@ void ReadFromRemote::addLazyPipe(
         remote_query_executor->setLogger(my_log);
         remote_query_executor->setShardScope({.cluster = my_cluster_name, .shard_num = my_shard.shard_info.shard_num});
         remote_query_executor->setQueryPlanFallbackStage(my_stage);
+        if (!my_allow_query_plan_sql_fallback)
+            remote_query_executor->disallowQueryPlanSQLFallback();
         remote_query_executor->setDistributedFanout(my_distributed_fanout);
         /// Attach the shared tracker so exception-based shard skips on the lazy path are also bounded by
         /// `max_skip_unavailable_shards_num` / `max_skip_unavailable_shards_ratio`, like the non-lazy path.
@@ -1020,6 +1023,8 @@ void ReadFromRemote::addPipe(
             remote_query_executor->setLogger(log);
             remote_query_executor->setShardScope({.cluster = cluster_name, .shard_num = shard.shard_info.shard_num});
             remote_query_executor->setQueryPlanFallbackStage(stage);
+            if (!allow_query_plan_sql_fallback)
+                remote_query_executor->disallowQueryPlanSQLFallback();
             remote_query_executor->setPoolMode(PoolMode::GET_ONE);
             remote_query_executor->setDistributedFanout(shards.size() * shard.shard_info.per_replica_pools.size());
             remote_query_executor->setUnavailableShardTracker(tracker);
@@ -1064,6 +1069,8 @@ void ReadFromRemote::addPipe(
         remote_query_executor->setLogger(log);
         remote_query_executor->setShardScope({.cluster = cluster_name, .shard_num = shard.shard_info.shard_num});
         remote_query_executor->setQueryPlanFallbackStage(stage);
+        if (!allow_query_plan_sql_fallback)
+            remote_query_executor->disallowQueryPlanSQLFallback();
         remote_query_executor->setDistributedFanout(shards.size());
         remote_query_executor->setUnavailableShardTracker(tracker);
 

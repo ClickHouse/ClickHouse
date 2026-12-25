@@ -702,6 +702,7 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     /// for it (`chooseQueryPlanSerialization` throws when the replica has no common version).
     const bool is_distributed_top_k_participant = extension && extension->distributed_top_k_coordinator;
     if (query_plan
+        && allow_query_plan_sql_fallback
         && !is_distributed_top_k_participant
         && !connections->supportsQueryPlanSerializationVersion(QueryPlanSerializationVersion::min))
     {

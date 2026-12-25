@@ -63,6 +63,9 @@ public:
 
     void setDistributedTopKCoordination(UInt64 limit_, SortDescription sort_description);
 
+    /// See `RemoteQueryExecutor::disallowQueryPlanSQLFallback`.
+    void disallowQueryPlanSQLFallback() { allow_query_plan_sql_fallback = false; }
+
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
 
     const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
@@ -88,6 +91,7 @@ private:
     std::optional<DistributedTopKCoordinator::Settings> distributed_top_k_settings;
     DistributedTopKCoordinatorPtr distributed_top_k_coordinator;
     bool allow_reading_shard_from_several_replicas = false;
+    bool allow_query_plan_sql_fallback = true;
     /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
     bool aggregation_in_order_enforced = false;
 

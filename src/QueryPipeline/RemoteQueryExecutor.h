@@ -160,6 +160,11 @@ public:
     /// Stage used when a remote replica is too old to receive the query plan and the executor sends SQL instead.
     void setQueryPlanFallbackStage(QueryProcessingStage::Enum stage_) { query_plan_fallback_stage = stage_; }
 
+    /// Never send SQL instead of the query plan: the query text does not describe what the plan reads (e.g. the plan of
+    /// a plan-level read from a `Distributed` table reads its underlying table, while the text names the `Distributed`
+    /// table). A replica that cannot read the plan is then rejected when the plan is serialized for it.
+    void disallowQueryPlanSQLFallback() { allow_query_plan_sql_fallback = false; }
+
     int sendQueryAsync();
 
     struct ReadResult
@@ -317,6 +322,7 @@ private:
     Tables external_tables;
     QueryProcessingStage::Enum stage;
     QueryProcessingStage::Enum query_plan_fallback_stage = QueryProcessingStage::Complete;
+    bool allow_query_plan_sql_fallback = true;
 
     /// Shard identification for the OpenTelemetry span covering this executor.
     ShardScope shard_scope;
