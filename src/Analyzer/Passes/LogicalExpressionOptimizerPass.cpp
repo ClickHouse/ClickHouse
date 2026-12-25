@@ -47,6 +47,7 @@ namespace Setting
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
+    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -193,16 +194,12 @@ static bool filledInExpressionsHaveAnd(QueryNode & query_node)
 
 /// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on whether
 /// an argument is a constant. A shard resolves the types again from the text of the query, so an argument that was not a
-/// constant must not become one. Is there an `and` inside such a function, in the clauses other than FROM, PREWHERE and WHERE?
-static bool hasAndInsideFunctionWithTypeByConstness(const QueryNode & query_node)
+/// constant must not become one. Adds the `and` nodes inside such functions under `root` to `result`, not descending into subqueries.
+static void collectAndsInsideFunctionsWithTypeByConstness(
+    const QueryTreeNodePtr & root, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & result)
 {
     /// A node and whether it is inside such a function.
-    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process;
-    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-            nodes_to_process.emplace_back(child.get(), false);
-
+    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process{{root.get(), false}};
     std::array<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>, 2> visited;
     while (!nodes_to_process.empty())
     {
@@ -215,7 +212,8 @@ static bool hasAndInsideFunctionWithTypeByConstness(const QueryNode & query_node
         {
             const auto & name = function_node->getFunctionName();
             if (is_inside && name == "and")
-                return true;
+                result.insert(node);
+            /// For any result type: a shard does not return a GROUP BY key that it folds to a constant.
             is_inside |= name == "if" || name == "multiIf" || name == "transform";
         }
 
@@ -223,7 +221,25 @@ static bool hasAndInsideFunctionWithTypeByConstness(const QueryNode & query_node
             if (child)
                 nodes_to_process.emplace_back(child.get(), is_inside);
     }
-    return false;
+}
+
+/// The nodes of the query that must not become constants: the `and` nodes above. If there is one, also all the nodes of the
+/// clauses other than FROM, PREWHERE and WHERE: an expression and its copy in GROUP BY have to stay equal.
+static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesKeepingConstness(QueryNode & query_node)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> ands;
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode())
+            collectAndsInsideFunctionsWithTypeByConstness(child, ands);
+    if (ands.empty())
+        return {};
+
+    /// This can copy the filters, so their nodes are collected after it.
+    auto result = copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+    for (const auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+        if (*filter)
+            collectAndsInsideFunctionsWithTypeByConstness(*filter, result);
+    return result;
 }
 
 static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
@@ -2193,8 +2209,7 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    /// Per enclosing query: the nodes that must not become constants, see `hasAndInsideFunctionWithTypeByConstness`.
-    /// These are the nodes of whole clauses: an expression and its copy in GROUP BY have to stay equal.
+    /// Per enclosing query: the nodes that must not become constants, see `collectNodesKeepingConstness`.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_constness;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
@@ -2321,8 +2336,8 @@ public:
             filled_in_expressions_have_and.push_back(
                 outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
             nodes_keeping_constness.emplace_back();
-            if (mode == Mode::OTHER_REWRITES && hasAndInsideFunctionWithTypeByConstness(*query_node))
-                nodes_keeping_constness.back() = copyFiltersSharingNodes(*query_node, /*keep_subqueries=*/ true);
+            if (mode == Mode::OTHER_REWRITES && getSettings()[Setting::optimize_if_transform_const_strings_to_lowcardinality])
+                nodes_keeping_constness.back() = collectNodesKeepingConstness(*query_node);
         }
 
         if (auto * join_node = node->as<JoinNode>())
