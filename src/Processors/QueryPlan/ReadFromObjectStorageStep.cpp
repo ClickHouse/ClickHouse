@@ -42,9 +42,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <IO/CompressionMethod.h>
 #include <Processors/Formats/Impl/Parquet/FileStatistics.h>
-#include <Storages/ObjectStorage/Utils.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/Statistics/Statistics.h>
 
