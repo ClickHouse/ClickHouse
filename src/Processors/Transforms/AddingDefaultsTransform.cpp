@@ -1,10 +1,12 @@
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 
@@ -92,7 +94,7 @@ static void mixNumberColumns(
             }
             if (auto col_defs = checkAndGetColumn<ColVecType>(col_defaults.get()))
             {
-                auto & src = col_defs->getData();
+                const auto & src = col_defs->getData();
                 for (size_t i = 0; i < defaults_mask.size(); ++i)
                     if (defaults_mask[i])
                         dst[i] = src[i];
@@ -142,13 +144,19 @@ AddingDefaultsTransform::AddingDefaultsTransform(
     SharedHeader header,
     const ColumnsDescription & columns_,
     IInputFormat & input_format_,
-    ContextPtr context_)
+    ContextPtr context_,
+    const NamesAndTypesList & extra_inputs_,
+    GetExtraInputs get_extra_inputs_)
     : ISimpleTransform(header, header, true)
     , columns(columns_)
     , column_defaults(columns.getDefaults())
     , input_format(input_format_)
     , context(context_)
+    , get_extra_inputs(std::move(get_extra_inputs_))
+    , available_columns(*header)
 {
+    for (const auto & column : extra_inputs_)
+        available_columns.insert({column.type->createColumn(), column.type, column.name});
 }
 
 
@@ -179,7 +187,8 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         return;
 
     const auto * block_missing_values = input_format.getMissingValues();
-    if (!block_missing_values)
+    /// `BlockMissingValues::empty` is also true when the mask holds no columns at all, where the lookups below would be out of range.
+    if (!block_missing_values || block_missing_values->empty())
         return;
 
     const auto & header = getOutputPort().getHeader();
@@ -187,7 +196,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     auto res = header.cloneWithColumns(chunk.detachColumns());
 
     /// Identify columns that need defaults computed
-    std::vector<std::pair<String, size_t>> columns_needing_defaults;
+    VectorWithMemoryTracking<std::pair<String, size_t>> columns_needing_defaults;
     for (const auto & [col_name, col_default] : column_defaults)
     {
         if (!res.has(col_name))
@@ -209,37 +218,35 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     /// and column `n` has DEFAULT 42, when inserting {"n": 2} we need to first compute
     /// n's defaults (for rows where n is missing), mix them into the block, and only
     /// then compute s's defaults so that s can see the correct values of n.
-    std::unordered_map<String, NameSet> dependencies;
-    std::unordered_set<String> columns_needing_defaults_set;
+    UnorderedMapWithMemoryTracking<String, NameSet> dependencies;
+    UnorderedSetWithMemoryTracking<String> columns_needing_defaults_set;
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
         columns_needing_defaults_set.insert(col_name);
 
+    NameSet read_by_defaults;
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
-        const auto & col_default = column_defaults.at(col_name);
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expr_clone = col_default.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expr_clone);
-        NameSet required = columns_context.requiredColumns();
-
         NameSet deps;
-        for (const auto & req : required)
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
         {
-            if (columns_needing_defaults_set.contains(req))
-                deps.insert(req);
+            if (columns_needing_defaults_set.contains(read))
+                deps.insert(read);
+            read_by_defaults.insert(read);
         }
         dependencies[col_name] = std::move(deps);
     }
 
+    const ColumnsWithTypeAndName extra_inputs = get_extra_inputs ? get_extra_inputs(read_by_defaults, num_rows) : ColumnsWithTypeAndName{};
+
     /// Process columns in dependency order (topological sort).
     /// In each iteration, process columns whose dependencies have all been satisfied.
-    std::unordered_set<String> processed;
-    std::unordered_map<size_t, MutableColumnPtr> mixed_columns;
+    UnorderedSetWithMemoryTracking<String> processed;
+    UnorderedMapWithMemoryTracking<size_t, MutableColumnPtr> mixed_columns;
 
     while (processed.size() < columns_needing_defaults.size())
     {
         /// Find columns ready to process (all dependencies satisfied)
-        std::vector<std::pair<String, size_t>> ready;
+        VectorWithMemoryTracking<std::pair<String, size_t>> ready;
         for (const auto & [col_name, col_idx] : columns_needing_defaults)
         {
             if (processed.contains(col_name))
@@ -272,6 +279,8 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         /// Build evaluate_block: start from res (which has updated values from previous iterations),
         /// then remove only the columns we're computing defaults for in this iteration
         Block evaluate_block{res};
+        for (const auto & column : extra_inputs)
+            evaluate_block.insert(column);
         NamesAndTypesList required_columns_list;
 
         for (const auto & [col_name, col_idx] : ready)
@@ -283,14 +292,20 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
 
         if (!evaluate_block.columns())
+        {
+            /// Named outside the columns: a column with this name would be taken as an input of the defaults.
+            String placeholder_name = "_dummy";
+            while (columns.has(placeholder_name) || available_columns.has(placeholder_name) || read_by_defaults.contains(placeholder_name))
+                placeholder_name = "_" + placeholder_name;
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   std::make_shared<DataTypeUInt8>(), "_dummy"});
+                                   make_intrusive<DataTypeUInt8>(), placeholder_name});
+        }
 
         /// Evaluate defaults for the ready columns
         auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
         if (dag)
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header, dag->getRequiredColumnsNames(), context);
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(available_columns, dag->getRequiredColumnsNames(), context, &columns);
             auto actions = std::make_shared<ExpressionActions>(
                 ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
                 ExpressionActionsSettings(context, CompileExpressions::yes), true);

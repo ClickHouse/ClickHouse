@@ -148,7 +148,7 @@ bool isTotalOnEveryRow(const QueryTreeNodePtr & root)
 
         if (const auto * function_node = current->as<FunctionNode>())
         {
-            if (!function_node->isOrdinaryFunction() || !total_function_names.contains(function_node->getFunctionName()))
+            if (!function_node->isOrdinaryCall() || !total_function_names.contains(function_node->getFunctionName()))
                 return false;
 
             /// Only the standard resolver's adaptor exposes the `IFunction` that answers `canThrow`.
@@ -188,7 +188,7 @@ bool isReproducibleBranch(const QueryTreeNodePtr & root)
         auto current = nodes_to_visit.back();
         nodes_to_visit.pop_back();
 
-        if (const auto * function_node = current->as<FunctionNode>(); function_node && function_node->isOrdinaryFunction())
+        if (const auto * function_node = current->as<FunctionNode>(); function_node && function_node->isOrdinaryCall())
         {
             auto function_base = function_node->getFunction();
             if (!function_base || function_base->isStateful() || !function_base->isDeterministicInScopeOfQuery()
@@ -360,7 +360,7 @@ bool isFusableBranch(const QueryTreeNodePtr & table_expression, const ContextPtr
     for (const auto & projection_node : projection_nodes)
     {
         const auto * function_node = projection_node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction())
+        if (!function_node || !function_node->isAggregationCall())
             return false;
 
         /// Under -If an argument is evaluated on every row the fused filter keeps, including the rows
