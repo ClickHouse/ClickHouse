@@ -87,6 +87,13 @@ def test_configuration_top_level_key():
     ) == "lucy"
 
 
+@pytest.mark.parametrize("config", ["client_passphrase.xml", "client_passphrase_dashed.xml"])
+def test_configuration_passphrase_argument_key(config):
+    assert execute(
+        arguments=f"--user lucy --ssh-key-file {SCRIPT_DIR}/keys/passphrase --config-file {SCRIPT_DIR}/configs/{config}"
+    ) == "lucy"
+
+
 # CP AP -> AP: command line argument wins over configuration file
 def test_configuration_password_argument_password():
     assert execute(

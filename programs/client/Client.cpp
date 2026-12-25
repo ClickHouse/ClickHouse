@@ -303,9 +303,9 @@ void Client::initialize(Poco::Util::Application & self)
             if (configuration.has("password"))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "<password/> and <ssh_key_file/> cannot be specified at the same time");
             configuration.setString("ssh-key-file", configuration.getString("ssh_key_file"));
-            if (configuration.has("ssh_key_passphrase"))
-                configuration.setString("ssh-key-passphrase", configuration.getString("ssh_key_passphrase"));
         }
+        if (configuration.has("ssh_key_passphrase"))
+            configuration.setString("ssh-key-passphrase", configuration.getString("ssh_key_passphrase"));
 
         /// Connection credentials overrides should be set via loaded_config.configuration to have proper order.
         auto overrides = parseConnectionsCredentials(configuration, default_host, connection_name);
@@ -327,24 +327,22 @@ void Client::initialize(Poco::Util::Application & self)
         if (overrides.password.has_value())
         {
             configuration.remove("ssh-key-file");
-            configuration.remove("ssh-key-passphrase");
             configuration.setString("password", overrides.password.value());
         }
         if (overrides.ssh_key_file.has_value())
         {
             configuration.remove("password");
-            configuration.remove("ssh-key-passphrase");
             configuration.setString("ssh-key-file", overrides.ssh_key_file.value());
-            if (overrides.ssh_key_passphrase.has_value())
-                configuration.setString("ssh-key-passphrase", overrides.ssh_key_passphrase.value());
         }
+        if (overrides.ssh_key_passphrase.has_value())
+            configuration.setString("ssh-key-passphrase", overrides.ssh_key_passphrase.value());
 
         /// The password or the SSH key from the command line replaces both of them from the configuration file.
+        /// The passphrase is independent of the key path and can be overridden by `--ssh-key-passphrase`.
         if (have_password_or_ssh_key)
         {
             configuration.remove("password");
             configuration.remove("ssh-key-file");
-            configuration.remove("ssh-key-passphrase");
         }
         if (overrides.database.has_value())
             configuration.setString("database", overrides.database.value());
