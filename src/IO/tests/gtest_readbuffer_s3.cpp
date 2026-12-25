@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <base/clickhouseGetEnv.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <iterator>
@@ -501,6 +502,29 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtDoesNotConsumeRetriesOnShortResponses)
     ASSERT_TRUE(failed_read.load());
     ASSERT_EQ(request_offsets, std::vector<size_t>({0, 128, 256, 384, 384}));
     ASSERT_EQ(std::string(result.data(), result.size()), object);
+}
+
+TEST_F(ReadBufferFromS3Test, ReadBigAtStopsAtSuccessfulEmptyResponse)
+{
+    const auto client = std::make_shared<ClientFake>();
+    size_t requests = 0;
+    client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest &) -> Aws::S3::Model::GetObjectOutcome
+    {
+        ++requests;
+        auto response_body = std::make_unique<FakeResponseBody>("", std::make_shared<CountedSession>());
+        auto response_stream = Aws::Utils::Stream::ResponseStream(
+            Aws::New<DB::StdStreamFromReadBuffer>("test response stream", std::move(response_body), 0));
+        Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
+            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", "0"}});
+        return Aws::S3::Model::GetObjectOutcome(Aws::S3::Model::GetObjectResult(std::move(aws_result)));
+    };
+
+    DB::ReadSettings read_settings;
+    auto subject = DB::ReadBufferFromS3(
+        client, "test_bucket", "test_key", "test_version_id", DB::S3::S3RequestSettings(), read_settings);
+    std::array<char, 1> result{};
+    ASSERT_EQ(subject.readBigAt(result.data(), result.size(), 0, {}), 0u);
+    ASSERT_EQ(requests, 1u);
 }
 
 TEST_F(ReadBufferFromS3Test, MissingResponseETagIsNotRejected)
