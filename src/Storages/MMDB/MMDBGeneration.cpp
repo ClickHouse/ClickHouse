@@ -124,17 +124,17 @@ DataTypePtr mergeTypes(const DataTypePtr & left, const DataTypePtr & right)
                 types.push_back(optionalType(second.getElement(i)));
             }
         }
-        result = std::make_shared<DataTypeTuple>(types, names);
+        result = make_intrusive<DataTypeTuple>(types, names);
     }
     else if (a->getTypeId() == TypeIndex::Array && b->getTypeId() == TypeIndex::Array)
     {
-        result = std::make_shared<DataTypeArray>(
+        result = make_intrusive<DataTypeArray>(
             mergeTypes(assert_cast<const DataTypeArray &>(*a).getNestedType(), assert_cast<const DataTypeArray &>(*b).getNestedType()));
     }
     else if ((isUInt64(a) && WhichDataType(b).isNativeInt()) || (isUInt64(b) && WhichDataType(a).isNativeInt()))
     {
         /// Preserve integer precision where the generic supertype policy avoids `Int128`.
-        result = std::make_shared<DataTypeInt128>();
+        result = make_intrusive<DataTypeInt128>();
     }
     else
         result = getLeastSupertype({a, b}, true);
@@ -144,7 +144,7 @@ DataTypePtr mergeTypes(const DataTypePtr & left, const DataTypePtr & right)
 template <typename Type>
 const DataTypePtr & scalarSchemaType()
 {
-    static const DataTypePtr type = std::make_shared<Type>();
+    static const DataTypePtr type = make_intrusive<Type>();
     return type;
 }
 
@@ -168,10 +168,10 @@ DataTypePtr inferType(MMDB_entry_data_list_s *& cursor)
             return type;
         }
         case MMDB_DATA_TYPE_ARRAY: {
-            DataTypePtr nested = std::make_shared<DataTypeNothing>();
+            DataTypePtr nested = make_intrusive<DataTypeNothing>();
             for (UInt32 i = 0; i < data.data_size; ++i)
                 nested = mergeTypes(nested, inferType(cursor));
-            return std::make_shared<DataTypeArray>(nested);
+            return make_intrusive<DataTypeArray>(nested);
         }
         case MMDB_DATA_TYPE_MAP: {
             Strings names;
@@ -186,7 +186,7 @@ DataTypePtr inferType(MMDB_entry_data_list_s *& cursor)
                         ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "MMDB map keys must be nonempty and contain no NUL bytes");
                 types.push_back(inferType(cursor));
             }
-            return std::make_shared<DataTypeTuple>(types, names);
+            return make_intrusive<DataTypeTuple>(types, names);
         }
         default: throw Exception(ErrorCodes::INCORRECT_DATA, "Unsupported MMDB data type {}", data.type);
     }
@@ -547,17 +547,17 @@ bool MMDBGeneration::isMetadataColumn(std::string_view name)
 
 DataTypePtr MMDBGeneration::getMetadataType()
 {
-    static const auto type = std::make_shared<DataTypeTuple>(
+    static const auto type = make_intrusive<DataTypeTuple>(
         DataTypes{
-            std::make_shared<DataTypeUInt32>(),
-            std::make_shared<DataTypeUInt16>(),
-            std::make_shared<DataTypeUInt16>(),
-            std::make_shared<DataTypeString>(),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
-            std::make_shared<DataTypeUInt16>(),
-            std::make_shared<DataTypeUInt16>(),
-            std::make_shared<DataTypeUInt64>(),
-            std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
+            make_intrusive<DataTypeUInt32>(),
+            make_intrusive<DataTypeUInt16>(),
+            make_intrusive<DataTypeUInt16>(),
+            make_intrusive<DataTypeString>(),
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+            make_intrusive<DataTypeUInt16>(),
+            make_intrusive<DataTypeUInt16>(),
+            make_intrusive<DataTypeUInt64>(),
+            make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
         Names{
             "node_count",
             "record_size",
@@ -656,7 +656,7 @@ ColumnsDescription MMDBGeneration::inferSchema() const
     const auto & tuple = assert_cast<const DataTypeTuple &>(*merged);
     NamesAndTypesList columns;
     columns.emplace_back(
-        "ip", mmdb.metadata.ip_version == 4 ? DataTypePtr(std::make_shared<DataTypeIPv4>()) : std::make_shared<DataTypeIPv6>());
+        "ip", mmdb.metadata.ip_version == 4 ? DataTypePtr(make_intrusive<DataTypeIPv4>()) : DataTypePtr(make_intrusive<DataTypeIPv6>()));
     for (size_t i = 0; i < tuple.getElements().size(); ++i)
     {
         const auto & name = tuple.getElementNames()[i];
