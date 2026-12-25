@@ -12,7 +12,6 @@ SELECT count() FROM t_to_string_key WHERE toString(s) = '3' SETTINGS force_prima
 SELECT count() FROM t_to_string_key WHERE ifNull(toString(s), '') = '3' SETTINGS force_primary_key = 1;
 SELECT count() FROM t_to_string_key WHERE ifNull(toString(s) IN ('3', '4'), 0) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_to_string_key WHERE toString(toString(s)) = '3' SETTINGS force_primary_key = 1;
-SELECT count() FROM t_to_string_key WHERE toString(s) = '3' SETTINGS force_primary_key = 1, allow_key_condition_coalesce_rewrite = 0; -- { serverError INDEX_NOT_USED }
 
 SELECT 'The conversions remain in the query';
 SELECT countIf(explain LIKE '%function_name: toString,%')
@@ -29,6 +28,17 @@ INSERT INTO t_to_string_hash_key SELECT toString(number) FROM numbers(100);
 SELECT count() FROM t_to_string_hash_key WHERE sipHash64(toString(s)) = sipHash64('3') SETTINGS force_primary_key = 1;
 SELECT count() FROM t_to_string_hash_key WHERE sipHash64(toString(s)) % 4 = sipHash64('3') % 4 SETTINGS force_index_by_date = 1;
 DROP TABLE t_to_string_hash_key;
+
+SELECT 'A key without toString and a filter with it';
+DROP TABLE IF EXISTS t_hash_key;
+CREATE TABLE t_hash_key (s String, ls LowCardinality(String))
+ENGINE = MergeTree ORDER BY sipHash64(s) PARTITION BY sipHash64(ls) % 4 SETTINGS index_granularity = 10;
+INSERT INTO t_hash_key SELECT toString(number), toString(number) FROM numbers(100);
+SELECT count() FROM t_hash_key WHERE sipHash64(toString(s)) = sipHash64('3') SETTINGS force_primary_key = 1;
+SELECT count() FROM t_hash_key WHERE sipHash64(ifNull(toString(s), '')) = sipHash64('3') SETTINGS force_primary_key = 1;
+SELECT count() FROM t_hash_key WHERE sipHash64(toString(ls)) % 4 = sipHash64('3') % 4 AND ls = '3' SETTINGS force_index_by_date = 1;
+SELECT count() FROM t_hash_key WHERE sipHash64(toString(s)) = sipHash64('3') SETTINGS force_primary_key = 1, allow_key_condition_coalesce_rewrite = 0; -- { serverError INDEX_NOT_USED }
+DROP TABLE t_hash_key;
 
 SELECT 'Expansions of arrayJoin with and without toString are different';
 SELECT count() FROM values('s String', 'a') WHERE arrayJoin([s, 'b']) != '' AND arrayJoin([toString(s), 'b']) != '';
