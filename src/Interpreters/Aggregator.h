@@ -205,6 +205,7 @@ public:
         size_t bucket_top_k_rank_index = 0;
         /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
         /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// The argument may be `Nullable`, ordered `NULLS LAST`: a NULL result has the key 0, the worst.
         /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
         enum class BucketTopKExtremum : UInt8
         {
@@ -514,7 +515,10 @@ public:
     /// Converts the lookup table of packed keys, if the table is one, to the table of the chosen method.
     /// The keys of the table are added to the counter of the keys of an adaptive producer, if it is passed: they are
     /// not counted while they are in the lookup table (see `AdaptiveDistinctKeyCounter`).
-    void finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter = nullptr) const;
+    /// `may_freeze` tells that the table belongs to an adaptive producer that has not thawed: the table of the chosen
+    /// method is then created so that it can freeze (see `initDataVariantsWithSizeHint`).
+    void finishNarrowKeys(
+        AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter = nullptr, bool may_freeze = false) const;
 
     /// Chooses the partition layout and whether the `producers` streams start thawed (see
     /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
@@ -997,6 +1001,7 @@ private:
 
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
+    bool bucket_top_k_extremum_nullable = false;
 
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
@@ -1004,6 +1009,9 @@ private:
         const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
+
+    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
+    void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     bool bucketTopKRankNeedsFinalization() const
     {
@@ -1748,13 +1756,15 @@ private:
     bool repackNarrowKeys(
         AggregatedDataVariants & result,
         const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+        AdaptiveDistinctKeyCounter * distinct_key_counter,
+        bool may_freeze) const;
 
     void convertNarrowKeysToChosenMethod(
         AggregatedDataVariants & result,
         const PaddedPODArray<UInt16> & packed_keys,
         const PaddedPODArray<AggregateDataPtr> & places,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+        AdaptiveDistinctKeyCounter * distinct_key_counter,
+        bool may_freeze) const;
 
     /// Puts the states with the keys of the rows of `key_columns` into an empty table of the method.
     template <typename Method>
@@ -2176,15 +2186,20 @@ private:
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
+    /// The ranks of the groups with states `places`, as `finalizeBucketTopKRank` reads them, mapped like `bucketTopKRanks`:
+    /// the results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
+    [[nodiscard]] std::span<const UInt64> finalizeBucketTopKRanks(
+        const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const;
+
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
     /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
-    /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
-    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for a count rank. An
-    /// `Extremum` rank is mapped to its keys in `keys`, which the span then refers to.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
+    /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
+    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
+    /// refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2468,6 +2483,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
+            chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }

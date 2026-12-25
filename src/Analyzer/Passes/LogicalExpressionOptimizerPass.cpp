@@ -14,10 +14,12 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -488,6 +490,15 @@ static bool isLessThanCompare(ComparisonFunction f)
 static bool isGreaterThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
+}
+
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
@@ -1036,6 +1047,238 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
     /// Greater vs less — swap to reuse the less-vs-greater branch above.
     chassert(isGreaterThanCompare(lf) && isLessThanCompare(rf));
     return invertComparisonResult(compareComparisonFilters(right, left));
+}
+
+/// The elements of a list are converted to the type of the expression here, and by the `IN` function when it builds
+/// its set. The two conversions give the same value for an element of the type of the expression, for an integer in
+/// a list for an integer or a decimal, and for a string in a list for a date, a time, an `Enum`, a `UUID` or an IP address.
+/// They do not for other pairs: a `String` is padded with zero bytes for a `FixedString`, and a value inside a `Dynamic`
+/// has lost its type. And a `Bool` is `true` or `false` for the function, which is `'true'` in a list for a `String`
+/// and 1 in a list for a number, while the constant itself can hold another number (`reinterpret(toUInt8(2), 'Bool')`).
+/// A type with a custom name, which `Bool` is, can convert a constant in its own way, and it can be a `Bool` inside,
+/// as `SimpleAggregateFunction(any, Bool)` is. Such a list is not used.
+static bool isListElementConvertedAsBySet(const DataTypePtr & expression_type, const DataTypePtr & element_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto element = removeNullable(removeLowCardinality(element_type));
+    if (expression->hasCustomName() || element->hasCustomName())
+        return false;
+    if (expression->equals(*element) && expression->getName() == element->getName())
+        return true;
+
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_element(element);
+    if (which_expression.isInteger())
+        return which_element.isInteger();
+    if (which_expression.isDecimal())
+        return which_element.isInteger() || which_element.isDecimal();
+    if (which_expression.isStringOrFixedString())
+        return false;
+    return which_element.isString();
+}
+
+static bool isLessValueOfList(const Field & lhs, const Field & rhs)
+{
+    return accurateLess(lhs, rhs);
+}
+
+/// Removes the values that repeat an earlier one; the values that stay keep their order. A list can be long, so
+/// the values are not compared each with each.
+static void removeRepeatedValuesOfList(std::vector<Field> & values)
+{
+    std::vector<size_t> order(values.size());
+    iota(order.data(), order.size(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return isLessValueOfList(values[lhs], values[rhs]); });
+
+    std::vector<bool> is_repeated(values.size());
+    bool has_repeated = false;
+    for (size_t i = 1; i < order.size(); ++i)
+    {
+        if (!isLessValueOfList(values[order[i - 1]], values[order[i]]))
+        {
+            is_repeated[order[i]] = true;
+            has_repeated = true;
+        }
+    }
+    if (!has_repeated)
+        return;
+
+    size_t size = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+        if (!is_repeated[i])
+            values[size++] = std::move(values[i]);
+    values.resize(size);
+}
+
+/// An operand `expr IN (constants)` or `expr NOT IN (constants)` of an AND chain, with the constants in the type of `expr`.
+struct InListOperand
+{
+    QueryTreeNodePtr expression;
+    std::vector<Field> values;
+    bool is_negative = false;
+};
+
+/// The values of `expr = c1 OR expr = c2 OR ...`, which is `expr IN (c1, c2, ...)`: a short chain is not rewritten to `IN`.
+static std::optional<InListOperand> tryGetInListOfEqualsChain(const FunctionNode & or_function, const ContextPtr & context)
+{
+    InListOperand result;
+    for (const auto & argument : or_function.getArguments().getNodes())
+    {
+        const auto * equals = argument->as<FunctionNode>();
+        if (!equals || equals->getFunctionName() != "equals" || isNullableOrLowCardinalityNullable(argument->getResultType()))
+            return {};
+
+        const auto & equals_arguments = equals->getArguments().getNodes();
+        const auto * lhs_constant = equals_arguments[0]->as<ConstantNode>();
+        const auto * rhs_constant = equals_arguments[1]->as<ConstantNode>();
+        if (static_cast<bool>(lhs_constant) == static_cast<bool>(rhs_constant))
+            return {};
+
+        const auto * constant = lhs_constant ? lhs_constant : rhs_constant;
+        const auto & expression = lhs_constant ? equals_arguments[1] : equals_arguments[0];
+        if (!result.expression)
+        {
+            if (!isTotallyOrderedType(expression->getResultType()))
+                return {};
+            result.expression = expression;
+        }
+        else if (!result.expression->isEqualLocal(*expression))
+            return {};
+
+        auto converted = constant->getValue().isNull() || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
+            ? std::nullopt
+            : tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), context);
+        if (!converted)
+            return {};
+        result.values.push_back(std::move(*converted));
+    }
+    removeRepeatedValuesOfList(result.values);
+    return result;
+}
+
+/// The expression of an operand that can be `expr [NOT] IN (constants)` or `expr = c1 OR expr = c2 OR ...`.
+/// The values are not looked at: the list can be long, and an operand that has nothing to be intersected with
+/// is left as it is. See `tryGetInListOperand` for what is a list.
+static QueryTreeNodePtr tryGetExpressionOfInList(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || isNullableOrLowCardinalityNullable(node->getResultType()))
+        return {};
+
+    const auto & name = function->getFunctionName();
+    const auto & arguments = function->getArguments().getNodes();
+    QueryTreeNodePtr expression;
+    if (name == "or")
+    {
+        const auto * equals = arguments.empty() ? nullptr : arguments.front()->as<FunctionNode>();
+        if (!equals || equals->getFunctionName() != "equals")
+            return {};
+        const auto & equals_arguments = equals->getArguments().getNodes();
+        const bool is_constant_on_left = equals_arguments[0]->as<ConstantNode>() != nullptr;
+        if (is_constant_on_left == (equals_arguments[1]->as<ConstantNode>() != nullptr))
+            return {};
+        expression = is_constant_on_left ? equals_arguments[1] : equals_arguments[0];
+    }
+    else if (name == "in" || name == "nullIn" || name == "notIn" || name == "notNullIn")
+    {
+        if (arguments.size() != 2 || !arguments[1]->as<ConstantNode>())
+            return {};
+        expression = arguments[0];
+    }
+    else
+        return {};
+
+    /// A `Bool` can hold a number that is not 0 or 1 (`reinterpret(toUInt8(2), 'Bool')`). A comparison sees the number,
+    /// and the `IN` function makes it `true`, so a list for such an expression is not what its comparisons are.
+    /// The same goes for every type with a custom name: it can be a `Bool` inside (`SimpleAggregateFunction(any, Bool)`),
+    /// and a constant of it, which is what a new list is made of, is converted in the way of that type.
+    if (!isTotallyOrderedType(expression->getResultType()) || removeLowCardinality(expression->getResultType())->hasCustomName())
+        return {};
+    return expression;
+}
+
+/// The values of `expr [NOT] IN (constants)` that are not NULL, converted to the type of `expr` without a loss.
+/// Returns nothing if the set is not a list of such constants, or if the function is not 0 or 1 for every row.
+static std::optional<InListOperand> tryGetInListOperand(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || isNullableOrLowCardinalityNullable(node->getResultType()))
+        return {};
+
+    const auto & name = function->getFunctionName();
+    if (name == "or")
+        return tryGetInListOfEqualsChain(*function, context);
+
+    const bool is_positive = name == "in" || name == "nullIn";
+    if (!is_positive && name != "notIn" && name != "notNullIn")
+        return {};
+
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * set = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
+    if (!set)
+        return {};
+
+    /// Equal values of the type are equal constants and the other way round: not so for a NaN and for a composite type.
+    const auto & expression = arguments[0];
+    const auto expression_type = removeLowCardinality(expression->getResultType());
+    if (!isTotallyOrderedType(expression_type))
+        return {};
+
+    /// The set is a tuple, an array, or a single value.
+    const auto & set_type = set->getResultType();
+    const auto & set_value = set->getValue();
+    std::vector<std::pair<const Field *, DataTypePtr>> elements;
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(set_type.get()))
+    {
+        const auto & tuple = set_value.safeGet<Tuple>();
+        if (tuple.size() != tuple_type->getElements().size())
+            return {};
+        for (size_t i = 0; i < tuple.size(); ++i)
+            elements.emplace_back(&tuple[i], tuple_type->getElements()[i]);
+    }
+    else if (const auto * array_type = typeid_cast<const DataTypeArray *>(set_type.get()))
+    {
+        for (const auto & element : set_value.safeGet<Array>())
+            elements.emplace_back(&element, array_type->getNestedType());
+    }
+    else
+        elements.emplace_back(&set_value, set_type);
+
+    InListOperand result{expression, {}, !is_positive};
+    result.values.reserve(elements.size());
+    for (const auto & [value, type] : elements)
+    {
+        if (value->isNull() || !isListElementConvertedAsBySet(expression_type, type))
+            return {};
+        auto converted = tryConvertFieldToTypeExact(*value, *expression_type, type.get());
+        if (converted.isNull())
+            return {};
+        result.values.push_back(std::move(converted));
+    }
+    removeRepeatedValuesOfList(result.values);
+    return result;
+}
+
+/// Whether `value op constant` holds for a filter of comparisons with a constant in the type of the value.
+static bool satisfiesComparisonFilter(const Field & value, const ComparisonFilterInfo & filter)
+{
+    const auto & constant = *filter.converted_value;
+    switch (filter.function)
+    {
+    case ComparisonFunction::EQUALS:
+        return accurateEquals(value, constant);
+    case ComparisonFunction::NOT_EQUALS:
+        return !accurateEquals(value, constant);
+    case ComparisonFunction::LESS:
+        return accurateLess(value, constant);
+    case ComparisonFunction::LESS_OR_EQUALS:
+        return accurateLessOrEqual(value, constant);
+    case ComparisonFunction::GREATER:
+        return accurateLess(constant, value);
+    case ComparisonFunction::GREATER_OR_EQUALS:
+        return accurateLessOrEqual(constant, value);
+    }
+    UNREACHABLE();
 }
 
 /// Rebuild the `original_node` of a filter after its `function` has been changed (e.g. by strengthening).
@@ -2673,6 +2916,15 @@ private:
         QueryTreeNodePtrWithLocalHashMap<QueryTreeNodeConstRawPtrWithLocalHashSet> not_equals_node_to_constants;
         QueryTreeNodePtrWithLocalHashMap<IndexedNodes> node_to_not_equals_functions;
 
+        /// The operands that can be `expr [NOT] IN (constants)`, by expression.
+        QueryTreeNodePtrWithLocalHashMap<IndexedNodes> in_list_candidates;
+        /// With filled-in keys (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL) the lists of the clauses after
+        /// aggregation are kept as they are written. The list that is left could be equal to a key, as `x = 0` for
+        /// `x IN (0, 1) AND x IN (0, 2)`, and read the filled-in value of the key instead of computing its own. And
+        /// a key that is rewritten is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool can_intersect_in_lists = enable_pruning && !is_join_expression
+            && (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()));
+
         /// Pass 1: iterate over AND operands, classify each as comparison-with-constant or other.
         IndexedNodes all_operands;
         bool found_conflict = false;
@@ -2683,6 +2935,19 @@ private:
             auto comparison_func = argument_function
                 ? toComparisonFunction(argument_function->getFunctionName())
                 : std::nullopt;
+
+            /// A list of constants for an expression: it is intersected with the other conditions on the expression below.
+            /// Not in the ON expression of a join, which has to keep its operands.
+            if (!comparison_func && can_intersect_in_lists)
+            {
+                if (auto expression = tryGetExpressionOfInList(argument);
+                    expression && !hasNonDeterministicFunction(expression) && !hasAggregateFunctionNodes(expression))
+                {
+                    in_list_candidates[expression].emplace_back(argument_index, argument);
+                    ++argument_index;
+                    continue;
+                }
+            }
 
             /// Not a comparison — keep as-is.
             if (!comparison_func)
@@ -2753,6 +3018,150 @@ private:
             ++argument_index;
         }
 
+        /// Intersect the lists of constants of an expression with each other and with the comparisons of the expression:
+        /// `x IN (1, 2, 3) AND x IN (2, 3, 4) AND x != 3` is `x = 2`, and `x IN (1, 2) AND x IN (3, 4)` is `false`.
+        bool any_in_list_modified = false;
+        for (auto & [expression, candidates] : in_list_candidates)
+        {
+            auto filters = filter_map.find(expression);
+            const bool has_comparisons = filters != filter_map.end()
+                && (!filters->second.range_filters.empty() || !filters->second.not_equals_filters.empty());
+
+            /// A list alone has nothing to be intersected with, and its values are not looked at.
+            if (candidates.size() == 1 && !has_comparisons)
+            {
+                all_operands.push_back(std::move(candidates.front()));
+                continue;
+            }
+
+            /// The lists with their values. An operand that is not a list of constants after all is kept as it is.
+            struct InListEntry
+            {
+                InListOperand in_list;
+                QueryTreeNodePtr node;
+                size_t index;
+            };
+            std::vector<InListEntry> entries;
+            for (auto & [candidate_index, candidate] : candidates)
+            {
+                if (auto in_list = tryGetInListOperand(candidate, getContext()))
+                    entries.push_back({std::move(*in_list), std::move(candidate), candidate_index});
+                else
+                    all_operands.emplace_back(candidate_index, std::move(candidate));
+            }
+
+            auto keep_as_they_are = [&]
+            {
+                for (auto & entry : entries)
+                    all_operands.emplace_back(entry.index, std::move(entry.node));
+            };
+
+            const auto first_positive = std::ranges::find_if(entries, [](const InListEntry & entry) { return !entry.in_list.is_negative; });
+
+            /// Without a list of the values that the expression can have there is nothing to intersect.
+            if (first_positive == entries.end() || (entries.size() == 1 && !has_comparisons))
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            /// The values of the lists are not compared with a constant that is not compared as a value of the type
+            /// of the expression, such as a `FixedString` of another length, which is compared after padding.
+            const auto is_padded = [&](const ComparisonFilterInfo & filter)
+            {
+                return !isConstantComparedInTypeOfExpression(expression.node->getResultType(), filter.constant_node->getResultType());
+            };
+            if (has_comparisons
+                && (std::ranges::any_of(filters->second.range_filters, is_padded)
+                    || std::ranges::any_of(filters->second.not_equals_filters, [&](const auto & filter) { return is_padded(filter.second); })))
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            /// The function for the list that is left: `transform_null_in` renames the `in` family during resolution.
+            const auto in_function_name = getInFunctionNameForPassCreatedNode("in", expression.node->getResultType(), getContext());
+            if (!in_function_name)
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            auto values = first_positive->in_list.values;
+            const size_t first_positive_size = values.size();
+            size_t index = first_positive->index;
+            for (const auto & entry : entries)
+            {
+                index = std::min(index, entry.index);
+                if (&entry == &*first_positive)
+                    continue;
+                /// Keep the values that are in every list, and that are in no excluded list.
+                auto sorted_values = entry.in_list.values;
+                std::sort(sorted_values.begin(), sorted_values.end(), isLessValueOfList);
+                std::erase_if(values, [&](const Field & value)
+                {
+                    const bool is_listed = std::binary_search(sorted_values.begin(), sorted_values.end(), value, isLessValueOfList);
+                    return is_listed == entry.in_list.is_negative;
+                });
+            }
+
+            /// The comparisons that the analysis above understood are implied by the values that satisfy them.
+            if (has_comparisons)
+            {
+                /// There are few range filters for an expression, as they prune each other, and any number of `!=`.
+                std::vector<Field> excluded_values;
+                excluded_values.reserve(filters->second.not_equals_filters.size());
+                for (const auto & [_, filter] : filters->second.not_equals_filters)
+                    excluded_values.push_back(*filter.converted_value);
+                std::sort(excluded_values.begin(), excluded_values.end(), isLessValueOfList);
+                std::erase_if(values, [&](const Field & value)
+                {
+                    return std::ranges::any_of(filters->second.range_filters, [&](const auto & filter) { return !satisfiesComparisonFilter(value, filter); })
+                        || std::binary_search(excluded_values.begin(), excluded_values.end(), value, isLessValueOfList);
+                });
+                for (const auto & filter : filters->second.range_filters)
+                    index = std::min(index, filter.original_index);
+                for (const auto & [_, filter] : filters->second.not_equals_filters)
+                    index = std::min(index, filter.original_index);
+                filters->second.range_filters.clear();
+                filters->second.not_equals_filters.clear();
+            }
+
+            any_in_list_modified = true;
+            if (values.empty())
+            {
+                found_conflict = true;
+                continue;
+            }
+
+            /// The first list as it is written, if every value of it is left.
+            if (values.size() == first_positive_size)
+            {
+                all_operands.emplace_back(index, std::move(first_positive->node));
+                continue;
+            }
+
+            const auto expression_type = removeLowCardinality(expression.node->getResultType());
+            const bool is_single_value = values.size() == 1;
+            const String function_name = is_single_value ? "equals" : *in_function_name;
+            /// An integer and a string are written as the literal, the other types need the type of the expression.
+            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
+            /// A literal that is not negative is unsigned.
+            if (is_single_value && values.front().getType() == Field::Types::Int64 && values.front().safeGet<Int64>() >= 0)
+                values.front() = static_cast<UInt64>(values.front().safeGet<Int64>());
+            auto constant = is_single_value
+                ? (is_plain_literal ? std::make_shared<ConstantNode>(std::move(values.front()))
+                                    : std::make_shared<ConstantNode>(std::move(values.front()), expression_type))
+                : std::make_shared<ConstantNode>(
+                    Tuple(values.begin(), values.end()), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
+
+            auto intersection = std::make_shared<FunctionNode>(function_name);
+            intersection->markAsOperator();
+            intersection->getArguments().getNodes() = {expression.node, std::move(constant)};
+            intersection->resolveAsFunction(FunctionFactory::instance().get(function_name, getContext()));
+            all_operands.emplace_back(index, std::move(intersection));
+        }
+
         /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
         /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
         /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
@@ -2798,7 +3207,7 @@ private:
         }
 
         /// Pass 2: collect surviving filters, separating notEquals for NOT IN conversion.
-        bool any_modified = false;
+        bool any_modified = any_in_list_modified;
         for (auto & [expression, filters] : filter_map)
         {
             /// The map iterates by value; restore the query order to keep the NOT IN tuple stable.

@@ -225,7 +225,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;
 
-    auto storage_snapshot = task.getMainReader().getStorageSnapshot();
+    const auto & storage_snapshot = task.getMainReader().getStorageSnapshot();
     const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
     const auto & value_updated_columns = task.getInfo().alter_conversions->getValueUpdatedColumns();
     auto index_read_result = index_reader_pool->getOrBuildIndexReadResult(

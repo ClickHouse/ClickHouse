@@ -917,7 +917,9 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
         {
             bucket_top_k_rank = BucketTopKRank::Extremum;
-            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            const DataTypePtr & result_type = rank_function.getResultType();
+            bucket_top_k_extremum_nullable = result_type->isNullable();
+            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
             bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
         }
         else if (is_simple_count)
@@ -3102,7 +3104,7 @@ bool Aggregator::prepareNarrowKeys(
         for (size_t i = 0; i < num_keys; ++i)
             block_ranges[i] = calculateIntegerRange(*key_columns[i], key_begin, key_end);
 
-        if (!repackNarrowKeys(result, block_ranges, distinct_key_counter))
+        if (!repackNarrowKeys(result, block_ranges, distinct_key_counter, bounded_by_freeze))
             return false;
 
         packed = speculation.narrow_keys->pack(key_columns, key_begin, key_end, /*checked=*/ false);
@@ -3143,7 +3145,7 @@ bool Aggregator::prepareNarrowKeys(
 
             if (num_new_keys > limit)
             {
-                finishNarrowKeys(result, distinct_key_counter);
+                finishNarrowKeys(result, distinct_key_counter, bounded_by_freeze);
                 return false;
             }
         }
@@ -3178,7 +3180,8 @@ void Aggregator::readNarrowKeys(
 bool Aggregator::repackNarrowKeys(
     AggregatedDataVariants & result,
     const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges,
-    AdaptiveDistinctKeyCounter * distinct_key_counter) const
+    AdaptiveDistinctKeyCounter * distinct_key_counter,
+    bool may_freeze) const
 {
     auto & narrow_keys = *result.speculation->narrow_keys;
 
@@ -3200,7 +3203,7 @@ bool Aggregator::repackNarrowKeys(
         new_narrow_keys.keys[i].grows |= !narrow_keys.keys[i].fits(ranges[i]);
     if (!new_narrow_keys.setLayout(ranges))
     {
-        convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter);
+        convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter, may_freeze);
         return false;
     }
 
@@ -3270,7 +3273,8 @@ void Aggregator::convertNarrowKeysToChosenMethod(
     AggregatedDataVariants & result,
     const PaddedPODArray<UInt16> & packed_keys,
     const PaddedPODArray<AggregateDataPtr> & places,
-    AdaptiveDistinctKeyCounter * distinct_key_counter) const
+    AdaptiveDistinctKeyCounter * distinct_key_counter,
+    bool may_freeze) const
 {
     auto & speculation = *result.speculation;
 
@@ -3290,7 +3294,7 @@ void Aggregator::convertNarrowKeysToChosenMethod(
     size_t num_inserted = 0;
     try
     {
-        initDataVariantsWithSizeHint(result, method_chosen, params);
+        initDataVariantsWithSizeHint(result, method_chosen, params, may_freeze);
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
 
@@ -3317,7 +3321,7 @@ void Aggregator::convertNarrowKeysToChosenMethod(
     LOG_TRACE(log, "Aggregation method: {}, converted from the packed keys with {} keys", result.getMethodName(), places.size());
 }
 
-void Aggregator::finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter) const
+void Aggregator::finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter, bool may_freeze) const
 {
     if (!result.speculation || !result.speculation->narrow_keys)
         return;
@@ -3325,7 +3329,7 @@ void Aggregator::finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDisti
     PaddedPODArray<UInt16> packed_keys;
     PaddedPODArray<AggregateDataPtr> places;
     readNarrowKeys(result, packed_keys, places);
-    convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter);
+    convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter, may_freeze);
 }
 
 bool Aggregator::tryExecuteByRuns(
@@ -4098,7 +4102,7 @@ bool Aggregator::executeOnBlock(Columns columns,
             if (result.empty())
                 init_chosen_method();
             else
-                finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
+                finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr, /*may_freeze=*/adaptive && !adaptive->isBaseline());
         }
         else if (!prepareNarrowKeys(result, key_columns, packed_keys_column, row_begin, row_end, all_keys_are_const, key_hints, adaptive)
             && result.empty())
@@ -4239,7 +4243,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// of an adaptive producer freezes at, the table of the chosen method takes its place, and freezes below.
     if (adaptive && adaptive->isLearning() && result.speculation && result.speculation->narrow_keys
         && result_size >= params.adaptive_aggregator_freeze_threshold)
-        finishNarrowKeys(result, adaptive->distinct_key_counter.get());
+        finishNarrowKeys(result, adaptive->distinct_key_counter.get(), /*may_freeze=*/!adaptive->isBaseline());
 
     /// An adaptive producer advances its phase in place of the conversion below, until it is on the baseline path. Like
     /// the baseline, it checks the limits after the transition and before its table goes to disk.
@@ -4266,7 +4270,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// A lookup table of packed keys (see `AggregationNarrowKeys`) has no two-level form. It has few keys, but their
     /// states can be large: once the table of the chosen method would become two-level, it takes over.
     if (worth_convert_to_two_level)
-        finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
+        finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr, /*may_freeze=*/adaptive && !adaptive->isBaseline());
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -4859,9 +4863,28 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         }
     };
 
+    /// A NULL has the key 0, like the type's extreme value that ranks before it, and the heap keeps the first-seen cell on a tie.
+    const bool defer_null_ranks
+        = finalized_rank && bucket_top_k_rank == BucketTopKRank::Extremum && bucket_top_k_extremum_nullable;
+    VectorWithMemoryTracking<Candidate> null_ranks;
+    /// `value` is the rank of the result at row `row` of `results`.
+    [[maybe_unused]] const auto offer_finalized
+        = [&](UInt64 value, const IColumn & results, size_t row, const TableKey & key, AggregateDataPtr * mapped)
+    {
+        if (defer_null_ranks && value == 0 && results.isNullAt(row))
+        {
+            if (null_ranks.size() < params.bucket_top_k)
+                null_ranks.push_back({value, key, mapped});
+            else
+                discard(mapped);
+            return;
+        }
+        offer(value, key, mapped);
+    };
+
     /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, held by the
     /// table of bucket 0 (see `AggregationDataWithNullKeyTwoLevel`). It competes for the top by its rank like
-    /// a cell, and it is offered first, so it stays on boundary ties.
+    /// a cell, and it is offered first, so it stays on boundary ties (a NULL rank: among the NULL ranks).
     AggregateDataPtr * null_key_place = nullptr;
     if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
     {
@@ -4870,7 +4893,14 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
+            if constexpr (finalized_rank)
+            {
+                auto null_key_scratch = createBucketTopKRankScratch();
+                const UInt64 value = finalizeBucketTopKRank(*null_key_place, *null_key_scratch, arena);
+                offer_finalized(value, *null_key_scratch, 0, TableKey{}, null_key_place);
+            }
+            else
+                offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -4886,6 +4916,46 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
                 offer(getInlineCountState(mapped), key, &mapped);
             });
     }
+    else if constexpr (finalized_rank)
+    {
+        /// The states sit in arena memory in creation order, unrelated to the cell order: they are prefetched as the scan
+        /// reaches their cells and finalized a batch at a time, and the cells are still offered in scan order. All of the
+        /// rank aggregate's state is prefetched, because a `uniqExact` set keeps its size behind its inline buffer.
+        static constexpr size_t finalize_batch_size = 128;
+        const size_t rank_state_bytes = aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData();
+        auto scratch = createBucketTopKRankScratch();
+        struct PendingCell
+        {
+            TableKey key{};
+            AggregateDataPtr * mapped = nullptr;
+        };
+        VectorWithMemoryTracking<PendingCell> batch;
+        batch.reserve(finalize_batch_size);
+        PaddedPODArray<AggregateDataPtr> places;
+        places.reserve(finalize_batch_size);
+        PaddedPODArray<UInt64> keys;
+        const auto offer_batch = [&]
+        {
+            const auto ranks = finalizeBucketTopKRanks(places, *scratch, keys, arena);
+            for (size_t i = 0; i < batch.size(); ++i)
+                offer_finalized(ranks[i], *scratch, i, batch[i].key, batch[i].mapped);
+            batch.clear();
+            places.clear();
+        };
+        data.forEachValue(
+            [&](const auto & key, auto & mapped)
+            {
+                account_key_bytes(key);
+                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
+                    __builtin_prefetch(mapped + rank_offset + line);
+                batch.push_back({key, &mapped});
+                places.push_back(mapped);
+                if (batch.size() == finalize_batch_size)
+                    offer_batch();
+            });
+        if (!batch.empty())
+            offer_batch();
+    }
     else
     {
         /// The states sit in arena memory in the order they were created, which is unrelated to the
@@ -4895,14 +4965,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// many misses in flight. The cells are still offered in scan order, so boundary ties
         /// resolve as described above. The distance is a constant because the `PrefetchingHelper`
         /// estimate, which is derived from the duration of the first iterations, measured slower:
-        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48. A finalized
-        /// rank prefetches all of the rank aggregate's state, because a `uniqExact` set keeps its size
-        /// behind its inline buffer.
+        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48.
         static constexpr size_t state_prefetch_distance = 32;
-        const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] MutableColumnPtr scratch;
-        if constexpr (finalized_rank)
-            scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
             TableKey key{};
@@ -4910,19 +4974,13 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         };
         std::array<PendingCell, state_prefetch_distance> pending{};
         size_t scanned = 0;
-        const auto offer_pending = [&](const PendingCell & cell)
-        {
-            if constexpr (finalized_rank)
-                offer(finalizeBucketTopKRank(*cell.mapped, *scratch, arena), cell.key, cell.mapped);
-            else
-                offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped);
-        };
+        const auto offer_pending
+            = [&](const PendingCell & cell) { offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped); };
         data.forEachValue(
             [&](const auto & key, auto & mapped)
             {
                 account_key_bytes(key);
-                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
-                    __builtin_prefetch(mapped + rank_offset + line);
+                __builtin_prefetch(mapped + rank_offset);
                 PendingCell & slot = pending[scanned % state_prefetch_distance];
                 if (scanned >= state_prefetch_distance)
                     offer_pending(slot);
@@ -4932,6 +4990,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         for (size_t i = scanned - std::min(scanned, state_prefetch_distance); i < scanned; ++i)
             offer_pending(pending[i % state_prefetch_distance]);
     }
+    for (const auto & candidate : null_ranks)
+        offer(candidate.value, candidate.key, candidate.mapped);
 
     if (untruncated_keys)
     {
@@ -5176,10 +5236,17 @@ UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scra
     const size_t rank = params.bucket_top_k_rank_index;
     if (bucket_top_k_rank == BucketTopKRank::Extremum)
     {
-        /// The result of a `max` or `min` of a group with rows always has a value.
+        /// The result of a `max` or `min` of a group has a value, unless its argument is `Nullable` and NULL in every row.
         if (!scratch.empty())
             scratch.popBack(scratch.size());
         aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        if (bucket_top_k_extremum_nullable)
+        {
+            const auto & result = assert_cast<const ColumnNullable &>(scratch);
+            if (result.isNullAt(0))
+                return 0;
+            return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, result.getNestedColumn(), 0));
+        }
         return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
     }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
@@ -5195,18 +5262,51 @@ MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
     return ColumnUInt64::create();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const
+std::span<const UInt64> Aggregator::finalizeBucketTopKRanks(
+    const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const
 {
-    const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (!scratch.empty())
+        scratch.popBack(scratch.size());
+    aggregate_functions[rank]->insertResultIntoBatchWithoutDestroying(
+        0, places.size(), places.data(), offsets_of_aggregate_states[rank], scratch, arena);
+    return bucketTopKRanks(scratch, keys);
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const
+{
     if (bucket_top_k_rank == BucketTopKRank::Extremum)
     {
         keys.resize(column.size());
-        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
-        for (auto & key : keys)
-            key = extremumRankKey(static_cast<Int64>(key));
+        fillExtremumRankKeys(column, nullptr, keys.size(), keys.data());
         return {keys.data(), keys.size()};
     }
     return assert_cast<const ColumnUInt64 &>(column).getData();
+}
+
+void Aggregator::fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const
+{
+    ColumnPtr full;
+    const IColumn * values = &column;
+    const ColumnUInt8 * null_map = nullptr;
+    if (bucket_top_k_extremum_nullable)
+    {
+        full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        const auto & nullable = assert_cast<const ColumnNullable &>(*full);
+        values = &nullable.getNestedColumn();
+        null_map = nullable.tryGetNullMapColumn();
+    }
+    auto * images = reinterpret_cast<Int64 *>(keys);
+    fillOrderedImages(bucket_top_k_extremum_type, *values, rows, size, images);
+    for (size_t i = 0; i < size; ++i)
+        keys[i] = extremumRankKey(images[i]);
+    if (null_map)
+    {
+        const auto & is_null = null_map->getData();
+        for (size_t i = 0; i < size; ++i)
+            if (is_null[rows ? rows[i] : i])
+                keys[i] = 0;
+    }
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -7132,11 +7232,12 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     std::atomic<bool> & is_cancelled,
     [[maybe_unused]] bool skip_compiled) const
 {
-    auto is_skipped = [&]([[maybe_unused]] size_t i)
+    auto is_skipped = [&](size_t i)
     {
 #if USE_EMBEDDED_COMPILER
         return skip_compiled && is_aggregate_function_compiled[i];
 #else
+        UNUSED(i);
         return false;
 #endif
     };
