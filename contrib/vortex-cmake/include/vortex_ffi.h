@@ -128,6 +128,9 @@ enum class FFI_VortexCompression : int32_t
 
 struct FFI_VortexExpression;
 
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
+struct FFI_VortexFooter;
+
 struct FFI_VortexReader;
 
 struct FFI_VortexRuntime;
@@ -178,6 +181,9 @@ struct FFI_VortexReaderOptions
     /// merging.
     uint64_t coalesce_max_gap_bytes;
     uint64_t coalesce_max_read_bytes;
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
+    const FFI_VortexFooter *footer;
 };
 
 /// Nothing here is required: zero-initialize to read every row of every column.
@@ -408,6 +414,18 @@ FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
 
 /// Returns the total number of rows in the file.
 uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
+
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
+FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
+
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
+uint64_t vortex_ffi_footer_memory_estimate(const FFI_VortexFooter *footer);
+
+/// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.
+void vortex_ffi_footer_free(FFI_VortexFooter *footer);
 
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
 /// Returns zero on success.
