@@ -3064,11 +3064,36 @@ void StorageMergeTree::loadDeduplicationLog()
         /// The removal must be durable: otherwise the tombstone cleanup (`dropPartsSelectedByCleanup`) could remove the covering
         /// part while the `DROP` records are lost, and the next leader would load the surviving `ADD` records with nothing
         /// left to reconcile them against. A failure aborts the takeover, which is retried on the next heartbeat.
+        ///
+        /// The same holds for a block id whose part is not covered by any active part at all: its data is gone. A former
+        /// leader may publish a log after it has lost the lease (the upload was in flight), with `ADD` records that the
+        /// leaders after it have never loaded, so they have not written `DROP` records when they removed the data, and
+        /// the covering empty part may have been removed too. Such a record must not deduplicate a retry of the insert.
         if ((*settings)[MergeTreeSetting::leader_election])
         {
-            for (const auto & part : getDataPartsVectorForInternalUsage())
+            const auto active_parts = getDataPartsVectorForInternalUsage();
+            for (const auto & part : active_parts)
                 if (part->rows_count == 0)
                     new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+
+            std::unordered_map<String, std::vector<MergeTreePartInfo>> non_empty_parts_by_partition;
+            for (const auto & part : active_parts)
+                if (part->rows_count != 0)
+                    non_empty_parts_by_partition[part->info.getPartitionId()].push_back(part->info);
+
+            for (const auto & logged_part : new_deduplication_log->getPartInfos())
+            {
+                bool covered = false;
+                if (auto it = non_empty_parts_by_partition.find(logged_part.getPartitionId()); it != non_empty_parts_by_partition.end())
+                    covered = std::ranges::any_of(it->second, [&](const MergeTreePartInfo & info) { return info.contains(logged_part); });
+
+                if (!covered)
+                {
+                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: no active part covers it (leader_election)",
+                        logged_part.getPartNameForLogs());
+                    new_deduplication_log->dropPart(logged_part, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+                }
+            }
         }
 
         /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
