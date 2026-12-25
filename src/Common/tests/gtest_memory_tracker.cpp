@@ -279,7 +279,7 @@ struct MemoryWorkerTickOnPeakLog : Poco::Channel
 
     void log(const Poco::Message & message) override
     {
-        if (ticks || message.getText().find("memory usage") == std::string::npos)
+        if (ticks || !message.getText().contains("memory usage"))
             return;
         MemoryTrackerBlockerInThread blocker(VariableContext::Global);
         MemoryTracker::updateAllocated(allocated, /*log_change=*/false);
