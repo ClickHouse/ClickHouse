@@ -16,6 +16,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int BAD_TYPE_OF_FIELD;
+}
+
 namespace
 {
 
@@ -87,7 +92,7 @@ ASTPtr exchangeExtractSecondArgument(const String & func_name, const ASTFunction
     return res;
 }
 
-std::optional<Field> zeroField(const Field & value)
+Field zeroField(const Field & value)
 {
     switch (value.getType())
     {
@@ -101,8 +106,10 @@ std::optional<Field> zeroField(const Field & value)
         case Field::Types::UInt512: return static_cast<UInt512>(0);
         case Field::Types::Int512: return static_cast<Int512>(0);
         default:
-            return {};
+            break;
     }
+
+    throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Unexpected literal type in function");
 }
 
 ASTPtr tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & tables)
@@ -152,14 +159,8 @@ ASTPtr tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & 
         if (!getNonDecimalColumnType(child_func_args[1], tables))
             return {};
 
-        bool need_reverse = child_func->name == "minus";
-        if (child_func->name == "multiply")
-        {
-            const auto zero = zeroField(first_literal->value);
-            if (!zero)
-                return {};
-            need_reverse = first_literal->value < *zero;
-        }
+        bool need_reverse
+            = (child_func->name == "multiply" && first_literal->value < zeroField(first_literal->value)) || child_func->name == "minus";
         if (need_reverse)
             lower_name = get_reverse_aggregate_function_name(lower_name);
 
@@ -176,14 +177,9 @@ ASTPtr tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & 
             && second_literal->value.getType() != Field::Types::Float64)
             return {};
 
-        bool need_reverse = false;
-        if (child_func->name == "multiply" || child_func->name == "divide" || child_func->name == "divideExact")
-        {
-            const auto zero = zeroField(second_literal->value);
-            if (!zero)
-                return {};
-            need_reverse = second_literal->value < *zero;
-        }
+        bool need_reverse
+            = (child_func->name == "multiply" || child_func->name == "divide" || child_func->name == "divideExact")
+            && second_literal->value < zeroField(second_literal->value);
         if (need_reverse)
             lower_name = get_reverse_aggregate_function_name(lower_name);
 
