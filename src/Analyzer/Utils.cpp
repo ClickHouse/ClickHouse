@@ -341,8 +341,13 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
     return false;
 }
 
+namespace
+{
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries. If `kept` is set, the subqueries and the
+/// lambda arguments are added to it.
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
-    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * kept)
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * kept = nullptr)
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
     while (!nodes_to_process.empty())
@@ -361,6 +366,8 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
                 nodes_to_process.push_back(&child);
     }
     return nodes;
+}
+
 }
 
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries)
