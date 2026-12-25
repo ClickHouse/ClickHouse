@@ -1,4 +1,3 @@
-#include <base/memmem.h>
 #include <Columns/ColumnConst.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionTokens.h>
@@ -49,8 +48,6 @@ public:
     }
 
     static constexpr auto strings_argument_position = 1uz;
-
-    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) { return false; }
 
     void init(const ColumnsWithTypeAndName & arguments, bool max_substrings_includes_remaining_string_)
     {

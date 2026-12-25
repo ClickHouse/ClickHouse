@@ -49,13 +49,6 @@ inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, Decod
     return 0;
 }
 
-/// Skips without decoding bytes `decodeBlocks` would consume for `count` values. Has the same `end` contract.
-template <typename T>
-inline size_t skipBlocks(const uint8_t * in, size_t count, const uint8_t * end = nullptr) noexcept
-{
-    return detail::bulkSkip<T>(in, count, end);
-}
-
 /// Header of a block of zeros.
 inline constexpr uint8_t ZERO_BLOCK = 0x80;
 

@@ -6,7 +6,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/castColumn.h>
 
 #include <memory>
 #include <string_view>
@@ -29,10 +28,7 @@ struct VariantSettings
     size_t max_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
     bool escape_dots_in_json_keys = false;
     bool use_partial_match_to_skip_paths_by_regexp = true;
-    bool check_conversion_from_numbers_to_enum = true;
 };
-
-using TypedPathCasts = UnorderedMapWithMemoryTracking<String, CastColumnToType>;
 
 /// Decodes variant values, given as their `metadata` and `value` blobs, into a column of `output_type`,
 /// which is `Dynamic`, `JSON` or `Nullable(JSON)`.
@@ -42,7 +38,7 @@ public:
     VariantValueDecoder(DataTypePtr output_type_, String column_name_, const VariantSettings & settings_);
 
     /// Both blobs must hold an encoded value; a variant null is encoded too.
-    void decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output);
+    void decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output) const;
 
 private:
     DataTypePtr output_type;
@@ -50,7 +46,6 @@ private:
     VariantSettings settings;
     /// Set for `JSON`.
     std::shared_ptr<const JSONPathsFilter> filter;
-    TypedPathCasts typed_path_casts;
 };
 
 class VariantValueEncoder

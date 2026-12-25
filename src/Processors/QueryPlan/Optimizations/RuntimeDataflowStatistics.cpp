@@ -180,7 +180,7 @@ static std::pair<size_t, size_t> estimateCompressedColumnSize(const ColumnWithTy
     NullWriteBuffer null_buf;
     CompressedWriteBuffer compressed_buf(null_buf, codec);
     // To avoid spending too much time on serialization, we limit the number of rows to serialize.
-    const auto limit = std::max<size_t>(std::min(8192uz, column_to_write->size()), column_to_write->size() / 10);
+    const auto limit = std::max<size_t>(std::min(8192ul, column_to_write->size()), column_to_write->size() / 10);
     NativeWriter::writeData(*serialization, column_to_write, compressed_buf, nullptr, 0, limit, DBMS_TCP_PROTOCOL_VERSION);
     compressed_buf.finalize();
     // Return pair of (sample size, compressed size), note that both sizes are based on limited number of rows.
@@ -318,7 +318,7 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(Aggregat
     /// Then we will spend a lot of time serializing it, and the overhead will be too high.
     if (variant.type == AggregatedDataVariants::Type::without_key
         && std::ranges::any_of(
-            variant.aggregator->getParams().aggregates, [](const auto & agg_func) { return !agg_func.function->hasTrivialDestructor(); }))
+            variant.aggregator->getParams().aggregates, [](auto agg_func) { return !agg_func.function->hasTrivialDestructor(); }))
     {
         markUnsupportedCase();
         return;

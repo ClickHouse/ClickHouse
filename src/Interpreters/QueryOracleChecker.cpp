@@ -143,7 +143,6 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         /// `anyRespectNulls` / `anyLastRespectNulls` are aliases; these are the
         /// names they are registered under and are equally valid in a query.
         "any_respect_nulls", "anyLast_respect_nulls",
-        "groupArray_respect_nulls",
         "uniqHLL12", "uniqCombined", "uniqCombined64", "uniqTheta",
         /// Approximate quantile/median functions: State/Merge gives different results
         /// than direct computation due to approximate merging algorithms. Block both
@@ -360,13 +359,15 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     if (UserDefinedSQLFunctionFactory::instance().tryGet(name))
         /// SQL UDF determinism is not introspectable — treat as non-deterministic.
         return true;
-    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, context); is_deterministic && !*is_deterministic)
-        return true;
-
+    if (const auto udf_exec = UserDefinedExecutableFunctionFactory::tryGet(name, context))
+        if (!udf_exec->isDeterministic())
+            return true;
     return false;
 }
 
-/// Calls `f` on each child of `ast` until a call returns true, and returns whether one did.
+/// Calls `f` on each sub-AST of `ast` until a call returns true, and returns whether one did.
+/// Besides `children`, these are the `lambda` and `parameters` of `ASTColumnsApplyTransformer`:
+/// its `clone` copies them by hand rather than through `cloneChildren`, so neither is a child.
 template <typename F>
 bool anyChild(const ASTPtr & ast, F && f)
 {
@@ -374,6 +375,14 @@ bool anyChild(const ASTPtr & ast, F && f)
     {
         if (f(child))
             return true;
+    }
+    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+    {
+        for (const auto & member : {apply->lambda, apply->parameters})
+        {
+            if (member && f(member))
+                return true;
+        }
     }
     return false;
 }
@@ -574,15 +583,13 @@ bool hasArrayJoin(const ASTSelectQuery & select)
 /// correctly detects this divergence but the divergence is allowed, so we
 /// must skip these queries (issue #105743).
 /// Scan every slot of an ASTSelectQuery that can host a window function:
-/// SELECT list, `WITH` clause, QUALIFY clause, and named WINDOW definitions. The bare
+/// SELECT list, QUALIFY clause, and named WINDOW definitions. The bare
 /// `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
 /// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases.
 bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast);
 bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
 {
     if (select.select() && hasWindowFunctionWithoutOrderBy(select.select()))
-        return true;
-    if (select.with() && hasWindowFunctionWithoutOrderBy(select.with()))
         return true;
     if (select.qualify() && hasWindowFunctionWithoutOrderBy(select.qualify()))
         return true;
@@ -1106,7 +1113,7 @@ bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & c
             database = context->getCurrentDatabase();
         try
         {
-            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
+            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->shortName()}, context);
             if (storage && storage->getName() == "Distributed")
                 return true;
         }
@@ -1143,7 +1150,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
             /// Resolve the name as a read resolves it: a temporary view lives in the session
             /// namespace, not a database, and a `{name:Identifier}` placeholder has no name
             /// until substitution. A name that does not resolve cannot be proven safe.
-            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
+            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
             if (!resolved)
                 return true;
 
@@ -1299,7 +1306,7 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     if (const auto * table_id = ast->as<ASTTableIdentifier>();
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
-        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
         if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
@@ -1389,8 +1396,8 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
 
     /// `SELECT * APPLY any` (or `APPLY x -> any(x)`) aggregates every expanded
     /// column, but the aggregate is not an `ASTFunction` in the AST: the
-    /// transformer keeps a bare function name (or a lambda, which is not a call
-    /// of an aggregate function). Missing it routes an aggregating query into the non-aggregate
+    /// transformer keeps a bare function name (or a lambda that is not among its
+    /// children). Missing it routes an aggregating query into the non-aggregate
     /// oracles, where a partition over an empty WHERE still yields the one row
     /// every aggregate returns on no input — a false mismatch. Record the
     /// transformer itself as an aggregate: `hasAggregates` then reports it, and
@@ -1410,15 +1417,6 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
     }
 
     forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
-}
-
-/// The SELECT list may reference any `WITH` alias, so its aggregates and window functions count as the query's.
-SafeAggregateScan scanSelectListAndWith(const ASTSelectQuery & select)
-{
-    SafeAggregateScan data;
-    scanAggregatesSafe(select.with(), data);
-    scanAggregatesSafe(select.select(), data);
-    return data;
 }
 
 /// A sub-query runs on a thread group of its own context: code that takes the query context from the thread
@@ -1502,8 +1500,13 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (!scanSelectListAndWith(select).window_functions.empty())
-        return false;
+    if (select.select())
+    {
+        SafeAggregateScan data;
+        scanAggregatesSafe(select.select(), data);
+        if (!data.window_functions.empty())
+            return false;
+    }
 
     return true;
 }
@@ -1511,7 +1514,11 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
 
 bool QueryOracleChecker::hasAggregates(const ASTSelectQuery & select)
 {
-    return !scanSelectListAndWith(select).aggregates.empty();
+    if (!select.select())
+        return false;
+    SafeAggregateScan data;
+    scanAggregatesSafe(select.select(), data);
+    return !data.aggregates.empty();
 }
 
 
@@ -2031,8 +2038,13 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (!scanSelectListAndWith(select).window_functions.empty())
-        return false;
+    if (select.select())
+    {
+        SafeAggregateScan data;
+        scanAggregatesSafe(select.select(), data);
+        if (!data.window_functions.empty())
+            return false;
+    }
 
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;

@@ -95,25 +95,25 @@ struct AggregateFunctionSparkbarData
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinaryLittleEndian(min_x, buf);
-        writeBinaryLittleEndian(max_x, buf);
-        writeBinaryLittleEndian(min_y, buf);
-        writeBinaryLittleEndian(max_y, buf);
+        writeBinary(min_x, buf);
+        writeBinary(max_x, buf);
+        writeBinary(min_y, buf);
+        writeBinary(max_y, buf);
         writeVarUInt(points.size(), buf);
 
         for (const auto & elem : points)
         {
-            writeBinaryLittleEndian(elem.getKey(), buf);
-            writeBinaryLittleEndian(elem.getMapped(), buf);
+            writeBinary(elem.getKey(), buf);
+            writeBinary(elem.getMapped(), buf);
         }
     }
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinaryLittleEndian(min_x, buf);
-        readBinaryLittleEndian(max_x, buf);
-        readBinaryLittleEndian(min_y, buf);
-        readBinaryLittleEndian(max_y, buf);
+        readBinary(min_x, buf);
+        readBinary(max_x, buf);
+        readBinary(min_y, buf);
+        readBinary(max_y, buf);
         size_t size = 0;
         readVarUInt(size, buf);
 
@@ -121,8 +121,8 @@ struct AggregateFunctionSparkbarData
         Y y{};
         for (size_t i = 0; i < size; ++i)
         {
-            readBinaryLittleEndian(x, buf);
-            readBinaryLittleEndian(y, buf);
+            readBinary(x, buf);
+            readBinary(y, buf);
             insert(x, y);
         }
     }
@@ -281,7 +281,7 @@ private:
 
 public:
     AggregateFunctionSparkbar(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, make_intrusive<DataTypeString>())
+        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, std::make_shared<DataTypeString>())
         , width(params.empty() ? 0 : params.at(0).safeGet<UInt64>())
         , is_specified_range_x(params.size() >= 3)
         , begin_x(is_specified_range_x ? static_cast<X>(params.at(1).safeGet<X>()) : std::numeric_limits<X>::min())
@@ -356,10 +356,8 @@ template <typename ... TArgs>
 AggregateFunctionPtr createAggregateFunctionSparkbarImpl(const std::string & name, const IDataType & x_argument_type, const IDataType & y_argument_type, TArgs ... args)
 {
     WhichDataType which(y_argument_type);
-/// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
 #define DISPATCH(TYPE) \
-    if constexpr (sizeof(TYPE) < sizeof(UInt512)) \
-        if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
+    if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
     FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 

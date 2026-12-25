@@ -200,10 +200,10 @@ private:
     /// Registers an additional leased thread and returns its thread_num
     size_t upscale();
 
-    /// Unregisters specified thread from leased set.
-    /// ConcurrencyControlDownscales counts only a thread stopped because its preemption wait timed out:
-    /// a thread stopped by shutdown, or releasing its lease when it is done, is not resource contention.
-    void downscale(size_t thread_num, bool preemption_timed_out);
+    /// Unregisters specified thread from leased set
+    /// If shutdown is true, ConcurrencyControlDownscales profile event is not incremented
+    /// (shutdown-induced termination is normal, not resource contention)
+    void downscale(size_t thread_num, bool shutdown = false);
 
     /// Preempted thread set management
     void setPreempted(size_t thread_num);
@@ -228,7 +228,6 @@ private:
 
     /// Resource request failed.
     void failed(const std::exception_ptr & ptr);
-    void failImpl(std::unique_lock<std::mutex> & lock, const std::exception_ptr & ptr);
 
     /// Grant a slot and enqueue another resource request if necessary.
     void grant();
@@ -319,16 +318,10 @@ private:
             --running_count;
             if (last_running == thread_num)
             {
-                /// Scan down for the next running thread, `npos` if there is none.
-                last_running = boost::dynamic_bitset<>::npos;
-                for (size_t next = thread_num; next > 0;)
+                while (last_running-- > 0)
                 {
-                    --next;
-                    if (isRunning(next))
-                    {
-                        last_running = next;
+                    if (isRunning(last_running))
                         break;
-                    }
                 }
             }
         }
@@ -347,7 +340,7 @@ private:
     /// `granted > 0` implies a free slot_id exists, which `upscale()` relies on.
     Int64 granted = 0;
     ResourceCost consumed_ns = 0; /// Real consumption accumulated from renew() calls
-    ResourceCost requested_ns = 0; /// CPU time requested from the scheduler; `requested_ns - consumed_ns` is the budget left
+    ResourceCost requested_ns = 0; /// Consumption requested from the scheduler (requested <= consumed + quantum)
 
     /// Soft ceiling on the number of slots to request from the scheduler. Initialised
     /// from the constructor's `initial_max_slots_` argument (or `max_threads` for the
@@ -361,8 +354,8 @@ private:
     ///  - from 0 up to `max_threads` requests in "consuming" state (i.e. allocated by the scheduler);
     ///  - 0 or 1 request in "enqueued" state (i.e. sent to the scheduler, but not yet granted);
     /// RATIONALE:
-    /// The scheduler works with ResourceRequest objects. `CPULeaseAllocation` interacts with the scheduler intensively:
-    /// every consumed quantum (10ms) is reported to the scheduler.
+    /// The scheduler works with is a ResourceRequest. Old non-preemptive `CPUSlotsAllocation` has one-to-one mapping with a CPU slot.
+    /// But `CPULeaseAllocation` interact with the scheduler more intensively. Every consumed quantum (10ms) is reported to the scheduler.
     /// We want interaction to be as reactive as possible to minimize scheduling latencies.
     /// So instead of having one request for every thread, we have a chain (cyclic buffer) of requests.
     /// Newly granted requests are added to the `head`, while current consumption of ALL threads goes to the `tail` request.
@@ -377,18 +370,12 @@ private:
     public:
         RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink master_link_, ResourceLink worker_link_);
         void finish();
-        /// Finishes the oldest of `consuming` requests in consumption state, but gives back the latest expiry:
-        /// the remaining requests take the earliest ones
-        void finishKeepingEarliest(size_t consuming);
         void granted();
-        bool enqueue(ResourceCost cost, ResourceCost max_consumed_);
+        bool enqueue(ResourceCost cost, ResourceCost requested_ns_);
         /// Returns true if the pending request was removed before the scheduler processed it
         bool cancel(std::unique_lock<std::mutex> & lock);
         void scheduled();
         [[nodiscard]] ResourceCost getMaxConsumed() const { return tail->max_consumed; }
-        /// Requires at least one request in consumption state
-        [[nodiscard]] ResourceCost getNewestMaxConsumed() const;
-        [[nodiscard]] ResourceCost getEnqueuedCost() const { return head->cost; }
         [[nodiscard]] bool hasEnqueued() const { return enqueued; }
 
     private:

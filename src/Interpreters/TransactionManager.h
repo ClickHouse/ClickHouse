@@ -53,6 +53,7 @@ private:
     static Derived & createInstanceOrThrow();
 
     static inline std::atomic<Derived *> instance_raw_ptr;
+    /// It was supposed to be std::optional, but gcc fails to compile it for some reason.
     /// `no_destroy`: the members are constant-initialized, and skipping the exit-time destructor means
     /// no static initializer at all in the translation units including this header.
     [[clang::no_destroy]] static inline std::shared_ptr<Derived> instance_holder;
@@ -142,12 +143,7 @@ public:
     /// Releases locks that were acquired by transaction, releases snapshot, removes transaction from the list of active transactions.
     /// Normally it should not throw, but if it does for some reason (global memory limit exceeded, disk failure, etc)
     /// then we should terminate server and reinitialize it to avoid corruption of data structures. That's why it's noexcept.
-    /// `already_claimed` means the caller already won the rollback CAS via `claimRollbackFor`.
-    void rollbackTransaction(const MergeTreeTransactionPtr & txn, bool already_claimed = false) noexcept;
-
-    /// Claims the rollback without performing it. A successful claim obliges the caller to call
-    /// `rollbackTransaction` with `already_claimed`.
-    static bool claimRollbackFor(const MergeTreeTransactionPtr & txn) noexcept { return txn->claimRollback(); }
+    void rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept;
 
     /// Returns CSN if transaction with specified ID was committed and UnknownCSN if it was not.
     /// Returns NonTransactionalCSN for any non-transactional TID (sentinel or host-stamped)
@@ -155,8 +151,7 @@ public:
     ///
     /// On miss in the local `tid_to_csn` map, reads the Keeper `/log` tail directly before
     /// reporting UnknownCSN, so the returned UnknownCSN is authoritative ("not committed")
-    /// rather than "consumer is behind Keeper". A RUNNING transaction of this server is answered UnknownCSN
-    /// without the read. Throws on persistent Keeper error.
+    /// rather than "consumer is behind Keeper". Throws on persistent Keeper error.
     static CSN getCSN(const TransactionID & tid);
 
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.
@@ -231,7 +226,7 @@ public:
     TransactionsList getTransactionsList() const;
 
     /// Waits for provided CSN (and all previous ones) to be loaded from the log.
-    /// Returns false if waiting was interrupted by shutdown or a cancelled query.
+    /// Returns false if waiting was interrupted (e.g. by shutdown)
     bool waitForCSNLoaded(CSN csn) const { return txn_log.waitForCSNLoaded(csn); }
 
     bool isShuttingDown() const { return stop_flag.load(); }

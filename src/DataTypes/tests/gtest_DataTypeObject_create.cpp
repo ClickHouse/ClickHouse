@@ -266,7 +266,6 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
 {
     auto & factory = DataTypeFactory::instance();
 
-    /// A declared path answers its own name; the array sizes of the path it hangs off would leave it unreachable.
     auto array_collision = factory.get("JSON(a Array(UInt64), a.size0 String)");
     expectSubcolumnType(*array_collision, "a.size0", "String");
 
@@ -282,7 +281,7 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
     expectSubcolumnType(
         *special_name_collision, DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, "UInt8");
 
-    auto prefixed_name_collision = DB::make_intrusive<DataTypeObject>(
+    auto prefixed_name_collision = std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{{"^`obj`", factory.get("JSON(x UInt8)")}});
     expectSubcolumnType(*prefixed_name_collision, "^`obj`.x", "UInt8");
@@ -291,7 +290,7 @@ TEST(DataTypeObject, SubcolumnLookupPrefersTypedPath)
 TEST(DataTypeObject, SubcolumnLookupUsesCanonicalPathNames)
 {
     auto nested_type = DataTypeFactory::instance().get("JSON(x UInt8)");
-    auto object = DB::make_intrusive<DataTypeObject>(
+    auto object = std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{
             {"escaped.dot", nested_type},
@@ -312,7 +311,7 @@ TEST(DataTypeObject, SubcolumnLookupUsesCanonicalPathNames)
 
 TEST(DataTypeObject, SubcolumnLookupDefersToCustomSerialization)
 {
-    auto object = DB::make_intrusive<DataTypeObject>(
+    auto object = std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         DataTypeObject::TypedPathsMap{{"a", DataTypeFactory::instance().get("UInt8")}});
     auto serialization = object->getDefaultSerialization();
