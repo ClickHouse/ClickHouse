@@ -41,6 +41,7 @@ class MergeTreeWhereOptimizer : private boost::noncopyable
 public:
     MergeTreeWhereOptimizer(
         UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
+        UnorderedMapWithMemoryTracking<std::string, UInt64> column_uncompressed_sizes_,
         const StorageSnapshotPtr & storage_snapshot,
         ConditionSelectivityEstimatorPtr estimator_,
         const Names & queried_columns_,
@@ -108,6 +109,13 @@ private:
         /// column in this condition because this condition have bigger chances to be already satisfied by PK analysis.
         Int64 min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
 
+        /// Is some conjunct `column = constant` or `column IN set`?
+        bool keeps_finite_set_of_values = false;
+
+        /// The order of the conditions of equal cost outside the end of PREWHERE when a condition on a key column follows a range on an earlier key column.
+        /// Lower runs first: `=` and `IN` on the other columns, `=` and `IN` on the key columns behind the range, then the rest.
+        Int64 order_behind_key_range = 0;
+
         /// It can throw or is not deterministic, so it is moved to PREWHERE only after the conditions in front of it.
         bool must_follow_preceding_conditions = false;
 
@@ -126,13 +134,14 @@ private:
                 names += n.getColumnName();
             }
             return fmt::format(
-                "Condition(exp:{} viable: {}, expensive: {}, good: {}, min_position_in_primary_key: {}, estimated_row_count: {}, "
-                "columns_size: {}, is_runtime_filter: {}, bytes_per_rejected_row: {}, table_columns.size: {})",
+                "Condition(exp:{} viable: {}, expensive: {}, good: {}, min_position_in_primary_key: {}, order_behind_key_range: {}, "
+                "estimated_row_count: {}, columns_size: {}, is_runtime_filter: {}, bytes_per_rejected_row: {}, table_columns.size: {})",
                 names,
                 viable,
                 expensive,
                 good,
                 min_position_in_primary_key,
+                order_behind_key_range,
                 estimated_row_count,
                 columns_size,
                 is_runtime_filter,
@@ -143,7 +152,8 @@ private:
         [[nodiscard]] auto tuple() const
         {
             return std::make_tuple(
-                !viable, expensive, !good, -min_position_in_primary_key, is_runtime_filter, bytes_per_rejected_row, table_columns.size());
+                !viable, expensive, !good, -min_position_in_primary_key, is_runtime_filter, bytes_per_rejected_row, order_behind_key_range,
+                table_columns.size());
         }
 
         /// Is condition a better candidate for moving to PREWHERE?
@@ -187,6 +197,8 @@ private:
 
     [[nodiscard]] UInt64 getColumnsSize(const NameSet & columns) const;
 
+    /// The cost of a condition for the ordering. The columns in `columns_by_uncompressed_size` are charged by their uncompressed size.
+    [[nodiscard]] double estimateBytesPerRejectedRow(const Condition & condition, const NameSet & columns_by_uncompressed_size) const;
     [[nodiscard]] double approximateBytesPerRow(const NameSet & columns) const;
     [[nodiscard]] double approximateBytesPerRowAndColumn(const String & column) const;
 
@@ -225,7 +237,9 @@ private:
     const NameToIndexMap primary_key_names_positions;
     StorageMetadataPtr storage_metadata;
     LoggerPtr log;
+    /// The compressed sizes.
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_uncompressed_sizes;
     UInt64 total_size_of_queried_columns = 0;
     UInt64 total_rows = 0;
 };

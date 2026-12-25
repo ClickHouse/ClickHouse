@@ -82,6 +82,15 @@ double approximateBytesPerValueForType(const IDataType & type)
     return default_bytes_per_complex_value;
 }
 
+/// `String`, `Array` and the like, but not `LowCardinality`, whose rows are small indexes of the dictionary.
+bool canHaveWideValues(const IDataType & type)
+{
+    constexpr size_t max_narrow_value_size = 32;
+    if (type.lowCardinality())
+        return false;
+    return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
+}
+
 /// Find minimal position of any of the column in primary key.
 Int64 findMinPosition(const NameSet & condition_table_columns, const NameToIndexMap & primary_key_positions)
 {
@@ -159,6 +168,7 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_uncompressed_sizes_,
     const StorageSnapshotPtr & storage_snapshot,
     ConditionSelectivityEstimatorPtr estimator_,
     const Names & queried_columns_,
@@ -175,6 +185,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , storage_metadata(storage_snapshot->metadata)
     , log{log_}
     , column_sizes{std::move(column_sizes_)}
+    , column_uncompressed_sizes{std::move(column_uncompressed_sizes_)}
 {
     for (const auto & name : queried_columns)
     {
@@ -848,29 +859,17 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 /// A guard group cannot be split by key usability, so the prefix of the key counts each of its members that can use the key.
                 for (size_t idx : group.indices)
                 {
+                    const bool keeps_finite_set = keepsFiniteSetOfValues(infos[idx].node);
+                    cond.keeps_finite_set_of_values = cond.keeps_finite_set_of_values || keeps_finite_set;
                     if (infos[idx].may_use_primary_index)
                     {
-                        bool & keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
-                        keeps_finite_set = keeps_finite_set || keepsFiniteSetOfValues(infos[idx].node);
+                        bool & position_keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
+                        position_keeps_finite_set = position_keeps_finite_set || keeps_finite_set;
                     }
                 }
             }
 
-            /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
-            /// sort by cost / (1 - selectivity), i.e. cost per rejected row.
-            const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(cond.estimated_row_count);
-            if (total_rows == 0)
-                /// No statistics: fall back to pure I/O cost.
-                cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
-            else if (rejected_rows <= 0)
-                /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
-                cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
-            else if (total_size_of_queried_columns == 0)
-                /// Nothing measured (compact parts): the type estimate is too coarse to outrank
-                /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
-                cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
-            else
-                cond.bytes_per_rejected_row = approximateBytesPerRow(cond.table_columns) * static_cast<double>(total_rows) / rejected_rows;
+            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* columns_by_uncompressed_size = */ {});
 
             res.emplace_back(std::move(cond));
         }
@@ -927,19 +926,47 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     if (where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
     {
         Int64 min_valid_pk_pos = -1;
+        /// The last position of the key prefix with conditions, the ones behind a range included.
+        Int64 last_pk_pos = -1;
+        bool behind_range = false;
         for (const auto & [pk_pos, keeps_finite_set] : pk_positions)
         {
-            if (pk_pos != min_valid_pk_pos + 1)
+            if (pk_pos != last_pk_pos + 1)
                 break;
-            min_valid_pk_pos = pk_pos;
+            last_pk_pos = pk_pos;
+            if (!behind_range)
+                min_valid_pk_pos = pk_pos;
             /// The rows that pass a range on a key column are in general not sorted by the next key columns, so the key analysis usually cannot filter by them.
-            if (!keeps_finite_set)
-                break;
+            behind_range = behind_range || !keeps_finite_set;
         }
+        const bool has_key_columns_behind_range = last_pk_pos > min_valid_pk_pos;
+        /// The wide key columns up to the last one with a condition. The other key columns are as cheap to read as their compressed size tells.
+        NameSet wide_key_columns;
+        if (has_key_columns_behind_range)
+        {
+            const auto & primary_key = storage_metadata->getPrimaryKey();
+            for (size_t i = 0; i <= static_cast<size_t>(last_pk_pos); ++i)
+                if (canHaveWideValues(*primary_key.data_types[i]))
+                    wide_key_columns.insert(primary_key.column_names[i]);
+        }
+
         for (auto & cond : res)
         {
-            if (cond.min_position_in_primary_key > min_valid_pk_pos)
-                cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
+            const Int64 pk_pos = cond.min_position_in_primary_key;
+            if (pk_pos <= min_valid_pk_pos)
+                continue;
+            cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
+
+            if (!has_key_columns_behind_range)
+                continue;
+            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, wide_key_columns);
+
+            /// The sizes can be equal or unknown (compact parts). Then `=` and `IN` on the other columns run first,
+            /// then `=` and `IN` on the key columns from the last one, usually the most selective, to the first one, then the rest.
+            if (!cond.keeps_finite_set_of_values)
+                cond.order_behind_key_range = last_pk_pos + 2;
+            else if (pk_pos <= last_pk_pos)
+                cond.order_behind_key_range = 1 + last_pk_pos - pk_pos;
         }
         LOG_TRACE(log, "The min valid primary key position for moving to the tail of PREWHERE is {}", min_valid_pk_pos);
     }
@@ -1058,6 +1085,42 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const NameSet & columns) const
             size += column_sizes.at(column);
 
     return size;
+}
+
+double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, const NameSet & columns_by_uncompressed_size) const
+{
+    /// A sorted key column can compress to almost nothing, but reading it still means decompressing and comparing all its values.
+    /// That is expensive when the values are wide.
+    double extra_bytes = 0;
+    for (const auto & column : condition.table_columns)
+    {
+        if (!columns_by_uncompressed_size.contains(column))
+            continue;
+        auto compressed = column_sizes.find(column);
+        auto uncompressed = column_uncompressed_sizes.find(column);
+        if (compressed != column_sizes.end() && compressed->second != 0
+            && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second)
+            extra_bytes += static_cast<double>(uncompressed->second - compressed->second);
+    }
+
+    /// No statistics: fall back to pure I/O cost.
+    if (total_rows == 0)
+        return static_cast<double>(condition.columns_size) + extra_bytes;
+
+    /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
+    /// sort by cost / (1 - selectivity), i.e. cost per rejected row.
+    const double rejected_rows = static_cast<double>(total_rows) - static_cast<double>(condition.estimated_row_count);
+
+    /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
+    if (rejected_rows <= 0)
+        return std::numeric_limits<double>::infinity();
+
+    /// Nothing measured (compact parts): the type estimate is too coarse to outrank
+    /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
+    if (total_size_of_queried_columns == 0)
+        return static_cast<double>(condition.estimated_row_count);
+
+    return (approximateBytesPerRow(condition.table_columns) * static_cast<double>(total_rows) + extra_bytes) / rejected_rows;
 }
 
 double MergeTreeWhereOptimizer::approximateBytesPerRow(const NameSet & columns) const
