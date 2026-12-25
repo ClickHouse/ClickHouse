@@ -105,6 +105,7 @@ void MergeTreeLeaderElection::stop()
 {
     stopped.store(true, std::memory_order_release);
     wakeWaitersForLeaseRecords();
+    notifyFirstRunFinished();
 
     if (task)
         task->deactivate();
@@ -135,6 +136,21 @@ void MergeTreeLeaderElection::stop()
             }
         }
     }
+}
+
+void MergeTreeLeaderElection::notifyFirstRunFinished()
+{
+    {
+        std::lock_guard lock(first_run_mutex);
+        first_run_finished = true;
+    }
+    first_run_finished_cv.notify_all();
+}
+
+void MergeTreeLeaderElection::waitForFirstRun(std::chrono::milliseconds timeout) const
+{
+    std::unique_lock lock(first_run_mutex);
+    first_run_finished_cv.wait_for(lock, timeout, [this] { return first_run_finished; });
 }
 
 void MergeTreeLeaderElection::relinquishLeadership()
@@ -649,6 +665,8 @@ void MergeTreeLeaderElection::run()
             tryLogCurrentException(log, fmt::format("Cannot write the reader file at '{}'", reader_path));
         }
     }
+
+    notifyFirstRunFinished();
 
     if (!stopped.load(std::memory_order_acquire))
     {

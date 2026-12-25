@@ -172,6 +172,12 @@ public:
     /// progress. Used by user-facing write entry points (`assertNotReadonly`).
     void assertIsLeaderAndWritable() const;
 
+    /// Waits until the heartbeat task has finished its first run since `start`, the election is stopped, or
+    /// `timeout` has passed. A node that has created the lease of a new table is the writable leader after that
+    /// run: `start` only schedules it, so a command that runs right after it has created the table (`RESTORE`)
+    /// waits for it before it checks `isLeaderAndWritable`.
+    void waitForFirstRun(std::chrono::milliseconds timeout) const;
+
     /// A monotonically increasing counter incremented on every leadership acquisition (each
     /// follower -> leader transition). A write path captures this value when it is admitted /
     /// allocates block numbers and re-checks it before publishing the part: if leadership was
@@ -413,6 +419,12 @@ private:
     /// in flight when `stop` is called cannot re-enable leadership or fire the
     /// `on_leadership_change(true)` callback after shutdown has begun.
     std::mutex leadership_change_mutex;
+
+    /// See `waitForFirstRun`. The flag is guarded by `first_run_mutex`.
+    mutable std::mutex first_run_mutex;
+    mutable std::condition_variable first_run_finished_cv;
+    bool first_run_finished = false;
+    void notifyFirstRunFinished();
 
     /// Monotonic time of the last successful lease renewal.
     /// Used to detect stalled heartbeat threads.

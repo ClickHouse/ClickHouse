@@ -7510,6 +7510,13 @@ BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & d
 
 void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
+    /// A `RESTORE` may run right after it has created the table, and `startup` only schedules the first election:
+    /// wait for it, so that the only node of a new table restores into it as its leader instead of being refused
+    /// as a follower. If another node leads the table, the check below still refuses the restore.
+    if (leader_election_ptr && !leader_election_ptr->isLeaderAndWritable())
+        leader_election_ptr->waitForFirstRun(std::chrono::milliseconds(
+            (*getSettings())[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds()));
+
     /// Capture the leadership epoch BEFORE the admission gate, like `write` does: sampled after
     /// the gate, a `RESTORE` admitted under one lease that survives a lose-and-reacquire window
     /// and only then samples the epoch would inherit the new epoch without ever passing the new
