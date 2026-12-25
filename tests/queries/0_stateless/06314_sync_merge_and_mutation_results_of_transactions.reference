@@ -1,0 +1,8 @@
+merge	1	1
+t_merge	1	1
+t_mut	1	1
+MergeParts	0	0
+MutatePart	0	0
+t_merge	2000	2000
+t_mut	2000	6000
+t_plain	2000	2000
