@@ -17,6 +17,7 @@ namespace DB
 
 class ActionsDAG;
 class ReadFromMergeTree;
+class SourceStepWithFilter;
 
 struct IDescriptionHolder
 {
@@ -92,6 +93,9 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
+
+/// Whether each run of the read over the same parts gives the same rows, so more than one task can run it, each for itself.
+[[nodiscard]] bool givesSameRowsInEachRun(const SourceStepWithFilter & read);
 
 [[nodiscard]] bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag);
 

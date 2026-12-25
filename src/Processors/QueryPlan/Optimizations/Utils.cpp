@@ -207,6 +207,19 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
     return false;
 }
 
+bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
+{
+    const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
+    if (merge_tree_read && merge_tree_read->computesColumnsNonDeterministically())
+        return false;
+
+    const auto prewhere = read.getPrewhereInfo();
+    if (prewhere && dagContainsNonDeterministicFunction(prewhere->prewhere_actions))
+        return false;
+    const auto row_level_filter = read.getRowLevelFilter();
+    return !row_level_filter || !dagContainsNonDeterministicFunction(row_level_filter->actions);
+}
+
 namespace
 {
 
