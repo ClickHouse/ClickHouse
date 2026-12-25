@@ -21,15 +21,12 @@ namespace
 
 /** Reverse the sequence of code points in a UTF-8 encoded string.
   * The result may not match the expected result, because modifying code points (for example, diacritics) may be applied to another symbols.
-  *
-  * The string is split into units, and the order of the units is reversed. A unit is an ASCII byte, a lead byte with all the continuation
-  * bytes it announces, or a maximal run of bytes that are in no such sequence. The bytes inside a unit keep their order.
-  * A sequence starts with a byte that is not a continuation byte, so a run cannot form a sequence with the unit after it. The result is
-  * split into the same units, and the function is its own inverse for any bytes.
+  * On invalid UTF-8, each maximal run of bytes that are in no complete sequence is moved as a whole. A sequence never starts with
+  * a continuation byte, so a run cannot form a sequence with the unit after it, and the function is its own inverse for any bytes.
   */
 struct ReverseUTF8Impl
 {
-    /// Copies the ASCII byte or the complete sequence at `pos` to the place before `dst_end`, and moves both pointers.
+    /// The sequence at `pos` must be complete.
     static ALWAYS_INLINE void moveSequence(const UInt8 *& pos, UInt8 *& dst_end)
     {
         if (*pos < 0x80)
@@ -58,14 +55,13 @@ struct ReverseUTF8Impl
         }
     }
 
-    /// Reverses the units of a row that is valid UTF-8.
     static void reverseValid(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
         while (pos < end)
             moveSequence(pos, dst_end);
     }
 
-    /// The length of the ASCII byte or the multi-byte sequence at `pos`, or 0 if there is none.
+    /// Returns 0 if there is no complete sequence at `pos`.
     static size_t sequenceLength(const UInt8 * pos, const UInt8 * end)
     {
         const size_t length = UTF8::seqLength(*pos);
@@ -79,7 +75,6 @@ struct ReverseUTF8Impl
         return length;
     }
 
-    /// Reverses the units of a row with any bytes. Each turn moves ASCII bytes by 8, then a run, which may be empty, and then one sequence.
     static void reverseUnits(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
         while (true)
@@ -126,7 +121,7 @@ struct ReverseUTF8Impl
         res_data.resize(data.size());
         res_offsets.assign(offsets.begin(), offsets.end());
 
-        /// The rows are processed in blocks, so that their bytes stay in the cache between the validation and the reversal.
+        /// The bytes of a block stay in the cache between the validation and the reversal.
         static constexpr size_t max_block_rows = 1024;
         UInt8 valid[max_block_rows];
 
