@@ -12,6 +12,12 @@ INSERT INTO t_conversions
 SELECT toString(number % 10), if(number % 3 = 0, NULL, toString(number % 5)), toString(number % 4), toString(number % 7), number, if(number % 2 = 0, NULL, number)
 FROM numbers(100);
 
+SELECT 'Disabled by default in SQL';
+SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string, countIf(explain LIKE '%function_name: ifNull,%') AS if_null
+FROM (EXPLAIN QUERY TREE SELECT ifNull(toString(s), '') FROM t_conversions);
+
+SET optimize_redundant_conversions = 1;
+
 SELECT 'The values, the names and the types are the same';
 SELECT toString(s), ifNull(s, 'x'), ifNull(toString(s), ''), toString(ls), toTypeName(toString(ls)), toString(ns), ifNull(n, 0), ifNull(n = 5, 0)
 FROM t_conversions ORDER BY n LIMIT 2 FORMAT TSVWithNamesAndTypes;
@@ -58,4 +64,21 @@ SELECT 'The setting disables it';
 SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string, countIf(explain LIKE '%function_name: ifNull,%') AS if_null
 FROM (EXPLAIN QUERY TREE SELECT ifNull(toString(s), '') FROM t_conversions SETTINGS optimize_redundant_conversions = 0);
 
+SELECT 'Two calls of arrayJoin or of a function that is not deterministic remain two calls';
+SELECT count() FROM (SELECT [1, 2]::Array(UInt8) AS a) WHERE arrayJoin(a) > 0 AND arrayJoin(ifNull(a, [])) > 0;
+SELECT count() FROM (SELECT arrayJoin(a) AS x FROM (SELECT ['1', '2'] AS a) WHERE arrayJoin(arrayMap(e -> toString(e), a)) != '');
+SELECT rand(s) = rand(toString(s)) FROM t_conversions LIMIT 0;
+SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string
+FROM (EXPLAIN QUERY TREE SELECT rand(s), rand(toString(s)) FROM t_conversions);
+
 DROP TABLE t_conversions;
+
+SELECT 'A key that has the conversion is used when the setting is not changed';
+SET optimize_redundant_conversions = DEFAULT;
+DROP TABLE IF EXISTS t_wrapped_key;
+CREATE TABLE t_wrapped_key (p UInt8, s String, k UInt32)
+ENGINE = MergeTree ORDER BY (sipHash64(ifNull(p, 0)), sipHash64(toString(s)))
+SETTINGS index_granularity = 64;
+INSERT INTO t_wrapped_key SELECT toUInt8(intDiv(number, 1024)), toString(intDiv(number, 1024)), toUInt32(number % 1024) FROM numbers(8192);
+SELECT sum(k) FROM t_wrapped_key WHERE sipHash64(ifNull(p, 0)) = sipHash64(toUInt8(3)) SETTINGS force_primary_key = 1;
+DROP TABLE t_wrapped_key;

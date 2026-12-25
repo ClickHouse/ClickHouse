@@ -17,7 +17,13 @@ namespace DB
   * The value is the same without them, and so is whether it is a constant, but the column itself is what the analysis
   * of indexes and the other optimizations recognize.
   *
-  * Not done in a query with ROLLUP, CUBE or GROUPING SETS, where the keys must remain different expressions.
+  * Not done in a query with ROLLUP, CUBE or GROUPING SETS, where the keys must remain different expressions,
+  * and inside `arrayJoin` and the functions that are not deterministic, where two calls that differ by a conversion
+  * must remain two calls.
+  *
+  * Controlled by the setting `optimize_redundant_conversions`, which is off by default: the optimizations that match
+  * the expressions of a query with the stored expressions of a table, such as the key, compare them by names.
+  * If the setting is not changed, the pass runs for the queries of the LogsQL dialect.
   */
 class RemoveRedundantConversionsPass final : public IQueryTreePass
 {

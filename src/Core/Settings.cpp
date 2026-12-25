@@ -8240,10 +8240,12 @@ Rewrite `has` functions to `IN` when the first argument is a constant array. For
 Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('dict', 'b', key)` to avoid fetching unnecessary dictionary attributes. Supports positional (`.1`, `.2`, ...) and named (`.b`) access, and also applies to `dictGetOrDefault` when the default argument is a constant tuple or a `tuple(...)` of constants.
 )", 0, \
         {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
-    DECLARE(Bool, optimize_redundant_conversions, true, R"(
+    DECLARE(Bool, optimize_redundant_conversions, false, R"(
 Remove the conversions that do nothing, so that the optimizations of the value itself apply: `toString(x)` if `x` is a string, and `ifNull(x, c)` with a constant `c` if `x` cannot be `NULL`.
+
+It is disabled by default, because the analysis of indexes, projections and other optimizations match the expressions of a query with the expressions stored in a table, such as the key of a table, by their names, and the stored expressions are not changed. If the setting is not changed, it is enabled for the queries of the `logsql` dialect, which convert every field this way. The conversions are kept inside `arrayJoin` and the functions that are not deterministic, and in a query with `ROLLUP`, `CUBE` or `GROUPING SETS`.
 )", 0, \
-        {"27.1", false, true, "New setting"}) \
+        {"27.1", false, false, "New setting"}) \
     DECLARE(Bool, optimize_rewrite_like_perfect_affix, true, R"(
 Rewrite LIKE expressions with perfect prefix or suffix (e.g. `col LIKE 'ClickHouse%'`) to startsWith or endsWith functions (e.g. `startsWith(col, 'ClickHouse')`).
 )", 0, \

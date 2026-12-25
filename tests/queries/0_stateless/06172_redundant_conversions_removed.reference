@@ -1,3 +1,5 @@
+Disabled by default in SQL
+1	1
 The values, the names and the types are the same
 toString(s)	ifNull(s, \'x\')	ifNull(toString(s), \'\')	toString(ls)	toTypeName(toString(ls))	toString(ns)	ifNull(n, 0)	ifNull(equals(n, 5), 0)
 String	String	String	LowCardinality(String)	String	Nullable(String)	UInt64	UInt8
@@ -52,3 +54,9 @@ The keys of ROLLUP and GROUPING SETS remain different expressions
 1
 The setting disables it
 1	1
+Two calls of arrayJoin or of a function that is not deterministic remain two calls
+4
+4
+1
+A key that has the conversion is used when the setting is not changed
+523776
