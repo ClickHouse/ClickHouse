@@ -121,6 +121,12 @@
     let active, timer, pending;
     let nextSearch = 0;
 
+    // Mintlify can navigate in place, leaving the dialog over the destination.
+    function closeOnNavigation(event) {
+      if (modal && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) dialog.close();
+    }
+    fullSearch?.addEventListener('click', closeOnNavigation);
+
     function resultLink(id, url) {
       const link = element('a');
       link.href = 'https://clickhouse.com' + url;
@@ -130,10 +136,8 @@
           body: JSON.stringify({ id, url }),
         }).catch(error => console.warn('Search feedback failed:', error));
       }
-      link.addEventListener('click', event => {
-        feedback();
-        if (modal && !event.metaKey && !event.ctrlKey && !event.shiftKey) dialog.close();
-      });
+      link.addEventListener('click', feedback);
+      link.addEventListener('click', closeOnNavigation);
       link.addEventListener('auxclick', event => { if (event.button === 1) feedback(); });
       return link;
     }
