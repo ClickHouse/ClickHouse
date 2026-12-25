@@ -2589,7 +2589,8 @@ void writeColumnImpl(
             {
                 if (low_cardinality)
                 {
-                    /// Adding a value to the statistics again changes nothing.
+                    /// Adding a value to the statistics again changes nothing, except for a NaN:
+                    /// the statistics of a float column count every NaN (`nan_count`).
                     for (size_t i = 0; i < data_count; ++i)
                     {
                         UInt32 & page = entry_statistics_pages[batch_entries[i]];
@@ -2597,6 +2598,11 @@ void writeColumnImpl(
                         {
                             page = statistics_page;
                             page_statistics.add(converted[i]);
+                        }
+                        else if constexpr (std::is_floating_point_v<Value>)
+                        {
+                            if (std::isnan(converted[i]))
+                                page_statistics.add(converted[i]);
                         }
                     }
                 }
