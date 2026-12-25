@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # Tag justification:
 #   no-fasttest: needs the PostgreSQL database engine, which is built only with libpqxx.
 #   no-parallel: the `Alias` table resolves into a database at an unreachable host, so a concurrent server-wide
 #     `SYSTEM START|STOP <action>` would contact it.
+# Tag no-random-detach: the `ATTACH` of a table in a `PostgreSQL` database connects to an unreachable server
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: checks a hit in the query condition cache, which is cleared for a reattached table
 # Random settings limits: output_format_parquet_data_page_size=(65536, None)
 # - no-fasttest: writes and reads Parquet files
 
