@@ -107,7 +107,7 @@ DatabaseOrdinary::DatabaseOrdinary(
           pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
           "DatabaseOrdinary (" + name_ + ")",
           context_,
-          database_metadata_disk_settings_)
+          std::move(database_metadata_disk_settings_))
 {
 }
 
@@ -119,7 +119,7 @@ DatabaseOrdinary::DatabaseOrdinary(
     ContextPtr context_,
     DatabaseMetadataDiskSettings database_metadata_disk_settings_)
     : DatabaseOnDisk(name_, metadata_path_, data_path_, logger, context_)
-    , database_metadata_disk_settings(database_metadata_disk_settings_)
+    , database_metadata_disk_settings(std::move(database_metadata_disk_settings_))
 {
     if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::disk].value.empty())
         metadata_disk_ptr = getContext()->getDisk(database_metadata_disk_settings[DatabaseMetadataDiskSetting::disk].value);
@@ -283,8 +283,8 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
     /// An inline `disk(...)` definition is resolved only with `create_custom_disk`, because resolving it
     /// instantiates the custom disk. Without `lazy_load_tables` the table is loaded right after the metadata
     /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
-    /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
-    /// the flag is not looked for.
+    /// the disk (and read the substitutions file for an `include`) for a table that is otherwise deferred
+    /// until first access, so nullptr is returned instead and the flag is not looked for.
     if (create_query.storage)
     {
         if (auto * query_settings = create_query.storage->settings)
@@ -710,6 +710,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// A lazy proxy would hide the `Alias` type from the target-table access checks, so the alias's
     /// metadata could be read without a grant on the target. Load it eagerly, as for views.
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
+        return false;
+
+    /// A lazy proxy would hide the dictionary kind from the access checks of `DROP` and `RENAME`.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "Dictionary")
         return false;
 
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
