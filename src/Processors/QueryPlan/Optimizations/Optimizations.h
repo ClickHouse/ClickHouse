@@ -370,8 +370,8 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
 /// Pair deserialized local builds with their optimized joins and make unmatched builds inert.
-/// Returns whether any build kept its key.
-bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range);
+/// Returns the filter keys kept.
+NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range);
 /// Call after the runtime filters are pushed down and before `optimizePrewhere` moves them into the reading steps.
 void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node);
 /// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text

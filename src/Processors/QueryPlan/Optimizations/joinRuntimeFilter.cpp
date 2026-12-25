@@ -837,7 +837,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
             object_storage_read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
     };
 
-    if (delivered_filter_ids || read_step)
+    if (delivered_filter_ids)
     {
         const auto & source_step = *static_cast<const SourceStepWithFilter *>(frame.node->step.get());
         if (const auto & prewhere_info = source_step.getPrewhereInfo())
@@ -879,7 +879,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
 
 }
 
-bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range)
+NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range)
 {
     VectorWithMemoryTracking<QueryPlan::Node *> join_nodes;
     VectorWithMemoryTracking<BuildRuntimeFilterStep *> steps_to_pair;
@@ -901,9 +901,9 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
     }
 
     if (steps_to_pair.empty())
-        return false;
+        return {};
 
-    bool kept_any = false;
+    NameSet paired_keys;
     for (auto * node : join_nodes)
     {
         auto candidates = getBuildStepChain(node->children[1]);
@@ -954,15 +954,15 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
             if (track_key_range)
                 build_step->enableKeyRangeTracking();
 
+            paired_keys.insert(build_step->getFilterKey());
             build_step->finishPairing(/*keep_key=*/true);
-            kept_any = true;
         }
     }
 
     for (auto * build_step : steps_to_pair)
         if (build_step->needsPairing())
             build_step->finishPairing(/*keep_key=*/false);
-    return kept_any;
+    return paired_keys;
 }
 
 void collectAppliedJoinRuntimeFilters(const Stack & stack)

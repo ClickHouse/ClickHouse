@@ -443,7 +443,7 @@ void optimizeTreeSecondPass(
     const bool add_join_runtime_filters = optimization_settings.enable_join_runtime_filters && CurrentThread::tryGetQueryContext();
     /// A plan taken over the wire may already have filters, which the reads still have to register below.
     /// Called regardless of `add_join_runtime_filters`, so that without it the shipped filters are made inert.
-    const bool has_shipped_join_runtime_filters
+    const NameSet paired_join_runtime_filters
         = pairJoinRuntimeFilters(root, add_join_runtime_filters, optimization_settings.enable_join_runtime_filters_index_analysis);
     bool join_runtime_filters_were_added = false;
     traverseQueryPlan(stack, root,
@@ -480,14 +480,19 @@ void optimizeTreeSecondPass(
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
         if (join_runtime_filters_were_added)
             traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
+
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
+        /// (both the read-time index analysis and seal-gated reading consume them).
+        if (join_runtime_filters_were_added
+            && (optimization_settings.enable_join_runtime_filters_index_analysis
+                || optimization_settings.join_seal_gated_reading))
+            traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFilters(stack); });
     }
 
-    /// After the `__applyFilter` conjuncts settled, register them on the reading steps
-    /// (both the read-time index analysis and seal-gated reading consume them).
-    if ((join_runtime_filters_were_added || has_shipped_join_runtime_filters)
+    if (!paired_join_runtime_filters.empty()
         && (optimization_settings.enable_join_runtime_filters_index_analysis
             || optimization_settings.join_seal_gated_reading))
-        traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFilters(stack); });
+        collectDeliveredJoinRuntimeFilters(root, paired_join_runtime_filters);
 
     /// The runtime `FilterStep`s added and pushed down just above are invisible to the
     /// `updateQueryConditionCache` walk at the beginning of this function, but they change the
