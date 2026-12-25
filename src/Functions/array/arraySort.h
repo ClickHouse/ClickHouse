@@ -34,6 +34,9 @@ struct ArraySortImpl
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
 
+    /// See `IFunctionBase::isIdempotent`.
+    static bool isIdempotent(const ColumnsWithTypeAndName & arguments);
+
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
         return make_intrusive<DataTypeArray>(array_element);

@@ -19,6 +19,7 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TreeRewriter.h>
@@ -46,6 +47,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/transformTypesRecursively.h>
@@ -58,8 +60,10 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsCommon.h>
 #include <Core/Settings.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -91,6 +95,7 @@ namespace Setting
     extern const SettingsBool analyze_index_match_key_by_structure;
     extern const SettingsBool analyze_index_with_space_filling_curves;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsTimezone session_timezone;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
@@ -1432,6 +1437,171 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     return nullptr;
 }
 
+static bool castColumnWithoutNulls(
+    ColumnPtr & column, DataTypePtr & type, const DataTypePtr & target_type, bool & out_is_exact);
+static bool columnHoldsNull(const IColumn & column, const IDataType & type);
+
+/// Uses the properties of `f` for a comparison of `f(x, ...)` with constants, if the result has the type of `x`:
+///   - an involution: `f(x) = c` is `x = f(c)`. Both are returned, joined with `and`, because an index can be on `f(x)` or on `x`;
+///   - an idempotent function: `f(x) = c` is false for every `x` if `f(c)` is not `c`.
+/// The same for `notEquals` (only an involution), and for `in` and `notIn` with a literal set.
+/// `node` is a non-inverted condition of `inverted_dag` in a boolean context. Returns nullptr if there is nothing to change.
+static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
+    const ActionsDAG::Node & node, const String & name, ActionsDAG & inverted_dag, const ContextPtr & context)
+{
+    /// The rewrite runs before it is known which indexes exist, so it has to be cheap compared to the index analysis.
+    static constexpr size_t max_constants_bytes = 1024 * 1024;
+    static constexpr size_t max_set_rows = 1000;
+
+    const bool is_set = name == "in" || name == "notIn";
+    const bool is_negative = name == "notEquals" || name == "notIn";
+    if ((!is_set && !is_negative && name != "equals") || node.children.size() != 2)
+        return nullptr;
+
+    const auto * call = node.children[0];
+    const auto * constant = node.children[1];
+    if (!is_set && call->column)
+        std::swap(call, constant);
+
+    if (call->type != ActionsDAG::ActionType::FUNCTION || call->column || call->children.empty() || !constant->column)
+        return nullptr;
+
+    const auto & x = *call->children.front();
+    if (!isSameTypeWithTimeZones(*x.result_type, *call->result_type))
+        return nullptr;
+
+    ColumnsWithTypeAndName arguments;
+    for (const auto * child : call->children)
+        arguments.emplace_back(child->column, child->result_type, child->result_name);
+
+    const bool is_involution = call->function_base->isInvolution(arguments);
+    if (!is_involution && (is_negative || !call->function_base->isIdempotent(arguments)))
+        return nullptr;
+
+    if (!context->getSettingsRef()[Setting::optimize_idempotent_and_involutive_functions])
+        return nullptr;
+
+    ColumnPtr constants;
+    DataTypePtr constants_type;
+    FutureSet::Hash set_hash{};
+    if (is_set)
+    {
+        const auto * column_set = checkAndGetColumn<const ColumnSet>(&constant->column->getDataColumn());
+        const auto future_set = column_set ? column_set->getData() : nullptr;
+        const auto * literal_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+        if (!literal_set || literal_set->getTypes().size() != 1 || literal_set->getInputRowCount() > max_set_rows)
+            return nullptr;
+
+        const auto set = future_set->buildOrderedSetInplace(context);
+        if (!set || !set->hasExplicitSetElements())
+            return nullptr;
+
+        constants = set->getSetElements().front();
+        constants_type = set->getElementsTypes().front();
+        set_hash = literal_set->getHash();
+    }
+    else
+    {
+        constants = constant->column->getDataColumnPtr();
+        constants_type = constant->result_type;
+    }
+
+    const size_t rows = constants->size();
+    if (rows == 0 || constants->byteSize() > max_constants_bytes)
+        return nullptr;
+
+    /// Numbers are compared by value. For other types, a constant can be equal to several values of the type of `x`,
+    /// e.g. a `FixedString` to a `String` with or without the trailing zero bytes.
+    const auto type = removeLowCardinalityAndNullable(x.result_type);
+    const auto type_of_constants = removeLowCardinalityAndNullable(constants_type);
+    const auto is_number = [](const DataTypePtr & number_type) { return isInteger(number_type) || isFloat(number_type); };
+    if (!type->equals(*type_of_constants) && (is_set || !is_number(type) || !is_number(type_of_constants)))
+        return nullptr;
+
+    bool is_exact = false;
+    if (!castColumnWithoutNulls(constants, constants_type, x.result_type, is_exact) || !is_exact
+        || columnHoldsNull(*constants, *constants_type))
+        return nullptr;
+
+    /// `0.` and `-0.` are equal, but `f` and the hash functions of the indexes distinguish them. NaN is not equal to itself, but a set finds it.
+    if (hasTypeThatCanContainFloat(type))
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const Field value = (*constants)[i];
+            if (anyFieldSatisfies(value, isFloatZeroField) || anyFieldSatisfies(value, isNaNField))
+                return nullptr;
+        }
+    }
+
+    arguments.front().column = constants;
+    for (size_t i = 1; i < arguments.size(); ++i)
+        arguments[i].column = arguments[i].column->cloneResized(rows);
+
+    const auto calculate = [&]
+    {
+        return call->function_base->execute(arguments, call->result_type, rows, /* dry_run = */ false)->convertToFullColumnIfConst();
+    };
+
+    const auto add_comparison = [&](const ActionsDAG::Node & argument, const ColumnPtr & values) -> const ActionsDAG::Node &
+    {
+        const ColumnPtr column = castColumn({values, x.result_type, ""}, type);
+        const ActionsDAG::Node * values_node = nullptr;
+        if (is_set)
+        {
+            /// A set is identified by its hash and its name, so they must differ from those of the original set.
+            const auto hash = CityHash_v1_0_2::CityHash128WithSeed(call->result_name.data(), call->result_name.size(), set_hash);
+            auto set = std::make_shared<FutureSetFromTuple>(
+                hash, ASTPtr{}, ColumnsWithTypeAndName{{column, type, ""}}, /* transform_null_in = */ false, SizeLimits{});
+            values_node = &inverted_dag.addColumn(
+                ColumnConst::create(ColumnSet::create(1, std::move(set)), 0),
+                make_intrusive<DataTypeSet>(),
+                fmt::format("{}_{}", constant->result_name, call->result_name));
+        }
+        else
+        {
+            values_node = &inverted_dag.addColumn(
+                ColumnConst::create(column, 0),
+                type,
+                getConstantNameForIndexAnalysis(*column, type, /*remove_nullable_and_low_cardinality=*/ false));
+        }
+        return inverted_dag.addFunction(FunctionFactory::instance().get(name, context), {&argument, values_node}, "");
+    };
+
+    if (is_involution)
+    {
+        const auto * comparison = &add_comparison(x, calculate());
+        if (const auto * rewritten = tryRewriteIdempotentOrInvolutiveComparison(*comparison, name, inverted_dag, context))
+            comparison = rewritten;
+        return &inverted_dag.addFunction(FunctionFactory::instance().get("and", context), {&node, comparison}, "");
+    }
+
+    IColumn::Filter possible(rows);
+    if (const auto possible_results = call->function_base->getPossibleResults(arguments, rows))
+    {
+        for (size_t i = 0; i < rows; ++i)
+            possible[i] = possible_results->getBool(i);
+    }
+    else
+    {
+        const auto results = calculate();
+        for (size_t i = 0; i < rows; ++i)
+            possible[i] = results->compareAt(i, i, *constants, /* nan_direction_hint = */ 1) == 0;
+    }
+
+    const size_t num_possible = countBytesInFilter(possible);
+    if (num_possible == rows)
+        return nullptr;
+
+    if (num_possible == 0)
+    {
+        auto uint8_type = make_intrusive<DataTypeUInt8>();
+        return &inverted_dag.addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
+    }
+
+    return &add_comparison(*call, constants->filter(possible, num_possible));
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1625,9 +1795,14 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
+                    {
                         if (const auto * rewritten_inverse
                             = tryRewriteBooleanCondition(*res, func_name, inverted_dag, inputs_mapping, context))
                             res = rewritten_inverse;
+                        else if (const auto * rewritten_comparison
+                            = tryRewriteIdempotentOrInvolutiveComparison(*res, func_name, inverted_dag, context))
+                            res = rewritten_comparison;
+                    }
                     handled_inversion = true;
                 }
                 else
@@ -1658,8 +1833,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     }
 
                     if (!need_inversion && boolean_context)
+                    {
                         if (const auto * rewritten_clone = tryRewriteBooleanCondition(*res, name, inverted_dag, inputs_mapping, context))
                             res = rewritten_clone;
+                        else if (const auto * rewritten_comparison
+                            = tryRewriteIdempotentOrInvolutiveComparison(*res, name, inverted_dag, context))
+                            res = rewritten_comparison;
+                    }
                 }
             }
             break;

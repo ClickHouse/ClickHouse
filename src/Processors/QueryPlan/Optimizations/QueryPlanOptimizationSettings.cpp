@@ -108,6 +108,7 @@ namespace Setting
     extern const SettingsBool query_plan_push_down_limit_below_limit_by;
     extern const SettingsBool query_plan_top_k_through_join;
     extern const SettingsBool query_plan_top_k_through_array_join;
+    extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsBool optimize_min_max_from_files;
     extern const SettingsBoolForce query_plan_read_in_order_through_join;
     extern const SettingsBool optimize_aggregation_in_order_limit;
@@ -273,6 +274,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     split_filter = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_split_filter];
     merge_expressions = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_expressions];
     merge_filters = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_filters];
+    simplify_nested_functions
+        = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_idempotent_and_involutive_functions];
     push_limit_by_into_sort = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_limit_by_into_sort];
     push_down_limit_below_limit_by = from[Setting::query_plan_push_down_limit_below_limit_by];
     filter_push_down = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_filter_push_down];

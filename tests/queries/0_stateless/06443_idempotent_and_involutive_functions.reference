@@ -1,0 +1,218 @@
+-- The number of values for which the property does not hold
+Row 1:
+──────
+reverse:             0
+reverse_fixed:       0
+bitNot:              0
+bitNot_fixed:        0
+bitXor_fixed:        0
+lower:               0
+lower_fixed:         0
+upper:               0
+upper_fixed:         0
+initcap:             0
+initcap_fixed:       0
+lowerUTF8:           0
+upperUTF8:           0
+toValidUTF8:         0
+domain:              0
+trimLeft:            0
+trimRight:           0
+trimBoth:            0
+trimBoth_characters: 0
+toString:            0
+Row 1:
+──────
+negate_Int8:                        0
+negate_Int64:                       0
+negate_Int256:                      0
+negate_Float32:                     0
+negate_Float64:                     0
+negate_Decimal:                     0
+bitNot_Int8:                        0
+bitNot_UInt64:                      0
+byteSwap_Int8:                      0
+byteSwap_UInt64:                    0
+bitXor_Int64:                       0
+abs_Int8:                           0
+abs_Int256:                         0
+abs_Float64:                        0
+abs_Decimal:                        0
+least_Int64:                        0
+greatest_Float64:                   0
+greatest_Decimal:                   0
+least_String:                       0
+floor_Int8:                         0
+round_Int64:                        0
+floor_UInt64_negative_scale:        0
+ceil_UInt64_negative_scale:         0
+round_UInt64_negative_scale:        0
+roundBankers_UInt64_negative_scale: 0
+trunc_Int64_negative_scale:         0
+trunc_Decimal:                      0
+floor_Float64:                      0
+ceil_Float64:                       0
+trunc_Float64:                      0
+round_Float64:                      0
+roundBankers_Float64:               0
+toInt8:                             0
+toUInt128:                          0
+toFloat32:                          0
+toBFloat16:                         0
+toString:                           0
+cast:                               0
+Row 1:
+──────
+arrayReverse:     0
+reverse_array:    0
+reverse_tuple:    0
+arraySort:        0
+arrayReverseSort: 0
+arrayDistinct:    0
+toDecimal32:      0
+toDecimal128:     0
+toUUID:           0
+toIPv4:           0
+toIPv6:           0
+Row 1:
+──────
+toMonday:         0
+toStartOfMonth:   0
+toStartOfQuarter: 0
+toStartOfYear:    0
+toStartOfISOYear: 0
+toLastDayOfMonth: 0
+toDate:           0
+Row 1:
+──────
+toMonday:         0
+toStartOfMonth:   0
+toStartOfQuarter: 0
+toStartOfYear:    0
+toStartOfISOYear: 0
+toLastDayOfMonth: 0
+toDate32:         0
+max:              2299-12-31
+Row 1:
+──────
+toStartOfDay:            0
+toStartOfDay_time_zone:  0
+toStartOfHour:           0
+toStartOfFifteenMinutes: 0
+toStartOfTenMinutes:     0
+toStartOfFiveMinutes:    0
+toStartOfMinute:         0
+timeSlot:                0
+toMonday:                0
+toDateTime:              0
+toDateTime64:            0
+-- Nested calls: the number of calls in the plan
+idempotent	1
+idempotent, 3 calls	1
+idempotent, the inner call is used too	1
+idempotent, in a filter	1
+idempotent, LowCardinality	1
+idempotent, the type changes	1
+idempotent, a constant	1
+involution	0
+involution, 3 calls	1
+involution, Nullable	0
+involution, LowCardinality(Nullable)	0
+not changed: other constants	2
+not changed: other captured settings	2
+not changed: not idempotent	2
+not changed: the setting	2
+5
+3
+5
+k00120	k00120	02100k	12	String
+128	UInt8
+-- Index analysis: the granules that are left after each index
+involution, =	['1/20']
+involution, the constant is on the left	['1/20']
+involution, IN	['2/20']
+involution, numbers of other types	['20/20','1/20']
+involution, !=	['20/20','10/20']
+involution, NOT =	['20/20','10/20']
+involution, NOT IN	['20/20','10/20']
+involution, Nullable	['20/20','1/20']
+involution, LowCardinality	['20/20','1/20']
+involution, LowCardinality(Nullable)	['20/20','1/20']
+involution, an index on the function	['1/20']
+involution of an idempotent function	['1/20']
+involution of an idempotent function, impossible	[]
+idempotent, impossible	[]
+idempotent, impossible IN	[]
+idempotent, impossible or possible	['1/20']
+idempotent, possible	['20/20']
+idempotent, a part of the set is possible	['1/20']
+nested, an index on the function	['1/20']
+not used: the order	['20/20']
+not used: an inexact constant	['20/20']
+not used: a large set	['20/20']
+not used: the setting	['20/20']
+-- The results with and without the optimizations
+keys	1
+keys, !=	19999
+keys, <	4000
+keys, IN	2
+keys, IN with NULL	1
+keys, LowCardinality	1
+keys, LowCardinality(Nullable)	1
+keys, NOT =	19999
+keys, NOT IN	19998
+keys, NULL	0
+keys, Nullable	1
+keys, a large set	1001
+keys, idempotent	1
+keys, idempotent NOT	20000
+keys, idempotent OR	1
+keys, idempotent impossible	0
+keys, inexact	0
+keys, minmax	1
+keys, minmax !=	10000
+keys, minmax NOT IN	10000
+lower_keys, IN	1
+lower_keys, involution	1
+lower_keys, view	1
+reverse_keys	1
+special, Decimal	2
+special, FixedString	3
+special, FixedString, idempotent	1
+special, NaN	0
+special, floor	1
+special, floor impossible	0
+special, zero	2
+special, zero in a set	2
+keys	1
+keys, !=	19999
+keys, <	4000
+keys, IN	2
+keys, IN with NULL	1
+keys, LowCardinality	1
+keys, LowCardinality(Nullable)	1
+keys, NOT =	19999
+keys, NOT IN	19998
+keys, NULL	0
+keys, Nullable	1
+keys, a large set	1001
+keys, idempotent	1
+keys, idempotent NOT	20000
+keys, idempotent OR	1
+keys, idempotent impossible	0
+keys, inexact	0
+keys, minmax	1
+keys, minmax !=	10000
+keys, minmax NOT IN	10000
+lower_keys, IN	1
+lower_keys, involution	1
+lower_keys, view	1
+reverse_keys	1
+special, Decimal	2
+special, FixedString	3
+special, FixedString, idempotent	1
+special, NaN	0
+special, floor	1
+special, floor impossible	0
+special, zero	2
+special, zero in a set	2

@@ -102,6 +102,7 @@ struct QueryPlanOptimizationSettings
     bool split_filter;
     bool merge_expressions;
     bool merge_filters;
+    bool simplify_nested_functions;
     bool filter_push_down;
     bool filter_push_down_below_limit_by;
     bool propagate_predicate_across_join;

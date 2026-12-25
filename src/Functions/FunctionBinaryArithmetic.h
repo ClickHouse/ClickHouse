@@ -2733,6 +2733,33 @@ public:
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            /// Not for `Decimal`: the rescaling of the arguments can throw.
+            return std::ranges::all_of(sample_columns, [](const auto & argument)
+            {
+                const WhichDataType which(removeLowCardinalityAndNullable(argument.type));
+                return which.isInteger() || which.isFloat();
+            });
+        }
+        else
+            return false;
+    }
+
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (std::string_view(Name::name) == "bitXor")
+        {
+            const WhichDataType left(removeLowCardinalityAndNullable(sample_columns[0].type));
+            const WhichDataType right(removeLowCardinalityAndNullable(sample_columns[1].type));
+            return (left.isInteger() && right.isInteger()) || (left.isFixedString() && right.isFixedString());
+        }
+        else
+            return false;
+    }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         /// `gcd` and `lcm` throw for a zero value of either argument, so a constant argument does not make them safe.

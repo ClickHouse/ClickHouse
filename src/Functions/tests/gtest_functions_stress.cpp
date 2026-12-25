@@ -8,6 +8,7 @@
 #include <csignal>
 #include <pthread.h>
 #include <thread>
+#include <unordered_set>
 
 #include <base/demangle.h>
 #include <base/phdr_cache.h>
@@ -34,9 +35,11 @@
 #include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionGenerateRandomStructure.h>
 #include <Interpreters/CancellationChecker.h>
@@ -133,6 +136,8 @@ enum Problem
     P_BROKEN_DETERMINISM,
     P_BROKEN_INJECTIVITY,
     P_BROKEN_MONOTONICITY,
+    P_BROKEN_IDEMPOTENCE,
+    P_BROKEN_INVOLUTION,
     P_FIELD_COMPARISON_INCONSISTENCY,
     P_VALIDATION_INFRASTRUCTURE,
     P_TIMEOUT_NOT_HONORED,
@@ -166,6 +171,10 @@ std::pair<String, String> problemInfo(Problem p)
             "function threw from unexpected place or with unexpected error code, or misc test failure"};
         case P_BROKEN_INJECTIVITY: return {"broken_injectivity", "function said it's injective, but returned the same value on different inputs"};
         case P_BROKEN_MONOTONICITY: return {"broken_monotonicity", "function said it's monotonic, but returned nonmonotonic values"};
+        case P_BROKEN_IDEMPOTENCE: return {"broken_idempotence",
+            "function said it's idempotent, but f(f(x)) is not f(x), or f(x) throws for an x of the type of f(x)"};
+        case P_BROKEN_INVOLUTION: return {"broken_involution",
+            "function said it's an involution, but f(f(x)) is not x, or f(x) throws"};
         case P_FIELD_COMPARISON_INCONSISTENCY: return {"field_comparison_inconsistency",
             "Field-level comparison (accurateLess etc.) disagrees with IColumn::compareAt, e.g. due to NaN or type-specific logic"};
         case P_VALIDATION_INFRASTRUCTURE: return {"validation_infrastructure",
@@ -1149,6 +1158,15 @@ bool typeCanHaveNanOrIncomparableFields(const DataTypePtr & type)
     return found;
 }
 
+/// With a scale other than 0, the rounding of floats is not exactly idempotent: `floor(0.29, 2)` is 0.28, because `0.29 * 100` is
+/// less than 29. These functions implement `getPossibleResults` for this reason.
+bool isInexactRounding(const String & function_name, const ColumnsWithTypeAndName & args)
+{
+    static const std::unordered_set<String> rounding_functions = {"floor", "ceil", "trunc", "round", "roundBankers"};
+    return args.size() == 2 && rounding_functions.contains(function_name) && isFloat(removeLowCardinalityAndNullable(args[0].type))
+        && args[1].column->getInt(0) != 0;
+}
+
 bool isAnyArgumentDynamicallyTyped(const ColumnsWithTypeAndName & args)
 {
     bool found = false;
@@ -1872,6 +1890,14 @@ struct FunctionsStressTestThread
                 if (!bulk_exception)
                     stats.reportProblem(P_BULK_SUCCESS_BUT_ROW_ERROR, fmt::format("single-row query: {} multi-row query: {}; exception: {}", operation.describe(), operation.describe(true), getCurrentExceptionMessage(true)));
 
+                if (!operation.args.empty() && isSameTypeWithTimeZones(*result_type, *operation.args[0].type))
+                {
+                    if (resolved_function->isIdempotent(operation.args))
+                        stats.reportProblem(P_BROKEN_IDEMPOTENCE, fmt::format("{} exception: {}", operation.describe(), getCurrentExceptionMessage(true)));
+                    if (resolved_function->isInvolution(operation.args))
+                        stats.reportProblem(P_BROKEN_INVOLUTION, fmt::format("{} exception: {}", operation.describe(), getCurrentExceptionMessage(true)));
+                }
+
                 any_failed_row = row_idx;
                 continue;
             }
@@ -2120,6 +2146,97 @@ struct FunctionsStressTestThread
         }
     }
 
+    /// Checks `isIdempotent`, `isInvolution` and `getPossibleResults` by a second call with `result` as the first argument.
+    void checkSecondCall(FunctionStats & stats)
+    {
+        const bool idempotent = resolved_function->isIdempotent(valid_args);
+        const bool involution = resolved_function->isInvolution(valid_args);
+        if (!idempotent && !involution)
+            return;
+
+        const size_t num_rows = result->size();
+        Operation second_operation = operation;
+        auto & second_args = second_operation.args;
+        /// The result type can depend on which of the arguments are constant, so keep it as in the first call.
+        second_args[0].column = result->convertToFullColumnIfConst();
+        if (valid_args[0].column->isConst())
+            second_args[0].column = ColumnConst::create(second_args[0].column->cut(0, 1), num_rows);
+        second_args[0].type = result_type;
+
+        const auto report = [&](Problem problem, size_t row, const String & error)
+        {
+            stats.reportProblem(problem, fmt::format("{}; SELECT {}; SELECT {};", error, operation.formatFunctionCall(row), second_operation.formatFunctionCall(row)));
+        };
+
+        if (idempotent)
+        {
+            if (const auto possible_results = resolved_function->getPossibleResults(second_args, num_rows))
+            {
+                for (size_t row = 0; row < num_rows; ++row)
+                {
+                    if (!possible_results->getBool(row))
+                    {
+                        report(P_BROKEN_IDEMPOTENCE, row, "getPossibleResults says that the result is not possible");
+                        break;
+                    }
+                }
+            }
+        }
+
+        const bool check_idempotence = idempotent && !isInexactRounding(resolved_function->getName(), valid_args);
+        if (!check_idempotence && !involution)
+            return;
+
+        DataTypePtr second_type;
+        ColumnPtr second_result;
+        try
+        {
+            auto args_without_non_const_columns = second_args;
+            for (auto & arg : args_without_non_const_columns)
+                if (!arg.column->isConst())
+                    arg.column.reset();
+
+            const auto second_function = getOverloadResolver(testable_functions[operation.function_idx])->build(args_without_non_const_columns);
+            second_type = second_function->getResultType();
+            second_result = second_function->prepare(args_without_non_const_columns)->execute(second_args, second_type, num_rows, /*dry_run=*/ false);
+        }
+        catch (Exception & e)
+        {
+            if (isOuterGuardError(e.code()))
+                throw;
+            report(involution ? P_BROKEN_INVOLUTION : P_BROKEN_IDEMPOTENCE, 0, fmt::format("the second call failed: {}", getCurrentExceptionMessage(true)));
+            return;
+        }
+
+        second_result = second_result->convertToFullColumnIfConst();
+        const auto check = [&](Problem problem, const DataTypePtr & expected_type, const ColumnPtr & expected)
+        {
+            if (!isSameTypeWithTimeZones(*second_type, *expected_type))
+            {
+                report(problem, 0, fmt::format("the second call returned the type {} instead of {}", second_type->getName(), expected_type->getName()));
+                return;
+            }
+
+            const auto full_expected = expected->convertToFullColumnIfConst();
+            for (size_t row = 0; row < num_rows; ++row)
+            {
+                const auto value = valueToString(second_type, second_result, row);
+                const auto expected_value = valueToString(expected_type, full_expected, row);
+                /// `compareAt` does not distinguish `0.` and `-0.`, but the text does.
+                if (value != expected_value || second_result->compareAt(row, row, *full_expected, /*nan_direction_hint=*/ -1) != 0)
+                {
+                    report(problem, row, fmt::format("the second call returned {} instead of {}", value, expected_value));
+                    return;
+                }
+            }
+        };
+
+        if (check_idempotence)
+            check(P_BROKEN_IDEMPOTENCE, result_type, result);
+        if (involution)
+            check(P_BROKEN_INVOLUTION, valid_args[0].type, valid_args[0].column);
+    }
+
     void checkFunctionExecutionResults()
     {
         {
@@ -2183,6 +2300,8 @@ struct FunctionsStressTestThread
                 stats.reportProblem(P_UNEXPECTED_ERROR, fmt::format("isInjective mismatch between IFunctionOverloadResolver ({}) and IFunctionBase ({}); {}", resolver_injective, injective, operation.describe()));
             }
         }
+
+        checkSecondCall(stats);
 
         bool has_monotonicity = resolved_function->hasInformationAboutMonotonicity();
 

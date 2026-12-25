@@ -10,7 +10,9 @@
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
 #include <Functions/IFunction.h>
@@ -919,13 +921,41 @@ public:
             if (!arguments[1].column)
                 return {};
 
-            const Field scale = arguments[1].column->getField();
-            if ((scale.getType() != Field::Types::Int64 && scale.getType() != Field::Types::UInt64)
-                || !accurateLessOrEqual(Field(Int64(std::numeric_limits<Scale>::min())), scale)
-                || !accurateLessOrEqual(scale, Field(Int64(std::numeric_limits<Scale>::max()))))
+            if (!tryGetConstantScale(*arguments[1].column))
                 return {};
         }
         return false;
+    }
+
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        const auto scale = sample_columns.size() > 1 ? tryGetConstantScale(*sample_columns[1].column) : std::optional<Scale>(0);
+        if (!scale)
+            return false;
+
+        /// Next to the limits of a signed type, the result of rounding away from zero wraps around and is not a rounded value.
+        const WhichDataType which(removeLowCardinalityAndNullable(sample_columns[0].type));
+        return rounding_mode == RoundingMode::Trunc || which.isFloat() || which.isUInt() || (which.isInt() && *scale >= 0);
+    }
+
+    /// `floor`, `ceil` and `trunc` can change their own result: `floor(0.29, 2)` is 0.28, because `0.29 * 100` is less than 29.
+    /// But `round` does not: a result is the number nearest to `k / 10^N` with an integer `k`, and multiplied by 10^N again, it is
+    /// closer than 0.5 to `k`, if `k` is not too large.
+    [[nodiscard]] ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const override
+    {
+        const WhichDataType which(removeLowCardinalityAndNullable(arguments[0].type));
+        const auto scale = arguments.size() > 1 ? tryGetConstantScale(*arguments[1].column) : std::optional<Scale>(0);
+        if (!which.isFloat() || !scale || *scale == 0)
+            return nullptr;
+
+        /// `FloatRoundingLargeScale` computes in another way.
+        if (which.isBFloat16() || std::abs(*scale) > std::numeric_limits<UInt64>::digits10)
+            return ColumnUInt8::create(input_rows_count, UInt8(1));
+
+        const ColumnPtr values = removeNullable(arguments[0].column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality());
+        if (which.isFloat32())
+            return getPossibleResultsImpl(assert_cast<const ColumnFloat32 &>(*values), *scale, 0x1p22);
+        return getPossibleResultsImpl(assert_cast<const ColumnFloat64 &>(*values), *scale, 0x1p51);
     }
 
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override
@@ -978,6 +1008,36 @@ public:
         }
 
         return { .is_monotonic = true, .is_always_monotonic = true };
+    }
+
+private:
+    /// A constant scale for which the function does not throw (see `getRoundingScale`).
+    static std::optional<Scale> tryGetConstantScale(const IColumn & scale_column)
+    {
+        const Field scale = scale_column[0];
+        if ((scale.getType() != Field::Types::Int64 && scale.getType() != Field::Types::UInt64)
+            || !accurateLessOrEqual(Field(Int64(std::numeric_limits<Scale>::min())), scale)
+            || !accurateLessOrEqual(scale, Field(Int64(std::numeric_limits<Scale>::max()))))
+            return {};
+        return static_cast<Scale>(scale.safeGet<Int64>());
+    }
+
+    template <typename T>
+    static ColumnPtr getPossibleResultsImpl(const ColumnVector<T> & values, Scale scale, Float64 max_scaled_value)
+    {
+        const size_t rows = values.size();
+        const ColumnPtr scale_column = ColumnConst::create(ColumnVector<Scale>::create(1, scale), rows);
+        const ColumnPtr rounded = Dispatcher<T, RoundingMode::Round, TieBreakingMode::Auto>::apply(&values, scale_column.get());
+        const auto & rounded_data = assert_cast<const ColumnVector<T> &>(*rounded).getData();
+
+        auto res = ColumnUInt8::create(rows);
+        const Float64 power = std::pow(10.0, scale);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const T value = values.getElement(i);
+            res->getData()[i] = rounded_data[i] == value || !(std::abs(Float64(value)) * power < max_scaled_value);
+        }
+        return res;
     }
 };
 

@@ -41,6 +41,8 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName &) const override { return true; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// `FunctionReverse` covers String/FixedString/Tuple inputs — the

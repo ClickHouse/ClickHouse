@@ -32,6 +32,14 @@ public:
     {
     }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// The result, a date, cannot be the argument of a call with a time zone. Without extended results, a value outside of the range
+        /// of `Date` is clamped to its limit, which can be in the middle of the period.
+        const WhichDataType which(removeLowCardinalityAndNullable(sample_columns[0].type));
+        return sample_columns.size() == 1 && (which.isDate() || which.isDateTime() || enable_extended_results_for_datetime_functions);
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         /// `checkArguments(..., is_result_type_date_or_date32=true)` originally disallowed a

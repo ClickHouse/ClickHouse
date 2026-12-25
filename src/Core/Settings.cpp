@@ -6909,6 +6909,18 @@ A function tells where it is monotonic, and this is how an index is used for `fl
 Nothing else is changed: the comparison of the function is not replaced by a range of the expression, as the function with one comparison is faster than two comparisons, and indexes use the function as it is.
 )", 0, \
         {"27.1", false, true, "New setting to simplify a filter with a comparison of a monotonic function of a numeric expression and comparisons of the expression itself."}) \
+    DECLARE(Bool, optimize_idempotent_and_involutive_functions, true, R"(
+Use that a second call of a function can be redundant. A function `f` is idempotent if `f(f(x)) = f(x)`, for example `lower`, `trim`, `toDate` or `floor`. It is an involution if `f(f(x)) = x`, for example `reverse`, `bitNot` or `negate`.
+
+There are three optimizations:
+
+- Nested calls are simplified: `lower(lower(x))` is replaced by `lower(x)`, and `reverse(reverse(x))` by `x`. The calls can come from different queries, for example from a view and from a query that reads it.
+- Indexes on `x` are used for a comparison of an involution with a constant: for `reverse(x) = 'abc'`, the index analysis also uses `x = 'cba'`. This works for `=`, `!=`, `IN` and `NOT IN`.
+- Nothing is read for a comparison of an idempotent function with a constant that the function never returns, for example `lower(x) = 'ABC'`. This works for `=` and `IN`.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting to simplify nested calls of idempotent functions and involutions, and to use indexes for a comparison of such a function with a constant."}) \
     DECLARE(Bool, normalize_function_names, true, R"(
 Normalize function names to their canonical names
 )", 0, \

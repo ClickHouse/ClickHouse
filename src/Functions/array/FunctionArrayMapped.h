@@ -89,6 +89,12 @@ public:
             return Impl::is_boolean_valued;
         return false;
     }
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (requires { Impl::isIdempotent(sample_columns); })
+            return Impl::isIdempotent(sample_columns);
+        return false;
+    }
     [[nodiscard]] bool isDeterministic() const override { return IsDeterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return IsDeterministic; }
 
