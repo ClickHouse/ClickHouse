@@ -36,8 +36,10 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_executable_tables;
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool extremes;
     extern const SettingsSeconds max_execution_time;
 }
 
@@ -206,11 +208,23 @@ void StorageExecutable::readImpl(
     SelectQueryOptions input_query_options;
     input_query_options.allowCompoundTableIdentifierQualification(query_is_table_function_argument);
 
+    /// The caller's result filter and extremes apply to the result of the outer query, not to the input queries.
+    auto input_query_context = context;
+    const auto & context_settings = context->getSettingsRef();
+    if (!input_queries.empty()
+        && (context_settings[Setting::extremes] || !context_settings[Setting::additional_result_filter].value.empty()))
+    {
+        auto copy = Context::createCopy(context);
+        copy->setSetting("extremes", false);
+        copy->setSetting("additional_result_filter", String{});
+        input_query_context = std::move(copy);
+    }
+
     /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
     for (auto & input_query : input_queries)
     {
         QueryPipelineBuilder builder = InterpreterSelectQueryAnalyzer(
-            input_query, context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
+            input_query, input_query_context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
         inputs.emplace_back(QueryPipelineBuilder::getPipe(std::move(builder), resources));
     }
 
@@ -303,6 +317,8 @@ void registerStorageExecutable(StorageFactory & factory)
     StorageFactory::StorageFeatures storage_features;
     storage_features.supports_settings = true;
     storage_features.has_builtin_setting_fn = ExecutableSettings::hasBuiltin;
+    /// The input queries.
+    storage_features.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 2; };
 
     factory.registerStorage("Executable", [&](const StorageFactory::Arguments & args)
     {

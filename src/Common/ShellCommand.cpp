@@ -97,7 +97,7 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #include <unistd.h>
 
 #if defined(OS_DARWIN)
-#include <spawn.h>
+#    include <spawn.h>
 extern char ** environ;
 #endif
 
@@ -695,6 +695,15 @@ pid_t spawnDarwin(
     posix_spawn_file_actions_t actions;
     check(::posix_spawn_file_actions_init(&actions), "initialize file actions");
     SCOPE_EXIT({ ::posix_spawn_file_actions_destroy(&actions); });
+    if (config.pipe_stdin_only)
+    {
+        /// Inherit open standard streams unless the caller supplied a replacement in `handovers`.
+        for (int fd : {STDOUT_FILENO, STDERR_FILENO})
+        {
+            if (std::ranges::find(handovers, fd, &Handover::child_fd) == handovers.end() && ::fcntl(fd, F_GETFD) != -1)
+                check(::posix_spawn_file_actions_addinherit_np(&actions, fd), "inherit standard stream");
+        }
+    }
     for (size_t i = 0; i < handovers.size(); ++i)
         check(::posix_spawn_file_actions_adddup2(&actions, staged_fds[i], handovers[i].child_fd), describe(handovers[i].step));
     for (size_t i = 0; i < config.inherited_fds.size(); ++i)
@@ -709,7 +718,9 @@ pid_t spawnDarwin(
     sigset_t mask;
     sigemptyset(&mask);
     check(::posix_spawnattr_setsigmask(&attributes, &mask), "set signal mask");
-    short flags = POSIX_SPAWN_SETSIGMASK;
+    /// Another thread may be between opening a descriptor and setting `FD_CLOEXEC` on macOS.
+    /// Only the descriptors set up by the file actions may reach the child.
+    short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK;
     if (config.own_process_group)
     {
         check(::posix_spawnattr_setpgroup(&attributes, 0), "set process group");

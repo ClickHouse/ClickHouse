@@ -2518,10 +2518,7 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-        {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            dynamic_column->insertDefaultIfSizeIs(prev_size);
 
         return true;
     }
@@ -2751,7 +2748,7 @@ private:
         if (!is_root)
             path += '.';
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return parent_size;
@@ -2764,7 +2761,7 @@ private:
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;

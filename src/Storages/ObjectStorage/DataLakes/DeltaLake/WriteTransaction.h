@@ -68,6 +68,9 @@ private:
     std::unordered_set<String> write_timestamp_ntz_paths;
 
     void assertTransactionCreated() const;
+
+    /// Writes a checkpoint when `version` is a multiple of the table's `delta.checkpointInterval`. Never throws.
+    void writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const;
 };
 
 using WriteTransactionPtr = std::shared_ptr<WriteTransaction>;
