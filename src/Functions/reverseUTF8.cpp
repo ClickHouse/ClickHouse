@@ -2,6 +2,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
+#include <base/unaligned.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
@@ -28,36 +29,40 @@ namespace
   */
 struct ReverseUTF8Impl
 {
+    /// Copies the ASCII byte or the complete sequence at `pos` to the place before `dst_end`, and moves both pointers.
+    static ALWAYS_INLINE void moveSequence(const UInt8 *& pos, UInt8 *& dst_end)
+    {
+        if (*pos < 0x80)
+        {
+            --dst_end;
+            *dst_end = *pos;
+            ++pos;
+        }
+        else if (*pos < 0xE0)
+        {
+            dst_end -= 2;
+            memcpy(dst_end, pos, 2);
+            pos += 2;
+        }
+        else if (*pos < 0xF0)
+        {
+            dst_end -= 3;
+            memcpy(dst_end, pos, 3);
+            pos += 3;
+        }
+        else
+        {
+            dst_end -= 4;
+            memcpy(dst_end, pos, 4);
+            pos += 4;
+        }
+    }
+
     /// Reverses the units of a row that is valid UTF-8.
     static void reverseValid(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
         while (pos < end)
-        {
-            if (*pos < 0x80)
-            {
-                --dst_end;
-                *dst_end = *pos;
-                ++pos;
-            }
-            else if (*pos < 0xE0)
-            {
-                dst_end -= 2;
-                memcpy(dst_end, pos, 2);
-                pos += 2;
-            }
-            else if (*pos < 0xF0)
-            {
-                dst_end -= 3;
-                memcpy(dst_end, pos, 3);
-                pos += 3;
-            }
-            else
-            {
-                dst_end -= 4;
-                memcpy(dst_end, pos, 4);
-                pos += 4;
-            }
-        }
+            moveSequence(pos, dst_end);
     }
 
     /// The length of the ASCII byte or the multi-byte sequence at `pos`, or 0 if there is none.
@@ -74,23 +79,33 @@ struct ReverseUTF8Impl
         return length;
     }
 
-    /// Reverses the units of a row with any bytes.
+    /// Reverses the units of a row with any bytes. Each turn moves ASCII bytes by 8, then a run, which may be empty, and then one sequence.
     static void reverseUnits(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
-        while (pos < end)
+        while (true)
         {
-            const UInt8 * unit_end = pos + sequenceLength(pos, end);
-            if (unit_end == pos)
+            while (end - pos >= 8 && !(unalignedLoad<UInt64>(pos) & 0x8080808080808080ULL))
             {
-                do
-                    ++unit_end;
-                while (unit_end < end && !sequenceLength(unit_end, end));
+                dst_end -= 8;
+                ReverseImpl::reverseBytes8(pos, dst_end);
+                pos += 8;
             }
 
-            const size_t size = unit_end - pos;
-            dst_end -= size;
-            memcpy(dst_end, pos, size);
-            pos = unit_end;
+            const UInt8 * run_end = pos;
+            while (run_end < end && !sequenceLength(run_end, end))
+                ++run_end;
+
+            if (run_end != pos)
+            {
+                const size_t size = run_end - pos;
+                dst_end -= size;
+                memcpy(dst_end, pos, size);
+                pos = run_end;
+            }
+
+            if (pos == end)
+                break;
+            moveSequence(pos, dst_end);
         }
     }
 
