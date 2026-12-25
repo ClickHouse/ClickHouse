@@ -484,6 +484,30 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    libcxx_external_threading_jobs = Job.Config(
+        name=JobNames.LIBCXX_EXTERNAL_THREADING,
+        runs_on=[],
+        command="python3 ./ci/jobs/libcxx_external_threading_job.py {PARAMETER}",
+        run_in_docker="clickhouse/fasttest+--security-opt seccomp=unconfined",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=[
+                "./ci/jobs/libcxx_external_threading_job.py",
+                "./ci/jobs/fast_test.py",
+                "./base/libcxx-external-threading",
+                "./contrib/llvm-project",
+                "./contrib/libcxx-cmake",
+                "./contrib/libcxxabi-cmake",
+                "./contrib/silk",
+                "./contrib/silk-cmake",
+                "./cmake/cxx.cmake",
+            ],
+        ),
+        needs_submodules=True,
+    ).parametrize(
+        Job.ParamSet(parameter="release", runs_on=RunnerLabels.ARM_MEDIUM),
+        Job.ParamSet(parameter="tsan", runs_on=RunnerLabels.AMD_MEDIUM),
+        Job.ParamSet(parameter="asan", runs_on=RunnerLabels.AMD_MEDIUM),
+    )
     # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
@@ -797,8 +821,6 @@ class JobConfigs:
             # and SanitizerCoverage, and that image's allocated sections already exceed
             # 2 GiB - out of reach of x86-64's 32-bit displacements, which lld cannot
             # repair with thunks, while aarch64 addresses +-4 GiB and does thunk calls.
-            # The ~94 GiB of build output also does not fit the ~135 GiB free on
-            # `amd-large` (`m7i.8xlarge`).
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
@@ -1979,6 +2001,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2047,6 +2070,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
