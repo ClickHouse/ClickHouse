@@ -11745,6 +11745,11 @@ MutationCounters StorageReplicatedMergeTree::getMutationCounters() const
     return queue.getMutationCounters();
 }
 
+bool StorageReplicatedMergeTree::isMutationRegistered(const String & partition_id, Int64 mutation_version) const
+{
+    return queue.isMutationRegistered(partition_id, mutation_version);
+}
+
 void StorageReplicatedMergeTree::startBackgroundMovesIfNeeded()
 {
     if (areBackgroundMovesNeeded())

@@ -931,6 +931,9 @@ public:
     /// Returns the number of data mutations suitable for applying on the fly.
     virtual MutationCounters getMutationCounters() const = 0;
 
+    /// Whether the mutation of the partition was not removed, e.g. by `KILL MUTATION`.
+    virtual bool isMutationRegistered(const String & /* partition_id */, Int64 /* mutation_version */) const { return true; }
+
     /// Same as above but only returns projection parts
     ProjectionPartsVector getAllProjectionPartsVector(MergeTreeData::DataPartStateVector * out_states = nullptr, const std::function<bool()> & need_stop = {}) const;
 

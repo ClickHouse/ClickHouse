@@ -5875,6 +5875,12 @@ MutationCounters StorageMergeTree::getMutationCounters() const
     return mutation_counters;
 }
 
+bool StorageMergeTree::isMutationRegistered(const String & /* partition_id */, Int64 mutation_version) const
+{
+    std::lock_guard lock(currently_processing_in_background_mutex);
+    return current_mutations_by_version.contains(mutation_version);
+}
+
 void StorageMergeTree::startBackgroundMovesIfNeeded()
 {
     /// `changeSettings` calls this on a `storage_policy` change before the metadata commit. For a

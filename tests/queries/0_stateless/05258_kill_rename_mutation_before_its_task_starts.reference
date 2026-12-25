@@ -23,7 +23,11 @@ t_compact_patch	1
 all_0_0_0_1	ABORTED
 all_0_0_0_1	OK
 0
-all_0_0_1	1	0
+t_live	all_0_0_1	['_block_number','_block_offset','w','x']
+t_live_dotted	all_0_0_1	['v.a','w','x']
 1
-1	1
-0
+t_live	1	1
+t_live_dotted	1	1
+t_live	0
+t_live_dotted	0
+10	1	2

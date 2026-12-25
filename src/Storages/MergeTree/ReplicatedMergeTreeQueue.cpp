@@ -2678,6 +2678,13 @@ MutationCounters ReplicatedMergeTreeQueue::getMutationCounters() const
     return mutation_counters;
 }
 
+bool ReplicatedMergeTreeQueue::isMutationRegistered(const String & partition_id, Int64 mutation_version) const
+{
+    std::shared_lock lock(state_mutex);
+    auto it = mutations_by_partition.find(partition_id);
+    return it != mutations_by_partition.end() && it->second.contains(mutation_version);
+}
+
 MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
     const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version, Strings & mutation_ids) const
 {

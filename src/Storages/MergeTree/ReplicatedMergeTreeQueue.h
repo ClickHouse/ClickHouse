@@ -526,6 +526,8 @@ public:
 
     MutationCounters getMutationCounters() const;
 
+    bool isMutationRegistered(const String & partition_id, Int64 mutation_version) const;
+
     /// Mark finished mutations as done. If the function needs to be called again at some later time
     /// (because some mutations are probably done but we are not sure yet), returns true.
     bool tryFinalizeMutations(zkutil::ZooKeeperPtr zookeeper);
