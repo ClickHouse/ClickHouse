@@ -3925,19 +3925,61 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     Names names;
     UnorderedMapWithMemoryTracking<String, DataTypePtr> whole_types;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, DataTypePtr>>> nested_subcolumns;
+    UnorderedMapWithMemoryTracking<size_t, Names> struct_names_by_field;
     for (const auto & [subpath, type] : subcolumns)
     {
         auto [name, rest] = splitStructElementName(path, subpath, column_mapper);
-        /// Without the data lake schema, a name that is not a field of the struct (e.g. its null map) is left out of the hint.
-        if (!column_mapper && !findStructElementORCType(path, name, orc_type, column_mapper, ignore_case, field_ids_cache))
-            continue;
         if (!whole_types.contains(name) && !nested_subcolumns.contains(name))
+        {
+            if (!column_mapper)
+            {
+                /// Omit names that are not struct fields (e.g. a null map).
+                if (!orc_type || orc_type->getKind() != ORC::STRUCT)
+                    continue;
+                auto field = findORCStructFieldByName(orc_type, name, ignore_case);
+                if (!field)
+                    continue;
+                if (ignore_case && orc_type->getSubtype(*field)->getKind() == ORC::STRUCT)
+                    struct_names_by_field[*field].push_back(name);
+            }
             names.push_back(name);
+        }
         if (rest.empty())
-            whole_types[name] = type;
+        {
+            /// Merged paths are in precedence order, so keep the first hint for a repeated leaf.
+            if (ignore_case && !column_mapper)
+                whole_types.try_emplace(name, type);
+            else
+                whole_types[name] = type;
+        }
         else
             nested_subcolumns[name].emplace_back(rest, type);
     }
+
+    /// One physical struct receives one hint. Put the exact spelling (otherwise the first)
+    /// first so recursion can combine repeated children without losing the preferred leaf type.
+    bool merged_aliases = false;
+    for (const auto & [field, aliases] : struct_names_by_field)
+    {
+        /// Whole and partial requests compete for the same decoding. Leave that choice to the tuple matcher.
+        if (aliases.size() < 2 || std::ranges::any_of(aliases, [&](const auto & alias) { return whole_types.contains(alias); }))
+            continue;
+
+        merged_aliases = true;
+        auto exact = std::ranges::find(aliases, orc_type->getFieldName(field));
+        const auto & winner = exact == aliases.end() ? aliases.front() : *exact;
+        auto & merged = nested_subcolumns.at(winner);
+        for (const auto & alias : aliases)
+        {
+            if (alias == winner)
+                continue;
+            auto & requests = nested_subcolumns.at(alias);
+            merged.insert(merged.end(), requests.begin(), requests.end());
+            nested_subcolumns.erase(alias);
+        }
+    }
+    if (merged_aliases)
+        std::erase_if(names, [&](const auto & name) { return !whole_types.contains(name) && !nested_subcolumns.contains(name); });
 
     DataTypes types;
     types.reserve(names.size());
