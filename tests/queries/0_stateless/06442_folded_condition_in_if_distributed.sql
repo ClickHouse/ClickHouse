@@ -44,6 +44,16 @@ WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, 
 SELECT if((ID = 'b' AND ID = 'a') OR c, 'a', 'x') AS v FROM folded_condition GROUP BY (ID = 'b' AND ID = 'a') OR c ORDER BY v;
 WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') AS v, count() FROM folded_condition GROUP BY f;
 
+-- `optimize_if_chain_to_multiif` keeps the type of the chain, and a shard has to find that type too.
+SELECT if(ID = 'b' AND ID = 'a', 'a', if(ID = 'c' AND ID = 'd', 'b', 'x')) IN ('a', 'b') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r SETTINGS optimize_if_chain_to_multiif = 1;
+SELECT if(ID = 'b' AND ID = 'a', 'a', if(ID = 'a', 'b', 'x')) IN ('a', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_chain_to_multiif = 1;
+SELECT if(ID = 'b', 'a', if(ID = 'a', 'b', 'x')) IN ('a', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_chain_to_multiif = 1;
+SELECT if(ID = 'b', 'a', if(ID = 'a', 'b', NULL)) IN ('a', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_chain_to_multiif = 1;
+
+-- The settings of a subquery count, not the settings of the outer query.
+SELECT * FROM (SELECT if(ID = 'b', 'a', if(ID = 'a', 'b', 'x')) IN ('a', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r SETTINGS optimize_if_chain_to_multiif = 1, optimize_if_transform_const_strings_to_lowcardinality = 1)
+ORDER BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+
 -- A filter gets a constant, also when it shares the expression with `if`.
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') FROM folded_condition WHERE f)
 WHERE explain ILIKE '%if(materialize(0)%WHERE 0%';
