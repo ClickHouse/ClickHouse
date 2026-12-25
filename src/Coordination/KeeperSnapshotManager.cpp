@@ -2242,7 +2242,7 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
         }
     }
 
-    /// Not `setNumChildren`: a release build can have stored a wrong, even negative, counter.
+    /// A snapshot written by a release build can have a wrong, even negative, number of children.
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
         out_stats.num_children = num_children;
 
