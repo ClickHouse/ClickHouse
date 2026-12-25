@@ -31,8 +31,8 @@ show "HTTP, data in the query"
 echo "$row" | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query=${insert// /+}" --data-binary @-
 show "HTTP, data in the body"
 
-# With parallel replicas the insert runs with a copy of the query context, where they are off. The defaults use the copy.
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_parallel_replicas=1&max_parallel_replicas=3&parallel_replicas_mode=read_tasks&automatic_parallel_replicas_mode=0" \
+# With parallel replicas a synchronous insert runs with a copy of the query context, where they are off. The defaults use the copy.
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&async_insert=0&enable_parallel_replicas=1&max_parallel_replicas=3&parallel_replicas_mode=read_tasks&automatic_parallel_replicas_mode=0" \
     --data-binary "INSERT INTO t_nested_settings FORMAT JSONEachRow $row"
 echo "HTTP, parallel replicas"
 ${CLICKHOUSE_CLIENT} -q "SELECT k, n.a, n.b, p FROM t_nested_settings"
