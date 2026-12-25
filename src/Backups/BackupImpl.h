@@ -6,6 +6,7 @@
 #include <Backups/IBackupCoordination.h>
 #include <Backups/BackupInfo.h>
 #include <Common/Logger_fwd.h>
+#include <Common/SharedMutex.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -153,7 +154,7 @@ private:
     std::shared_ptr<const IBackup> getBaseBackupUnlocked() const TSA_REQUIRES(mutex);
 
     /// Returns the size and checksum of a file by its name without a leading slash, or null if there is no such file.
-    const SizeAndChecksum * findFileUnlocked(const String & file_name) const TSA_REQUIRES(mutex);
+    const SizeAndChecksum * findFileUnlocked(const String & file_name) const TSA_REQUIRES_SHARED(mutex);
 
     /// Checks that a new backup doesn't exist yet.
     void checkBackupDoesntExist() const;
@@ -255,7 +256,10 @@ private:
 
     std::shared_ptr<IBackupCoordination> coordination;
 
-    mutable std::mutex mutex;
+    /// Shared: the file maps it guards are filled in `open` and only read afterwards, so lookups take it shared.
+    /// Code that takes it after `open` to write takes it exclusively, as in `getBaseBackup`, `writeFilePack`,
+    /// `finalizeWriting`, `setIsCorrupted` and `close`.
+    mutable SharedMutex mutex;
 
     using SizeAndChecksum = std::pair<UInt64, UInt128>;
     std::map<String /* file_name */, SizeAndChecksum> file_names TSA_GUARDED_BY(mutex); /// Should be ordered alphabetically, see listFiles(). For empty files we assume checksum = 0.
@@ -278,20 +282,25 @@ private:
     String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
     String metadata_sha256; /// Set on read.
     time_t timestamp = 0;
-    size_t num_files = 0;
-    UInt64 total_size = 0;
-    size_t num_entries = 0;
-    UInt64 size_of_entries = 0;
-    UInt64 uncompressed_size = 0;
-    UInt64 compressed_size = 0;
+    /// Not guarded by `mutex`: independent counters, each read on its own by a reporting getter, so
+    /// nothing is gained by bumping them under the lock. `writeFile` runs once per file in the backup
+    /// thread pool and would otherwise take `mutex` exclusively twice per file for nothing else, which
+    /// a shared `mutex` makes more expensive than a plain one: `SharedMutex::unlock` wakes every waiter,
+    /// so writers that find it taken wake up only to queue again.
+    std::atomic<size_t> num_files = 0;
+    std::atomic<UInt64> total_size = 0;
+    std::atomic<size_t> num_entries = 0;
+    std::atomic<UInt64> size_of_entries = 0;
+    std::atomic<UInt64> uncompressed_size = 0;
+    std::atomic<UInt64> compressed_size = 0;
     /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
     /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
     mutable std::atomic<size_t> num_read_files = 0;
     mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
-    mutable std::optional<BackupInfo> base_backup_info;
-    mutable std::shared_ptr<const IBackup> base_backup;
-    mutable std::optional<UUID> base_backup_uuid;
+    mutable std::optional<BackupInfo> base_backup_info TSA_GUARDED_BY(mutex);
+    mutable std::shared_ptr<const IBackup> base_backup TSA_GUARDED_BY(mutex);
+    mutable std::optional<UUID> base_backup_uuid TSA_GUARDED_BY(mutex);
     /// Whether metadata has a marker to copy `S3` credentials from this backup locator to the base backup locator.
     bool base_backup_copy_s3_credentials_from_backup = false;
     std::shared_ptr<IArchiveReader> archive_reader;

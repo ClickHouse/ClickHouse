@@ -5,12 +5,15 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <unordered_set>
+
 
 namespace DB
 {
 class Context;
 using DatabaseAndTable = std::pair<DatabasePtr, StoragePtr>;
 class AccessRightsElements;
+class ASTCreateQuery;
 
 /** Allow to either drop table with all its data (DROP),
   * or remove information about table (just forget) from server (DETACH),
@@ -59,12 +62,25 @@ private:
     BlockIO executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait);
 
     BlockIO executeToTable(ASTDropQuery & query);
-    BlockIO executeToTableImpl(const ContextPtr& context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait);
+    /// `tables_left_to_drop`: for a query on a whole database, the tables it has not dropped yet, including this one.
+    BlockIO executeToTableImpl(
+        const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
+        const std::unordered_set<String> * tables_left_to_drop = nullptr);
+    BlockIO executeToTableFailedToLoad(
+        const ContextPtr & context_,
+        const ASTDropQuery & query,
+        const DatabasePtr & database,
+        const ASTCreateQuery & create,
+        DatabasePtr & db,
+        UUID & uuid_to_wait);
+
+    /// The `ignore_drop_queries_probability` testing knob.
+    [[nodiscard]] bool isDropIgnoredRandomly(const ASTDropQuery & query, bool is_drop_or_detach_database) const;
 
     static void waitForTableToBeActuallyDroppedOrDetached(const ASTDropQuery & query, const DatabasePtr & db, const UUID & uuid_to_wait, ContextPtr context_);
 
     BlockIO executeToDictionary(const String & database_name, const String & dictionary_name, ASTDropQuery::Kind kind, bool if_exists, bool is_temporary, bool no_ddl_lock);
 
-    BlockIO executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind);
+    BlockIO executeToTemporaryTable(const String & table_name, const ASTDropQuery & query);
 };
 }

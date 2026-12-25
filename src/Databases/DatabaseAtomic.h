@@ -22,14 +22,14 @@ class DatabaseAtomic : public DatabaseOrdinary
 {
 public:
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         const String & logger_name,
         ContextPtr context_,
         DatabaseMetadataDiskSettings database_metadata_disk_settings_ = {});
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         ContextPtr context_,
@@ -50,6 +50,10 @@ public:
 
     void dropTable(ContextPtr context, const String & table_name, bool sync) override;
     void dropTableImpl(ContextPtr context, const String & table_name, bool sync);
+
+    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & name) const override;
+    void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync) override;
+    void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently) override;
 
     void attachTable(ContextPtr context, const String & name, const StoragePtr & table, const String & relative_table_path) override;
     StoragePtr detachTable(ContextPtr context, const String & name) override;

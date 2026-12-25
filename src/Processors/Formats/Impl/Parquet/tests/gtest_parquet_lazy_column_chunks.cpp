@@ -19,9 +19,11 @@
 #include <thrift/protocol/TCompactProtocol.h>
 #include <thrift/transport/TBufferTransports.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <random>
 #include <thread>
@@ -1094,6 +1096,127 @@ TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddKeepsNoneOnException)
     EXPECT_EQ(kept.bytes(), entries.size() * KeptOffsetIndexes::entryBytes(*entries[0].offset_index));
     EXPECT_EQ(kept.get(4095, 1), entries[4095].offset_index);
 }
+
+/// A batch that fits the buckets allocates none, and a batch that does not throws before it keeps any entry: `add` doubles the map when it grows.
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddGrowsGeometrically)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    auto make_entries = [](size_t first, size_t count)
+    {
+        VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+        for (size_t i = first; i < first + count; ++i)
+            entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+        return entries;
+    };
+    constexpr size_t initial_entries = 16384;
+    constexpr size_t total_entries = 32768;
+    constexpr size_t batch_entries = 64;
+    ASSERT_TRUE(kept.add(make_entries(0, initial_entries)));
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    size_t batches_that_allocated_buckets = 0;
+    for (size_t i = initial_entries; i < total_entries; i += batch_entries)
+    {
+        const auto batch = make_entries(i, batch_entries);
+        /// The limit applies to both counters, which differ after `resetCounters` in an earlier test.
+        total_memory_tracker.setHardLimit(std::max(total_memory_tracker.get(), total_memory_tracker.getRSS()) + 65536);
+        try
+        {
+            ASSERT_TRUE(kept.add(batch));
+        }
+        catch (const Exception &)
+        {
+            for (size_t j = i; j < i + batch_entries; ++j)
+                ASSERT_EQ(kept.get(j, 1), nullptr);
+            ASSERT_EQ(kept.bytes(), i * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+            ++batches_that_allocated_buckets;
+            total_memory_tracker.setHardLimit(saved_hard_limit);
+            ASSERT_TRUE(kept.add(batch));
+        }
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+    }
+    restore_limits();
+
+    EXPECT_LE(batches_that_allocated_buckets, 1);
+    EXPECT_EQ(kept.bytes(), total_entries * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+    EXPECT_NE(kept.get(total_entries - 1, 1), nullptr);
+}
 #endif
+
+TEST(ParquetLazyColumnChunks, RowGroupIndexSelectsLikeLinearScan)
+{
+    constexpr size_t num_row_groups = 1000;
+    constexpr int64_t max_offset = 100000;
+    auto metadata = makeFileMetaData(num_row_groups, 2);
+    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
+    int64_t num_rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        /// Start offsets out of order, with duplicates, from the data page or from the dictionary page before it.
+        auto & meta = metadata.row_groups[i].columns[0].meta_data;
+        meta.__set_data_page_offset(int64_t(rng() % max_offset));
+        if (i % 2 == 0)
+            meta.__set_dictionary_page_offset(int64_t(rng() % max_offset) + 1);
+        else
+            meta.__isset.dictionary_page_offset = false;
+        metadata.row_groups[i].__set_num_rows(int64_t(rng() % 5));
+        num_rows += metadata.row_groups[i].num_rows;
+    }
+    metadata.__set_num_rows(num_rows);
+    const auto footer = makeFooter(metadata);
+    const auto first_column = parseColumns(*footer, {0})[0];
+
+    const auto starts = Reader::buildRowGroupStarts(*footer, *first_column);
+    const auto offsets = Reader::getRowGroupStartOffsets(*footer, first_column.get());
+    ASSERT_EQ(starts->size(), num_row_groups);
+    ASSERT_TRUE(std::is_sorted(starts->begin(), starts->end()));
+    for (const auto & [offset, row_group_idx] : *starts)
+        EXPECT_EQ(offset, offsets.at(row_group_idx));
+
+    std::vector<RowGroupByteRange> ranges = {
+        {0, 0}, {0, std::numeric_limits<UInt64>::max()}, {UInt64(max_offset) * 2, 10}, {50000, std::numeric_limits<UInt64>::max()}};
+    for (size_t i = 0; i < 200; ++i)
+        ranges.push_back({rng() % (max_offset + 1000), i % 10 == 0 ? std::numeric_limits<UInt64>::max() : rng() % 5000});
+    for (const auto & range : ranges)
+        EXPECT_EQ(Reader::selectByteRange(*starts, range), Reader::selectRowGroupsStartingInRange(offsets, range))
+            << range.offset << " " << range.length;
+
+    const auto first_rows = Reader::buildFirstRows(*footer);
+    ASSERT_EQ(first_rows->size(), num_row_groups + 1);
+    size_t rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        EXPECT_EQ((*first_rows)[i], rows);
+        rows += size_t(metadata.row_groups[i].num_rows);
+    }
+    EXPECT_EQ(first_rows->back(), size_t(num_rows));
+
+    /// Built once per shared file, from the same start rule.
+    SharedFileColumnChunks shared;
+    const auto shared_starts = Reader::getRowGroupStarts(*footer, shared);
+    EXPECT_EQ(*shared_starts, *starts);
+    EXPECT_EQ(Reader::getRowGroupStarts(*footer, shared), shared_starts);
+    const auto shared_first_rows = Reader::getFirstRows(*footer, shared);
+    EXPECT_EQ(*shared_first_rows, *first_rows);
+    EXPECT_EQ(Reader::getFirstRows(*footer, shared), shared_first_rows);
+
+    auto negative = metadata;
+    negative.row_groups[7].__set_num_rows(-1);
+    EXPECT_EQ(errorCode([&] { Reader::buildFirstRows(*makeFooter(negative)); }), ErrorCodes::INCORRECT_DATA);
+}
 
 #endif
