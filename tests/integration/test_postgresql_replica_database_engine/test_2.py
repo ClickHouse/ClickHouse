@@ -10,6 +10,7 @@ from helpers.postgres_utility import (
     create_postgres_schema,
     create_postgres_table_with_schema,
 )
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -620,11 +621,24 @@ def test_idle_in_transaction_session_timeout(started_cluster):
                 f"materialized_postgresql_tables_list = '{','.join(tables)}'"
             ],
         )
+        # Wait for the initial load while the timeout is still in effect.
         for table in tables:
-            check_tables_are_synchronized(instance, table)
+            assert_eq_with_retry(
+                instance,
+                f"SELECT count() FROM test_database.`{table}`",
+                "3000000",
+                retry_count=120,
+                sleep_time=1,
+                ignore_error=True,
+            )
     finally:
         pg_manager.execute("ALTER SYSTEM RESET idle_in_transaction_session_timeout")
         pg_manager.execute("SELECT pg_reload_conf()")
+
+    # Compare the data only after the timeout is reset: reading the expected result from PostgreSQL
+    # opens a transaction that may stay idle longer than the timeout in slow (sanitizer) builds.
+    for table in tables:
+        check_tables_are_synchronized(instance, table)
 
 
 if __name__ == "__main__":
