@@ -198,9 +198,8 @@ ProcessList::EntryPtr ProcessList::insert(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query id cannot be empty");
 
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
+    const IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
     std::shared_ptr<QueryStatus> query;
-
-    IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
 
     /// A query is registered first, then it waits for workload admission (a query slot and a memory reservation) without
     /// the lock, and then it is checked against the limits on the number of queries and counted in them. A waiting query is
@@ -508,7 +507,10 @@ void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, co
     /// Hold a shared_ptr to keep the storage alive for the duration of this call, in case of concurrent shutdown.
     auto workload_entity_storage = query_context->getWorkloadEntityStoragePtr();
     const String query_resource_name = workload_entity_storage->getQueryResourceName();
-    const String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+    /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+    String memory_reservation_resource_name;
+    if (query.query_kind != IAST::QueryKind::Backup && query.query_kind != IAST::QueryKind::Restore)
+        memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
     if (query_resource_name.empty() && memory_reservation_resource_name.empty())
         return;
 

@@ -6,6 +6,7 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -24,6 +25,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <Columns/IColumn.h>
 #include <bitset>
+#include <iterator>
 
 namespace DB
 {
@@ -1119,8 +1121,16 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
         size_t max_priority = 0;
         size_t max_depth = 0;
         size_t max_simple_nested_depth = 0;
-        for (const auto & variant : variant_type->getVariants())
+        /// A `GeometryCollection` alternative is tried after the alternatives that it can hold as members
+        /// (see `getVariantsOrderByPriority`), so it does not contribute to the priority of the `Variant` either:
+        /// otherwise a `Geometry` nested in an `Array`, `Map` or `Tuple` would raise the priority of the enclosing type
+        /// against its sibling alternatives, compared to the `Geometry` without the collection.
+        const auto & variants = variant_type->getVariants();
+        const bool skip_collections = std::any_of(variants.begin(), variants.end(), [](const DataTypePtr & variant) { return !isGeometryCollectionType(*variant); });
+        for (const auto & variant : variants)
         {
+            if (skip_collections && isGeometryCollectionType(*variant))
+                continue;
             auto [variant_max_depth, variant_priority, variant_simple_nested_depth] = getTypeTextDeserializePriority(variant, nested_depth, simple_nested_depth, priority_map);
             max_priority = std::max(variant_priority, max_priority);
             max_depth = std::max(variant_max_depth, max_depth);
@@ -1144,13 +1154,39 @@ VectorWithMemoryTracking<size_t> getVariantsOrderByPriority(const DataTypes & va
     priorities.reserve(variant_types.size());
     VectorWithMemoryTracking<size_t> order;
     order.reserve(variant_types.size());
+    /// `GeometryCollection` is an array of a `Variant` of the other geo types, so it accepts the text of every
+    /// geo type that is an array: `[(0,0),(3,4)]` is a `LineString`, and it is a collection of two points as well.
+    /// By the depth of nesting it would be tried before them, and their values would be read as collections.
+    /// So it is tried after the alternatives that it can hold as members: a text is read as a collection only if none
+    /// of them accepts it (for example, if the members are of different kinds). In `Geometry` it is the last candidate.
+    /// It is also excluded from the sorting, so that the other alternatives of `Geometry` keep exactly the order
+    /// that they had before the collection was added, also among the alternatives with equal priorities.
+    VectorWithMemoryTracking<size_t> collections;
     for (size_t i = 0; i != variant_types.size(); ++i)
     {
         priorities.push_back(getTypeTextDeserializePriority(variant_types[i], 0, 0, priority_map));
-        order.push_back(i);
+        if (isGeometryCollectionType(*variant_types[i]))
+            collections.push_back(i);
+        else
+            order.push_back(i);
     }
 
     std::sort(order.begin(), order.end(), [&](size_t left, size_t right) { return priorities[left] > priorities[right]; });
+
+    for (size_t collection : collections)
+    {
+        /// The place by the priority (so the collection is still tried before a `String`, which accepts everything),
+        /// but after the last alternative with the structure of a member.
+        auto position = order.begin();
+        for (auto it = order.begin(); it != order.end(); ++it)
+        {
+            if (priorities[*it] > priorities[collection] || hasStructureOfGeometryCollectionMember(*variant_types[*it]))
+                position = std::next(it);
+        }
+
+        order.insert(position, collection);
+    }
+
     return order;
 }
 
