@@ -52,7 +52,7 @@ PromQL alerting is an optional add-on in private preview. You need these compone
 
 ClickHouse grants pull access to an IAM role in your AWS account. You need the role even if your cluster runs outside AWS.
 
-1. Create an IAM role for ECR access, as in [step 1 of Deploy ClickHouse Private on AWS](https://clickhouse.com/docs/cloud/clickhouse-private/tutorials/deploy-aws#step-1-create-iam-role-for-ecr-access). On Amazon EKS, you can instead use the role your nodes already pull images with, or an IRSA or Pod Identity service account. Either way, the role needs this policy. Replace `<clickhouse-account-id>` with the ClickHouse AWS account ID from your ClickHouse contact:
+1. Create an IAM role for ECR access, as in [step 1 of Deploy ClickHouse Private on AWS](https://clickhouse.com/docs/cloud/clickhouse-private/tutorials/deploy-aws#step-1-create-iam-role-for-ecr-access). On Amazon EKS, to pull the images directly into the cluster, use the role that the kubelet pulls images with: the node IAM role, or the pod execution role on Fargate. An IRSA or Pod Identity role of a service account does not take part in image pulls, so granting access only to such a role leaves the pods in `ImagePullBackOff`. Such a role is enough only for a job that copies the images into your own registry. Either way, the role needs this policy. Replace `<clickhouse-account-id>` with the ClickHouse AWS account ID from your ClickHouse contact:
 
     ```json
     {
