@@ -943,11 +943,14 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
             if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table
                 && build_step->allowsNotExactFilter()
                 && !std::ranges::contains(descriptors, build_step->getFilterKey(), &SharedRuntimeFilterDescriptor::filter_key))
-                descriptors.push_back(SharedRuntimeFilterDescriptor{
-                    .filter_key = build_step->getFilterKey(),
-                    .build_key_name = build_step->getFilterColumnName(),
-                    .common_type = build_step->getFilterColumnType(),
-                    .filter_type = build_step->getFilterColumnType()});
+            {
+                SharedRuntimeFilterDescriptor descriptor;
+                descriptor.filter_key = build_step->getFilterKey();
+                descriptor.build_key_name = build_step->getFilterColumnName();
+                descriptor.common_type = build_step->getFilterColumnType();
+                descriptor.filter_type = build_step->getFilterColumnType();
+                descriptors.push_back(std::move(descriptor));
+            }
             if (track_key_range)
                 build_step->enableKeyRangeTracking();
 
