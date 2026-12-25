@@ -39,6 +39,11 @@ DROP TABLE IF EXISTS dist_nullable_u8_lc_bool;
 DROP TABLE IF EXISTS dist_u8_plain_array_bool;
 DROP TABLE IF EXISTS t_lc_u8;
 DROP TABLE IF EXISTS dist_lc_u8_lc_bool;
+DROP TABLE IF EXISTS dist_u8_saf_bool;
+DROP TABLE IF EXISTS dist_lc_u8_saf_bool;
+DROP TABLE IF EXISTS dist_enum_saf_bool;
+DROP TABLE IF EXISTS t_tuple_bool;
+DROP TABLE IF EXISTS dist_tuple_bool;
 
 CREATE TABLE t_str (s String) ENGINE = MergeTree ORDER BY s;
 INSERT INTO t_str SELECT toString(number % 21) FROM numbers(100);
@@ -216,7 +221,27 @@ CREATE TABLE t_lc_u8 (v LowCardinality(UInt8)) ENGINE = MergeTree ORDER BY tuple
 INSERT INTO t_lc_u8 VALUES (1), (2);
 CREATE TABLE dist_lc_u8_lc_bool (v LowCardinality(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_lc_u8);
 SELECT DISTINCT v FROM dist_lc_u8_lc_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `SimpleAggregateFunction(any, Bool)` is a `UInt8` named differently from `Bool`, and its cast collapses values the same way.
+CREATE TABLE dist_u8_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT v FROM dist_u8_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+SELECT v FROM dist_u8_saf_bool GROUP BY v SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE dist_lc_u8_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_lc_u8);
+SELECT DISTINCT v FROM dist_lc_u8_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE dist_enum_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_enum);
+SELECT DISTINCT v FROM dist_enum_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- Inside a `Tuple` only the element cast to `Bool` matters: an unchanged `Bool` element next to a
+-- `Bool` to `UInt8` one keeps every value, while a `UInt8` to `Bool` element is refused.
+CREATE TABLE t_tuple_bool (v Tuple(Bool, Bool), w Tuple(UInt8, UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_tuple_bool VALUES ((true, false), (1, 1)), ((false, false), (1, 2));
+CREATE TABLE dist_tuple_bool (v Tuple(UInt8, Bool), w Tuple(UInt8, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_tuple_bool);
+SELECT count() FROM (SELECT DISTINCT v FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1);
+SELECT DISTINCT w FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
+DROP TABLE dist_tuple_bool;
+DROP TABLE t_tuple_bool;
+DROP TABLE dist_enum_saf_bool;
+DROP TABLE dist_lc_u8_saf_bool;
+DROP TABLE dist_u8_saf_bool;
 DROP TABLE dist_lc_u8_lc_bool;
 DROP TABLE t_lc_u8;
 DROP TABLE dist_u8_plain_array_bool;

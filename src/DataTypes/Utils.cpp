@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
@@ -310,24 +311,43 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
 namespace
 {
 
-/// Whether `type` is `Bool` or has a `Bool` anywhere inside it.
-bool containsBool(const IDataType & type)
+/// `Bool` and `SimpleAggregateFunction(any, Bool)` are both a `UInt8` with a custom name, and the
+/// cast to either maps every non-zero value to `true`.
+bool isBoolLike(const IDataType & type)
 {
-    if (type.getName() == "Bool")
-        return true;
-    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
-        return containsBool(*nullable->getNestedType());
-    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
-        return containsBool(*low_cardinality->getDictionaryType());
-    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
-        return containsBool(*array->getNestedType());
-    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
-        return containsBool(*map->getKeyType()) || containsBool(*map->getValueType());
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
-        return std::ranges::any_of(tuple->getElements(), [](const auto & element) { return containsBool(*element); });
-    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
-        return std::ranges::any_of(variant->getVariants(), [](const auto & element) { return containsBool(*element); });
-    return false;
+    return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type);
+}
+
+/// For `from` and `to` that are `equals`, whether no non-`Bool` value is cast to a `Bool` anywhere
+/// inside them. `equals` ignores custom names and the wrappers' `equals` only compare their nested
+/// types, so both sides have the same shape and are walked in parallel. A `Variant` is not walked:
+/// its cast matches the variants by name and throws on a mismatch rather than relabeling values.
+bool keepsBoolValues(const IDataType & from, const IDataType & to)
+{
+    if (isBoolLike(to))
+        return isBoolLike(from);
+    if (const auto * to_nullable = typeid_cast<const DataTypeNullable *>(&to))
+        return keepsBoolValues(*assert_cast<const DataTypeNullable &>(from).getNestedType(), *to_nullable->getNestedType());
+    if (const auto * to_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&to))
+        return keepsBoolValues(
+            *assert_cast<const DataTypeLowCardinality &>(from).getDictionaryType(), *to_low_cardinality->getDictionaryType());
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(&to))
+        return keepsBoolValues(*assert_cast<const DataTypeArray &>(from).getNestedType(), *to_array->getNestedType());
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(&to))
+    {
+        const auto & from_map = assert_cast<const DataTypeMap &>(from);
+        return keepsBoolValues(*from_map.getKeyType(), *to_map->getKeyType())
+            && keepsBoolValues(*from_map.getValueType(), *to_map->getValueType());
+    }
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(&to))
+    {
+        const auto & from_elements = assert_cast<const DataTypeTuple &>(from).getElements();
+        const auto & to_elements = to_tuple->getElements();
+        for (size_t i = 0; i < to_elements.size(); ++i)
+            if (!keepsBoolValues(*from_elements[i], *to_elements[i]))
+                return false;
+    }
+    return true;
 }
 
 }
@@ -335,11 +355,10 @@ bool containsBool(const IDataType & type)
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
 {
     /// `Bool` is a `UInt8` with a custom name, so `equals` does not tell them apart, but casting to
-    /// `Bool` maps every non-zero value to `true`. The wrappers' `equals` only compare their nested
-    /// types, so a `Bool` anywhere inside `to` is suspicious. In that case the shortcut is taken only
-    /// when the names match too; otherwise the pair falls through to the unwrapping below, which
-    /// reaches the `UInt8` to `Bool` leaf and refuses it.
-    if (from.equals(to) && (from.getName() == to.getName() || !containsBool(to)))
+    /// `Bool` maps every non-zero value to `true`. When such a cast hides somewhere inside the pair,
+    /// the shortcut is skipped and the pair falls through to the unwrapping below, which reaches the
+    /// `UInt8` to `Bool` leaf and refuses it.
+    if (from.equals(to) && keepsBoolValues(from, to))
         return true;
 
     const WhichDataType which_from(from);
@@ -363,7 +382,7 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
             if (which_to.isInt())
                 return true;
 
-            if (which_to.isUInt() && to.getName() != "Bool")
+            if (which_to.isUInt() && !isBoolLike(to))
             {
                 auto has_negative = [](const auto & values)
                 {
