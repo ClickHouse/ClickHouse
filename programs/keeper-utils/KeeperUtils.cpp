@@ -303,7 +303,7 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
 
     using PrintFunction = std::function<void(const std::string & key, const DB::KeeperNodeStats & stats, std::string_view data)>;
 
-    const auto print_nodes = [&](const PrintFunction print_function)
+    const auto print_nodes = [&](const PrintFunction & print_function)
     {
         std::queue<std::string> keys;
         keys.push("/");
@@ -469,6 +469,7 @@ auto op_num_enum = make_intrusive<DataTypeEnum16>(DataTypeEnum16::Values
     {"CreateIfNotExists", static_cast<Int16>(Coordination::OpNum::CreateIfNotExists)},
     {"RemoveRecursive", static_cast<Int16>(Coordination::OpNum::RemoveRecursive)},
     {"CheckStat", static_cast<Int16>(Coordination::OpNum::CheckStat)},
+    {"Increment", static_cast<Int16>(Coordination::OpNum::Increment)},
 });
 }
 

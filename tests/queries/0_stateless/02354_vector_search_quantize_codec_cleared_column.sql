@@ -35,7 +35,7 @@ INSERT INTO t_stored_int8 VALUES (0, [1., 2., 3., 4.]);
 SELECT 'int8', count(), uniqExact(vec.quantized), any(vec.quantized) = (SELECT vec.quantized FROM t_stored_int8) FROM t_cleared_int8;
 SELECT 'int8 prewhere', count() FROM t_cleared_int8 PREWHERE vec.quantized = (SELECT vec.quantized FROM t_stored_int8);
 
--- Keep the cleared part for the search below. The quantized-codes rewrite is not used with parallel replicas.
+-- Keep the cleared part for the search below.
 SYSTEM STOP MERGES t_cleared_int8;
 INSERT INTO t_cleared_int8 SELECT number + 100, [number * 10, number * 10 + 1, number * 10 + 2, number * 10 + 3] FROM numbers(100);
 SELECT 'int8 search plan', countIf(explain ILIKE '%quantized shortlist%') > 0
