@@ -470,7 +470,7 @@ When a query needs only the `log_time` column and the columns of a channel, read
 )", 0, \
         {"27.1", true, true, "New setting: read the message indexes of an `MCAP` file instead of its chunks when a query needs only the time and the channel of the messages."}) \
     DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
-Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAP` input format returns the messages before the place where the file ends, without the messages of a chunk that is not whole. The `MCAPMetadata` input format returns `NULL` for the counts and the times of such a file, and empty arrays. If the setting is disabled, such a file causes an exception.
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAP` input format returns the messages before the place where the file ends, without the messages of a chunk that is not whole. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
 )", 0, \
         {"27.1", false, false, "New setting: read an `MCAP` file that is truncated."}) \
     DECLARE(UInt64, input_format_mcap_max_array_size_in_message, 4096, R"(

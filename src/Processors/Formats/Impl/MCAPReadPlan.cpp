@@ -70,18 +70,17 @@ VectorWithMemoryTracking<const MCAPChunkIndex *> getOrderedChunks(const MCAPSumm
     chunks.reserve(summary.chunks.size());
     for (const auto & chunk : summary.chunks)
         chunks.push_back(&chunk);
-    std::ranges::sort(chunks, {}, &MCAPChunkIndex::offset);
+    std::ranges::sort(chunks, {}, [](const auto * chunk) { return chunk->range.offset; });
 
     UInt64 position = mcap_magic.size();
     for (const auto * chunk : chunks)
     {
-        if (chunk->offset < position || chunk->offset > summary.data_end || chunk->length > summary.data_end - chunk->offset
-            || chunk->message_index_length > summary.data_end - chunk->offset - chunk->length)
+        if (chunk->range.offset < position || chunk->message_index_length > summary.data_end - chunk->range.end())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Damaged MCAP file: its index of chunks has a chunk of {} bytes at {} with {} bytes of message indexes, "
                 "which is not between {} and {}. The file is read without the index if the setting `input_format_allow_seeks` is disabled",
-                chunk->length, chunk->offset, chunk->message_index_length, position, summary.data_end);
-        position = chunk->offset + chunk->length + chunk->message_index_length;
+                chunk->range.size, chunk->range.offset, chunk->message_index_length, position, summary.data_end);
+        position = chunk->range.end() + chunk->message_index_length;
     }
     return chunks;
 }
@@ -91,7 +90,7 @@ VectorWithMemoryTracking<ByteRange> getRangesWithoutMessages(const MCAPSummary &
 {
     auto ranges = summary.metadata;
     for (const auto & attachment : summary.attachments)
-        ranges.push_back({attachment.offset, attachment.length});
+        ranges.push_back(attachment.range);
     std::ranges::sort(ranges, {}, &ByteRange::offset);
     return ranges;
 }
@@ -110,9 +109,9 @@ public:
     {
         /// The entries of a message index are what is left of the messages after decompression.
         if (use_message_index)
-            add(MCAPPart::Kind::MessageIndexes, {chunk.offset + chunk.length, chunk.message_index_length}, chunk.message_index_length, 0);
+            add(MCAPPart::Kind::MessageIndexes, {chunk.range.end(), chunk.message_index_length}, chunk.message_index_length, 0);
         else
-            add(MCAPPart::Kind::Records, {chunk.offset, chunk.length}, chunk.uncompressed_size, 1);
+            add(MCAPPart::Kind::Records, chunk.range, chunk.uncompressed_size, 1);
     }
 
     void skipChunk()
@@ -249,7 +248,7 @@ planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_ne
         if (needed[i])
         {
             ++num_needed;
-            chunk_bytes += chunks[i]->length;
+            chunk_bytes += chunks[i]->range.size;
             index_bytes += chunks[i]->message_index_length;
         }
     }
@@ -279,13 +278,13 @@ planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_ne
     UInt64 position = mcap_magic.size();
     for (size_t i = 0; i < chunks.size(); ++i)
     {
-        if (is_outside_of_chunks_needed && !builder.addOutsideOfChunks(position, chunks[i]->offset))
+        if (is_outside_of_chunks_needed && !builder.addOutsideOfChunks(position, chunks[i]->range.offset))
             return std::nullopt;
         if (needed[i])
             builder.addChunk(*chunks[i]);
         else
             builder.skipChunk();
-        position = chunks[i]->offset + chunks[i]->length + chunks[i]->message_index_length;
+        position = chunks[i]->range.end() + chunks[i]->message_index_length;
     }
 
     if (is_outside_of_chunks_needed && !builder.addOutsideOfChunks(position, summary.data_end))

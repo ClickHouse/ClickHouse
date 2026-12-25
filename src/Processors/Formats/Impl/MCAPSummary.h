@@ -28,8 +28,7 @@ struct MCAPChunkIndex
 {
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
-    UInt64 offset = 0;
-    UInt64 length = 0;
+    ByteRange range;
     /// The Message Index records of the chunk are right after it.
     UInt64 message_index_length = 0;
     StringWithMemoryTracking compression;
@@ -41,8 +40,7 @@ struct MCAPChunkIndex
 
 struct MCAPAttachmentIndex
 {
-    UInt64 offset = 0;
-    UInt64 length = 0;
+    ByteRange range;
     UInt64 log_time = 0;
     UInt64 data_size = 0;
     StringWithMemoryTracking name;
@@ -52,6 +50,7 @@ struct MCAPAttachmentIndex
 /// The summary section of a file. It is optional, and so is every part of it.
 struct MCAPSummary
 {
+    bool is_file_truncated = false;
     std::optional<MCAPStatistics> statistics;
     VectorWithMemoryTracking<MCAPSchema> schemas;
     VectorWithMemoryTracking<MCAPChannel> channels;
@@ -65,7 +64,7 @@ struct MCAPSummary
 
 /// The Chunk Index records are most of the summary section of a long recording. Without `with_chunks`
 /// they are not even read from the storage, if the file has their Summary Offset record.
-/// With `allow_truncated_file` the summary of a file without its end is empty.
+/// With `allow_truncated_file` the summary of a file without its end has only `is_file_truncated`.
 MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_truncated_file);
 
 }

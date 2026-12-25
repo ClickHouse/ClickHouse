@@ -4,7 +4,7 @@
 
 - `valid/` — recordings that differ in the optional parts of the summary section, named by that part.
 - `malformed/` — files with one damaged place, named by that place. A read without the `chunks` column is an error.
-- `damaged_chunk_index.mcap` — a file that can be read only without the `chunks` column.
+- `damaged_chunk_index.mcap`, `chunk_outside_of_data.mcap` — files that can be read only without the `chunks` column.
 
 The other files are stored, because the tests do not have the libraries that wrote them. `generate_stored_files.py <output directory>`
 writes most of them with the reference Python writer (`pip install mcap zstandard lz4 mcap-ros2-support mcap-protobuf-support`).

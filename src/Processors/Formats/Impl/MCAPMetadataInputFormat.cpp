@@ -10,6 +10,7 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -36,6 +37,7 @@ enum MCAPMetadataColumn : size_t
 {
     COL_PROFILE,
     COL_LIBRARY,
+    COL_IS_TRUNCATED,
     COL_NUM_MESSAGES,
     COL_NUM_CHUNKS,
     COL_MESSAGE_START_TIME,
@@ -72,6 +74,7 @@ const NamesAndTypes & getHeaderForMCAPMetadata()
         NamesAndTypes res(magic_enum::enum_count<MCAPMetadataColumn>());
         res[COL_PROFILE] = {"profile", string};
         res[COL_LIBRARY] = {"library", string};
+        res[COL_IS_TRUNCATED] = {"is_truncated", DataTypeFactory::instance().get("Bool")};
         res[COL_NUM_MESSAGES] = {"num_messages", nullable(uint64)};
         res[COL_NUM_CHUNKS] = {"num_chunks", nullable(make_intrusive<DataTypeUInt32>())};
         res[COL_MESSAGE_START_TIME] = {"message_start_time", nullable(time)};
@@ -190,7 +193,7 @@ Array getAttachments(const MCAPSummary & summary)
     for (const auto & attachment : summary.attachments)
         res.push_back(Tuple{
             toField(attachment.name), toField(attachment.media_type), toTimeField(attachment.log_time),
-            attachment.data_size, attachment.offset, attachment.length});
+            attachment.data_size, attachment.range.offset, attachment.range.size});
     return res;
 }
 
@@ -214,8 +217,8 @@ void insertChunks(IColumn & column, const MCAPSummary & summary)
     {
         message_start_time.push_back(mcapTimeToDateTime64(index.message_start_time));
         message_end_time.push_back(mcapTimeToDateTime64(index.message_end_time));
-        offset.push_back(index.offset);
-        length.push_back(index.length);
+        offset.push_back(index.range.offset);
+        length.push_back(index.range.size);
         compression.insertData(index.compression.data(), index.compression.size());
         compressed_size.push_back(index.compressed_size);
         uncompressed_size.push_back(index.uncompressed_size);
@@ -237,6 +240,9 @@ void insertValue(IColumn & to, MCAPMetadataColumn column, MCAPFile & file, const
             break;
         case COL_LIBRARY:
             to.insert(toField(readHeader(file).library));
+            break;
+        case COL_IS_TRUNCATED:
+            to.insert(summary.is_file_truncated);
             break;
         case COL_NUM_MESSAGES:
             to.insert(statistics ? Field(statistics->message_count) : Field());
@@ -353,7 +359,7 @@ The format does not read the messages, use the [MCAP](/reference/formats/MCAP) f
 
 The summary section is optional. If a file has no summary section, or has only a part of it, the missing counts and times are `NULL` and the missing arrays are empty.
 
-A damaged file causes an exception, which stops a query that reads many files. An [S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks such a file as `Failed` and loads the other files.
+A damaged file causes an exception, which stops a query that reads many files. An [S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks such a file as `Failed` and loads the other files. The format does not verify the checksum of the summary section, and reads the start of a file only for the `profile` and `library` columns, so it does not find all damage.
 
 The input must support seek, for example a local file, an object in an object storage, or a URL of a server that supports range requests. A pipe and a compressed file, such as `.mcap.gz`, are not supported.
 
@@ -361,6 +367,7 @@ The input must support seek, for example a local file, an object in an object st
 
 - `profile` (`String`) - conventions that the writer follows, for example `ros2`
 - `library` (`String`) - name and version of the library that wrote the file
+- `is_truncated` (`Bool`) - whether the file has no end, for example because the recording was interrupted. Such a file causes an exception if the setting `input_format_mcap_allow_truncated_file` is disabled
 - `num_messages` (`Nullable(UInt64)`) - number of messages
 - `num_chunks` (`Nullable(UInt32)`) - number of chunks
 - `message_start_time`, `message_end_time` (`Nullable(DateTime64(9))`) - time when the first and the last message were recorded, `NULL` if there are no messages
@@ -465,7 +472,7 @@ GROUP BY topic
 └───────────┴──────────────┘
 ```
 
-To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
+To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. By default it remembers only the last 1000 files and loads the older ones again, so set `tracked_files_limit` to more than the number of files in the bucket. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
 
 ```sql title="Query"
 CREATE TABLE recordings_queue
@@ -475,7 +482,7 @@ CREATE TABLE recordings_queue
     message_end_time Nullable(DateTime64(9))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
-SETTINGS mode = 'unordered';
+SETTINGS mode = 'unordered', tracked_files_limit = 1000000;
 
 CREATE MATERIALIZED VIEW recordings_view TO recordings AS
 SELECT
@@ -493,7 +500,7 @@ LEFT ARRAY JOIN channels AS channel;
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its counts and times are `NULL` and its arrays are empty, and the [MCAP](/reference/formats/MCAP) format reads its messages up to the place where it ends. If the setting is disabled, such a file causes an exception. | `false` |
+| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its `is_truncated` is `true`, its counts and times are `NULL`, and its arrays are empty. The [MCAP](/reference/formats/MCAP) format reads its messages up to the place where it ends. If the setting is disabled, such a file causes an exception. | `false` |
 )DOCS_MD"});
 }
 

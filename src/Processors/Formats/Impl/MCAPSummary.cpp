@@ -38,14 +38,13 @@ MCAPStatistics readStatistics(std::string_view record)
     return statistics;
 }
 
-MCAPChunkIndex readChunkIndex(std::string_view record)
+MCAPChunkIndex readChunkIndex(std::string_view record, ByteRange data_section)
 {
     MCAPRecordFields fields(record, "Chunk Index record");
     MCAPChunkIndex chunk;
     chunk.message_start_time = fields.read<UInt64>();
     chunk.message_end_time = fields.read<UInt64>();
-    chunk.offset = fields.read<UInt64>();
-    chunk.length = fields.read<UInt64>();
+    chunk.range = fields.readRange(data_section);
 
     MCAPRecordFields message_index_offsets = fields.readNested();
     chunk.channel_ids.reserve(message_index_offsets.size() / (sizeof(UInt16) + sizeof(UInt64)));
@@ -62,12 +61,11 @@ MCAPChunkIndex readChunkIndex(std::string_view record)
     return chunk;
 }
 
-MCAPAttachmentIndex readAttachmentIndex(std::string_view record)
+MCAPAttachmentIndex readAttachmentIndex(std::string_view record, ByteRange data_section)
 {
     MCAPRecordFields fields(record, "Attachment Index record");
     MCAPAttachmentIndex attachment;
-    attachment.offset = fields.read<UInt64>();
-    attachment.length = fields.read<UInt64>();
+    attachment.range = fields.readRange(data_section);
     attachment.log_time = fields.read<UInt64>();
     /// The time when the attachment was created.
     fields.skip(sizeof(UInt64));
@@ -77,15 +75,7 @@ MCAPAttachmentIndex readAttachmentIndex(std::string_view record)
     return attachment;
 }
 
-ByteRange readMetadataIndex(std::string_view record)
-{
-    MCAPRecordFields fields(record, "Metadata Index record");
-    const auto offset = fields.read<UInt64>();
-    const auto length = fields.read<UInt64>();
-    return {offset, length};
-}
-
-void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record)
+void addRecord(MCAPSummary & summary, ByteRange data_section, MCAPOpcode opcode, std::string_view record)
 {
     switch (opcode)
     {
@@ -104,13 +94,13 @@ void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record
             summary.statistics = readStatistics(record);
             break;
         case MCAPOpcode::ChunkIndex:
-            summary.chunks.push_back(readChunkIndex(record));
+            summary.chunks.push_back(readChunkIndex(record, data_section));
             break;
         case MCAPOpcode::AttachmentIndex:
-            summary.attachments.push_back(readAttachmentIndex(record));
+            summary.attachments.push_back(readAttachmentIndex(record, data_section));
             break;
         case MCAPOpcode::MetadataIndex:
-            summary.metadata.push_back(readMetadataIndex(record));
+            summary.metadata.push_back(MCAPRecordFields(record, "Metadata Index record").readRange(data_section));
             break;
         default:
             break;
@@ -127,15 +117,9 @@ ByteRange findChunkIndexes(std::string_view summary_offsets, ByteRange groups)
             return;
 
         MCAPRecordFields fields(record, "Summary Offset record");
-        const auto group_opcode = static_cast<MCAPOpcode>(fields.read<UInt8>());
-        const auto offset = fields.read<UInt64>();
-        const auto length = fields.read<UInt64>();
-        if (group_opcode == MCAPOpcode::ChunkIndex)
-            res = {offset, length};
+        if (static_cast<MCAPOpcode>(fields.read<UInt8>()) == MCAPOpcode::ChunkIndex)
+            res = fields.readRange(groups);
     });
-    if (groups.intersect(res).size != res.size)
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Damaged MCAP file: a Summary Offset record refers to {} bytes at {}, which are not in the summary section", res.size, res.offset);
     return res;
 }
 
@@ -153,7 +137,8 @@ bool isTruncated(MCAPFile & file)
 MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_truncated_file)
 {
     MCAPSummary summary;
-    if (isTruncated(file))
+    summary.is_file_truncated = isTruncated(file);
+    if (summary.is_file_truncated)
     {
         checkMCAPMagic(file.read({0, std::min<UInt64>(file.size(), mcap_magic.size())}));
         if (!allow_truncated_file)
@@ -175,6 +160,7 @@ MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_trunca
             summary_offset, groups_end, footer_offset);
     summary.data_end = summary_offset;
 
+    const ByteRange data_section{0, summary_offset};
     const ByteRange groups{summary_offset, groups_end - summary_offset};
     const ByteRange chunk_indexes = findChunkIndexes(file.read({groups_end, footer_offset - groups_end}), groups);
     const auto [before, after] = groups.subtract(with_chunks ? ByteRange{} : chunk_indexes);
@@ -183,7 +169,7 @@ MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_trunca
         forEachMCAPRecord(file.read(range), "summary section", [&](MCAPOpcode opcode, std::string_view record)
         {
             if (with_chunks || opcode != MCAPOpcode::ChunkIndex)
-                addRecord(summary, opcode, record);
+                addRecord(summary, data_section, opcode, record);
         });
     }
     return summary;

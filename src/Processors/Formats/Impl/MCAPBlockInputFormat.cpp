@@ -336,6 +336,9 @@ A truncated file, for example a recording that was interrupted, is an error.
 With the setting `input_format_mcap_allow_truncated_file` the format returns
 the messages before the place where the file ends. The messages of a chunk that
 is not whole are not returned.
+
+A file with a damaged index is an error too. With
+`input_format_allow_seeks = 0` the format reads its messages without the index.
 </Note>
 
 ## Columns {#columns}

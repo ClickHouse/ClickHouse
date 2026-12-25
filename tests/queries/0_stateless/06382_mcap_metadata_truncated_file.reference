@@ -1,5 +1,5 @@
-inside_chunk.mcap	\N	\N	\N	\N	[]	[]	[]	[]	[]
-inside_header.mcap	\N	\N	\N	\N	[]	[]	[]	[]	[]
+inside_chunk.mcap	true	\N	\N	\N	\N	[]	[]	[]	[]	[]
+inside_header.mcap	true	\N	\N	\N	\N	[]	[]	[]	[]	[]
 the Header record is at the start of the file
 clickhouse-test
 metadata that the file does not have, in columns with other types

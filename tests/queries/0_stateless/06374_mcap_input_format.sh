@@ -59,6 +59,8 @@ function error()
 
 error "SELECT payload FROM file('$DATA_DIR/zstd.mcap', MCAP, 'payload String')"
 error "SELECT count() FROM file('$TMP_DIR/malformed/summary_start.mcap', MCAP)"
+error "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP)"
+$CLICKHOUSE_LOCAL -q "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP) FORMAT TSV SETTINGS input_format_allow_seeks = 0"
 error "SELECT sum(length(data)) FROM file('$DATA_DIR/bad_crc.mcap', MCAP)"
 $CLICKHOUSE_LOCAL -q "SELECT count(data) FROM file('$DATA_DIR/bad_crc.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
 

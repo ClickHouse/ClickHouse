@@ -1,3 +1,5 @@
+attachment_length.mcap
+attachment_offset.mcap
 chunk_index_length.mcap
 chunk_index_offset.mcap
 footer_opcode.mcap
