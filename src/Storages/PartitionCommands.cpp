@@ -1,7 +1,7 @@
 #include <Columns/IColumn.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/IStorage.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>

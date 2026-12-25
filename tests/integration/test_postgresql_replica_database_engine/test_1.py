@@ -15,6 +15,7 @@ from helpers.postgres_utility import (
     create_replication_slot,
     drop_replication_slot,
     get_postgres_conn,
+    postgres_table_template_2,
     queries,
 )
 
@@ -252,9 +253,14 @@ def test_concurrent_transactions(started_cluster):
         count3 = instance.query(
             f"SELECT count() FROM test_database.postgresql_replica_{i}"
         )
-        print(int(count1), int(count2), int(count3), sep=" ")
+        # The same through a `Merge` table, which chooses the column its underlying table reads.
+        count4 = instance.query(
+            f"SELECT count() FROM merge('test_database', '^postgresql_replica_{i}$')"
+        )
+        print(int(count1), int(count2), int(count3), int(count4), sep=" ")
         assert int(count1) == int(count2)
         assert int(count1) == int(count3)
+        assert int(count1) == int(count4)
 
 
 def test_reinsert_after_concurrent_delete(started_cluster):
@@ -460,6 +466,52 @@ def test_drop_database_cancels_startup_retries(started_cluster):
         finally:
             instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
             drop_thread.join()
+
+
+def test_drop_table_after_killed_sync_drop(started_cluster):
+    # A killed `DROP TABLE ... SYNC` stops in the wait for the nested table, after the replication handler is gone; the table stays.
+    table = "drop_after_killed_drop"
+    failpoint = "database_catalog_drop_finally_before_id_erase"
+    query_id = f"{table}_{random.randint(0, 10**9)}"
+
+    pg_manager.create_and_fill_postgres_table(table)
+    instance.query(
+        f"CREATE TABLE {table} (key Int32, value Int32) ENGINE = MaterializedPostgreSQL("
+        f"'{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') "
+        "ORDER BY key"
+    )
+    wait_for_replicated_rows(table, 50)
+
+    deadline = time.monotonic() + 60
+    while int(instance.query("SELECT count() FROM system.dropped_tables")) != 0:
+        assert time.monotonic() < deadline, "an earlier drop is still pending"
+        time.sleep(0.5)
+
+    errors = []
+
+    def drop_sync():
+        try:
+            instance.query(f"DROP TABLE {table} SYNC", query_id=query_id)
+            errors.append("the first DROP was not cancelled")
+        except Exception as e:
+            errors.append(str(e))
+
+    instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    drop_thread = threading.Thread(target=drop_sync)
+    drop_thread.start()
+    try:
+        instance.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
+        instance.query(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
+        drop_thread.join()
+    finally:
+        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        drop_thread.join()
+
+    assert "QUERY_WAS_CANCELLED" in errors[0], errors
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "1"
+
+    instance.query(f"DROP TABLE {table}")
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "0"
 
 
 def test_restart_server_while_replication_startup_not_finished(started_cluster):
@@ -705,6 +757,14 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
     instance.query(
         f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(3)"
     )
+    # A table without the `value` column.
+    other_table_name = "postgresql_replica_final_db_other"
+    pg_manager.create_postgres_table(
+        other_table_name, template=postgres_table_template_2
+    )
+    instance.query(
+        f"INSERT INTO postgres_database.{other_table_name} SELECT number, number, number, number FROM numbers(3)"
+    )
 
     pg_manager.create_materialized_db(
         ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
@@ -713,7 +773,9 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
 
     pg_manager.execute(f"UPDATE {table_name} SET value = 42 WHERE key = 1")
     pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 2")
+    pg_manager.execute(f"DELETE FROM {other_table_name} WHERE key = 2")
     check_tables_are_synchronized(instance, table_name)
+    check_tables_are_synchronized(instance, other_table_name)
 
     expected = "0\t0\n1\t42\n"
     direct_query = (
@@ -723,13 +785,30 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
         f"SELECT key, value FROM merge('test_database', '^{table_name}$')"
         " ORDER BY key, value"
     )
+    # An `Alias` table takes the forced FINAL and the columns to skip from its target table.
+    instance.query("DROP TABLE IF EXISTS alias_over_matpg")
+    instance.query(
+        f"CREATE TABLE alias_over_matpg ENGINE = Alias('test_database', '{table_name}')"
+    )
+    alias_query = "SELECT key, value FROM alias_over_matpg ORDER BY key, value"
 
-    for query in [direct_query, merge_query]:
+    for query in [direct_query, merge_query, alias_query]:
         explain = instance.query(f"EXPLAIN actions=1 {query}")
         assert "FINAL: 1" in explain, explain
 
     assert instance.query(direct_query) == expected
     assert instance.query(merge_query) == expected
+    assert instance.query(alias_query) == expected
+    assert instance.query("SELECT count() FROM alias_over_matpg") == "2\n"
+    instance.query("DROP TABLE alias_over_matpg")
+
+    # The `Merge` table chooses the column to read from a table that has none of the columns it reads.
+    instance.query("DROP TABLE IF EXISTS merge_over_matpg")
+    instance.query(
+        f"CREATE TABLE merge_over_matpg (value Nullable(Int32)) ENGINE = Merge('test_database', '^{table_name}')"
+    )
+    assert instance.query("SELECT count() FROM merge_over_matpg") == "4\n"
+    instance.query("DROP TABLE merge_over_matpg")
 
 
 def test_reads_during_startup_window_use_final(started_cluster):

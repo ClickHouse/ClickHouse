@@ -281,6 +281,16 @@ TEST(DiskSetBlockFormat, OffsetsPastPayloadBuffer)
     EXPECT_EQ(errorCode([&] { decoder.get().decode(header, in, 0); }), ErrorCodes::CORRUPTED_DATA);
 }
 
+/// The offsets of 3 keys in one `PFor` block of width 64. The residual of the first offset is the largest `UInt64`, so its
+/// gap overflows to zero, and the second key repeats the first one.
+TEST(DiskSetBlockFormat, OffsetsNotIncreasing)
+{
+    String payload("\x40\x00", 2);
+    payload += String(8, '\xff');
+    payload += String(8, '\0');
+    EXPECT_EQ(decodeError(block(1, 3, static_cast<UInt32>(payload.size()), payload)), ErrorCodes::CORRUPTED_DATA);
+}
+
 namespace
 {
 

@@ -82,7 +82,7 @@ SELECT polygonMinimumRotatedRectangleCartesian([(0., 0.), (1., 1.), (3., 3.)]::L
 SELECT polygonMinimumRotatedRectangleCartesian([]::Ring);
 
 -- As for `polygonConvexHullCartesian`, a point is not accepted.
-SELECT polygonMinimumRotatedRectangleCartesian((0., 0.)); -- { serverError BAD_ARGUMENTS }
+SELECT polygonMinimumRotatedRectangleCartesian((0., 0.)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- The rectangle has the smallest area among the rectangles on the edges of the convex hull,
 -- its sides are perpendicular, and it contains all points.

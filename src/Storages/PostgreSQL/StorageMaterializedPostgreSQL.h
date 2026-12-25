@@ -85,9 +85,12 @@ public:
         ContextPtr context_,
         std::unique_ptr<MaterializedPostgreSQLSettings> replication_settings);
 
+    ~StorageMaterializedPostgreSQL() override;
+
     String getName() const override { return "MaterializedPostgreSQL"; }
     bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
+    void startup() override;
     void shutdown(bool is_drop) override;
 
     /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
@@ -188,7 +191,7 @@ public:
 
 private:
     static boost::intrusive_ptr<ASTColumnDeclaration> getMaterializedColumnsDeclaration(
-            String name, String type, UInt64 default_value);
+            String name, const String & type, UInt64 default_value);
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -222,6 +225,9 @@ private:
     /// when an incomplete nested table is loaded again from a new snapshot, while concurrent queries may read it.
     mutable std::mutex nested_table_id_mutex;
     std::optional<StorageID> nested_table_id TSA_GUARDED_BY(nested_table_id_mutex);
+    /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
+    /// so that a later attempt does not drop another table that took its name.
+    std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.
