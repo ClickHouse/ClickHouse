@@ -1,0 +1,23 @@
+-- a lowercase format name reads Tuple elements from separate CSV fields too
+explanation missing
+explanation missing
+-- an unquoted Array / Map field inferred as String is valid text of the destination
+explanation missing
+explanation missing
+explanation missing
+-- genuine text is still explained
+explanation present
+-- XLSX: a date cell holds a serial number, valid for a numeric column
+explanation missing
+43831	1
+-- XLSX: the serial number also goes into the wide integers and Decimal128 / Decimal256
+explanation missing
+explanation missing
+explanation missing
+explanation missing
+explanation missing
+43831	1
+43831	1
+43831	1
+43831	1
+43831	1

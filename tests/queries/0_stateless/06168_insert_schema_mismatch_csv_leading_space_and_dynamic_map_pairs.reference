@@ -1,0 +1,8 @@
+-- CSV: leading whitespace before a number is skipped by the parser
+explanation missing
+1	1
+-- CSV: genuine text with leading whitespace is still explained
+explanation present
+-- JSONEachRow: Map read as an array of pairs of different shapes
+explanation missing
+{1:1,2:3}	1

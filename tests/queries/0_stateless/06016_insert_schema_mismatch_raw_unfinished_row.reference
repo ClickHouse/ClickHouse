@@ -1,0 +1,14 @@
+-- Raw, n = 1.5
+explanation missing
+-- TSVRaw, n = 1.5
+explanation missing
+-- TabSeparatedRaw, n = 1.5
+explanation missing
+-- Raw, n = 1
+inserted
+-- TSVRaw, n = 1
+inserted
+-- TabSeparatedRaw, n = 1
+inserted
+-- A genuine mismatch is still explained
+explanation present

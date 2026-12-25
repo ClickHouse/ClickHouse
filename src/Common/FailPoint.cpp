@@ -28,6 +28,8 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(insert_schema_mismatch_diagnostic_fail) \
+    REGULAR(insert_schema_mismatch_diagnostic_attach_fail) \
     REGULAR(serialization_spill_fail_write) \
     REGULAR(serialization_spill_fail_part_disk) \
     REGULAR(serialization_spill_read_eof) \
