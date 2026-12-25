@@ -93,7 +93,7 @@ struct ModuloByConstantImpl
         constexpr auto max_divisor = []
         {
             /// `|lowest(A)|` is not too large: it is a power of two, and the loop below gives 0 for `lowest(A)`.
-            if constexpr (signed_by_unsigned)
+            if constexpr (is_signed_v<A> && (!is_signed_v<B> || sizeof(B) > sizeof(A)))
                 return static_cast<make_unsigned_t<A>>(std::numeric_limits<A>::max()) + 1U;
             else
                 return std::numeric_limits<A>::max();
