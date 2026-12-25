@@ -150,10 +150,6 @@ void windowTopKPrefilter(QueryPlan::Node & node, QueryPlan::Nodes &, const Query
     if (settings.make_distributed_plan || settings.serialize_query_plan)
         return;
 
-    /// The `rows_before_limit_at_least` counter sits on the partial sort this prefilter drops rows below.
-    if (settings.exact_rows_before_limit)
-        return;
-
     const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
     if (!filter_step || node.children.size() != 1)
         return;

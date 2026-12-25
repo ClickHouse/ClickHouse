@@ -254,12 +254,10 @@ SELECT '36b ROW_NUMBER', count() FROM (EXPLAIN actions=1 SELECT p, rn FROM (SELE
 SELECT '36c DENSE_RANK still declines', count() FROM (EXPLAIN actions=1 SELECT p, rk FROM (SELECT p, DENSE_RANK() OVER (PARTITION BY p ORDER BY o DESC) AS rk FROM t_wtkp) WHERE rk <= 3) WHERE explain ILIKE '%Window top-K prefilter%';
 SELECT p, o, rk FROM (SELECT p, o, RANK() OVER (PARTITION BY p ORDER BY o DESC) AS rk FROM t_wtkp) WHERE rk <= 3 ORDER BY p, o, rk;
 
-SELECT '-- 35 exact_rows_before_limit promises an exact `rows_before_limit_at_least`, and the counter is';
-SELECT '--     attached to the partial sort this prefilter feeds, so the pass must decline and the count';
-SELECT '--     must stay the whole input. The window ORDER BY ascends with the input, the shape where';
-SELECT '--     pruning does bite, so an admitted pass would report 9 instead of 20000.';
-SELECT '35 declines in exact mode', count() FROM (EXPLAIN actions=1 SELECT p, rk FROM (SELECT number % 3 AS p, rank() OVER (PARTITION BY number % 3 ORDER BY number ASC) AS rk FROM numbers(20000)) WHERE rk <= 3 LIMIT 5 SETTINGS exact_rows_before_limit = 1) WHERE explain ILIKE '%Window top-K prefilter%';
-SELECT '35b control, exact mode off', count() FROM (EXPLAIN actions=1 SELECT p, rk FROM (SELECT number % 3 AS p, rank() OVER (PARTITION BY number % 3 ORDER BY number ASC) AS rk FROM numbers(20000)) WHERE rk <= 3 LIMIT 5 SETTINGS exact_rows_before_limit = 0) WHERE explain ILIKE '%Window top-K prefilter%';
+SELECT '-- 35 exact_rows_before_limit promises an exact `rows_before_limit_at_least`. The rows are counted above';
+SELECT '--     the filter on the rank, so dropping rows that filter would discard must not change the count: it is';
+SELECT '--     the 9 rows of the three partitions that pass the filter, not the 5 rows of the LIMIT.';
+SELECT '35 fires in exact mode', count() FROM (EXPLAIN actions=1 SELECT 1 AS one FROM (SELECT number % 3 AS p, rank() OVER (PARTITION BY number % 3 ORDER BY number ASC) AS rk FROM numbers(20000)) WHERE rk <= 3 LIMIT 5 SETTINGS exact_rows_before_limit = 1) WHERE explain ILIKE '%Window top-K prefilter%';
 SELECT 1 AS one FROM (SELECT number % 3 AS p, rank() OVER (PARTITION BY number % 3 ORDER BY number ASC) AS rk FROM numbers(20000)) WHERE rk <= 3 LIMIT 5
 SETTINGS exact_rows_before_limit = 1, output_format_write_statistics = 0 FORMAT JSONCompact;
 

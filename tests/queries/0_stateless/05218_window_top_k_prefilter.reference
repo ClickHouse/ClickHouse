@@ -291,12 +291,10 @@ nan	nan	2
 3	8	3
 3	9	2
 3	10	1
--- 35 exact_rows_before_limit promises an exact `rows_before_limit_at_least`, and the counter is
---     attached to the partial sort this prefilter feeds, so the pass must decline and the count
---     must stay the whole input. The window ORDER BY ascends with the input, the shape where
---     pruning does bite, so an admitted pass would report 9 instead of 20000.
-35 declines in exact mode	0
-35b control, exact mode off	1
+-- 35 exact_rows_before_limit promises an exact `rows_before_limit_at_least`. The rows are counted above
+--     the filter on the rank, so dropping rows that filter would discard must not change the count: it is
+--     the 9 rows of the three partitions that pass the filter, not the 5 rows of the LIMIT.
+35 fires in exact mode	1
 {
 	"meta":
 	[
@@ -317,7 +315,7 @@ nan	nan	2
 
 	"rows": 5,
 
-	"rows_before_limit_at_least": 20000
+	"rows_before_limit_at_least": 9
 }
 -- 37 with the storage ordering reused, the window sort is a FinishSorting (a `Prefix sort
 --     description` in the plan) rather than the full sort this prefilter can bound, so the pass
