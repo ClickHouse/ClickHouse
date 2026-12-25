@@ -1,6 +1,7 @@
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/TypeTree.h>
 #include <IO/Operators.h>
@@ -115,6 +116,8 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
+    extern const QueryPlanSerializationSettingsBool read_in_order_use_buffering;
+    extern const QueryPlanSerializationSettingsBool read_in_order_use_virtual_row_per_block;
     extern const QueryPlanSerializationSettingsFloat remerge_sort_lowered_memory_bytes_ratio;
     extern const QueryPlanSerializationSettingsOverflowMode sort_overflow_mode;
     extern const QueryPlanSerializationSettingsString temporary_files_codec;
@@ -177,7 +180,10 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     max_block_bytes = settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes];
-    read_in_order_use_buffering = false; //settings.read_in_order_use_buffering;
+    /// Without buffering, the streams of a read in order with parallel replicas stop asking the coordinator for ranges while
+    /// the merge takes rows from the other streams, so the initiator reads most of the data.
+    read_in_order_use_buffering = settings[QueryPlanSerializationSetting::read_in_order_use_buffering];
+    read_in_order_use_virtual_row_per_block = settings[QueryPlanSerializationSetting::read_in_order_use_virtual_row_per_block];
 
     temporary_files_codec = settings[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings[QueryPlanSerializationSetting::temporary_files_buffer_size]);
@@ -203,6 +209,11 @@ void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
 
     settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = min_free_disk_space;
     settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes] = max_block_bytes;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING)
+    {
+        settings[QueryPlanSerializationSetting::read_in_order_use_buffering] = read_in_order_use_buffering;
+        settings[QueryPlanSerializationSetting::read_in_order_use_virtual_row_per_block] = read_in_order_use_virtual_row_per_block;
+    }
     settings[QueryPlanSerializationSetting::temporary_files_codec] = temporary_files_codec;
     settings[QueryPlanSerializationSetting::temporary_files_buffer_size] = temporary_files_buffer_size;
 }
@@ -288,6 +299,37 @@ VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNe
     auto needed_of_input = needed;
     std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
     return {needed_of_input};
+}
+
+IQueryPlanStep::UnneededInputPositions SortingStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+{
+    /// the sort finds its columns by name, so the first column of each name stays
+    const auto & header = *input_headers.front();
+    UnorderedSetWithMemoryTracking<size_t> read_positions;
+    for (const auto & name : limit_by_columns)
+        read_positions.insert(header.getPositionByName(name));
+    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
+        for (const auto & column : *description)
+            read_positions.insert(header.getPositionByName(column.column_name));
+
+    auto unneeded = unneeded_output_positions;
+    std::erase_if(unneeded, [&](size_t position) { return read_positions.contains(position); });
+    return {std::move(unneeded)};
+}
+
+IQueryPlanStep::RemoveUnusedColumnsResult
+SortingStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
+{
+    const auto & pruned = inputs.at(0);
+
+    RemoveUnusedColumnsResult result;
+    result.dropped_output_positions = pruned.dropped_positions;
+    result.step_changed = !blocksHaveEqualStructure(*input_headers.front(), *pruned.header);
+
+    if (result.step_changed)
+        updateInputHeader(pruned.header, 0);
+
+    return result;
 }
 
 void SortingStep::updateLimitByHint(

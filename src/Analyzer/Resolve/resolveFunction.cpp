@@ -39,6 +39,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -1000,13 +1001,18 @@ static std::shared_ptr<ListNode> makeInArrayArgumentsList(
     /// such as `Array(...)` or `Map(...)`, are left as they are - the `Nullable` wrapper would be
     /// rejected when the column is created. `Tuple(...)` is left as it is as well: a tuple array
     /// that contains `NULL` already has `Nullable(Tuple(...))` elements, and the tuple comparison
-    /// gives the same results as the scalar one without the wrapper.
-    if ((rhs_has_null || !compare_nulls)
-        && !isTuple(common_type))
-        common_type = makeNullableOrLowCardinalityNullableSafe(common_type);
+    /// gives the same results as the scalar one without the wrapper. A `SimpleAggregateFunction` is
+    /// replaced with its storage type for the element it converts, which has the same column.
+    const bool make_nullable = (rhs_has_null || !compare_nulls)
+        && !isTuple(common_type) && !isNullableOrLowCardinalityNullable(common_type);
 
     for (const auto & arg : array_elements)
-        array_arguments_list->getNodes().push_back(cast_node_to_type(arg, common_type, scope));
+    {
+        const auto target_type = make_nullable
+            ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(common_type, arg->getResultType()))
+            : common_type;
+        array_arguments_list->getNodes().push_back(cast_node_to_type(arg, target_type, scope));
+    }
 
     return array_arguments_list;
 }
@@ -1030,11 +1036,14 @@ static bool inFunctionComparesNulls(std::string_view function_name)
         || function_name == "globalNotNullIn";
 }
 
-static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, size_t tuple_size)
+static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, const DataTypes & key_types)
 {
     QueryTreeNodePtr result;
-    for (size_t i = 0; i != tuple_size; ++i)
+    for (size_t i = 0; i != key_types.size(); ++i)
     {
+        if (inKeyKeepsNullAsValue(key_types[i]))
+            continue;
+
         auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
         tuple_element_function->getArguments().getNodes().push_back(tuple_value->clone());
         tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(i + 1)));
@@ -1400,19 +1409,23 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     has_fn->getArguments().getNodes().push_back(element_arg);
 
     QueryTreeNodePtr in_result = has_fn;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
-    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
-    /// values.
-    if (const size_t key_column_count = getInKeyColumnTypes(element_arg->getResultType()).size(); key_column_count > 1)
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
+    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
+    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
+    const DataTypes key_types = getInKeyColumnTypes(element_arg->getResultType());
+    if (key_types.size() > 1)
     {
-        auto and_fn = std::make_shared<FunctionNode>("and");
-        and_fn->getArguments().getNodes() =
+        if (auto elements_are_not_null = makeTupleHasNoNullElementsPredicate(element_arg, key_types))
         {
-            makeTupleHasNoNullElementsPredicate(element_arg, key_column_count),
-            std::move(in_result),
-        };
-        in_result = std::move(and_fn);
+            auto and_fn = std::make_shared<FunctionNode>("and");
+            and_fn->getArguments().getNodes() =
+            {
+                std::move(elements_are_not_null),
+                std::move(in_result),
+            };
+            in_result = std::move(and_fn);
+        }
     }
 
     auto null_const = std::make_shared<ConstantNode>(
@@ -2799,24 +2812,28 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// Case 3 below. Wrapping it in tuple() would send it through the tuple-set
                     /// rewrite, where the least supertype of the tuple LHS and a NULL column becomes
                     /// `Nullable(Tuple(...))` and fails, while the function-node analog
-                    /// `(1, 2) IN (materialize(NULL))` returns 0. A string RHS takes the
-                    /// cast-to-LHS-type fallback instead: the constant `Set` path parses such a set
-                    /// element into the tuple type, so a non-parseable value raises the same parsing
-                    /// error (e.g. `('a', 'b') IN (_table)` over a `merge` table) instead of
-                    /// `NO_COMMON_TYPE`. The cast target stays non-`Nullable`: `Nullable(Tuple)`
-                    /// columns are gated by `enable_nullable_tuple_type`, and the
-                    /// constant `Set` path throws for a non-parseable tuple element rather than
-                    /// skipping it, so a throwing `CAST` matches it.
+                    /// `(1, 2) IN (materialize(NULL))` returns 0. A string RHS is compared with the
+                    /// text of the tuple, like in `(1, 2) IN (SELECT '(1,2)')`, where the set casts
+                    /// the whole left value to its single `String` key.
                     if (left_is_tuple && !right_is_tuple)
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
+                        QueryTreeNodePtr left_argument = fn_args[0];
                         QueryTreeNodePtr right_argument = in_second_argument;
                         const auto & left_type = in_first_argument->getResultType();
                         const auto & right_type = in_second_argument_column->getColumnType();
-                        if (isStringOrFixedString(removeNullable(removeLowCardinality(right_type)))
+                        if (isString(removeNullable(removeLowCardinality(right_type)))
                             && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
-                            right_argument = castNodeToType(right_argument, left_type, scope);
-                        node = buildScalarInComparison(fn_args[0], right_argument, is_not_in, compare_nulls);
+                        {
+                            DataTypePtr left_text_type = make_intrusive<DataTypeString>();
+                            if (isNullableOrLowCardinalityNullable(left_type))
+                                left_text_type = makeNullable(left_text_type);
+                            left_argument = castNodeToType(left_argument, left_text_type, scope);
+                            /// `IN` returns `UInt8`, not the `LowCardinality(UInt8)` of a comparison with a `LowCardinality` column.
+                            if (right_type->lowCardinality())
+                                right_argument = castNodeToType(right_argument, removeLowCardinality(right_type), scope);
+                        }
+                        node = buildScalarInComparison(left_argument, right_argument, is_not_in, compare_nulls);
                         resolveFunction(node, scope);
                         return ProjectionNames{proj};
                     }
@@ -3016,8 +3033,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
                         {
                             DataTypePtr cast_elements_to = left_type;
-                            if (isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
-                                cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
+                            if ((isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
+                                && !isNullableOrLowCardinalityNullable(left_type))
+                                cast_elements_to = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(left_type, right_type));
                             right_argument = castNodeToType(right_argument, cast_elements_to, scope);
                         }
                     }
@@ -3082,7 +3100,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             /// A deferred right side of `IN` needs no column: it becomes a set, unless the call is folded with a constant left side.
             if (!(is_special_function_in && function_argument_index == 1 && !all_arguments_constants
-                  && constant_node->tryGetDeferredField()))
+                  && constant_node->tryGetDeferredValues()))
                 argument_column.column = constant_node->getColumn();
             argument_column.type = constant_node->getResultType();
             argument_is_deterministic = constant_node->isDeterministic();

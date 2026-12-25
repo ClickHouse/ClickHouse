@@ -15,6 +15,12 @@ namespace DB::Deflate
   */
 UInt32 crc32(UInt32 crc, const void * data, size_t size);
 
+/// CRC32C (Castagnoli, polynomial 0x82F63B78, reflected): the checksum of Kafka, Pulsar, HDFS, the framing format
+/// of Snappy, Google Cloud Storage and others. It is not a part of zlib or gzip, but it is the same algorithm with another
+/// polynomial, so it is calculated by the same code. Start with 0; pass the previous result to continue, as with `crc32`.
+/// The results are the same as of `crc32c::Extend` of Google's library `crc32c`.
+UInt32 crc32c(UInt32 crc, const void * data, size_t size);
+
 /** Adler-32 of zlib. Start with 1; pass the previous result to continue.
   * Both 16-bit halves of the result are less than 65521. A half of the initial value that is not less than 65521
   * is taken modulo 65521, as in zlib.
