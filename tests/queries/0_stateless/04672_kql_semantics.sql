@@ -25,7 +25,17 @@ print '-- split takes the source first --';
 print split('a,b,c', ',');
 print split('a', ',');
 print array_length(split('a', ','));    -- 1
-print split('a,b,c', ',', 1);           -- 'b'
+print split('a,b,c', ',', 1);           -- ['b']
+print split('a,b,c', ',', 0);           -- ['a']
+print split('a,b,c', ',', 2);           -- ['c']
+print split('a,b,c', ',', 3);           -- []
+print split('a,b,c', ',', -1);          -- []
+print split('a,,c', ',', 1);            -- ['']
+print split('abc', '', 0);              -- ['abc']
+print array_length(split('a,b,c', ',', 1));  -- 1
+print split('a,b,c', ',', 1)[0];        -- 'b'
+datatable (s:string, pos:long) ['a,b', 0, 'c,d', 1, 'e,f', 2]
+| project selected = split(s, ',', pos);
 
 print '-- strcat renders every argument and treats null as empty --';
 print strcat('a', 'b', 'c');
