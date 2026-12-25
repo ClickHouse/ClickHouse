@@ -240,6 +240,24 @@ public:
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
         }
 
+        /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
+        [[nodiscard]] bool selectsBestGroups(size_t groups) const
+        {
+            /// A positive-sum rank is selected by its result, unless the adaptive merge has a threshold.
+            if (bucket_top_k && bucket_top_k_positive_sum == BucketTopKPositiveSum::None)
+                return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
+            return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
+                && valueSelectionPays(groups, result_bucket_top_k);
+        }
+
+        /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
+        /// only one thread (see `AggregatingStep::transformPipeline`).
+        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
+        {
+            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
+                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
+        }
+
         /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
         /// `AdaptiveTopKPruning`). This includes ascending `min`, whose rank is inverted. A throw-mode
         /// group limit still allows pruning because the merge checks the groups it builds (see

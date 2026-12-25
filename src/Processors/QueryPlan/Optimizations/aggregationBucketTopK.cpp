@@ -90,7 +90,7 @@ Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunc
 
 }
 
-size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
+size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & /*settings*/)
 {
     /// The shape: Limit over Sorting (with a pushed-down limit, by one plain column) over zero
     /// or more pass-through expressions over a final aggregation, and the sort column is one of
@@ -234,7 +234,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
                     && description.front().nulls_direction == description.front().direction;
                 if (aggregate.parameters.empty() && (plain || nullable)
                     && isRowSelectionOrderingType(removeNullable(function.getResultType())->getTypeId())
-                    && !description.front().collator && !settings.make_distributed_plan)
+                    && !description.front().collator)
                 {
                     aggregating->enableBucketTopK(
                         n,
@@ -246,7 +246,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             }
 
             /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too.
-            if (!ascending && aggregate.parameters.empty() && !description.front().collator && !settings.make_distributed_plan)
+            if (!ascending && aggregate.parameters.empty() && !description.front().collator)
             {
                 const auto & sort_column = description.front();
                 const bool nulls_last = sort_column.nulls_direction == sort_column.direction;
@@ -261,9 +261,9 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             }
 
             /// Any other rank with an ordered result is selected by that result, compared like the sort without its
-            /// collation. Not in a distributed plan, for the reason given below.
+            /// collation.
             const auto & sort_column = description.front();
-            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan)
+            if (sort_column.collator || !function.getResultType()->isComparable())
                 return 0;
 
             aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
@@ -278,14 +278,8 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         /// split across the per-thread tables), the bucket is merged as usual and the selection
         /// still trims its conversion.
         ///
-        /// The distributed planner ships fragments of the optimized plan, and `AggregatingStep::serialize`
-        /// does not write the bucket top-K fields, so a worker would run without the selection that the
-        /// initiator's plan shows. `serialize_query_plan` is fine: a shard or a replica receives the plan
-        /// before the optimization and optimizes it itself in `executeQuery`, which derives the selection,
-        /// like the threshold merge above.
-        if (settings.make_distributed_plan)
-            return 0;
-
+        /// `AggregatingStep::serialize` does not write the selection. A task of a distributed plan, a shard or a replica
+        /// optimizes the plan that it receives, and so derives the selection itself, like the threshold merge above.
         aggregating->enableBucketTopK(n, ascending, i);
         return 0;
     }

@@ -116,6 +116,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -7207,6 +7208,33 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return {};
 }
 
+/// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+/// `dynamic_throw_on_type_mismatch`. A stored definition is built the same way, or the table could not be loaded.
+void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+{
+    TypeMismatchStrictnessOverride strictness_of_loading(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+
+    const auto & columns = metadata.columns;
+    const auto & virtuals = metadata.virtuals;
+
+    for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
+    {
+        if (key->definition_ast)
+            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
+    }
+    if (metadata.primary_key.definition_ast)
+        KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
+
+    for (const auto & index : metadata.secondary_indices)
+    {
+        if (!index.isImplicitlyCreated())
+            IndexDescription::getIndexFromAST(index.definition_ast, columns, false, index.escape_filenames, context, /* validate_expressions = */ false);
+    }
+
+    for (const auto & projection : metadata.projections)
+        ProjectionDescription::getProjectionFromAST(projection.definition_ast, columns, &metadata.partition_key, context);
+}
+
 }
 
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
@@ -7607,6 +7635,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         is_initial_alter = false;
 #endif
 
+    /// With the strict setting every build of this ALTER already ran in the mode of loading.
+    if (is_initial_alter && (!shouldThrowOnVariantTypeMismatch() || !shouldThrowOnDynamicTypeMismatch()))
+        checkKeysIndicesAndProjectionsBuildAsLoaded(new_metadata, local_context->getGlobalContext());
     /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
     /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
     if (share_nested_offsets && is_initial_alter)
@@ -14390,10 +14421,10 @@ void MergeTreeData::optimizeDryRun(
     {
         auto part = getPartIfExists(part_info, {MergeTreeDataPartState::Active});
 
-        if (!part)
+        if (!part || !part->version->isVisibleByLatestSnapshot())
         {
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
-                "Part {} not found in table {}",
+                "Part {} not found or not visible in table {}",
                 part_info.getPartNameForLogs(), getStorageID().getNameForLogs());
         }
 
@@ -14435,7 +14466,7 @@ void MergeTreeData::optimizeDryRun(
     /// Reads at a snapshot covering the sources' commits, as a real merge does; rolled back on destruction.
     MergeTreeTransactionHolder unique_key_txn_holder;
     if (metadata_snapshot->hasUniqueKey())
-        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
+        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN");
 
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
@@ -18593,17 +18624,20 @@ MergeTreeData::createStorageSnapshot(const StorageMetadataPtr & metadata_snapsho
 
     bool apply_mutations_on_fly = query_context->getSettingsRef()[Setting::apply_mutations_on_fly];
     bool apply_patch_parts = query_context->getSettingsRef()[Setting::apply_patch_parts];
+    auto max_mutation_versions = query_context->getPartitionIdToMaxBlock(getStorageID().uuid);
+    bool max_mutation_versions_are_locked_by_query = max_mutation_versions != nullptr;
 
     IMutationsSnapshot::Params params
     {
         .metadata_version = metadata_snapshot->getMetadataVersion(),
         .min_part_metadata_version = parts_info.min_metadata_version,
         .min_part_data_versions = std::move(parts_info.min_data_versions),
-        .max_mutation_versions = query_context->getPartitionIdToMaxBlock(getStorageID().uuid),
+        .max_mutation_versions = std::move(max_mutation_versions),
         .need_data_mutations = apply_mutations_on_fly,
         .need_alter_mutations = apply_mutations_on_fly || apply_patch_parts,
         .need_patch_parts = apply_patch_parts,
         .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+        .max_mutation_versions_are_locked_by_query = max_mutation_versions_are_locked_by_query,
     };
 
     snapshot_data->mutations_snapshot = getMutationsSnapshot(params);
