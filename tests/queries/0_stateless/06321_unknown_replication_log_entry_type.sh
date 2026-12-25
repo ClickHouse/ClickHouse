@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test writes an entry to the replication log of `ReplicatedMergeTree`, and there is no replication log
 # no-shared-merge-tree: the entry is a `ReplicatedMergeTree` log entry, which does not exist when the
 #   engine is substituted.
 # no-replicated-database: the entry is written by the table's literal ZooKeeper path, which a

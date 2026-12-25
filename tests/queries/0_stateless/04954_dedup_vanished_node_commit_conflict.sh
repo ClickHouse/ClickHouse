@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the fail points of `ReplicatedMergeTree`
 # no-parallel: enables server-global failpoints that delay every insert commit and every
 #              deduplication-conflict resolution.
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.

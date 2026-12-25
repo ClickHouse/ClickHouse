@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the cache of the deduplication hashes of `ReplicatedMergeTree`
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 # no-replicated-database: extra replicas perturb the two-replica setup.
 
