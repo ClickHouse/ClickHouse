@@ -60,6 +60,10 @@ TRAINING_QUERIES = [
     "SELECT s FROM train WHERE s != '' ORDER BY t LIMIT 10",
     "SELECT toStartOfMinute(t) AS m, count() FROM train WHERE k = 62 AND d >= '2024-03-01' AND d <= '2024-03-31' "
     "GROUP BY m ORDER BY m LIMIT 10",
+    "SELECT max(toString(u)), max(toString(u - 50000)), max(toString(toUInt32(u))), max(toString(toInt32(u - 50000))), "
+    "max(toString(f)), max(toString(f * 1e13)) FROM train",
+    "SELECT count(), sum(b.c) FROM train AS a INNER JOIN (SELECT k, count() AS c FROM train WHERE i = 1 GROUP BY k) AS b ON a.k = b.k",
+    "SELECT count(), max(b.s) FROM train AS a LEFT JOIN (SELECT id, s FROM train WHERE id % 10 = 0) AS b ON a.id = b.id",
 ]
 
 
