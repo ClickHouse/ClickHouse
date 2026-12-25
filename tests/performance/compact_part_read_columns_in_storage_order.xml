@@ -1,4 +1,5 @@
-<test requires_s3="1">
+<test requires_s3="1" iceberg="0">
+    <!-- Not on Iceberg tables: the test measures the read of a compact `MergeTree` part and uses `FINAL`. -->
     <settings>
         <max_threads>1</max_threads>
     </settings>
