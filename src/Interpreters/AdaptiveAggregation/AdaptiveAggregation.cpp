@@ -91,11 +91,11 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
     size_t slot = 0;
     if (adaptive_row_selection)
         slot = adaptive_row_selection->aggregate_slots[params.bucket_top_k_rank_index].value_or(0);
-    auto & images = adaptive.extremum_images;
-    images.resize(total);
-    fillOrderedImages(bucket_top_k_extremum_type, column, misses.slotRows(slot), total, images.data());
+    auto & keys = adaptive.extremum_keys;
+    keys.resize(total);
+    fillExtremumRankKeys(column, misses.slotRows(slot), total, keys.data());
     for (size_t i = 0; i < total; ++i)
-        adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
+        adaptive.count_bins.addExtreme(hashes[i], keys[i]);
 }
 
 void Aggregator::accountStagedBatch(
@@ -521,7 +521,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
-    adaptive.extremum_images = {};
+    adaptive.extremum_keys = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work
@@ -681,7 +681,7 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
         if (!records)
             continue;
 
-        spilled_bytes += writer.append(partition, AdaptiveSpillStreams::BlockKind::StagedRecords, partitions, partition);
+        spilled_bytes += writer.appendStagedRecords(partition, partitions);
         partitions.releasePartition(partition);
         spilled_records += records;
     }
