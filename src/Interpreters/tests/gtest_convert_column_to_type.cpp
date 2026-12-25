@@ -754,4 +754,35 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         full_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp = false;
         EXPECT_EQ(convertFieldToType(src, *json_skip_re, nullptr, full_settings), Field(Object{{"ab", Int64(2)}, {"c", Int64(3)}}));
     }
+
+    /// Strict mode rejects lossy JSON path conversions (e.g. Int64(9007199254740993) -> Float64 and raw Bool byte 2)
+    /// so Variant selection prefers an exact alternative across dynamic and shared paths.
+    {
+        const auto json_i64 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)");
+        const auto json_f64 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Float64)");
+        const auto json_u64_dpt = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)");
+        const Int64 big_exact = 9007199254740993LL;
+
+        for (const auto & obj : {Object{{"a", big_exact}}, Object{{"a", Int64(1)}, {"b", big_exact}}})
+        {
+            auto src = json_i64->createColumn();
+            src->insert(obj);
+            EXPECT_EQ(convertColumnToTypeOrNull(*src, json_i64, json_f64, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
+            EXPECT_EQ(convertColumnToTypeOrNull(*src, json_i64, json_f64, {}, /*strict=*/false, /*convert_inexact_floats=*/false), nullptr);
+            EXPECT_NE(convertColumnToTypeOrNull(*src, json_i64, json_f64, {}, /*strict=*/false, /*convert_inexact_floats=*/true), nullptr);
+            const ColumnPtr exact = convertColumnToTypeOrNull(*src, json_i64, json_u64_dpt, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
+            ASSERT_NE(exact, nullptr);
+            if (obj.contains("b"))
+                EXPECT_EQ((*exact)[0], Field(Object{{"a", UInt64(1)}, {"b", UInt64(big_exact)}}));
+            else
+                EXPECT_EQ((*exact)[0], Field(Object{{"a", UInt64(big_exact)}}));
+        }
+
+        auto u8_two = json_u8->createColumn();
+        u8_two->insert(Object{{"a", UInt64(2)}});
+        EXPECT_EQ(convertColumnToTypeOrNull(*u8_two, json_u8, json_bool, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
+        const ColumnPtr non_strict_bool = convertColumnToTypeOrNull(*u8_two, json_u8, json_bool, {}, /*strict=*/false, /*convert_inexact_floats=*/true);
+        ASSERT_NE(non_strict_bool, nullptr);
+        EXPECT_EQ((*non_strict_bool)[0], Field(Object{{"a", UInt64(1)}}));
+    }
 }

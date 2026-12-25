@@ -523,3 +523,10 @@ drop table test_dpt_values_bool_str;
 -- SKIP REGEXP honors type_json_use_partial_match_to_skip_paths_by_regexp = 0 in values() and anchors in Field-only callers.
 select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64))) settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
 select groupArrayInsertAt(CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64)))(CAST('{"a":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);
+-- Variant selection prefers lossless JSON alternatives (direct, nested in Array, and shared data) instead of rounding integers to Float64 or clamping 2 to Bool.
+select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Float64), JSON(DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64))) settings allow_suspicious_variant_types = 1;
+select variantType(v), toString(v) from values('v Variant(JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Float64), JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64))) settings allow_suspicious_variant_types = 1;
+select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Float64), JSON(DEFAULT PATH TYPE UInt64))', CAST('{"a":9007199254740993}' as JSON(max_dynamic_paths=0))) settings allow_suspicious_variant_types = 1;
+select variantType(v), toString(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE Float64)), Array(JSON(DEFAULT PATH TYPE UInt64)))', [CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64))]) settings allow_suspicious_variant_types = 1;
+select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), JSON(DEFAULT PATH TYPE UInt16))', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))) settings allow_suspicious_variant_types = 1;
+select j from values('j JSON(DEFAULT PATH TYPE Float64)', CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64)));
