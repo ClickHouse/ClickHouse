@@ -632,8 +632,6 @@ static std::optional<NumberNeighbours> numberNeighbours(const Field & bound, con
 {
     if (bound.getType() != Field::Types::UInt64 && bound.getType() != Field::Types::Int64 && bound.getType() != Field::Types::Float64)
         return {};
-    if (bound.getType() == Field::Types::Float64 && std::isnan(bound.safeGet<Float64>()))
-        return {};
 
     WhichDataType which(type);
     if (which.isFloat32())
@@ -714,6 +712,13 @@ static std::optional<BSON::Document> numberColumnFilter(
         if (member.isNull())
         {
             filters.addDocument(BSON::DocumentBuilder().addNull(column_name).build());
+            continue;
+        }
+        /// `NaN` has no ordered neighbours. Comparisons with it are false, but `IN` can match it.
+        if (member.getType() == Field::Types::Float64 && std::isnan(member.safeGet<Float64>()))
+        {
+            if (func_name == "$in")
+                filters.addDocument(BSON::DocumentBuilder().addDouble(column_name, member.safeGet<Float64>()).build());
             continue;
         }
         auto neighbours = numberNeighbours(member, type);

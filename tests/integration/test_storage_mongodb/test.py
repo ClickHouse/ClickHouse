@@ -1254,6 +1254,18 @@ def test_where_numeric_reader_values(mongo_reader_table, column_type):
         )
 
 
+def test_where_numeric_nan(mongo_reader_table):
+    node, sources, reference, _ = mongo_reader_table(
+        "id Int32, n Float64",
+        [{"id": 1, "n": float("nan")}, {"id": 2, "n": "nan"}, {"id": 3, "n": 1}],
+    )
+    for predicate in ("n = nan", "n > nan", "n IN (nan, 1.0)"):
+        query = f"SELECT id FROM {{}} WHERE {predicate} ORDER BY id"
+        expected = node.query(query.format(reference))
+        for source in sources:
+            assert node.query(query.format(source)) == expected, (query, source)
+
+
 @pytest.mark.parametrize("column_type", ["String", "Nullable(String)"])
 def test_where_string_reader_values(mongo_reader_table, column_type):
     # The reader writes every BSON value as text and reads a missing field as the default. The values that MongoDB
