@@ -184,6 +184,8 @@ void KeeperLSMTNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader
 {
     std::unique_lock lock(*storage_mutex);
 
+    state.reserveNodeCache(reader.node_count);
+
     /// TODO: Autodetect long sorted runs, turn them directly into SortedRun-s.
     auto streams = reader.createStreams(1);
     chassert(streams.size() == 1);

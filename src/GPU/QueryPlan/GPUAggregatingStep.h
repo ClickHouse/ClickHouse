@@ -5,6 +5,7 @@
 #if USE_GPU
 
 #include <GPU/GPUTypes.cuh>
+#include <GPU/GroupByStrategy.h>
 
 #include <GPU/QueryPlan/GPUGroupsStatistics.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
@@ -20,8 +21,9 @@ namespace DB
   * it is one row also where no row came.
   *
   * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
-  * `GPU::IGroupByStrategy`, and once all are done, its parts are finalized each on its own. `GPU::makeGroupByStrategy`
-  * chooses how.
+  * `GPU::IGroupByStrategy` of `method`, and once all are done, its parts are finalized each on its own. Of an input in
+  * order, the strategy finishes the groups of each batch as soon as it is grouped, which the stream emits at once, and its
+  * one part is the groups at the ends of the batches.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -41,7 +43,8 @@ public:
         Names keys_,
         std::vector<Aggregate> aggregates_,
         std::optional<Columns> result_over_no_rows_,
-        GPUGroupsStatistics statistics_ = {});
+        GPUGroupsStatistics statistics_,
+        GPU::GroupByMethod method_);
 
     String getName() const override { return "GPUAggregating"; }
 
@@ -61,6 +64,9 @@ public:
         std::vector<GPU::GPUGroupByAggregate> aggregates;
     };
 
+    /// Of a step of these: for its `method`, which the layout takes, see `GPU::chooseGroupByMethod`.
+    static Layout layoutOf(const Block & input, const Block & output, const Names & keys, const std::vector<Aggregate> & aggregates);
+
 private:
     /// The output is the aggregation's, which the input does not change.
     void updateOutputHeader() override { }
@@ -72,6 +78,7 @@ private:
     const std::optional<Columns> result_over_no_rows;
     /// Of the aggregation this one replaces, by its key.
     const GPUGroupsStatistics statistics;
+    const GPU::GroupByMethod method;
     Layout layout;
 };
 

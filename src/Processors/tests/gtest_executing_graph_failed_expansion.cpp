@@ -34,7 +34,7 @@ namespace
 SharedHeader makeHeader()
 {
     return std::make_shared<Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 /// One output, not connected at first. It has some work to do first, so that the graph hands it out as
@@ -45,7 +45,7 @@ class Expander final : public IProcessor
 {
 public:
     explicit Expander(SharedHeader header, bool throw_after_connect_ = false)
-        : IProcessor({}, OutputPorts(1, header)), throw_after_connect(throw_after_connect_)
+        : IProcessor({}, OutputPorts(1, std::move(header))), throw_after_connect(throw_after_connect_)
     {
     }
 

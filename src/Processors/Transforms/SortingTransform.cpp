@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -10,7 +11,9 @@
 #include <Columns/ColumnReplicated.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/memcpySmall.h>
 
 
@@ -21,6 +24,11 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char merge_sorter_cancel_pause[];
 }
 
 namespace
@@ -53,6 +61,11 @@ MergeSorter::MergeSorter(
 
     for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
     {
+        /// Materializing the sparse, constant and replicated keys below is O(rows) per chunk,
+        /// and the constructor is called on the whole accumulated heap of a re-merge, so poll
+        /// once per chunk.
+        CurrentThread::checkIfNotCancelled();
+
         auto & chunk = chunks[chunk_index];
         if (chunk.getNumRows() == 0)
             continue;
@@ -158,6 +171,15 @@ size_t MergeSorter::calculateMaxMergedBlockSize(
 
 Chunk MergeSorter::read()
 {
+    /// One `read` merges a whole output block, which can take tens of milliseconds, and a
+    /// re-merge calls it in a loop over the whole accumulated heap; poll before the work, so a
+    /// cancelled query does not start another block. `CurrentThread::checkIfNotCancelled` and
+    /// not `IProcessor::isCancelled`: the executor also sets the processor flag for
+    /// `CancelReason::CancelledByTimeout` (`timeout_overflow_mode = 'break'`) and for
+    /// `PartialResult`, where the query must still return the rows it has.
+    FailPointInjection::pauseFailPoint(FailPoints::merge_sorter_cancel_pause);
+    CurrentThread::checkIfNotCancelled();
+
     if (chunks.empty())
         return Chunk();
 
@@ -174,6 +196,8 @@ Chunk MergeSorter::read()
         /// No group can hold more rows than the whole input.
         if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
             return mergeBatchImpl<Mode::LimitGroupRows>(queue);
+        if (mode == Mode::WithTies && limit)
+            return mergeBatchImpl<Mode::WithTies>(queue);
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });
 
@@ -268,6 +292,33 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     if (!fixed_size_columns.empty() && !insert_within_group_limit)
         expose_fixed_size_capacity();
 
+    /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
+    struct OtherColumnsRun
+    {
+        const ColumnRawPtrs * columns = nullptr;
+        size_t start = 0;
+        size_t length = 0;
+    };
+    static constexpr size_t max_other_columns_runs = 256;
+    std::array<OtherColumnsRun, max_other_columns_runs> other_columns_runs;
+    std::array<IColumn::SourceRange, max_other_columns_runs> other_column_ranges;
+    size_t num_other_columns_runs = 0;
+    auto insert_other_columns_runs = [&]
+    {
+        if (num_other_columns_runs == 0)
+            return;
+        for (size_t position : other_columns)
+        {
+            for (size_t i = 0; i < num_other_columns_runs; ++i)
+            {
+                const auto & run = other_columns_runs[i];
+                other_column_ranges[i] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+            }
+            merged_columns[position]->insertRangesFrom({other_column_ranges.data(), num_other_columns_runs});
+        }
+        num_other_columns_runs = 0;
+    };
+
     size_t consumed_rows = 0;
     size_t merged_rows = 0;
     bool limit_reached = false;
@@ -306,11 +357,35 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             }
 
             rows_to_insert = batch_size - skipped_rows;
-            if (limit && rows_to_insert >= limit - total_merged_rows)
+            if constexpr (merge_mode == Mode::WithTies)
             {
-                rows_to_insert = limit - total_merged_rows;
-                batch_size = rows_to_insert + skipped_rows;
-                limit_reached = true;
+                size_t rows = 0;
+                if (!last_key_cursor && rows_to_insert >= limit - total_merged_rows)
+                {
+                    rows = limit - total_merged_rows;
+                    last_key_cursor = current.impl;
+                    last_key_row = first_row + rows - 1;
+                }
+
+                /// past the limit, only the rows with the key of the last row within it are taken
+                if (last_key_cursor)
+                {
+                    using Cursor = std::decay_t<decltype(current)>;
+                    const Cursor last_key(last_key_cursor);
+                    while (rows < batch_size && !current.template greaterAt<false>(last_key, first_row + rows, last_key_row))
+                        ++rows;
+                    limit_reached = rows < batch_size;
+                    rows_to_insert = batch_size = rows;
+                }
+            }
+            else
+            {
+                if (limit && rows_to_insert >= limit - total_merged_rows)
+                {
+                    rows_to_insert = limit - total_merged_rows;
+                    batch_size = rows_to_insert + skipped_rows;
+                    limit_reached = true;
+                }
             }
 
             if (rows_to_insert)
@@ -353,8 +428,12 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                     }
                 }
 
-                for (size_t position : other_columns)
-                    insert_rows(position);
+                if (!other_columns.empty())
+                {
+                    other_columns_runs[num_other_columns_runs++] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
+                    if (num_other_columns_runs == max_other_columns_runs)
+                        insert_other_columns_runs();
+                }
 
                 if constexpr (merge_mode == Mode::LimitGroupRows)
                 {
@@ -378,6 +457,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             break;
     }
 
+    insert_other_columns_runs();
     drop_unwritten_rows(merged_rows);
 
     if (limit_reached || !queue.isValid())
