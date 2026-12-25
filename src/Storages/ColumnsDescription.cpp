@@ -1519,8 +1519,24 @@ std::optional<std::unordered_map<String, NameSet>> tryCollectDefaultDependencies
     const ContextPtr & context)
 {
     NameSet column_names;
+    std::unordered_map<String, DataTypePtr> column_types;
     for (const auto & column : all_columns)
+    {
         column_names.insert(column.name);
+        column_types.emplace(column.name, column.type);
+    }
+
+    /// A subcolumn that the table does not register, of an ALIAS column or a dynamic one (`j.x` of a JSON `j`), is read under
+    /// its full name (`AnalysisTableExpressionData::tryGetSubcolumnInfo`): it reads the column that this lookup found.
+    auto get_column_in_storage = [&](const String & name) -> String
+    {
+        if (column_names.contains(name))
+            return name;
+        for (auto [column, subcolumn] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (auto it = column_types.find(String(column)); it != column_types.end() && it->second->tryGetSubcolumnType(subcolumn))
+                return it->first;
+        return Nested::tryGetColumnNameInStorage(name, column_names).value_or(name);
+    };
 
     /// The `_tmp_alter` copies of the typed defaults are left out: they hold the same expressions.
     auto expressions = make_intrusive<ASTExpressionList>();
@@ -1575,9 +1591,12 @@ std::optional<std::unordered_map<String, NameSet>> tryCollectDefaultDependencies
                 if (const auto * column_node = node->as<ColumnNode>())
                 {
                     /// A column of a lambda parameter has the lambda as its source.
-                    if (column_node->getColumnSourceOrNull() == table_expression
-                        && candidate_names.contains(column_node->getColumn().getNameInStorage()))
-                        expression_dependencies.insert(column_node->getColumn().getNameInStorage());
+                    if (column_node->getColumnSourceOrNull() == table_expression)
+                    {
+                        auto column_name = get_column_in_storage(column_node->getColumn().getNameInStorage());
+                        if (candidate_names.contains(column_name))
+                            expression_dependencies.insert(column_name);
+                    }
                     continue;
                 }
 

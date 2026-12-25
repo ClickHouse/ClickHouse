@@ -184,3 +184,11 @@ CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (`n.a` Array(UInt64), `
 INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (`n.a`) VALUES ([3, 4]);
 SELECT n.b FROM table_with_cyclic_defaults_tuple_subcolumns;
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- The subcolumns of an ALIAS column are not registered, but a default that reads one reads the ALIAS column: `b` reads `a`,
+-- whose expression reads `b`. The same for a dynamic subcolumn of a `JSON` column.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x UInt32) ALIAS tuple(b), b UInt32 DEFAULT a.x) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Tuple(x UInt32) ALIAS tuple(b), b UInt32) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN b UInt32 DEFAULT a.x; -- {serverError CYCLIC_ALIASES}
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, j JSON DEFAULT CAST(concat('{"x":', toString(b), '}'), 'JSON'), b UInt32 DEFAULT j.x::UInt32) ENGINE = Memory; -- {serverError CYCLIC_ALIASES}

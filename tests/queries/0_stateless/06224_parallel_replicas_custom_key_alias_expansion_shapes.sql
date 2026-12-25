@@ -5,8 +5,17 @@
 -- `in` and `lambda` written with a number of arguments that makes them neither the `IN` operator nor a lambda,
 -- and a nested lambda whose argument has the name of the argument of the enclosing one. A key that does not
 -- resolve to an integer expression of the table is rejected; one that does splits the rows between the replicas.
+-- A chain of `ALIAS` columns that cannot terminate never reaches the key: the table is rejected when it is created.
 
 DROP TABLE IF EXISTS custom_key_expansion_shapes;
+
+CREATE TABLE custom_key_expansion_shapes
+(
+    x UInt64,
+    a Tuple(v UInt64) ALIAS tuple(b),
+    b UInt64 ALIAS a.v
+)
+ENGINE = MergeTree ORDER BY x; -- { serverError CYCLIC_ALIASES }
 
 CREATE TABLE custom_key_expansion_shapes
 (
