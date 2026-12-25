@@ -246,8 +246,7 @@ T elementAsNumber(const BSON::Element & value, const String & name)
     }
 }
 
-/// Every value is read through its text, as a decimal is parsed from text: the digits below the scale are dropped,
-/// and a value that does not fit the precision is refused.
+/// The digits below the scale are dropped, and a value that does not fit the precision is refused.
 template <typename T>
 T elementAsDecimal(const BSON::Element & value, const DataTypePtr & type, const String & name)
 {

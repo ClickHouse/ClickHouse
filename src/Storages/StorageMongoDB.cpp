@@ -374,7 +374,7 @@ static std::string invertMongoComparison(const std::string & func)
     return func;
 }
 
-/// The members of an `IN` list. A list of one member arrives as a plain constant.
+/// An `IN` list of one member arrives as a plain constant.
 static Array listMembers(const Field & value)
 {
     Array members;
@@ -390,9 +390,8 @@ static Array listMembers(const Field & value)
     return members;
 }
 
-/// The filter of a comparison of a `Decimal` column with a constant. MongoDB compares the stored value, and the reader drops
-/// its digits below the scale, so the filter only excludes the numbers that are too far from the constant to match.
-/// It keeps the values of all other types, which a MongoDB comparison with a number does not match.
+/// MongoDB compares the stored value, and the column holds it without the digits below the scale, so the filter matches a superset.
+/// A MongoDB comparison with a number does not match the values of other types, so `$not` keeps them.
 static BSON::Document decimalColumnFilter(
     const String & column_name, const DataTypePtr & column_type, const std::string & func_name, const Field & constant)
 {
@@ -427,7 +426,6 @@ static BSON::Document decimalColumnFilter(
     }
 
     BSON::ArrayBuilder conditions;
-    /// `{column: {$not: {comparison: bound}}}`
     auto exclude = [&](std::string_view comparison, Float64 bound)
     {
         const auto excluded = BSON::DocumentBuilder().addDouble(comparison, bound).build();
