@@ -261,11 +261,21 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
+    /// The real pre-write checks (the `Too many parts` check) run inside the nested INSERT this sink
+    /// executes, one nested INSERT per branch of the outer query's `max_insert_threads` fan-out. Keep
+    /// the registry to thread it into the nested INSERT, so the sinks created there share the outer
+    /// query's gates and the check still runs once per query per destination table - a late branch
+    /// must not count a part committed by a sibling branch of the same query.
+    void setInsertStartGateRegistry(InsertStartGatesPtr gates) override { insert_start_gates = std::move(gates); }
     void setCheckPreconditionsOnStart(bool value) override { check_preconditions_on_start = value; }
 
     void onStart() override
     {
         StoragePtr target = storage.getTargetTable();
+
+        /// The sinks of the nested INSERT may come too late to take part in the `Too many parts` decision of
+        /// the target table: enforce the checks registered on their behalf while the pipeline was built.
+        runHiddenPreWriteChecks();
 
         std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
         insert->table_id = target->getStorageID();
@@ -300,6 +310,7 @@ public:
             /* no_squash */ already_squashed_strictly,
             /* no_destination */ false,
             /* async_insert */ async_insert);
+        interpreter.setInsertStartGates(insert_start_gates);
 
         block_io = interpreter.execute();
 
@@ -372,6 +383,7 @@ private:
     StorageAlias & storage;
     Block non_materialized_header;
     bool async_insert;
+    InsertStartGatesPtr insert_start_gates;
     bool check_preconditions_on_start = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
