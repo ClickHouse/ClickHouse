@@ -57,17 +57,23 @@ do
 done
 
 echo "--- 500 and 501 nested elements after substitutions"
+# The value is read from the deepest element.
 # The root, 498 elements and the one with the substitution.
 RECURSION_LIMITS_VALUE=v substitute '' \
-    "<a>ok</a>$(repeat '<x>' 498)<y from_env=\"RECURSION_LIMITS_VALUE\"/>$(repeat '</x>' 498)"
-section="<deep>$(repeat '<x>' 250)$(repeat '</x>' 250)</deep>"
+    "$(repeat '<x>' 498)<y from_env=\"RECURSION_LIMITS_VALUE\"/>$(repeat '</x>' 498)" \
+    "$(repeat 'x.' 498)y"
+section="<deep>$(repeat '<x>' 250)v$(repeat '</x>' 250)</deep>"
 for depth in 250 251
 do
-    substitute "$section" "<a>ok</a>$(repeat '<x>' $((depth - 1)))<include incl=\"deep\"/>$(repeat '</x>' $((depth - 1)))"
+    substitute "$section" \
+        "$(repeat '<x>' $((depth - 1)))<include incl=\"deep\"/>$(repeat '</x>' $((depth - 1)))" \
+        "$(repeat 'x.' $((depth - 1)))x$(repeat '.x' 249)"
 done
 for depth in 250 251
 do
-    substitute "$section" "<a>ok</a>$(repeat '<x>' $((depth - 2)))<y incl=\"deep\"/>$(repeat '</x>' $((depth - 2)))"
+    substitute "$section" \
+        "$(repeat '<x>' $((depth - 2)))<y incl=\"deep\"/>$(repeat '</x>' $((depth - 2)))" \
+        "$(repeat 'x.' $((depth - 2)))y$(repeat '.x' 250)"
 done
 
 echo "--- substitutions that are not a cycle"

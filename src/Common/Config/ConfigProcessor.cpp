@@ -244,11 +244,11 @@ static void deleteAttributesRecursive(Node * root)
 
 static size_t getMaxDepth(const Node * node)
 {
-    size_t max_child_depth = 0;
+    size_t max_depth = 0;
     for (const Node * child = node->firstChild(); child; child = child->nextSibling())
         if (child->nodeType() == Node::ELEMENT_NODE)
-            max_child_depth = std::max(max_child_depth, getMaxDepth(child));
-    return max_child_depth + 1;
+            max_depth = std::max(max_depth, getMaxDepth(child) + 1);
+    return max_depth;
 }
 
 static void mergeAttributes(Element & config_element, Element & with_element)
@@ -534,7 +534,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
 
-    /// An element is visited again after its substitution, so it can take two levels of the recursion.
+    /// An element is visited again after each of its substitutions, so the recursion can be deeper than the document.
     if (depth >= 2 * DOMBuilder::MAX_DEPTH)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
             "Elements and substitutions are nested deeper than {} levels at element <{}>, probably a substitution includes itself",
@@ -1060,7 +1060,7 @@ void ConfigProcessor::processIncludes(
         getRootNode(config.get()), zk_node_cache, zk_changed_event, contributing_zk_paths);
 
     /// The preprocessed configuration is read back with the same limit.
-    if (getMaxDepth(getRootNode(config.get())) > DOMBuilder::MAX_DEPTH)
+    if (getMaxDepth(config.get()) > DOMBuilder::MAX_DEPTH)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
             "The configuration has more than {} nested elements after substitutions", DOMBuilder::MAX_DEPTH);
 }
