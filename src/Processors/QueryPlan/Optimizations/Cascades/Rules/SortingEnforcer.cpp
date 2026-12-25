@@ -60,7 +60,12 @@ GroupExpressions SortingEnforcer::applyImpl(GroupExpressionPtr expression, const
     const auto & captured_settings = memo.getContext().sort_settings;
     if (!captured_settings)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SortingEnforcer has no sort settings; they must be seeded at optimizer setup");
-    const SortingStep::Settings & sort_settings = *captured_settings;
+    auto sort_settings = *captured_settings;
+    /// Rebuilding the sort must preserve the window planner's override. BREAK would
+    /// silently compute the window over a truncated input.
+    if (required_properties.sorting_for_window)
+        sort_settings.size_limits.overflow_mode = OverflowMode::THROW;
+
     const auto & input_header = expression->getQueryPlanStep()->getOutputHeader();
 
     /// A disjointness requirement is met by splitting the streams by the required columns
