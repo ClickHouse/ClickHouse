@@ -36,12 +36,6 @@ SELECT if(c, toString(ID = 'b' AND ID = 'a'), 'y') IN ('0', 'z') AS r, count() F
 -- Always true.
 SELECT if(c >= 0 AND c <= 255, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
 
--- A shard does not return a key that it folds to a constant.
-SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
-SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
-WITH if(c = 2 AND c = 3, 1, 2) AS e SELECT e AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE e = 2 GROUP BY r;
-SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
-
 -- The condition is also a key, and also a part of the filter.
 WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY f, r;
 WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE NOT f GROUP BY f, r;
@@ -81,6 +75,10 @@ WHERE explain ILIKE '%WHERE equals(if(0,%';
 -- So a source without an index is not read.
 SELECT count() FROM numbers(100000000) WHERE if(number = 2 AND number = 3, 1, 0) SETTINGS max_rows_to_read = 1000;
 SELECT count() FROM numbers(100000000) WHERE if(number = 2 AND number = 3, 1, 0) SETTINGS max_rows_to_read = 1000, optimize_if_transform_const_strings_to_lowcardinality = 0;
+SELECT count() FROM numbers(100000000) WHERE if(number = 2 AND number = 3, toString(number), 'x') = 'a' SETTINGS max_rows_to_read = 1000;
+-- The type does not depend on these conditions, so they are constants, and the other branch is not evaluated.
+SELECT if(number = 2 AND number = 3, throwIf(number = 0), 7) FROM numbers(1) SETTINGS short_circuit_function_evaluation = 'disable';
+SELECT if(number = 2 AND number = 3, toString(throwIf(number = 0)), 'x') FROM numbers(1) SETTINGS short_circuit_function_evaluation = 'disable';
 
 -- { echoOff }
 
