@@ -8,8 +8,10 @@
 #   docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
 # The image with a full Ubuntu userland is published with the `-ubuntu` tag suffix (`Dockerfile.ubuntu`).
 #
-# Build from the package repository with a statically linked release (26.12 or later):
+# Usage
+# Build from the package repository with a statically linked release (26.12 or later).
 #   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-server --build-arg VERSION=<version> .
+# For older releases with a dynamically linked binary, use `Dockerfile.ubuntu`.
 #docker-official-library:off
 # Or provide a statically linked binary directly:
 #   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-server \
@@ -50,8 +52,8 @@ RUN apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive
 
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb ${REPO_CHANNEL} main"
-# The latest release, set by `utils/list-versions/update-docker-version.sh`.
-ARG VERSION="26.12.6.9"
+# The latest release, updated on every release; see "Usage" above for a release whose binary is not static.
+ARG VERSION="26.12.7.8"
 ARG PACKAGES="clickhouse-client clickhouse-server clickhouse-common-static"
 
 #docker-official-library:off
