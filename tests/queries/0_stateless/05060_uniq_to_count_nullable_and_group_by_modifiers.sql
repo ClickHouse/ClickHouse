@@ -35,5 +35,5 @@ SELECT uniq(x) FROM (SELECT x FROM values('x Int64', (0), (1), (1)) GROUP BY x W
 -- The rewrite still fires, both for a non-Nullable and for a Nullable column without modifiers.
 SELECT 'still optimized';
 SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Int64', (1), (1), (2)));
-SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Int64', (1), (1), (2)))) WHERE explain LIKE '%function_name: count%';
-SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Nullable(Int64)', (1), (NULL), (2)))) WHERE explain LIKE '%function_name: count%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Int64', (1), (1), (2)))) WHERE explain LIKE '%Function: count(%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Nullable(Int64)', (1), (NULL), (2)))) WHERE explain LIKE '%Function: count(%';
