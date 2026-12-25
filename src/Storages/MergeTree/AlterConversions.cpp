@@ -58,10 +58,6 @@ static MutationCommand createCommandWithUpdatedColumns(
     res.max_parser_depth = command.max_parser_depth;
     res.max_parser_backtracks = command.max_parser_backtracks;
     res.ast_text = command.ast_text;
-    /// The rewritten command keeps the partition scope resolved on the original one, so that
-    /// `MutationsInterpreter` reads the resolved ids instead of the partition expression.
-    res.has_partition = command.has_partition;
-    res.partition_ids = command.partition_ids;
 
     auto handle = res.mutateAst();
     auto new_assignments = make_intrusive<ASTExpressionList>();
@@ -125,8 +121,6 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
     /// patch-visibility window of the stage is unbounded above: a patch part created *after* this
     /// `DELETE` would be applied before its predicate is evaluated.
     mutation_command->mutation_version = command.mutation_version;
-    /// Same for the partition scope resolved on the original command.
-    mutation_command->partition_ids = command.partition_ids;
 
     return *mutation_command;
 }
@@ -134,9 +128,7 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
 AlterConversions::AlterConversions(
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
-    const ContextPtr & context,
-    bool is_patch_part_)
-    : is_patch_part(is_patch_part_)
+    const ContextPtr & context)
 {
     for (const auto & command : mutation_commands_)
         addMutationCommand(command, context);
@@ -241,12 +233,6 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
     }
     else if (command.type == DROP_COLUMN)
     {
-        /// `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) is applied by the
-        /// mutation alone: the reader matches pending patch parts by the stored values, so they must stay
-        /// readable until the mutation applies the patches and removes the stored values.
-        if (command.clear && (command.column_name == BlockNumberColumn::name || command.column_name == BlockOffsetColumn::name))
-            return;
-
         columns_touched_by_metadata_mutations.insert(command.column_name);
 
         /// Handle a drop after a rename: if column A was renamed to B and B is now dropped,
@@ -372,10 +358,6 @@ NameSet AlterConversions::getColumnsInvalidatingIndexes() const
 
 bool AlterConversions::isColumnDropped(const std::string & name, bool share_nested_offsets) const
 {
-    /// Exact names only: a Nested column under such a name is a column of the table.
-    if (is_patch_part && isPatchPartSystemColumn(name))
-        return false;
-
     /// Check exact match (e.g. DROP COLUMN `n.s`)
     if (dropped_columns.contains(name))
         return true;
@@ -465,7 +447,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     {
         if (bind_sample_factor)
         {
-            DataTypePtr type = make_intrusive<DataTypeFloat64>();
+            DataTypePtr type = std::make_shared<DataTypeFloat64>();
             auto column = type->createColumnConst(1, Field(1.0));
             actions.dag.substituteInputForConsumersOnly(
                 "_sample_factor", ColumnWithTypeAndName{column->getPtr(), type, "_sample_factor"});
@@ -486,7 +468,6 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .perform_alter_conversions = perform_alter_conversions,
             .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
-            .is_mutation_step = true,
         };
 
         steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));

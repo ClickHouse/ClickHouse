@@ -8,18 +8,18 @@ doc_type: 'reference'
 
 Ce document décrit la politique de backport de ClickHouse et le système automatisé qui l’applique.
 
-## Modèle de version {#release-model}
+## Modèle de publication {#release-model}
 
-Les versions de ClickHouse suivent le schéma `YY.M.patch.build-type`, où `YY` correspond à l’année sur deux chiffres, `M` au mois de version (sans zéro initial), `patch` au numéro de correctif dans la branche, `build` au nombre de commits depuis le précédent changement de version (il repart de zéro à chaque version de correctif), et `type` vaut soit `stable`, soit `lts`.
+Les versions de ClickHouse suivent le schéma `YY.M.patch.build-type`, où `YY` correspond à l’année sur deux chiffres, `M` au mois de release (sans zéro initial), `patch` au numéro de correctif dans la branche, `build` à un numéro de build croissant, et `type` vaut soit `stable`, soit `lts`.
 
-Exemple : `25.3.8.23-lts` — LTS de mars 2025, correctif 8, build 23.
+Exemple : `25.3.8.23-lts` — LTS de mars 2025, correctif 8, build 23.
 
-Il existe deux cycles de version :
+Il existe deux cycles de publication :
 
 * Les versions **stables** sont publiées environ une fois par mois. Les trois versions stables les plus récentes reçoivent des correctifs, ce qui représente environ trois mois de support actif par version.
 * Les versions **LTS (support à long terme)** sont publiées en mars et en août chaque année. Deux versions LTS sont prises en charge simultanément, chacune pendant au moins 12 mois.
 
-Il est recommandé aux utilisateurs exécutant des charges de travail en production d’utiliser soit la dernière version stable, soit une version LTS, et de passer rapidement aux nouvelles versions de correctif, car les versions de correctifs n’introduisent pas de changements incompatibles.
+Il est recommandé aux utilisateurs exécutant des charges de travail en production d’utiliser soit la dernière version stable, soit une version LTS, et de passer rapidement aux nouvelles versions de correctif, car les releases de correctifs n’introduisent pas de changements incompatibles.
 
 ## Politique de backport {#backport-policy}
 

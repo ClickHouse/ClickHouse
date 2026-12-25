@@ -34,10 +34,6 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
-    {
-        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
-    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -48,14 +44,14 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
         const ColumnPtr column = arguments[0].column;
         const ColumnPtr column_pattern = arguments[1].column;
-        const ColumnPtr column_index = arguments.size() > 2 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
+        const ColumnPtr column_index = arguments.size() > 2 ? arguments[2].column : nullptr;
 
         /// Check if the second argument is const column
         const ColumnConst * col_pattern = typeid_cast<const ColumnConst *>(column_pattern.get());
@@ -97,7 +93,7 @@ private:
     static void saveMatch(
         const OptimizedRegularExpression::MatchVec & matches,
         size_t match_index,
-        ColumnString::CharsView data,
+        const ColumnString::Chars & data,
         size_t data_offset,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -116,8 +112,8 @@ private:
     }
 
     void vectorConstant(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         const std::string & pattern,
         std::optional<ssize_t> index_arg,
         ColumnString::Chars & res_data,
@@ -157,8 +153,8 @@ private:
     }
 
     void vectorVector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         const std::string & pattern,
         const ColumnPtr & column_index,
         ColumnString::Chars & res_data,

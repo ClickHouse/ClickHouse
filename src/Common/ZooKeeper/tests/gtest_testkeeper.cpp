@@ -20,7 +20,7 @@ Coordination::TestKeeper makeKeeper(int32_t operation_timeout_ms = DEFAULT_OPERA
 {
     zkutil::ZooKeeperArgs args;
     args.operation_timeout_ms = operation_timeout_ms;
-    args.chroot = std::move(chroot);
+    args.chroot = chroot;
 
     return Coordination::TestKeeper(args);
 }

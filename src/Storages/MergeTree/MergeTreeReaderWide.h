@@ -24,7 +24,7 @@ class MergeTreeReaderWide : public IMergeTreeReader
 public:
     MergeTreeReaderWide(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-        const NamesAndTypesList & columns_,
+        NamesAndTypesList columns_,
         const VirtualFields & virtual_fields_,
         const StorageSnapshotPtr & storage_snapshot_,
         const MergeTreeSettingsPtr & storage_settings_,
@@ -32,9 +32,9 @@ public:
         ColumnsCache * columns_cache_,
         MarkCache * mark_cache_,
         DeserializationPrefixesCache * deserialization_prefixes_cache_,
-        const MarkRanges & mark_ranges_,
-        const MergeTreeReaderSettings & settings_,
-        const ValueSizeMap & avg_value_size_hints_ = {},
+        MarkRanges mark_ranges_,
+        MergeTreeReaderSettings settings_,
+        ValueSizeMap avg_value_size_hints_ = {},
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_ = {},
         clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE);
 
@@ -59,10 +59,6 @@ public:
     void prefetchBeginOfRange(Priority priority) override;
 
     void updateReadRequestMap(MarkRangesPtr request_map) override;
-
-    /// Whether the streams of the column are known only after reading the serialization prefixes:
-    /// the structure of dynamic types and the number of buckets of non-basic `Map`s are stored there.
-    static bool streamsDependOnPrefixes(const NameAndTypePair & column, const SerializationInfoByName & infos);
 
     /// Return map (requested column name) -> (list of all streams required to read this column, each stream once; the
     /// size hints of a stream reported several times are summed).
@@ -93,10 +89,7 @@ private:
         void forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const;
 
         bool isPrefetched(const String & stream_name) const;
-        /// Whether the prefetch seeked the stream to the mark of the read. Columns can share a stream (a column and its
-        /// subcolumn), and one that continues reading prefetches the stream where it stands.
-        bool isPositionedByPrefetch(const String & stream_name) const;
-        void markPrefetched(const String & stream_name, bool positioned);
+        void markPrefetched(const String & stream_name);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
 
@@ -113,7 +106,7 @@ private:
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
-        UnorderedMapWithMemoryTracking<String, bool> prefetched TSA_GUARDED_BY(mutex);
+        std::unordered_set<String> prefetched;
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
         /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
         VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
@@ -126,12 +119,12 @@ private:
 
     FileStreams streams;
 
-    /// A substream of a column resolved once, in `addStreams` or on first use in `readData`: the name of its file in
-    /// the part (none when the part has no file for it), its key in the substreams cache and its slot in
-    /// `avg_value_size_hints` (none without a file, or until `avgValueSizeHintSlot` for a substream resolved later).
-    /// The callbacks `readData` hands to the serialization run for every substream of every granule, and building
-    /// these names there again (`getFileNameForStream`, `getSubstreamsCacheKeyForStream`) dominated the cost of
-    /// reading a column of many substreams.
+    /// A substream of a column resolved once, in `addStreams`: the name of its file in the part (none when the part
+    /// has no file for it), its key in the substreams cache and its slot in `avg_value_size_hints` (none without
+    /// a file, or until `avgValueSizeHintSlot` for a substream resolved later). The callbacks `readData` hands to
+    /// the serialization run for every substream of every granule, and building these names there again
+    /// (`getFileNameForStream`, `getSubstreamsCacheKeyForStream`) dominated the cost of reading a column of many
+    /// substreams.
     struct ResolvedSubstream
     {
         std::optional<String> stream_name;
@@ -140,16 +133,15 @@ private:
     };
 
     /// The resolved substreams of one column by their substreams cache key, the only rendering of a path that is
-    /// injective (several paths may share a file). Filled in `addStreams`; a path only the prefix lists (a dynamic
-    /// subcolumn) is added on first use by the callbacks of `readData`, which run on the reading thread while no
-    /// prefix task runs. The prefix callbacks (prefixes thread pool) only look paths up.
+    /// injective (several paths may share a file). Filled in `addStreams` and read-only afterwards, so the reading
+    /// threads look paths up without synchronization; a path missing from it (a dynamic subcolumn discovered by
+    /// the prefix) is resolved the slow way by the caller.
     using ResolvedSubstreams = std::unordered_map<String, ResolvedSubstream>;
 
     std::unordered_map<String, ResolvedSubstreams> resolved_substreams_by_column;
 
     /// The resolved substreams of a column, or nullptr for a column `addStreams` wasn't called for.
     const ResolvedSubstreams * findResolvedSubstreams(const String & column_name) const;
-    ResolvedSubstreams * findResolvedSubstreams(const String & column_name);
 
     /// The substream of `substream_path`: its entry in `substreams` (nullptr for a column without entries), or,
     /// for a path unknown there, `computed` filled on the spot, which must outlive the returned reference.
@@ -159,16 +151,9 @@ private:
         const ISerialization::SubstreamPath & substream_path,
         ResolvedSubstream & computed) const;
 
-    /// The entry of `substream_path` in `substreams`, resolved and added if there is none. Only for the callbacks
-    /// of `readData`, see `ResolvedSubstreams`. Inserting into an `unordered_map` invalidates no reference.
-    const ResolvedSubstream & resolveAndAddSubstream(
-        ResolvedSubstreams & substreams,
-        const NameAndTypePair & name_and_type,
-        const ISerialization::SubstreamPath & substream_path);
-
-    /// The slot of the average value size hint of `resolved`, the substream of `substream_path`, or nullptr when the
-    /// part has no file for it. Called on the reading thread only, see the body.
-    double * avgValueSizeHintSlot(const ISerialization::SubstreamPath & substream_path, const ResolvedSubstream & resolved);
+    /// The slot of the average value size hint of `resolved`, or nullptr when the part has no file for it.
+    /// Called on the reading thread only, see the body.
+    double * avgValueSizeHintSlot(const ResolvedSubstream & resolved);
 
     /// Which columns a read of the part touches, and whether their streams continue from where the
     /// previous read left them or seek to the mark. Returns nothing for a column that is not read.
@@ -199,11 +184,6 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
-    /// The name of the stream of the part, or nothing if the part doesn't have it. A column read in place of one that
-    /// a pending mutation drops has only the array sizes it shares with the columns of its `Nested` that stay: the
-    /// other streams named after it are the dropped column's.
-    std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
-
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(
         bool seek_to_start,
@@ -214,11 +194,7 @@ private:
         ISerialization::SubstreamsCache & cache,
         const ResolvedSubstream & resolved);
 
-    MergeTreeReaderStream & getOrAddStream(
-        const ISerialization::SubstreamPath & substream_path, const String & stream_name, const NameAndTypePair & name_and_type);
-
-    /// The bytes of a stream: of its view when it is read through one, of its data file otherwise.
-    size_t getStreamDataSize(const ISerialization::SubstreamPath & substream_path, const String & stream_name) const;
+    MergeTreeReaderStream & getOrAddStream(const ISerialization::SubstreamPath & substream_path, const String & stream_name);
 
     void readData(
         const NameAndTypePair & name_and_type,
@@ -253,15 +229,6 @@ private:
 
     using StreamCallbackGetter = std::function<ISerialization::StreamCallback(const NameAndTypePair &)>;
     void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, StreamCallbackGetter prefixes_prefetch_callback_getter);
-
-    /// Opens the streams that only the deserialized prefixes list, such as those of dynamic paths and of streams read
-    /// through views, before any of them is read, so that their marks load in parallel.
-    void addStreamsWithDeserializedPrefixes(size_t num_columns);
-    bool streams_discovered = false;
-#ifdef DEBUG_OR_SANITIZER_BUILD
-    /// Columns read from streams of ephemeral subcolumns, whose parent streams are opened on demand.
-    std::unordered_set<String> columns_with_derived_streams;
-#endif
 
     /// Read up to `max_rows_to_read` rows of the selected columns from the part, appending them to
     /// `res_columns`, and return how many rows were read (zero if no selected column is in the part).
@@ -388,29 +355,6 @@ private:
     void lookupColumnsCache(
         size_t first_mark, size_t end_mark, size_t num_columns,
         std::vector<std::vector<ColumnsCache::MappedPtr>> & entries, std::vector<UInt32> & cached_columns);
-
-    /// Wait for other readers' fills of the block's stripes and claim those it reads whole and will write,
-    /// see `ColumnsCache::claimFills`. The block touches the granules [first_mark, end_mark) and reads
-    /// [complete_first_mark, complete_end_mark) in full. The claims must be released by the end of the block.
-    ColumnsCacheFillClaims claimColumnsCacheFills(size_t first_mark, size_t end_mark, size_t complete_first_mark, size_t complete_end_mark);
-
-    bool willWriteColumnsCacheStripe(size_t stripe);
-
-    /// Add the granules in [begin, end) that the entries hold to the per-granule counts of cached
-    /// columns, which start at `counts_first_mark`.
-    static void countCachedGranules(
-        std::span<const ColumnsCache::MappedPtr> entries, size_t counts_first_mark, size_t begin, size_t end, std::vector<UInt32> & cached_columns);
-
-    /// Per stripe of the range, `ColumnsCache::releasedFills` as of its last lookup.
-    std::vector<UInt64> stripes_released_fills_seen;
-
-    /// Running averages of the time and of the values of the reads of this reader, 0 before the first one,
-    /// see `ColumnsCache::readNanosecondsPerValue`.
-    double read_nanoseconds_average = 0;
-    double read_values_average = 0;
-
-    /// Look the stripes up again after other readers wrote them.
-    void refreshColumnsCacheStripes(size_t first_stripe, size_t end_stripe);
 
     /// Whether the granules [begin, end) of a lookup can be served from the cache as a whole.
     bool allGranulesServed(const std::vector<UInt32> & cached_columns, size_t begin, size_t end) const;

@@ -143,7 +143,7 @@ public:
     }
 
     explicit AggregateFunctionBoundingRatio(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<AggregateFunctionBoundingRatioData, AggregateFunctionBoundingRatio>(arguments, {}, make_intrusive<DataTypeFloat64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionBoundingRatioData, AggregateFunctionBoundingRatio>(arguments, {}, std::make_shared<DataTypeFloat64>())
     {
         const auto * x_arg = arguments.at(0).get();
         const auto * y_arg = arguments.at(1).get();
@@ -155,11 +155,6 @@ public:
     }
 
     bool allocatesMemoryInArena() const override { return false; }
-
-    AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, const size_t row_num, Arena *) const override
     {

@@ -5,7 +5,6 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
-#include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
@@ -148,7 +147,7 @@ std::optional<MergeTreeIndexTextInlineFilter> tryExtractInlineFilter(const ASTPt
 }
 
 MergeTreeIndexTextPostprocessor::MergeTreeIndexTextPostprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
-    : string_type(make_intrusive<DataTypeString>())
+    : string_type(std::make_shared<DataTypeString>())
 {
     if (!expression_ast)
         return;
@@ -156,12 +155,12 @@ MergeTreeIndexTextPostprocessor::MergeTreeIndexTextPostprocessor(ASTPtr expressi
     chassert(index_description.column_names.size() == 1);
 
     original_expression_ast = expression_ast->clone();
-    index_expression_names = getIndexExpressionNames(index_description);
+    index_column_name = index_description.column_names.front();
 
     /// Replace the index column name with the token placeholder.
     /// The postprocessor always operates on String tokens (not the original column type).
     ASTPtr transformed_ast = expression_ast->clone();
-    replaceExpressionToIdentifier(transformed_ast, index_expression_names, postprocessor_token_name);
+    replaceExpressionToIdentifier(transformed_ast, index_column_name, postprocessor_token_name);
 
     /// Build ActionsDAG treating the input as a plain String token.
     NamesAndTypesList source_columns{{postprocessor_token_name, string_type}};
@@ -232,7 +231,7 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getOriginalActionsDAG(
     chassert(actions);
 
     ASTPtr expr = original_expression_ast->clone();
-    replaceExpressionToIdentifier(expr, index_expression_names, postprocessor_lambda_arg);
+    replaceExpressionToIdentifier(expr, index_column_name, postprocessor_lambda_arg);
 
     /// Build the token stream the postprocessor maps over so that it matches the index-build path
     /// (tokenize first, then postprocess each token). Two cases:
@@ -266,37 +265,5 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getOriginalActionsDAG(
 
     NamesAndTypesList source_columns{{col_name, col_type}};
     return buildActionsDAGFromAST(std::move(expr), source_columns);
-}
-
-ActionsDAG MergeTreeIndexTextPostprocessor::getPhraseActionsDAG(
-    const String & col_name,
-    const DataTypePtr & col_type,
-    const String & tokenizer_description,
-    const Array & phrase_tokens,
-    const ASTPtr & source_ast) const
-{
-    chassert(actions);
-    chassert(isArray(col_type));
-
-    ASTPtr expr = original_expression_ast->clone();
-    replaceExpressionToIdentifier(expr, index_expression_names, postprocessor_lambda_arg);
-
-    ASTPtr element_tokens = makeASTFunction("arrayMap",
-        makeASTLambda({postprocessor_lambda_arg}, std::move(expr)),
-        makeASTFunction("tokens",
-            make_intrusive<ASTIdentifier>(postprocessor_element_arg),
-            make_intrusive<ASTLiteral>(Field(tokenizer_description))));
-
-    ASTPtr column = source_ast ? source_ast->clone() : ASTPtr(make_intrusive<ASTIdentifier>(col_name));
-    ASTPtr sequences = makeASTFunction("arrayMap",
-        makeASTLambda({postprocessor_element_arg}, std::move(element_tokens)),
-        std::move(column));
-
-    ASTPtr result = makeASTFunction(FunctionHasPhraseInTokenSequences::name,
-        std::move(sequences),
-        make_intrusive<ASTLiteral>(Field(phrase_tokens)));
-
-    NamesAndTypesList source_columns{{col_name, col_type}};
-    return buildActionsDAGFromAST(std::move(result), source_columns);
 }
 }

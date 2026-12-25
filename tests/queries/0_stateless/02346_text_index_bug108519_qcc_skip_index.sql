@@ -155,9 +155,7 @@ SETTINGS use_query_condition_cache = 1, use_skip_indexes_on_data_read = 0, log_c
 
 -- Pending type change on the indexed column. Merges are stopped so the mutation stays on the fly.
 SYSTEM STOP MERGES tab_alter;
--- ast_fuzzer_runs = 0: the Stress test's fuzzer could change the column to a type that the stored
--- values cannot be converted to.
-ALTER TABLE tab_alter MODIFY COLUMN s LowCardinality(String) SETTINGS mutations_sync = 0, alter_sync = 0, ast_fuzzer_runs = 0;
+ALTER TABLE tab_alter MODIFY COLUMN s LowCardinality(String) SETTINGS mutations_sync = 0, alter_sync = 0;
 
 -- canUseIndex now rejects idx for the part, so the stale exclusion must not be consulted.
 SELECT count() FROM tab_alter WHERE hasToken(s, 'a')

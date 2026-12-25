@@ -153,9 +153,9 @@ https://clickhouse.com/docs/operations/external-authenticators/ldap#ldap-server-
 Refer to documentation for full set of options:
 https://clickhouse.com/docs/operations/external-authenticators/ldap#ldap-external-user-directory
 
-<Note>
+**note:::**
 Since the AD security groups were prefixed in the example - i.e. `clickhouse_ad_db1_users`- when the system retrieves them, the prefix will be removed and the system will look for a ClickHouse role called `ad_db1_users` to map to `clickhouse_ad_db1_users`.
-</Note>
+**:::**
 
 4.  Create example databases.
 ```
@@ -173,7 +173,7 @@ create table db1.table1 on cluster 'cluster_1S_3R'
 engine = MergeTree()
 order by id;
 
-create table db2.table1 on cluster 'cluster_1S_3R'
+create table db2.table1 on cluster 'cluster_1S_3R
 (
   id Int32,
   column1 String

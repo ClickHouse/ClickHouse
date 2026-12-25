@@ -90,21 +90,6 @@
         FORMAT Null
     </query>
 
-    <!-- `auto` without spilling builds a `JoinSwitcher`; the build side stays below `default_max_bytes_in_join`, so it does not switch. -->
-    <query>
-        SELECT t, payload FROM ev_inorder_spill INNER JOIN pl_inorder_spill ON ev_inorder_spill.id = pl_inorder_spill.id
-        ORDER BY t LIMIT 100
-        SETTINGS join_algorithm = 'auto', max_bytes_before_external_join = 0
-        FORMAT Null
-    </query>
-
-    <query>
-        SELECT t, payload FROM ev_inorder_spill_scattered INNER JOIN pl_inorder_spill ON ev_inorder_spill_scattered.id = pl_inorder_spill.id
-        ORDER BY t LIMIT 100
-        SETTINGS join_algorithm = 'auto', max_bytes_before_external_join = 0
-        FORMAT Null
-    </query>
-
     <drop_query>DROP TABLE IF EXISTS ev_inorder_spill</drop_query>
     <drop_query>DROP TABLE IF EXISTS ev_inorder_spill_scattered</drop_query>
     <drop_query>DROP TABLE IF EXISTS pl_inorder_spill</drop_query>

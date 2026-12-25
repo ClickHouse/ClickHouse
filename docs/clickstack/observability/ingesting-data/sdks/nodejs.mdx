@@ -1,4 +1,5 @@
 ---
+slug: /clickstack/observability/ingesting-data/sdks/nodejs
 description: 'Send Node.js logs, metrics, and traces to ClickHouse Observability with the ClickStack Node.js SDK.'
 title: 'Node.js'
 sidebarTitle: 'Node.js'
@@ -9,8 +10,6 @@ keywords: ['ClickHouse Observability', 'SDK', 'Node.js', 'OpenTelemetry']
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
-
-import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
 
 The ClickStack Node.js SDK builds on the upstream OpenTelemetry SDK and auto-instrumentations. It adds console capture, uncaught exception capture, and telemetry flushing during shutdown. Applications that already configure OpenTelemetry can continue using their existing SDK and [configure OTLP export](/clickstack/observability/ingesting-data/opentelemetry).
 
@@ -35,9 +34,7 @@ Set the environment variables before starting your application. Use a base OTLP 
 
 <BetaBadge label="Beta offering" />
 
-<ManagedTelemetryCredentials />
-
-Use the exact HTTPS endpoint and port shown for your service:
+Open **Team Settings → Data → Managed Telemetry** and copy the **OTLP HTTP endpoint** and **API key**. Use the exact HTTPS endpoint and port shown for your service:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

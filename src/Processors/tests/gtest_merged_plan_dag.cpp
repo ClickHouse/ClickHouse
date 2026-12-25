@@ -18,7 +18,7 @@ namespace
 
 ColumnWithTypeAndName column(const String & name)
 {
-    auto type = DB::make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return {type->createColumn(), type, name};
 }
 
@@ -29,7 +29,7 @@ struct TestPlan
     QueryPlan::Node & addSource(const Block & header)
     {
         auto & node = nodes.emplace_back();
-        node.step = ReadNothingStep::create(std::make_shared<const Block>(header));
+        node.step = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(header));
         return node;
     }
 
@@ -113,7 +113,7 @@ TEST(MergedPlanDAG, MergesAChainIntoOneDAG)
 
 TEST(MergedPlanDAG, TreatsArrayJoinAsASource)
 {
-    auto array_type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>());
+    auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     const Block header{ColumnWithTypeAndName{array_type->createColumn(), array_type, "arr"}};
 
     TestPlan plan;
@@ -162,7 +162,7 @@ TEST(MergedPlanDAG, LooksThroughARuntimeFilter)
     auto & source = plan.addSource(header);
     auto & runtime_filter = plan.addStep(
         std::make_unique<BuildRuntimeFilterStep>(
-            source.step->getOutputHeader(), "k", DB::make_intrusive<DataTypeUInt64>(), "_runtime_filter_0", "key",
+            source.step->getOutputHeader(), "k", std::make_shared<DataTypeUInt64>(), "_runtime_filter_0", "key",
             RuntimeFilterBuildOptions{
                 .geometry = {.exact_values_limit = 100, .bloom_filter_bytes = 1024, .bloom_filter_hash_functions = 3},
                 .polarity = RuntimeFilterPolarity::Contains,
