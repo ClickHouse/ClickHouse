@@ -324,6 +324,11 @@ ThreadGroupPtr ThreadGroup::createForExplainAnalyze(ThreadGroupPtr parent_thread
     return ThreadGroupPtr(new ThreadGroup(parent_thread_group));
 }
 
+ThreadGroupPtr ThreadGroup::createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group)
+{
+    return ThreadGroupPtr(new ThreadGroup(query_context_, std::move(parent_thread_group)));
+}
+
 ThreadGroupPtr ThreadGroup::createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group)
 {
     auto res_group = ThreadGroupPtr(new ThreadGroup(context, parent_thread_group));
@@ -774,7 +779,7 @@ void ThreadStatus::resetPerformanceCountersLastUsage()
     }
 }
 
-void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_real_time_period, [[maybe_unused]] UInt64 global_profiler_cpu_time_period)
+void ThreadStatus::initGlobalProfiler(UInt64 global_profiler_real_time_period, UInt64 global_profiler_cpu_time_period)
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
     /// profilers are useless without trace collector
@@ -797,6 +802,8 @@ void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_re
         /// GlobalProfiler is optional.
         tryLogCurrentException(LogFrequencyLimiter(log, 10), "Cannot initialize GlobalProfiler. This usually happens when RLIMIT_SIGPENDING is too low. You may tune it via pending_signals in config.", LogsLevel::warning);
     }
+#else
+    UNUSED(global_profiler_real_time_period, global_profiler_cpu_time_period);
 #endif
 }
 
@@ -893,8 +900,7 @@ void ThreadStatus::logToQueryThreadLog(QueryThreadLog & thread_log, const String
 
             if (query_context_ptr->getSettingsRef()[Setting::log_profile_events] != 0)
             {
-                /// NOTE: Here we are in the same thread, so we can make memcpy()
-                element.profile_counters = performance_counters.getPartiallyAtomicSnapshot();
+                element.profile_counters.emplace(performance_counters.getPartiallyAtomicSnapshot());
             }
         }
     });
