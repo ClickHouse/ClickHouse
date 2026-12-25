@@ -1,10 +1,12 @@
 #include <Planner/Streaming/validateStreamingQueryNode.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/Utils.h>
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
@@ -24,6 +26,7 @@ namespace Setting
 {
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool extremes;
+    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool use_query_cache;
 }
 
@@ -39,6 +42,45 @@ void rejectIf(bool condition, std::string_view construct)
 {
     if (condition)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} is not supported over an unbounded STREAM", construct);
+}
+
+bool hasStreamColumnInGroupBy(const QueryNode & query_node)
+{
+    bool has_stream_column = false;
+    traverseQueryTree(query_node.getGroupByNode(),
+        [](const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) { return !isQueryOrUnionNode(parent); },
+        [&](const QueryTreeNodePtr & node) { has_stream_column |= tryGetStreamColumnOfFunctionNode(node).has_value(); });
+
+    return has_stream_column;
+}
+
+void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
+{
+    const auto & query_node = query_tree->as<QueryNode &>();
+    const auto & settings = query_node.getContext()->getSettingsRef();
+
+    const bool has_aggregation = query_node.hasGroupBy() || query_node.isGroupByWithTotals() || query_node.hasHaving() || hasAggregateFunctionNodes(query_tree);
+    if (!has_aggregation)
+        return;
+
+    const auto grid = tryGetPaneGrid(query_node);
+    if (!grid)
+    {
+        /// Without a window, an aggregation is supported only if it emits every group as soon as it is complete, which is
+        /// the case when a key of `GROUP BY` is the current time computed for every block. This is decided by the plan
+        /// optimization (see `applyCurrentTimeOrderToAggregation`) and checked by `AggregatingStep::requireFlushOnOrderKeyChange`.
+        /// Here only the constructs that cannot be aggregated in this way are rejected.
+        rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
+        rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
+        rejectIf(!query_node.hasGroupBy(), "HAVING or an aggregate function without GROUP BY and without a window");
+        return;
+    }
+
+    rejectIf(grid && grid->slide != grid->size, "GROUP BY, HAVING or an aggregate function with a HOP window");
+    rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
+    rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
+    rejectIf(hasStreamColumnInGroupBy(query_node), "A stream column in a GROUP BY key");
+    rejectIf(settings[Setting::group_by_overflow_mode] != OverflowMode::THROW, "The setting group_by_overflow_mode other than throw");
 }
 
 }
@@ -60,13 +102,8 @@ void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const Plann
         [&](const QueryTreeNodePtr & node) { has_correlated_subquery |= isCorrelatedQueryOrUnionNode(node); });
     rejectIf(has_correlated_subquery, "A correlated subquery");
 
-    /// An aggregation is supported only if it emits every group as soon as it is complete, which is the case when
-    /// a key of `GROUP BY` is the current time computed for every block. This is decided by the plan optimization
-    /// (see `applyCurrentTimeOrderToAggregation`) and checked by `AggregatingStep::requireFlushOnOrderKeyChange`.
-    /// Here only the constructs that cannot be aggregated in this way are rejected.
-    rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
-    rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
-    rejectIf(!query_node.hasGroupBy() && (query_node.hasHaving() || hasAggregateFunctionNodes(query_tree)), "HAVING or an aggregate function without GROUP BY");
+    validateStreamingAggregation(query_tree);
+
     rejectIf(query_node.hasWindow() || query_node.hasQualify() || hasWindowFunctionNodes(query_tree), "A window function");
     rejectIf(query_node.hasOrderBy(), "ORDER BY");
     rejectIf(query_node.isShuffle(), "SHUFFLE");

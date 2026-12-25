@@ -1,4 +1,5 @@
 #include <Planner/Streaming/PlannerStreamingQuery.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Streaming/validateStreamingQueryNode.h>
 
 #include <Planner/PlannerContext.h>
@@ -40,16 +41,25 @@ void buildStreamingPlan(
 
     if (expression_analysis_result.hasAggregation())
     {
-        auto & aggregation = expression_analysis_result.getAggregation();
-        if (aggregation.before_aggregation_actions)
-            addExpressionStep(planner_context, query_plan, aggregation.before_aggregation_actions, {}, select_query_options, "Before GROUP BY", useful_sets, /*allow_in_to_join=*/ false);
+        if (tryGetPaneGrid(query_node))
+        {
+            addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+        }
+        else
+        {
+            /// Without a window, an aggregation is allowed only if it emits every group as soon as the time changes:
+            /// a key of `GROUP BY` is the current time computed for every block (see `applyCurrentTimeOrderToAggregation`).
+            auto & aggregation = expression_analysis_result.getAggregation();
+            if (aggregation.before_aggregation_actions)
+                addExpressionStep(planner_context, query_plan, aggregation.before_aggregation_actions, {}, select_query_options, "Before GROUP BY", useful_sets, /*allow_in_to_join=*/ false);
 
-        addAggregationStep(query_plan, query_node, expression_analysis_result, query_analysis_result, planner_context, planner_context->getQueryContext()->getSettingsRef(), {});
-        typeid_cast<AggregatingStep &>(*query_plan.getRootNode()->step).requireFlushOnOrderKeyChange();
-
-        if (expression_analysis_result.hasHaving())
-            addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);
+            addAggregationStep(query_plan, query_node, expression_analysis_result, query_analysis_result, planner_context, planner_context->getQueryContext()->getSettingsRef(), {});
+            typeid_cast<AggregatingStep &>(*query_plan.getRootNode()->step).requireFlushOnOrderKeyChange();
+        }
     }
+
+    if (expression_analysis_result.hasHaving())
+        addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);
 
     addExpressionStep(planner_context, query_plan, projection.projection_actions, projection.correlated_subtrees, select_query_options, "Projection", useful_sets, /*allow_in_to_join=*/ false);
 
