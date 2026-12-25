@@ -10,6 +10,8 @@
 namespace DB
 {
 
+class DataTypeVariant;
+
 class DataTypeObject final : public IDataType
 {
 public:
@@ -48,9 +50,10 @@ public:
         std::vector<String> path_regexps_to_skip_ = {},
         size_t max_dynamic_paths_ = DEFAULT_MAX_DYNAMIC_PATHS,
         size_t max_dynamic_types_ = DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES,
-        std::unordered_set<String> shared_typed_paths_ = {});
+        std::unordered_set<String> shared_typed_paths_ = {},
+        DataTypePtr default_path_type_ = nullptr);
 
-    DataTypeObject(const SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_);
+    DataTypeObject(const SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_, DataTypePtr default_path_type_ = nullptr);
 
     const char * getFamilyName() const override { return "Object"; }
     String doGetName() const override;
@@ -78,11 +81,16 @@ public:
 
     void updateHashImpl(SipHash & hash) const override;
 
-    size_t getNumberOfChildren() const override { return sorted_typed_paths.size(); }
+    /// Children are the typed paths followed by the default path type (when set), so that the
+    /// default path type is visible to type-tree walks (validators such as
+    /// `enable_time_time64_type` / `allow_suspicious_low_cardinality_types`).
+    size_t getNumberOfChildren() const override { return sorted_typed_paths.size() + (default_path_type ? 1 : 0); }
     const DataTypePtr & getChild(size_t index) const override
     {
-        chassert(index < sorted_typed_paths.size());
-        return sorted_typed_paths[index].second;
+        chassert(index < getNumberOfChildren());
+        if (index < sorted_typed_paths.size())
+            return sorted_typed_paths[index].second;
+        return default_path_type;
     }
 
     bool hasDynamicSubcolumnsData() const override { return true; }
@@ -113,8 +121,31 @@ public:
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
     size_t getMaxDynamicPaths() const { return max_dynamic_paths; }
 
+    /// Default data type of all non-typed paths (JSON(DEFAULT PATH TYPE T)). nullptr if not specified.
+    const DataTypePtr & getDefaultPathType() const { return default_path_type; }
+    bool hasDefaultPathType() const { return default_path_type != nullptr; }
+
     DataTypePtr getTypeOfNestedObjects() const;
     DataTypePtr getDynamicType() const;
+    /// Type of runtime (dynamic) path columns for this Object type: `Dynamic(max_dynamic_types)` for
+    /// ordinary JSON, or `Variant(getDefaultPathValuesType(default_path_type))` for `JSON(DEFAULT PATH TYPE T)`.
+    DataTypePtr getRuntimePathType() const;
+    /// Non-nullable value type stored in shared data and inside `Variant` dynamic paths:
+    /// `removeNullableOrLowCardinalityNullable(default_path_type)`, or nullptr if `default_path_type` is nullptr.
+    static DataTypePtr getDefaultPathValuesType(const DataTypePtr & default_path_type);
+    /// Type of runtime (dynamic) path columns: `Dynamic` for ordinary JSON, and
+    /// `Variant(getDefaultPathValuesType(default_path_type))` for `JSON(DEFAULT PATH TYPE T)`.
+    static DataTypePtr getTypeOfRuntimePaths(const DataTypePtr & default_path_type);
+    /// Resolves a subcolumn (e.g. `values_type_name` or `values_type_name.subcol`) on a `Variant(X)` runtime path
+    /// column: wraps absent rows as `NULL` when `make_nullable` is true, or fills them with `default(X)` otherwise.
+    static std::unique_ptr<SubcolumnInfo> getRuntimePathSubcolumnInfo(
+        const DataTypeVariant & runtime_type,
+        bool make_nullable,
+        std::string_view variant_subcolumn_name,
+        const SubstreamData & runtime_data,
+        size_t initial_array_level,
+        bool throw_if_null,
+        bool allow_dynamic_subcolumns);
 
     /// Extracts a combined literal+sub-object subcolumn for the given path as Dynamic.
     /// When skip_null_typed_paths is true, typed paths with NULL values are not considered present:
@@ -125,6 +156,12 @@ public:
 
     /// Shared data has type Array(Tuple(String, String)).
     static const DataTypePtr & getTypeOfSharedData();
+    /// Array(Tuple(String, X)) for JSON(DEFAULT PATH TYPE T), Array(Tuple(String, String)) if `default_path_type` is nullptr.
+    static DataTypePtr getTypeOfSharedData(const DataTypePtr & default_path_type);
+    /// Value type of shared data derived from `dynamic_type` (`Variant(X)` -> `X`, `Dynamic` -> `String`).
+    static DataTypePtr getSharedDataValuesType(const DataTypePtr & dynamic_type);
+    /// Shared data type derived from `dynamic_type` (`Variant(X)` -> `Array(Tuple(String, X))`, `Dynamic` -> `Array(Tuple(String, String))`).
+    static DataTypePtr getTypeOfSharedDataForDynamicType(const DataTypePtr & dynamic_type);
 
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
@@ -158,6 +195,8 @@ private:
     size_t max_dynamic_paths;
     /// Limit of dynamic types that should be used for Dynamic columns.
     size_t max_dynamic_types;
+    /// Default data type of all non-typed paths (JSON(DEFAULT PATH TYPE T)).
+    DataTypePtr default_path_type;
 };
 
 

@@ -1474,7 +1474,7 @@ The richer JSON encoding: instead of flattening every value to text (Tier 1), th
 There are two kinds of path:
 
 - **Typed paths** are declared in the type string, for example `JSON(a UInt32, b String)`, and decoded in their declared type. A path name containing dots is backtick-quoted in the type string.
-- **Dynamic paths** are discovered at runtime and each decoded as a [Dynamic](#dynamic) column.
+- **Dynamic paths** are discovered at runtime. For ordinary `JSON`, each dynamic path is decoded as a [`Dynamic`](#dynamic) column. For `JSON(DEFAULT PATH TYPE T)`, each dynamic path is decoded as a single-alternative [`Variant(X)`](#variant) column, where `X` is `T` without an outer `Nullable` wrapper (`T` → `T`, `Nullable(X)` → `X`, `LowCardinality(Nullable(X))` → `LowCardinality(X)`).
 
 In FLATTENED mode there is **no shared-data column** (that overflow store belongs to the non-flat V2/V3 Object encodings). Every path is a full column of `num_rows` values.
 
@@ -1485,13 +1485,15 @@ In FLATTENED mode there is **no shared-data column** (that overflow store belong
   [VarUInt num_dynamic_paths]
   [num_dynamic_paths × String]                     ← dynamic path names, in wire order
   [per typed path: its column's state prefix]      ← empty for leaf types
-  [per dynamic path: a Dynamic state prefix]       ← version + type list (see Dynamic)
+  [per dynamic path: runtime-path state prefix]    ← Dynamic state prefix for ordinary JSON;
+                                                     Variant(X) state prefix for DEFAULT PATH TYPE T
   -- data phase:
   [for each typed path:   its column's data]       ← num_rows values in the declared type
-  [for each dynamic path: its Dynamic data]        ← num_rows values (discriminators + runs)
+  [for each dynamic path: runtime-path data]       ← Dynamic data for ordinary JSON;
+                                                     Variant(X) data (discriminators + X run) for DEFAULT PATH TYPE T
 ```
 
-Note the two-phase shape: **all** path state prefixes come first, then **all** path data. A dynamic path's `Dynamic` prefix (in the prefix phase) is therefore separated from its data (in the data phase). The state prefix is read at the start of every block with rows > 0, and every path column (typed or dynamic) holds exactly `num_rows` values. Row `r`'s object is assembled by reading each path's value at index `r`; a dynamic path whose `Dynamic` discriminator is NULL for that row contributes no key. The dynamic path names must be distinct and none of them may repeat a path that the type string already declares as typed — either would give the assembled object two values under one key, so ClickHouse rejects both with `INCORRECT_DATA`. The same applies to the dynamic path list of the non-flat encodings.
+Note the two-phase shape: **all** path state prefixes come first, then **all** path data. A dynamic path's runtime-path prefix (in the prefix phase) is therefore separated from its data (in the data phase). The state prefix is read at the start of every block with rows > 0, and every path column (typed or dynamic) holds exactly `num_rows` values. Row `r`'s object is assembled by reading each path's value at index `r`. For ordinary `JSON`, a dynamic path whose `Dynamic` discriminator is NULL contributes no key. For `JSON(DEFAULT PATH TYPE T)`, each dynamic path uses [`Variant(X)`](#variant) with discriminator `0` for present rows and `255` (`NULL_DISCRIMINATOR`) for absent rows — so explicit `default(T)` values (such as `0`, `""`, or `[]`) have discriminator `0` and remain present, while absent paths have discriminator `255` and contribute no key. The dynamic path names must be distinct and none of them may repeat a path that the type string already declares as typed — either would give the assembled object two values under one key, so ClickHouse rejects both with `INCORRECT_DATA`. The same applies to the dynamic path list of the non-flat encodings.
 
 <Info>
 **Malformed counts**
@@ -1520,7 +1522,7 @@ The `num_rows` values per path column are a hard requirement, not an upper bound
 
 #### JSON non-flat (V1/V2) {#json-non-flat}
 
-The non-flattened `Object` encodings are what the server emits over the wire when the flattened flag is off — `V1` over `clickhouse-client` / HTTP `FORMAT Native` (revision `0`), `V2` over the native TCP protocol. (`V3`, the third non-flat encoding, is written into MergeTree parts only and is rejected on the wire.) They carry a shared-data column and are **not** specified on this page. Note that they do **not** carry per-path statistics over the Native wire: `NativeWriter` leaves statistics disabled, so the `Object` structure prefix has no statistics section and the bytes after it are the typed/dynamic/shared-data prefixes and data directly. Statistics appear only on the MergeTree on-disk paths that enable them. To decode a `JSON` column with this page, a client must select one of the documented tiers: set `output_format_native_write_json_as_string = 1` for the [String fallback](#json-tier-1-string-fallback), or `output_format_native_use_flattened_dynamic_and_json_serialization = 1` (with `output_format_native_write_json_as_string = 0`) for the [FLATTENED Object](#json-tier-2-flattened-object) layout.
+The non-flattened `Object` encodings are what the server emits over the wire when the flattened flag is off — `V1` over `clickhouse-client` / HTTP `FORMAT Native` (revision `0`), `V2` over the native TCP protocol. (`V3`, the third non-flat encoding, is written into MergeTree parts only and is rejected on the wire.) They carry a shared-data column (`Array(Tuple(String, String))` with binary-encoded dynamic values for ordinary `JSON`, or `Array(Tuple(String, X))` with typed values of `X` for `JSON(DEFAULT PATH TYPE T)`) and are **not** specified on this page. Note that they do **not** carry per-path statistics over the Native wire: `NativeWriter` leaves statistics disabled, so the `Object` structure prefix has no statistics section and the bytes after it are the typed/dynamic/shared-data prefixes and data directly. Statistics appear only on the MergeTree on-disk paths that enable them. To decode a `JSON` column with this page, a client must select one of the documented tiers: set `output_format_native_write_json_as_string = 1` for the [String fallback](#json-tier-1-string-fallback), or `output_format_native_use_flattened_dynamic_and_json_serialization = 1` (with `output_format_native_write_json_as_string = 0`) for the [FLATTENED Object](#json-tier-2-flattened-object) layout.
 
 ## Compression frame {#compression-frame}
 

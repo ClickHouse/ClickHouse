@@ -96,9 +96,10 @@ void SerializationObjectCombinedPath::enumerateStreams(
         ? checkAndGetState<DeserializeBinaryBulkStateObjectCombinedPath>(data.deserialize_state)
         : nullptr;
 
+    const auto & default_path_type = assert_cast<const DataTypeObject &>(*sub_object_type).getDefaultPathType();
     auto literal_data = SubstreamData(literal_serialization)
-                            .withType(data.type)
-                            .withColumn(data.column)
+                            .withType(default_path_type ? DataTypeObject::getTypeOfRuntimePaths(default_path_type) : data.type)
+                            .withColumn(default_path_type ? nullptr : data.column)
                             .withSerializationInfo(data.serialization_info)
                             .withDeserializeState(deserialize_state ? deserialize_state->literal_state : nullptr);
     literal_serialization->enumerateStreams(settings, callback, literal_data);
@@ -155,9 +156,24 @@ void SerializationObjectCombinedPath::deserializeBinaryBulkWithMultipleStreams(
     auto * combined_state = checkAndGetState<DeserializeBinaryBulkStateObjectCombinedPath>(state);
 
     /// Deserialize literal path into a temporary column.
-    auto literal_column = dynamic_type->createColumn();
-    literal_serialization->deserializeBinaryBulkWithMultipleStreams(
-        *literal_column, limit, settings, combined_state->literal_state, cache);
+    /// With `DEFAULT PATH TYPE T`, the literal is stored as `Variant(X)` and cast to `Dynamic`.
+    const auto & default_path_type = assert_cast<const DataTypeObject &>(*sub_object_type).getDefaultPathType();
+    ColumnPtr literal_column;
+    if (default_path_type)
+    {
+        auto literal_type = DataTypeObject::getTypeOfRuntimePaths(default_path_type);
+        auto literal_raw_column = literal_type->createColumn();
+        literal_serialization->deserializeBinaryBulkWithMultipleStreams(
+            *literal_raw_column, limit, settings, combined_state->literal_state, cache);
+        literal_column = castColumn({std::move(literal_raw_column), literal_type, ""}, dynamic_type);
+    }
+    else
+    {
+        auto mutable_literal_column = dynamic_type->createColumn();
+        literal_serialization->deserializeBinaryBulkWithMultipleStreams(
+            *mutable_literal_column, limit, settings, combined_state->literal_state, cache);
+        literal_column = std::move(mutable_literal_column);
+    }
 
     /// Deserialize sub-object into a temporary column, then keep it as an immutable pointer (we only read it below).
     auto mutable_sub_object_column = sub_object_type->createColumn();

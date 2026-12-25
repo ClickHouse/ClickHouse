@@ -1410,6 +1410,7 @@ void MergeTreeReaderWide::FileStreams::release(const String & stream_name)
             stream = std::move(it->second);
             streams.erase(it);
         }
+        prefix_deserialized.erase(stream_name);
     }
     /// Dropped outside the mutex: `~MergeTreeMarksLoader` waits for an in-flight marks load.
 }
@@ -1505,6 +1506,18 @@ void MergeTreeReaderWide::FileStreams::clearPrefetched()
 {
     std::lock_guard lock(mutex);
     prefetched.clear();
+}
+
+bool MergeTreeReaderWide::FileStreams::isPrefixDeserialized(const String & stream_name) const
+{
+    std::lock_guard lock(mutex);
+    return prefix_deserialized.contains(stream_name);
+}
+
+void MergeTreeReaderWide::FileStreams::markPrefixDeserialized(const String & stream_name)
+{
+    std::lock_guard lock(mutex);
+    prefix_deserialized.insert(stream_name);
 }
 
 size_t MergeTreeReaderWide::getStreamDataSize(const ISerialization::SubstreamPath & substream_path, const String & stream_name) const
@@ -1723,7 +1736,10 @@ void MergeTreeReaderWide::deserializePrefix(
             if (stream_name && from_mark != 0)
                 streams.unmarkPrefetched(getStreamKey(substream_path, *stream_name));
 
-            return getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, cache, resolved);
+            ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, cache, resolved);
+            if (buf && stream_name)
+                streams.markPrefixDeserialized(getStreamKey(substream_path, *stream_name));
+            return buf;
         };
         deserialize_settings.seek_to_start_callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
@@ -1897,7 +1913,9 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
             if (!stream_name)
                 return;
             auto stream_key = getStreamKey(substream_path, *stream_name);
-            if (streams.isPrefetched(stream_key))
+            /// Do not rewind a stream whose prefix was already read (e.g. a shared `VariantDiscriminators`
+            /// stream already deserialized for a dynamic path subcolumn of the same JSON column).
+            if (streams.isPrefetched(stream_key) || streams.isPrefixDeserialized(stream_key))
                 return;
 
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))

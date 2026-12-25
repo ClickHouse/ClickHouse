@@ -61,6 +61,7 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
     extern const int TOO_DEEP_RECURSION;
     extern const int TYPE_MISMATCH;
 }
@@ -1481,6 +1482,9 @@ private:
 
     void encodeJSON(const ColumnObject & object, const DataTypeObject & type, size_t row, String & out)
     {
+        if (type.hasDefaultPathType())
+            throwUnsupported(type);
+
         VectorWithMemoryTracking<JSONNode> nodes(1);
         for (auto it = ColumnObject::SortedPathsIterator(object, row, /*skip_typed_nulls_=*/true); !it.end(); it.next())
         {
@@ -1613,7 +1617,14 @@ VariantValueDecoder::VariantValueDecoder(DataTypePtr output_type_, String column
 {
     const DataTypePtr inner_type = removeNullable(output_type);
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(inner_type.get()))
+    {
+        if (object_type->hasDefaultPathType())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Reading Parquet variant column '{}' into {} with DEFAULT PATH TYPE is not supported yet",
+                column_name, output_type->getName());
         filter = std::make_shared<const JSONPathsFilter>(*object_type, settings.use_partial_match_to_skip_paths_by_regexp);
+    }
     else
         chassert(isDynamic(inner_type));
 }

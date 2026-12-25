@@ -162,7 +162,7 @@ private:
                 for (const auto path : dynamic_paths)
                 {
                     /// Don't include path if it contains NULL, because we consider
-                    /// it to be equivalent to the absence of this path in this row.
+                    /// NULL to be equivalent to the absence of this path in this row.
                     if (!dynamic_path_columns.find(path)->second->isNullAt(i))
                         data.insertData(path.data(), path.size());
                 }
@@ -185,7 +185,7 @@ private:
         std::sort(sorted_dynamic_and_typed_paths.begin(), sorted_dynamic_and_typed_paths.end());
 
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        const auto [shared_data_paths, _] = column_object.getSharedDataPathsAndValues();
+        const auto * shared_data_paths = &column_object.getSharedDataPaths();
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)
         {
             size_t start = shared_data_offsets[static_cast<ssize_t>(i) - 1];
@@ -226,6 +226,10 @@ private:
         auto & offsets = offsets_column->getData();
         auto paths_column = ColumnString::create();
         auto types_column = ColumnString::create();
+        /// With DEFAULT PATH TYPE T all non-typed present values have type `default_path_values_type`.
+        std::optional<String> default_path_type_name;
+        if (column_object.hasDefaultPathType())
+            default_path_type_name = column_object.getDefaultPathValuesType()->getName();
 
         if constexpr (Impl::paths_mode == PathsMode::DYNAMIC_PATHS)
         {
@@ -245,7 +249,7 @@ private:
                     const auto & column = dynamic_path_columns.find(path)->second;
                     if (!column->isNullAt(i))
                     {
-                        auto type = getDynamicValueType(column, i);
+                        auto type = default_path_type_name ? *default_path_type_name : getDynamicValueType(column, i);
                         paths_column->insertData(path.data(), path.size());
                         types_column->insertData(type.data(), type.size());
                     }
@@ -260,7 +264,7 @@ private:
         if constexpr (Impl::paths_mode == PathsMode::SHARED_DATA_PATHS)
         {
             const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-            const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
+            const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
             /// Iterate over all rows and extract types from dynamic values in shared data.
             for (size_t i = 0; i != shared_data_offsets.size(); ++i)
             {
@@ -268,7 +272,7 @@ private:
                 size_t end = shared_data_offsets[static_cast<ssize_t>(i)];
                 for (size_t j = start; j != end; ++j)
                 {
-                    if (auto type_name = getDynamicValueTypeFromSharedData(shared_data_values->getDataAt(j)))
+                    if (auto type_name = default_path_type_name ? default_path_type_name : getDynamicValueTypeFromSharedData(assert_cast<const ColumnString &>(*shared_data_values).getDataAt(j)))
                     {
                         paths_column->insertFrom(*shared_data_paths, j);
                         types_column->insertData(type_name->data(), type_name->size());
@@ -296,7 +300,7 @@ private:
         std::sort(sorted_typed_and_dynamic_paths_with_types.begin(), sorted_typed_and_dynamic_paths_with_types.end());
 
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
+        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)
         {
             size_t start = shared_data_offsets[static_cast<ssize_t>(i) - 1];
@@ -306,7 +310,7 @@ private:
             for (size_t j = start; j != end; ++j)
             {
                 auto shared_data_path = shared_data_paths->getDataAt(j);
-                auto type_name = getDynamicValueTypeFromSharedData(shared_data_values->getDataAt(j));
+                auto type_name = default_path_type_name ? default_path_type_name : getDynamicValueTypeFromSharedData(assert_cast<const ColumnString &>(*shared_data_values).getDataAt(j));
                 /// Skip NULL values.
                 if (!type_name)
                     continue;
@@ -314,7 +318,7 @@ private:
                 while (sorted_paths_index != sorted_typed_and_dynamic_paths_with_types.size() && sorted_typed_and_dynamic_paths_with_types[sorted_paths_index].first < shared_data_path)
                 {
                     auto & [path, type] = sorted_typed_and_dynamic_paths_with_types[sorted_paths_index];
-                    /// Update type for path from dynamic paths. Skip NULL dynamic paths.
+                    /// Update type for path from dynamic paths. Skip absent dynamic paths.
                     if (auto it = dynamic_path_columns.find(path); it != dynamic_path_columns.end())
                     {
                         if (it->second->isNullAt(i))
@@ -322,7 +326,7 @@ private:
                             ++sorted_paths_index;
                             continue;
                         }
-                        type = getDynamicValueType(it->second, i);
+                        type = default_path_type_name ? *default_path_type_name : getDynamicValueType(it->second, i);
                     }
                     /// When skip_null_typed_paths is enabled, also skip typed paths with NULL values.
                     else if (skip_null_typed_paths)
@@ -350,7 +354,7 @@ private:
                     /// Skip NULL values.
                     if (it->second->isNullAt(i))
                         continue;
-                    type = getDynamicValueType(it->second, i);
+                    type = default_path_type_name ? *default_path_type_name : getDynamicValueType(it->second, i);
                 }
                 /// When skip_null_typed_paths is enabled, also skip typed paths with NULL values.
                 else if (skip_null_typed_paths)

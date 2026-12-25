@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/StreamWithSizeHint.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -99,6 +100,8 @@ private:
         void markPrefetched(const String & stream_name, bool positioned);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
+        bool isPrefixDeserialized(const String & stream_name) const;
+        void markPrefixDeserialized(const String & stream_name);
 
         /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
         /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
@@ -114,6 +117,7 @@ private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
         UnorderedMapWithMemoryTracking<String, bool> prefetched TSA_GUARDED_BY(mutex);
+        UnorderedSetWithMemoryTracking<String> prefix_deserialized TSA_GUARDED_BY(mutex);
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
         /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
         VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);

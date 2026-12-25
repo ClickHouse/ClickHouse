@@ -11,10 +11,14 @@
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ConstantValue.h>
@@ -22,25 +26,35 @@
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/TypeTree.h>
+#include <Functions/CastOverloadResolver.h>
+#include <Functions/IFunction.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <base/DayNum.h>
 #include <Common/Exception.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <limits>
+#include <unordered_map>
 
 
 namespace DB
@@ -544,6 +558,587 @@ DataTypePtr resolveActiveAlternativeType(const IColumn & value, const DataTypePt
     return from;
 }
 
+bool isBoolType(const IDataType & type)
+{
+    return type.getTypeId() == TypeIndex::UInt8 && type.getCustomName() != nullptr && type.getName() == "Bool";
+}
+
+bool hasRawBoolBytes(const IColumn & column, const IDataType & type)
+{
+    if (column.empty())
+        return false;
+
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        const auto & col_nullable = assert_cast<const ColumnNullable &>(column);
+        return hasRawBoolBytes(col_nullable.getNestedColumn(), *nullable->getNestedType());
+    }
+
+    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        const auto & lc_col = assert_cast<const ColumnLowCardinality &>(column);
+        return hasRawBoolBytes(*lc_col.getDictionary().getNestedNotNullableColumn(), *removeNullable(lc->getDictionaryType()));
+    }
+
+    if (isBoolType(type))
+    {
+        const auto & data = assert_cast<const ColumnUInt8 &>(column).getData();
+        return std::ranges::any_of(data, [](UInt8 v) { return v > 1; });
+    }
+
+    if (const auto * arr = typeid_cast<const DataTypeArray *>(&type))
+        return hasRawBoolBytes(assert_cast<const ColumnArray &>(column).getData(), *arr->getNestedType());
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        const auto & col_tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & elems = tuple->getElements();
+        for (size_t i = 0; i < elems.size(); ++i)
+            if (hasRawBoolBytes(col_tuple.getColumn(i), *elems[i]))
+                return true;
+        return false;
+    }
+
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return hasRawBoolBytes(assert_cast<const ColumnMap &>(column).getNestedColumn(), *map->getNestedType());
+
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        const auto & col_variant = assert_cast<const ColumnVariant &>(column);
+        const auto & variants = variant->getVariants();
+        for (size_t i = 0; i < variants.size(); ++i)
+            if (hasRawBoolBytes(col_variant.getVariantByGlobalDiscriminator(i), *variants[i]))
+                return true;
+        return false;
+    }
+
+    if (typeid_cast<const DataTypeDynamic *>(&type))
+    {
+        const auto & col_dynamic = assert_cast<const ColumnDynamic &>(column);
+        return hasRawBoolBytes(col_dynamic.getVariantColumn(), *col_dynamic.getVariantInfo().variant_type);
+    }
+
+    if (const auto * object = typeid_cast<const DataTypeObject *>(&type))
+    {
+        const auto & col_object = assert_cast<const ColumnObject &>(column);
+        for (const auto & [path, path_type] : object->getTypedPaths())
+        {
+            if (auto it = col_object.getTypedPaths().find(path); it != col_object.getTypedPaths().end())
+                if (hasRawBoolBytes(*it->second, *path_type))
+                    return true;
+        }
+        if (const auto & default_path_type = object->getDefaultPathType())
+        {
+            if (!anyInTypeTree(*default_path_type, isBoolType))
+                return false;
+            const auto runtime_path_type = DataTypeObject::getTypeOfRuntimePaths(default_path_type);
+            for (const auto & [_, path_col] : col_object.getDefaultTypeDynamicPathsPtrs())
+                if (hasRawBoolBytes(*path_col, *runtime_path_type))
+                    return true;
+            const auto values_type = DataTypeObject::getDefaultPathValuesType(default_path_type);
+            const auto [_, shared_values] = col_object.getSharedDataPathsAndDefaultTypeValues();
+            return hasRawBoolBytes(*shared_values, *values_type);
+        }
+        const DataTypeDynamic dynamic_type;
+        for (const auto & [_, path_col] : col_object.getDynamicPathsPtrs())
+            if (hasRawBoolBytes(*path_col, dynamic_type))
+                return true;
+    }
+
+    return false;
+}
+
+void normalizeBoolBytesInColumn(IColumn & column, const IDataType & type)
+{
+    if (column.empty())
+        return;
+
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        normalizeBoolBytesInColumn(assert_cast<ColumnNullable &>(column).getNestedColumn(), *nullable->getNestedType());
+        return;
+    }
+
+    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        auto & lc_col = assert_cast<ColumnLowCardinality &>(column);
+        auto full_col = lc_col.convertToFullColumnIfLowCardinality()->assumeMutable();
+        normalizeBoolBytesInColumn(*full_col, *lc->getDictionaryType());
+        lc_col.popBack(lc_col.size());
+        lc_col.insertRangeFromFullColumn(*full_col, 0, full_col->size());
+        lc_col.compactDictionaryInplace();
+        return;
+    }
+
+    if (isBoolType(type))
+    {
+        auto & data = assert_cast<ColumnUInt8 &>(column).getData();
+        for (auto & v : data)
+            v = std::min<UInt8>(v, 1);
+        return;
+    }
+
+    if (const auto * arr = typeid_cast<const DataTypeArray *>(&type))
+    {
+        normalizeBoolBytesInColumn(assert_cast<ColumnArray &>(column).getData(), *arr->getNestedType());
+        return;
+    }
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        auto & col_tuple = assert_cast<ColumnTuple &>(column);
+        const auto & elems = tuple->getElements();
+        for (size_t i = 0; i < elems.size(); ++i)
+            normalizeBoolBytesInColumn(col_tuple.getColumn(i), *elems[i]);
+        return;
+    }
+
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+    {
+        normalizeBoolBytesInColumn(assert_cast<ColumnMap &>(column).getNestedColumn(), *map->getNestedType());
+        return;
+    }
+
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        auto & col_variant = assert_cast<ColumnVariant &>(column);
+        const auto & variants = variant->getVariants();
+        for (size_t i = 0; i < variants.size(); ++i)
+            normalizeBoolBytesInColumn(col_variant.getVariantByGlobalDiscriminator(i), *variants[i]);
+        return;
+    }
+
+    if (typeid_cast<const DataTypeDynamic *>(&type))
+    {
+        auto & col_dynamic = assert_cast<ColumnDynamic &>(column);
+        normalizeBoolBytesInColumn(col_dynamic.getVariantColumn(), *col_dynamic.getVariantInfo().variant_type);
+        return;
+    }
+
+    if (const auto * object = typeid_cast<const DataTypeObject *>(&type))
+    {
+        auto & col_object = assert_cast<ColumnObject &>(column);
+        for (const auto & [path, path_type] : object->getTypedPaths())
+        {
+            if (auto it = col_object.getTypedPaths().find(path); it != col_object.getTypedPaths().end())
+                normalizeBoolBytesInColumn(*it->second, *path_type);
+        }
+        if (const auto & default_path_type = object->getDefaultPathType())
+        {
+            const auto runtime_path_type = DataTypeObject::getTypeOfRuntimePaths(default_path_type);
+            for (auto & [_, path_col] : col_object.getDefaultTypeDynamicPathsPtrs())
+                normalizeBoolBytesInColumn(*path_col, *runtime_path_type);
+            const auto values_type = DataTypeObject::getDefaultPathValuesType(default_path_type);
+            auto [_, shared_values] = col_object.getSharedDataPathsAndDefaultTypeValues();
+            normalizeBoolBytesInColumn(*shared_values, *values_type);
+            return;
+        }
+        const DataTypeDynamic dynamic_type;
+        for (auto & [_, path_col] : col_object.getDynamicPathsPtrs())
+            normalizeBoolBytesInColumn(*path_col, dynamic_type);
+    }
+}
+
+ColumnPtr castSingleRowColumn(
+    const ColumnPtr & full,
+    const DataTypePtr & from,
+    const DataTypePtr & to,
+    const FormatSettings & format_settings,
+    const ContextPtr & context)
+{
+    const ColumnWithTypeAndName arg(full, from, "");
+    auto func_cast = createInternalCast(
+        arg, to, CastType::nonAccurate, {}, context, InternalCastSettings{.format_settings = &format_settings});
+    ColumnsWithTypeAndName arguments{
+        arg,
+        {DataTypeString().createColumnConst(1, to->getName()), make_intrusive<DataTypeString>(), ""},
+    };
+    return func_cast->execute(arguments, to, 1, /*dry_run=*/false)->convertToFullColumnIfConst();
+}
+
+using ObjectLeafMap = std::unordered_map<String, std::pair<ColumnPtr, DataTypePtr>>;
+
+/// Flattens every present non-NULL leaf path in row 0 of `col_obj` into `out`, recursing through
+/// nested `DataTypeObject` paths (typed, dynamic, or shared) so nested and flattened `JSON` shapes
+/// compare symmetrically.
+void flattenObjectLeaves(const String & prefix, const ColumnObject & col_obj, const DataTypeObject & type_obj, ObjectLeafMap & out)
+{
+    checkStackSize();
+
+    auto emit_leaf = [&](std::string_view path, ColumnPtr leaf_col, DataTypePtr leaf_type)
+    {
+        if (leaf_col->isNullAt(0))
+            return;
+
+        if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(leaf_col.get()))
+        {
+            leaf_col = col_nullable->getNestedColumnPtr();
+            leaf_type = removeNullable(leaf_type);
+        }
+        if (DataTypePtr active_type = resolveActiveAlternativeType(*leaf_col, leaf_type); active_type != leaf_type)
+        {
+            leaf_col = castColumn({leaf_col, leaf_type, ""}, active_type)->convertToFullColumnIfConst();
+            leaf_type = std::move(active_type);
+        }
+
+        String full_path = prefix.empty() ? String(path) : prefix + "." + String(path);
+        if (const auto * nested_obj = typeid_cast<const DataTypeObject *>(leaf_type.get()))
+        {
+            flattenObjectLeaves(full_path, assert_cast<const ColumnObject &>(*leaf_col), *nested_obj, out);
+            return;
+        }
+
+        out.emplace(std::move(full_path), std::make_pair(std::move(leaf_col), std::move(leaf_type)));
+    };
+
+    for (const auto & [path, path_type] : type_obj.getTypedPaths())
+    {
+        if (auto it = col_obj.getTypedPaths().find(path); it != col_obj.getTypedPaths().end())
+            emit_leaf(path, it->second, path_type);
+    }
+
+    const size_t shared_end = col_obj.getSharedDataOffsets()[0];
+    if (const auto & dpt = type_obj.getDefaultPathType())
+    {
+        const DataTypePtr values_type = DataTypeObject::getDefaultPathValuesType(dpt);
+        for (const auto & [path, path_col] : col_obj.getDefaultTypeDynamicPathsPtrs())
+        {
+            if (path_col->isNullAt(0))
+                continue;
+            auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValue(*path_col, 0);
+            emit_leaf(path, val_col->cut(val_row, 1), values_type);
+        }
+
+        const auto [shared_paths, shared_values] = col_obj.getSharedDataPathsAndDefaultTypeValues();
+        for (size_t i = 0; i < shared_end; ++i)
+            emit_leaf(shared_paths->getDataAt(i), shared_values->cut(i, 1), values_type);
+    }
+    else
+    {
+        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+        for (const auto & [path, path_col_ptr] : col_obj.getDynamicPaths())
+            emit_leaf(path, path_col_ptr, dynamic_type);
+
+        const auto [shared_paths, shared_values] = col_obj.getSharedDataPathsAndValues();
+        for (size_t i = 0; i < shared_end; ++i)
+        {
+            auto value_data = shared_values->getDataAt(i);
+            ReadBufferFromMemory buf(value_data);
+            auto val_type = decodeDataType(buf);
+            auto tmp_col = val_type->createColumn();
+            val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
+            emit_leaf(shared_paths->getDataAt(i), ColumnPtr(std::move(tmp_col)), std::move(val_type));
+        }
+    }
+}
+
+/// Checks whether a `JSON -> JSON` cast result `dst_obj` preserves every leaf value of `src_obj`
+/// under the requested `strict` / `convert_inexact_floats` contract. Flattening both sides symmetrically
+/// catches dropped paths (`SKIP` / `SKIP REGEXP` / `type_json_skip_invalid_typed_paths`), synthesized
+/// extra typed defaults, lossy float/decimal/bool coercions, and flattened nested-object descendants.
+bool isObjectConversionExact(
+    const ColumnObject & src_obj,
+    const DataTypeObject & from_obj,
+    const ColumnObject & dst_obj,
+    const DataTypeObject & to_obj,
+    const FormatSettings & format_settings,
+    bool strict,
+    bool convert_inexact_floats,
+    const ContextPtr & context)
+{
+    ObjectLeafMap src_leaves;
+    flattenObjectLeaves("", src_obj, from_obj, src_leaves);
+    ObjectLeafMap dst_leaves;
+    flattenObjectLeaves("", dst_obj, to_obj, dst_leaves);
+
+    if (strict && dst_leaves.size() != src_leaves.size())
+        return false;
+
+    for (const auto & [path, src_entry] : src_leaves)
+    {
+        auto it = dst_leaves.find(path);
+        if (it == dst_leaves.end())
+        {
+            if (strict)
+                return false;
+            continue;
+        }
+
+        const auto & [src_col, src_type] = src_entry;
+        const auto & [dst_col, dst_type] = it->second;
+        auto conv = tryConvertColumnToTypeOrNull(
+            *src_col, src_type, dst_type, format_settings, strict, convert_inexact_floats, context);
+        if (!conv)
+            return false;
+        if (hasRawBoolBytes(*conv, *dst_type))
+        {
+            if (strict)
+                return false;
+            auto normalized = dst_type->createColumn();
+            normalized->insertFrom(*conv, 0);
+            normalizeBoolBytesInColumn(*normalized, *dst_type);
+            conv = std::move(normalized);
+        }
+        if (conv->compareAt(0, 0, *dst_col, 1) != 0)
+            return false;
+    }
+
+    return true;
+}
+
+/// Schema-aware column-native conversion for `JSON` (`DataTypeObject`) targets, `Dynamic` targets holding `JSON`,
+/// and structural containers (`Array`/`Tuple`/`Map`/`Variant`/`Nullable`) containing them.
+/// Going through an untyped `Field::Types::Object` loses per-path source types, `SKIP` policies, and
+/// `DEFAULT PATH TYPE` range/coercion checks, so delegate `Object` conversions to column `CAST` / text parsing instead.
+std::optional<ColumnPtr> tryConvertObjectColumnNative(
+    const ColumnPtr & full,
+    const DataTypePtr & from,
+    const DataTypePtr & to,
+    const FormatSettings & format_settings,
+    bool strict,
+    bool convert_inexact_floats,
+    const ContextPtr & context)
+{
+    auto has_object = [](const IDataType & t) { return isObject(t); };
+    if (!anyInTypeTree(*to, has_object) && !anyInTypeTree(*from, has_object))
+        return std::nullopt;
+
+    if (full->isNullAt(0))
+    {
+        if (canContainNull(*to))
+        {
+            auto null_col = to->createColumn();
+            null_col->insertDefault();
+            return null_col;
+        }
+        return ColumnPtr{};
+    }
+
+    if (const auto * to_nullable = typeid_cast<const DataTypeNullable *>(to.get()))
+    {
+        const ColumnPtr & src_col = checkAndGetColumn<ColumnNullable>(full.get())
+            ? assert_cast<const ColumnNullable &>(*full).getNestedColumnPtr()
+            : full;
+        const DataTypePtr src_type = removeNullable(from);
+        auto nested = convertColumnToTypeOrNull(
+            *src_col, src_type, to_nullable->getNestedType(), format_settings, strict, convert_inexact_floats, context);
+        if (!nested)
+            return ColumnPtr{};
+        auto null_map = ColumnUInt8::create(1, UInt8{0});
+        return ColumnNullable::create(nested, std::move(null_map));
+    }
+
+    /// Unwrap `Nullable`/`Dynamic`/`Variant` sources to their active runtime type so direct `Object`
+    /// targets and containers holding `Object` match consistently while non-`Object` sources (such as
+    /// scalars) keep the existing `Field` conversion & `TYPE_MISMATCH` diagnostics.
+    ColumnPtr active_col = full;
+    DataTypePtr active_from = from;
+    if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(active_col.get()))
+    {
+        active_col = col_nullable->getNestedColumnPtr();
+        active_from = removeNullable(active_from);
+    }
+    if (DataTypePtr unwrapped_from = resolveActiveAlternativeType(*active_col, active_from); unwrapped_from != active_from)
+    {
+        active_col = castColumn({active_col, active_from, ""}, unwrapped_from)->convertToFullColumnIfConst();
+        active_from = std::move(unwrapped_from);
+    }
+
+    auto normalize_bools = [](const ColumnPtr & col, const DataTypePtr & type) -> ColumnPtr
+    {
+        if (!hasRawBoolBytes(*col, *type))
+            return col;
+        auto mutable_res = type->createColumn();
+        mutable_res->insertFrom(*col, 0);
+        normalizeBoolBytesInColumn(*mutable_res, *type);
+        return mutable_res;
+    };
+
+    if (isObject(to))
+    {
+        if (isObject(active_from))
+        {
+            const bool same_type = active_from->equals(*to) && active_from->getName() == to->getName();
+            if (same_type)
+            {
+                if (strict && hasRawBoolBytes(*active_col, *to))
+                    return ColumnPtr{};
+                return normalize_bools(active_col, to);
+            }
+
+            ColumnPtr res;
+            if (strict)
+            {
+                try
+                {
+                    res = castSingleRowColumn(active_col, active_from, to, format_settings, context);
+                }
+                catch (...) // Ok: in strict mode, unrepresentable JSON paths return null ColumnPtr
+                {
+                    return ColumnPtr{};
+                }
+            }
+            else
+            {
+                res = castSingleRowColumn(active_col, active_from, to, format_settings, context);
+            }
+            if ((strict || !convert_inexact_floats)
+                && !isObjectConversionExact(
+                    assert_cast<const ColumnObject &>(*active_col),
+                    assert_cast<const DataTypeObject &>(*active_from),
+                    assert_cast<const ColumnObject &>(*res),
+                    assert_cast<const DataTypeObject &>(*to),
+                    format_settings,
+                    strict,
+                    convert_inexact_floats,
+                    context))
+                return ColumnPtr{};
+
+            return normalize_bools(res, to);
+        }
+
+        if (isStringOrFixedString(removeLowCardinality(active_from)))
+        {
+            auto parsed = parseStringForConversion(active_col->getDataAt(0), *to, format_settings);
+            if (!parsed)
+                return ColumnPtr{};
+            return ColumnPtr(std::move(parsed->column));
+        }
+
+        return std::nullopt;
+    }
+
+    if (isDynamic(to))
+    {
+        if (!anyInTypeTree(*active_from, has_object))
+            return std::nullopt;
+        ColumnPtr normalized = normalize_bools(active_col, active_from);
+        return castColumn({normalized, active_from, ""}, to)->convertToFullColumnIfConst();
+    }
+
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(to.get()))
+    {
+        const auto * from_array = typeid_cast<const DataTypeArray *>(active_from.get());
+        if (!from_array)
+            return std::nullopt;
+
+        const auto & col_array = assert_cast<const ColumnArray &>(*active_col);
+        const size_t n = col_array.getOffsets()[0];
+        auto res_data = to_array->getNestedType()->createColumn();
+        res_data->reserve(n);
+        const auto & src_data = col_array.getData();
+        for (size_t i = 0; i < n; ++i)
+        {
+            auto elem_col = src_data.cut(i, 1);
+            auto conv = convertColumnToTypeOrNull(
+                *elem_col, from_array->getNestedType(), to_array->getNestedType(),
+                format_settings, strict, convert_inexact_floats, context);
+            if (!conv)
+                return ColumnPtr{};
+            res_data->insertFrom(*conv, 0);
+        }
+        auto offsets = ColumnArray::ColumnOffsets::create(1, n);
+        return ColumnArray::create(std::move(res_data), std::move(offsets));
+    }
+
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
+    {
+        const auto * from_tuple = typeid_cast<const DataTypeTuple *>(active_from.get());
+        if (!from_tuple || from_tuple->getElements().size() != to_tuple->getElements().size())
+            return std::nullopt;
+
+        const auto & col_tuple = assert_cast<const ColumnTuple &>(*active_col);
+        const auto & from_elems = from_tuple->getElements();
+        const auto & to_elems = to_tuple->getElements();
+        Columns res_elems;
+        res_elems.reserve(to_elems.size());
+        for (size_t i = 0; i < to_elems.size(); ++i)
+        {
+            auto conv = convertColumnToTypeOrNull(
+                col_tuple.getColumn(i), from_elems[i], to_elems[i],
+                format_settings, strict, convert_inexact_floats, context);
+            if (!conv)
+                return ColumnPtr{};
+            res_elems.emplace_back(std::move(conv));
+        }
+        return ColumnTuple::create(std::move(res_elems));
+    }
+
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
+    {
+        const auto * from_map = typeid_cast<const DataTypeMap *>(active_from.get());
+        if (!from_map)
+            return std::nullopt;
+
+        auto conv = convertColumnToTypeOrNull(
+            assert_cast<const ColumnMap &>(*active_col).getNestedColumn(),
+            from_map->getNestedType(),
+            to_map->getNestedType(),
+            format_settings,
+            strict,
+            convert_inexact_floats,
+            context);
+        if (!conv)
+            return ColumnPtr{};
+        return ColumnMap::create(std::move(conv));
+    }
+
+    if (const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get()))
+    {
+        if (!anyInTypeTree(*active_from, has_object))
+            return std::nullopt;
+
+        const auto & variants = to_variant->getVariants();
+        auto wrap_in_variant = [&](size_t discr, const ColumnPtr & converted) -> ColumnPtr
+        {
+            auto res = to_variant->createColumn();
+            assert_cast<ColumnVariant &>(*res).insertIntoVariantFrom(static_cast<ColumnVariant::Discriminator>(discr), *converted, 0);
+            return res;
+        };
+
+        auto is_object_or_dynamic_variant = [&](const DataTypePtr & variant_type)
+        {
+            return anyInTypeTree(*variant_type, has_object) || isDynamic(variant_type);
+        };
+
+        /// 1. Exact type match.
+        /// 2. Schema-aware Object/Dynamic alternatives (strict/lossless first, then lossy when `!strict`)
+        ///    so e.g. `String` sorting before `Tuple(..., JSON)` does not stringify a `Tuple(..., JSON)` source.
+        /// 3. Remaining ordinary alternatives (e.g. `String` in `Variant(String, UInt8)`).
+        for (size_t i = 0; i < variants.size(); ++i)
+        {
+            if (active_from->equals(*variants[i]) && active_from->getName() == variants[i]->getName())
+            {
+                if (auto conv = convertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, strict, convert_inexact_floats, context))
+                    return wrap_in_variant(i, conv);
+            }
+        }
+        for (bool try_object_variants : {true, false})
+        {
+            for (size_t i = 0; i < variants.size(); ++i)
+            {
+                if (is_object_or_dynamic_variant(variants[i]) != try_object_variants)
+                    continue;
+                if (auto conv = tryConvertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, /*strict=*/true, /*convert_inexact_floats=*/false, context))
+                    return wrap_in_variant(i, conv);
+            }
+            if (!strict)
+            {
+                for (size_t i = 0; i < variants.size(); ++i)
+                {
+                    if (is_object_or_dynamic_variant(variants[i]) != try_object_variants)
+                        continue;
+                    if (auto conv = tryConvertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, /*strict=*/false, convert_inexact_floats, context))
+                        return wrap_in_variant(i, conv);
+                }
+            }
+        }
+        return ColumnPtr{};
+    }
+
+    return std::nullopt;
+}
+
 }
 
 ColumnPtr convertColumnToTypeOrNull(
@@ -552,7 +1147,8 @@ ColumnPtr convertColumnToTypeOrNull(
     const DataTypePtr & to,
     const FormatSettings & format_settings,
     bool strict,
-    bool convert_inexact_floats)
+    bool convert_inexact_floats,
+    const ContextPtr & context)
 {
     chassert(value.size() == 1);
 
@@ -574,6 +1170,9 @@ ColumnPtr convertColumnToTypeOrNull(
     /// `UInt8 -> Bool` normalization rather than identity.
     if (from->equals(*to) && from->getName() == to->getName() && !containsBool(*from))
         return full;
+
+    if (auto object = tryConvertObjectColumnNative(full, from, to, format_settings, strict, convert_inexact_floats, context))
+        return std::move(*object);
 
     /// `String` -> a type parsed from text, by the same parse step as `convertFieldToType`.
     if (auto parsed = tryConvertFromStringColumnNative(unwrapped, from, to, format_settings))
@@ -644,11 +1243,12 @@ ColumnPtr tryConvertColumnToTypeOrNull(
     const DataTypePtr & to,
     const FormatSettings & format_settings,
     bool strict,
-    bool convert_inexact_floats)
+    bool convert_inexact_floats,
+    const ContextPtr & context)
 {
     try
     {
-        return convertColumnToTypeOrNull(value, from, to, format_settings, strict, convert_inexact_floats);
+        return convertColumnToTypeOrNull(value, from, to, format_settings, strict, convert_inexact_floats, context);
     }
     catch (...) // Ok: try-pattern that intentionally maps any conversion failure to a null result
     {
@@ -661,7 +1261,8 @@ ColumnPtr convertColumnToTypeOrThrow(
     const DataTypePtr & from,
     const DataTypePtr & to,
     const FormatSettings & format_settings,
-    bool convert_inexact_floats)
+    bool convert_inexact_floats,
+    const ContextPtr & context)
 {
     chassert(value.size() == 1);
 
@@ -670,7 +1271,7 @@ ColumnPtr convertColumnToTypeOrThrow(
     if (value.isNullAt(0) && !canContainNull(*to))
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert NULL to {}", to->getName());
 
-    ColumnPtr result = convertColumnToTypeOrNull(value, from, to, format_settings, /*strict=*/false, convert_inexact_floats);
+    ColumnPtr result = convertColumnToTypeOrNull(value, from, to, format_settings, /*strict=*/false, convert_inexact_floats, context);
 
     if (!value.isNullAt(0) && !result)
     {

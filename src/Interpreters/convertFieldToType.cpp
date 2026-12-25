@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -42,6 +43,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/DateLUT.h>
+#include <Common/re2.h>
 #include <base/arithmeticOverflow.h>
 
 #include <optional>
@@ -2057,10 +2059,68 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// We can insert any field to Dynamic column.
         return src;
     }
-    else if (isObject(type))
+    else if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
         if (src.getType() == Field::Types::Object)
-            return src; /// Already in needed type.
+        {
+            const auto & default_path_type = type_object->getDefaultPathType();
+            if (!default_path_type)
+                return src; /// Already in needed type.
+
+            const auto * from_object = typeid_cast<const DataTypeObject *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            const IDataType * from_dpt_hint = (from_object && from_object->getDefaultPathType())
+                ? from_object->getDefaultPathType().get()
+                : nullptr;
+            const auto values_type = DataTypeObject::getDefaultPathValuesType(default_path_type);
+            const auto & typed_paths = type_object->getTypedPaths();
+            const auto & paths_to_skip = type_object->getPathsToSkip();
+            const auto & regexps_to_skip = type_object->getPathRegexpsToSkip();
+            std::vector<std::unique_ptr<re2::RE2>> compiled_regexps;
+            compiled_regexps.reserve(regexps_to_skip.size());
+            for (const auto & pattern : regexps_to_skip)
+                compiled_regexps.emplace_back(std::make_unique<re2::RE2>(pattern));
+
+            auto should_skip_path = [&](const String & path) -> bool
+            {
+                for (const auto & skip_path : paths_to_skip)
+                {
+                    if (path == skip_path || (path.size() > skip_path.size() && path.starts_with(skip_path) && path[skip_path.size()] == '.'))
+                        return true;
+                }
+                for (const auto & regexp : compiled_regexps)
+                {
+                    const bool matched = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp
+                        ? re2::RE2::PartialMatch(path, *regexp)
+                        : re2::RE2::FullMatch(path, *regexp);
+                    if (matched)
+                        return true;
+                }
+                return false;
+            };
+
+            Object result;
+            for (const auto & [path, value_field] : src.safeGet<Object>())
+            {
+                if (typed_paths.contains(path))
+                {
+                    result[path] = value_field;
+                    continue;
+                }
+                if (should_skip_path(path) || value_field.isNull())
+                    continue;
+
+                Field converted = tryConvertFieldToType(
+                    value_field, *values_type, from_dpt_hint, format_settings, strict, convert_inexact_floats);
+                if (converted.isNull())
+                {
+                    if (format_settings.json.type_json_skip_invalid_typed_paths)
+                        continue;
+                    return {};
+                }
+                result[path] = std::move(converted);
+            }
+            return result;
+        }
 
         /// TODO: add conversion from Map/Tuple to Object.
     }
@@ -2071,6 +2131,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const auto parsed = parseStringForConversion(src.safeGet<String>(), type, format_settings);
         if (!parsed)
             return {};
+
+        if (isObject(type))
+            return (*parsed->column)[0];
 
         return convertFieldToType((*parsed->column)[0], type, from_type_hint, format_settings);
     }
