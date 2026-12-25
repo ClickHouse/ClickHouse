@@ -137,14 +137,12 @@ TEST(Dup2FileDescriptors, StaleTargetWithTakenKernelDescriptor)
     EXPECT_EQ(0, ::close(current));
 }
 
-/// The child of `vfork` has a copy of the table of descriptors of the parent, so a descriptor that
-/// another thread of the parent closes after `vfork` is still open in the child, and `dup2` replaces
-/// it there, as `ShellCommand` does to place the extra pipes of a command at their kernel descriptors.
-TEST(Dup2FileDescriptors, VforkChildTargetClosedByParent)
+namespace
 {
-    if (!descriptorsAreRandomized())
-        GTEST_SKIP() << "File descriptors are not randomized";
 
+/// The scenario of `VforkChildTargetClosedByParent`. Returns the exit code of the process: 0 on success.
+int runVforkChildTargetClosedByParent()
+{
     TestPipe victim;
     TestPipe source;
     TestPipe to_helper;
@@ -182,16 +180,50 @@ TEST(Dup2FileDescriptors, VforkChildTargetClosedByParent)
         /// Let the helper finish.
         writeByte(to_helper.write_fd);
         helper.join();
-        FAIL() << "Cannot vfork: " << errno;
+        return 20;
     }
 
     int status = 0;
-    ASSERT_EQ(pid, ::waitpid(pid, &status, 0));
+    const pid_t waited = ::waitpid(pid, &status, 0);
     helper.join();
-    ASSERT_TRUE(WIFEXITED(status));
-    ASSERT_EQ(0, WEXITSTATUS(status));
-    EXPECT_EQ(-1, victim.read_fd);
-    EXPECT_TRUE(readByte(source.read_fd));
+    if (waited != pid || !WIFEXITED(status))
+        return 21;
+    if (WEXITSTATUS(status) != 0)
+        return WEXITSTATUS(status);
+    if (victim.read_fd != -1)
+        return 22;
+    if (!readByte(source.read_fd))
+        return 23;
+    return 0;
+}
+
+}
+
+/// The child of `vfork` has a copy of the table of descriptors of the parent, so a descriptor that
+/// another thread of the parent closes after `vfork` is still open in the child, and `dup2` replaces
+/// it there, as `ShellCommand` does to place the extra pipes of a command at their kernel descriptors.
+TEST(Dup2FileDescriptors, VforkChildTargetClosedByParent)
+{
+    if (!descriptorsAreRandomized())
+        GTEST_SKIP() << "File descriptors are not randomized";
+
+    /// The scenario runs in a child process: a debugger such as gdb, under which the unit tests run
+    /// in CI, stops all threads of a traced process until its child of `vfork` exits, but the helper
+    /// thread must run meanwhile. The child of `fork` is not traced (gdb detaches it by default).
+    pid_t pid = ::fork();
+    ASSERT_GE(pid, 0) << errno;
+    if (pid == 0)
+    {
+        /// Fails the test instead of hanging it if something goes wrong.
+        ::alarm(60);
+        _exit(runVforkChildTargetClosedByParent());
+    }
+
+    int status = 0;
+    ASSERT_EQ(pid, ::waitpid(pid, &status, 0)) << errno;
+    ASSERT_TRUE(WIFEXITED(status)) << "status " << status;
+    /// 11: `dup2` failed with `EBADF` for the target that the parent closed.
+    EXPECT_EQ(0, WEXITSTATUS(status));
 }
 
 #endif
