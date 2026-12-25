@@ -461,7 +461,7 @@ BlockIO InterpreterCreateUserQuery::execute()
         }
 
         if (cluster_query.grantees)
-            cluster_query.grantees->replaceCurrentUserTag(getContext()->getUserName());
+            cluster_query.mutableChild(cluster_query.grantees).replaceCurrentUserTag(getContext()->getUserName());
 
         return executeDDLQueryOnCluster(cluster_query_ptr, getContext());
     }
