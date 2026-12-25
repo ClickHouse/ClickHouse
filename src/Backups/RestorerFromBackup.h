@@ -135,6 +135,7 @@ private:
     void createAndCheckTableImpl(const QualifiedTableName & table_name);
     void createTable(const QualifiedTableName & table_name);
     void checkTable(const QualifiedTableName & table_name);
+    bool compareWithEvaluatedArgumentsOfTableFunction(const IAST & existing_table_def, const IAST & table_def_from_backup) const;
 
     void insertDataToTables();
     void insertDataToTable(const QualifiedTableName & table_name);

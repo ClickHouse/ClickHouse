@@ -1504,7 +1504,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName())
+                && !compareWithEvaluatedArgumentsOfTableFunction(*existing_table_def, *table_def_from_backup))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
@@ -1523,6 +1524,25 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         e.addMessage("While checking {}", tableNameWithTypeToString(table_name.database, table_name.table, false));
         throw;
     }
+}
+
+bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(const IAST & existing_table_def, const IAST & table_def_from_backup) const
+{
+    /// `CREATE TABLE ... AS f(...)` stores the values of the arguments of the table function instead of their expressions
+    /// (see `ITableFunction::evaluateArgumentsOfTableDefinition`), and so does the table that this `RESTORE` has created.
+    /// A backup made before that still has the expressions, so they are evaluated as the creation of the table did, with
+    /// the context of this `RESTORE`.
+    const auto * create_from_backup = table_def_from_backup.as<ASTCreateQuery>();
+    if (!create_from_backup || !create_from_backup->as_table_function)
+        return false;
+
+    auto table_function = TableFunctionFactory::instance().tryGet(create_from_backup->as_table_function->as<ASTFunction &>().name, context);
+    if (!table_function)
+        return false;
+
+    auto evaluated = boost::static_pointer_cast<ASTCreateQuery>(create_from_backup->clone());
+    table_function->evaluateArgumentsOfTableDefinition(evaluated->as_table_function->as<ASTFunction &>(), context);
+    return BackupUtils::compareRestoredTableDef(existing_table_def, *evaluated, context->getGlobalContext(), context->getUserName());
 }
 
 bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const

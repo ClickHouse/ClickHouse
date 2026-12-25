@@ -252,6 +252,19 @@ namespace fs = std::filesystem;
 namespace
 {
 
+/// Replaces the constant expressions among the arguments of the table function of `CREATE TABLE ... AS f(...)` with their
+/// values, see `ITableFunction::evaluateArgumentsOfTableDefinition`. The function is cloned first: it can be shared with
+/// the definition of another table, which `CREATE TABLE copy AS src` inherits it from.
+void evaluateArgumentsOfTableFunction(ASTCreateQuery & create, const ContextPtr & context)
+{
+    auto table_function = TableFunctionFactory::instance().tryGet(create.as_table_function->as<ASTFunction &>().name, context);
+    if (!table_function)
+        return;
+
+    create.set(create.as_table_function, create.as_table_function->clone());
+    table_function->evaluateArgumentsOfTableDefinition(create.as_table_function->as<ASTFunction &>(), context);
+}
+
 
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
@@ -1495,6 +1508,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
+
+    /// A table function inherited by `CREATE TABLE copy AS src` from `src` keeps the values of its arguments too, as one written
+    /// in the query does (see `execute`): `src` can be older than that and still have the expressions in its definition.
+    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+        evaluateArgumentsOfTableFunction(create, getContext());
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
@@ -5027,11 +5045,7 @@ BlockIO InterpreterCreateQuery::execute()
     /// So are the arguments of the table function that a table is created from: the access to its source is checked for
     /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
     if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
-    {
-        auto & function = create.as_table_function->as<ASTFunction &>();
-        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
-            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
-    }
+        evaluateArgumentsOfTableFunction(create, getContext());
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
