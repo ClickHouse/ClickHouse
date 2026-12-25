@@ -45,7 +45,8 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ns WHER
 SELECT 'ns < day', count() FROM t_ns WHERE time < INTERVAL 1 DAY;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ns WHERE time < INTERVAL 1 DAY) WHERE explain ILIKE '%Condition:%' OR explain ILIKE '%Granules: %/%';
 SELECT 'ns >= week', count() FROM t_ns WHERE time >= INTERVAL 1 WEEK;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ns WHERE time >= INTERVAL 1 WEEK) WHERE explain ILIKE '%Condition:%' OR explain ILIKE '%Granules: %/%';
+-- No row matches, so the number of selected granules depends on whether the part is pruned before the primary key analysis.
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ns WHERE time >= INTERVAL 1 WEEK) WHERE explain ILIKE '%Condition:%';
 SELECT 'ns in', count() FROM t_ns WHERE time IN (INTERVAL 510 MINUTE, INTERVAL 1 HOUR);
 SELECT 'ns in value', time FROM t_ns WHERE time IN (INTERVAL 510 MINUTE, INTERVAL 1 HOUR) ORDER BY time;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ns WHERE time IN (INTERVAL 510 MINUTE, INTERVAL 1 HOUR)) WHERE explain ILIKE '%Granules: %/%';

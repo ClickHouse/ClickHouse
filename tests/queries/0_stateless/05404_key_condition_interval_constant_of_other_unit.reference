@@ -9,7 +9,6 @@ Condition: (time in (-Inf, 86399999999999])
 Granules: 87/100
 ns >= week	0
 Condition: (time in [604800000000000, +Inf))
-Granules: 1/100
 ns in	2
 ns in value	3600000000000
 ns in value	30600000000000
