@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 
-#include <Analyzer/Utils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -196,7 +195,7 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
 
         set_elements.emplace_back(set_element->convertToFullColumnIfConst());
 
-    return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
+    return {ColumnTuple::create(set_elements), make_intrusive<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
 bool hashMatchesFilter(const BloomFilterPtr& bloom_filter, UInt64 hash, size_t hash_functions)
@@ -225,7 +224,7 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                                  hash_functions);
     }
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {
@@ -433,7 +432,10 @@ private:
                 return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
             }
             case ActionsDAG::ActionType::FUNCTION:
-                if (query.node->function_base->getName() != index.node->function_base->getName())
+                /// The same structure does not give the same value with other names of the arguments, e.g. for
+                /// `formatRow('JSONEachRow', x, toUInt8(1))` and `formatRow('JSONEachRow', x, 1)`.
+                if (query.node->function_base->getName() != index.node->function_base->getName()
+                    || !haveSameUsedArgumentNames(*query.node->function_base, *index.node->function_base))
                     return false;
                 [[fallthrough]];
             case ActionsDAG::ActionType::ARRAY_JOIN:
@@ -797,10 +799,10 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
         return true;
 
     /// A 0/1 function used as the predicate selects the same rows as `f = 1`, e.g. `has(arr, 'x')` with `INDEX i has(arr, 'x')`.
-    if (node.isFunction() && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+    if (node.isFunction() && node.toFunctionNode().getFunctionBase()->isBooleanValued())
     {
         out = RPNElement();
-        return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
     }
 
     return false;
@@ -853,9 +855,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", json_argument_types, is_shadowing_json_subcolumn))
         {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
+            /// Where a missing path does not read NULL, e.g. for a non-Nullable type, isNotNull holds there.
+            auto missing_path_column = createMissingJSONPathColumn(arg);
+            if (!missing_path_column || !missing_path_column->isNullAt(0))
                 return false;
 
             fillJSONPathBloomPredicate(*json_info, header, out);
@@ -869,7 +871,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         auto arg = function.getArgumentAt(0);
         if (isString(removeNullable(removeLowCardinality(arg.getDAGNode()->result_type))))
-            return traverseTreeEquals("equals", arg, std::make_shared<DataTypeString>(), Field(String()), out, nullptr);
+            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr);
     }
 
     if (arguments_size != 2)
@@ -887,7 +889,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         /// A bloom filter only answers "may be present", so a negated set atom holds for any granule
         /// that has one other value and can never skip one.
-        if (function_name == "notIn" || function_name == "globalNotIn")
+        if (function_name == "notIn" || function_name == "globalNotIn" || function_name == "notNullIn"
+            || function_name == "globalNotNullIn")
             return false;
 
         if (auto future_set = rhs_argument.tryGetPreparedSet(); future_set)
@@ -1017,8 +1020,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-        if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
-            return false;
+        if (nullable_column && !index_type->isNullable())
+        {
+            auto null_map = nullable_column->tryGetNullMapData();
+            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
+                return false;
+        }
 
         const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, index_type);
 
@@ -1067,11 +1074,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         auto key_type = key_node.getDAGNode()->result_type;
 
-        /// Check safety: if key type is non-Nullable and the set contains the default value,
+        /// Check safety: if a missing path does not read NULL and the set contains what it reads,
         /// we cannot skip granules where the path is absent.
-        if (!canContainNull(*key_type))
+        auto default_column_to_check = createMissingJSONPathColumn(key_node);
+        if (!default_column_to_check)
+            return false;
+
+        if (!default_column_to_check->isNullAt(0))
         {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
             ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
             ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
             auto result = prepared_set->execute(default_columns_with_type_to_check, false);
@@ -1211,8 +1221,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
     const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-    if (nullable_column && !canContainNull(*array_nested_type)
-        && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+    auto null_map = nullable_column ? nullable_column->tryGetNullMapData() : std::nullopt;
+    if (null_map && !canContainNull(*array_nested_type)
+        && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
         return false;
 
     const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
@@ -1611,8 +1622,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         if (function_name != "equals")
             return false;
 
-        auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+        if (!isJSONPathFilterSafe(key_node, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;

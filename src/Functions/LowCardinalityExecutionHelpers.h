@@ -8,6 +8,7 @@
 #include <Columns/IColumn.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Field.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -71,10 +72,12 @@ struct FilterAndOffsets
 
 /// View of an Array(LowCardinality(T))-shaped column: LC element indexes plus row offsets.
 /// Keep this header-only so callers can compile the row loops down to the same code as local loops.
-struct LowCardinalityArrayView
+/// It is an aggregate with a reference and a span, so it cannot be created without its members,
+/// while the check proposes to initialize them with `{}`.
+struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
     const ColumnLowCardinality & elements;
-    const ColumnArray::Offsets & offsets;
+    ColumnArray::OffsetsView offsets;
     size_t rows;
 
     template <typename Function>
@@ -85,6 +88,26 @@ struct LowCardinalityArrayView
             size_t begin = offsets[ssize_t(row) - 1];
             size_t end = offsets[row];
             function(row, begin, end);
+        }
+    }
+
+    /// The same, but [function] also gets the LC indexes as an array of the index type, selected once per call.
+    template <typename Function>
+    inline void forEachRangeOfIndexes(Function && function) const
+    {
+        auto for_each = [&]<typename IndexType>()
+        {
+            const IndexType * indexes = assert_cast<const ColumnVector<IndexType> &>(elements.getIndexes()).getData().data();
+            forEachRange([&](size_t row, size_t begin, size_t end) { function(row, begin, end, indexes); });
+        };
+
+        switch (elements.getSizeOfIndexType())
+        {
+            case sizeof(UInt8): for_each.template operator()<UInt8>(); return;
+            case sizeof(UInt16): for_each.template operator()<UInt16>(); return;
+            case sizeof(UInt32): for_each.template operator()<UInt32>(); return;
+            case sizeof(UInt64): for_each.template operator()<UInt64>(); return;
+            default: throwUnexpectedLowCardinalityIndexType(elements.getSizeOfIndexType());
         }
     }
 
@@ -114,11 +137,11 @@ struct LowCardinalityArrayView
         auto & result_data = result->getData();
         result_data.resize_fill(rows);
 
-        forEachRange([&](size_t row, size_t begin, size_t end)
+        forEachRangeOfIndexes([&](size_t row, size_t begin, size_t end, const auto * indexes)
         {
             for (size_t i = begin; i != end; ++i)
             {
-                if (dictionary_matches[elements.getIndexAt(i)])
+                if (dictionary_matches[indexes[i]])
                 {
                     result_data[row] = 1;
                     break;
@@ -139,12 +162,12 @@ struct LowCardinalityArrayView
         auto & result_data = result->getData();
         result_data.resize_fill(rows);
 
-        forEachRange([&](size_t row, size_t begin, size_t end)
+        forEachRangeOfIndexes([&](size_t row, size_t begin, size_t end, const auto * indexes)
         {
             UInt64 matched = 0;
             for (size_t i = begin; i != end; ++i)
             {
-                UInt8 match = dictionary_matches[elements.getIndexAt(i)];
+                UInt8 match = dictionary_matches[indexes[i]];
                 if (!match)
                     continue;
 
@@ -167,11 +190,11 @@ struct LowCardinalityArrayView
         auto & new_offsets = result.offsets->getData();
         new_offsets.reserve(rows);
 
-        forEachRange([&](size_t, size_t begin, size_t end)
+        forEachRangeOfIndexes([&](size_t, size_t begin, size_t end, const auto * indexes)
         {
             for (size_t i = begin; i != end; ++i)
             {
-                UInt8 matched = dictionary_matches[elements.getIndexAt(i)];
+                UInt8 matched = dictionary_matches[indexes[i]];
                 result.filter[i] = matched;
                 result.result_size += matched;
             }
@@ -250,7 +273,7 @@ inline bool targetTypeRepresentsValue(
     {
         /// Without a common type the pair only compares as numbers, so [value_type] is where they meet.
         const auto common_type = tryGetLeastSupertype(DataTypes{value_type, image_type});
-        const auto compare_type = common_type ? makeNullable(common_type) : makeNullable(value_type);
+        const auto compare_type = makeNullable(removeSimpleAggregateFunction(common_type ? common_type : value_type));
 
         const auto restored = castColumnAccurateOrNull({image, image_type, ""}, compare_type);
         if (restored->empty() || restored->isNullAt(0))

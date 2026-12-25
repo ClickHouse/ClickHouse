@@ -30,6 +30,8 @@ class SettingsChanges;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
+    M(CLASS_NAME, ChartOutput) \
+    M(CLASS_NAME, ChartType) \
     M(CLASS_NAME, DatabaseDataLakeCatalogType) \
     M(CLASS_NAME, DatabaseDataLakeSnapshotLoadingMode) \
     M(CLASS_NAME, DateTimeInputFormat) \
@@ -44,6 +46,7 @@ class SettingsChanges;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
+    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, ObjectStorageQueueAction) \
@@ -60,7 +63,8 @@ class SettingsChanges;
     M(CLASS_NAME, UInt32) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI)
+    M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression)
 
 LIST_OF_DATABASE_ICEBERG_SETTINGS_SUPPORTED_TYPES(DatabaseDataLakeSettings, DECLARE_SETTING_TRAIT)
 
@@ -80,6 +84,10 @@ struct DatabaseDataLakeSettings
     void applyChanges(const SettingsChanges & changes);
 
     [[nodiscard]] SettingsChanges allChanged() const;
+
+    /// The changed settings that the tables of the database take. Without the old names of the static S3 credentials,
+    /// which only the database uses, and the deprecated catalog settings, which the table engines reject.
+    [[nodiscard]] SettingsChanges getTableSettingsChanges() const;
 
     /// Name of the setting referenced by its `DatabaseDataLakeSetting::*` index,
     /// so catalog code can match `SettingsChanges` entries without magic strings.

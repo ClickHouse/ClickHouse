@@ -36,9 +36,14 @@ public:
 
     [[nodiscard]] String getName() const override { return Data::name(); }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -91,9 +96,17 @@ public:
 
     [[nodiscard]] String getName() const override { return Policy::name; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (Policy::ignores_repeated_values)
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+        else
+            return {};
+    }
 
     [[nodiscard]] DataTypePtr getStateType() const override
     {
@@ -179,6 +192,8 @@ class BitmapAndPolicy
 {
 public:
     static constexpr auto name = "groupBitmapAnd";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_and(rhs.roaring_bitmap_with_small_set); }
 };
 
@@ -187,6 +202,8 @@ class BitmapOrPolicy
 {
 public:
     static constexpr auto name = "groupBitmapOr";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_or(rhs.roaring_bitmap_with_small_set); }
 };
 
@@ -195,6 +212,8 @@ class BitmapXorPolicy
 {
 public:
     static constexpr auto name = "groupBitmapXor";
+    /// Whether `apply` with a bitmap that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = false;
     static void apply(Data & lhs, const Data & rhs) { lhs.roaring_bitmap_with_small_set.rb_xor(rhs.roaring_bitmap_with_small_set); }
 };
 

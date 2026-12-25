@@ -1,6 +1,7 @@
 #include <Core/ProtocolDefines.h>
 #include <base/types.h>
 #include <Common/Exception.h>
+#include <Common/transformEndianness.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/VarInt.h>
@@ -19,6 +20,30 @@ namespace ErrorCodes
 }
 
 
+namespace
+{
+
+/// The numbers are little-endian in the protocol: the peer may have another byte order.
+
+void writeField(bool value, WriteBuffer & out)
+{
+    writeBinary(value, out);
+}
+
+void writeField(Int32 value, WriteBuffer & out)
+{
+    writeBinaryLittleEndian(value, out);
+}
+
+void writeField(const VectorWithMemoryTracking<Int32> & value, WriteBuffer & out)
+{
+    writeVarUInt(value.size(), out);
+    for (Int32 bucket : value)
+        writeBinaryLittleEndian(bucket, out);
+}
+
+}
+
 /// Write values in binary form. NOTE: You could use protobuf, but it would be overkill for this case.
 void BlockInfo::write(WriteBuffer & out, UInt64 server_protocol_revision) const
 {
@@ -27,7 +52,7 @@ void BlockInfo::write(WriteBuffer & out, UInt64 server_protocol_revision) const
     if (server_protocol_revision >= (MIN_PROTOCOL_REVISION)) \
     { \
         writeVarUInt(FIELD_NUM, out); \
-        writeBinary(NAME, out); \
+        writeField(NAME, out); \
     }
 
     APPLY_FOR_BLOCK_INFO_FIELDS(WRITE_FIELD)
@@ -65,15 +90,18 @@ void checkBucketNum(Int32 bucket_num, Int32 min_bucket_num)
 /// The only `Int32` field is `bucket_num`, which is -1 for a block that does not belong to a bucket.
 void readField(Int32 & value, ReadBuffer & in)
 {
-    readBinary(value, in);
+    readBinaryLittleEndian(value, in);
     checkBucketNum(value, -1);
 }
 
 void readField(VectorWithMemoryTracking<Int32> & value, ReadBuffer & in)
 {
     readVectorBinary(value, in, MAX_OUT_OF_ORDER_BUCKETS);
-    for (Int32 bucket : value)
+    for (Int32 & bucket : value)
+    {
+        transformEndianness<std::endian::native, std::endian::little>(bucket);
         checkBucketNum(bucket, 0);
+    }
 }
 
 }

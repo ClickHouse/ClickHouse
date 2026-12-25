@@ -33,21 +33,21 @@ ClickHouse 데이터와 네이티브 또는 서드파티 데이터 타입 및 �
 
 ### Client `raw_insert` 메서드 {#client-rawinsert-method}
 
-`Client.raw_insert` 메서드를 사용하면 클라이언트 연결을 통해 `bytes` 객체 또는 `bytes` 객체 생성기를 직접 삽입할 수 있습니다. 이 메서드는 삽입 payload를 별도로 처리하지 않으므로 성능이 매우 뛰어납니다. 또한 설정과 삽입 포맷을 지정하는 옵션을 제공합니다:
+`Client.raw_insert` 메서드를 사용하면 클라이언트 연결을 통해 `bytes` 객체 또는 `bytes` 객체 generator를 직접 삽입할 수 있습니다. 이 메서드는 삽입 payload를 별도로 처리하지 않으므로 성능이 매우 뛰어납니다. 또한 설정과 삽입 포맷을 지정하는 옵션을 제공합니다:
 
 | 매개변수                 | 유형                                   | 기본값      | 설명                                                                                                                       |
 | -------------------- | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `table`              | str                                  | Required | 단순 테이블 이름 또는 데이터베이스를 포함한 정규화된 대상 테이블입니다.                                                                                 |
+| `table`              | str                                  | 필수 | 따옴표 처리 없이 작성된 그대로 삽입되는 테이블 SQL입니다. 필요에 따라 식별자(identifiers)를 따옴표로 묶고, 신뢰할 수 없는 텍스트는 전달하지 마십시오.                            |
 | `column_names`       | Sequence[str]                        | `None`   | 삽입 block의 컬럼 이름입니다. `fmt`에 이름이 포함되지 않으면 필요합니다.                                                                           |
-| `insert_block`       | str, bytes, generator, or `BinaryIO` | Required | 삽입할 데이터입니다. 문자열은 클라이언트 인코딩을 사용해 인코딩됩니다. `AsyncClient.raw_insert`는 generator 대신 async generator와 같은 async iterable을 받습니다. |
+| `insert_block`       | str, bytes, generator, or `BinaryIO` | 필수 | 삽입할 데이터입니다. 문자열은 클라이언트 인코딩을 사용해 인코딩됩니다. `AsyncClient.raw_insert`는 generator 대신 async generator와 같은 async iterable을 받습니다. |
 | `settings`           | dict                                 | `None`   | [설정 인수](/ko/integrations/language-clients/python/driver-api#settings-argument-1)를 참조하십시오.                                   |
-| `fmt`                | str                                  | `None`   | `insert_block` payload의 ClickHouse 입력 형식입니다. 포맷을 지정하지 않으면 `네이티브`가 사용됩니다.                                                 |
+| `fmt`                | str                                  | `None`   | `insert_block` payload의 ClickHouse 입력 형식입니다. 포맷을 지정하지 않으면 `Native`가 사용됩니다.                                               |
 | `compression`        | str                                  | `None`   | `"gzip"`, `"lz4"`, `"zstd"`와 같이 `insert_block`에 이미 적용된 압축 방식입니다.                                                         |
 | `transport_settings` | dict                                 | `None`   | 이 요청에 추가되는 HTTP headers입니다.                                                                                              |
 
 호출자는 `insert_block`이 지정한 포맷이며 지정한 compression method를 사용하도록 보장할 책임이 있습니다. ClickHouse Connect는 파일 업로드와 PyArrow Tables에 이러한 원시 삽입을 사용하며, 파싱은 ClickHouse 서버에 위임합니다.
 
-문자열 및 bytes payload는 원격 연결이 종료된 후에도 재시도할 수 있습니다. 반면 생성기와 열린 파일은 다시 전송할 수 없습니다. 자세한 내용은 [삽입 재시도 및 중복 제거](/ko/integrations/language-clients/python/advanced-inserting#insert-retries-and-deduplication)를 참조하십시오.
+문자열 및 bytes payload는 원격 연결이 종료된 후에도 재시도할 수 있습니다. 반면 generator와 열린 파일은 다시 전송할 수 없습니다. 자세한 내용은 [삽입 재시도 및 중복 제거](/ko/integrations/language-clients/python/advanced-inserting#insert-retries-and-deduplication)를 참조하십시오.
 
 ## 쿼리 결과를 파일로 저장하기 {#saving-query-results-as-files}
 
