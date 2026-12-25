@@ -127,6 +127,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             args,
             context,
+            urlSecretArguments(0),
             /* throw_unknown_collection= */ true,
             nullptr,
             nullptr,
@@ -146,7 +147,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (StorageURL::resolveURLBase(filename, context->getSettingsRef()[Setting::url_base].value) != filename)
-            checkNamedCollectionOverride(*named_collection, "url", context);
+            checkNamedCollectionOverride(*named_collection, "url", context, urlSecretArguments(0));
     }
     else
     {
@@ -175,7 +176,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
     filename = StorageURL::resolveURLBase(filename, url_base);
     configuration.url = filename;
 
-    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, ...).
+    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, sftp://, ...).
     /// http(s) and unrecognized schemes keep the plain StorageURL behavior below.
     if (const auto target = classifyURLScheme(filename); target != URLSchemeTarget::URL)
     {
@@ -245,7 +246,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
         const String source = (target == URLSchemeTarget::File) ? getLocalPathFromFileURL(filename) : filename;
         args_list->children.push_back(make_intrusive<ASTLiteral>(source));
 
-        /// `file`, `s3` and `hdfs` share the (source, format, structure, compression) positional order.
+        /// `file`, `s3`, `hdfs` and `sftp` share the (source, format, structure, compression) positional order.
         const bool need_compression = compression_method != "auto";
         const bool need_structure = structure != "auto" || need_compression;
         const bool need_format = format != "auto" || need_structure;
@@ -262,11 +263,11 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context);
+    delegate = TableFunctionFactory::instance().get(delegate_ast, context, /* is_replayed_definition = */ false, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
-    /// directly: e.g. `azureBlobStorage` filters on `blob_path.path` (not the full `az://...` URL),
+    /// directly: e.g. `azureBlobStorage` filters on the URL of the blob (not the `az://...` URL as typed),
     /// `file` reports an empty URI, while `s3`/`hdfs` report the full URL as before.
     delegate_function_uri = delegate->getFunctionURI();
 
@@ -450,7 +451,7 @@ StoragePtr TableFunctionURL::getStorage(
         nullptr,
         /*distributed_processing=*/ false,
         globCaller(),
-        /*is_replayed_definition=*/ false,
+        /*is_replayed_definition=*/ arguments_from_stored_definition,
         /*check_redirect_access=*/ !is_table_definition);
 }
 
@@ -556,7 +557,7 @@ url(URL [,format] [,structure] [,headers])
 
 | Parameter   | Description                                                                                                                                            |
 |-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
+| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
 | `format`    | [Format](/reference/formats/index) of the data. Type: [String](/reference/data-types/string).                                                  |
 | `structure` | Table structure in `'UserID UInt64, Name String'` format. Determines column names and types. Type: [String](/reference/data-types/string).     |
 | `headers`   | Headers in `'headers('key1'='value1', 'key2'='value2')'` format. You can set headers for HTTP call.                                                  |
@@ -592,6 +593,7 @@ The `url` function acts as a unified wrapper on top of the other file- and objec
 | `s3`, `gs`, `gcs`, `oss`                            | the [`s3`](/reference/functions/table-functions/s3) function                                 |
 | `az`, `azure`, `abfss`, `abfs`                      | the [`azureBlobStorage`](/reference/functions/table-functions/azureBlobStorage) function     |
 | `hdfs`                                              | the [`hdfs`](/reference/functions/table-functions/hdfs) function                             |
+| `sftp`                                              | the [`sftp`](/reference/functions/table-functions/sftp) function                             |
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so a `cos://…` URL is treated as an unrecognized scheme and reported as an error; use the [`s3`](/reference/functions/table-functions/s3) function directly (with `url_scheme_mappers` configured) for those backends.
 
@@ -723,6 +725,6 @@ SELECT * FROM url('tests/queries/0_stateless/data_csv/data.csv', CSV) LIMIT 3;
 ## Related {#related}
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0), {.named_collection_argument = 0});
 }
 }

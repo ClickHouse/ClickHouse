@@ -7,7 +7,7 @@ SET allow_experimental_time_series_table = 1;
 
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(bucket, 'UTC') ORDER BY (id, bucket)
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket)
     TTL toDateTime(bucket, 'UTC') + INTERVAL 30 DAY SETTINGS ttl_only_drop_parts = 1;
 
 SELECT splitByChar('.', name)[3] AS target, partition_key
@@ -28,7 +28,7 @@ DROP TABLE ts;
 
 -- The same recipe with UInt32 timestamps.
 CREATE TABLE ts (samples Array(Tuple(UInt32, Float64))) ENGINE = TimeSeries
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(bucket, 'UTC') ORDER BY (id, bucket)
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket)
     TTL toDateTime(bucket, 'UTC') + INTERVAL 30 DAY SETTINGS ttl_only_drop_parts = 1;
 
 SELECT splitByChar('.', name)[3] AS target, partition_key

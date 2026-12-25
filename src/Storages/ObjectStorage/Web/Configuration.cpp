@@ -114,6 +114,11 @@ StorageWebConfiguration::StorageWebConfiguration(RemoteDescriptionCaller glob_ca
 {
 }
 
+SecretArgumentsSpec StorageWebConfiguration::getSecretArgumentsSpec() const
+{
+    return urlSecretArguments(0);
+}
+
 StorageObjectStorageQuerySettings StorageWebConfiguration::getQuerySettings(const ContextPtr & context) const
 {
     const auto & settings = context->getSettingsRef();
@@ -165,7 +170,7 @@ void StorageWebConfiguration::addStructureAndFormatToArgsIfNeeded(
     bool with_structure,
     bool replace_not_overridable)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         addInferredFormatAndStructureToNamedCollectionArgs(args, *collection, format_, structure_, with_structure, replace_not_overridable);
         return;

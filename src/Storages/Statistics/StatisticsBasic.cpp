@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <IO/ReadHelpers.h>
@@ -18,7 +19,10 @@
 #include <Common/FieldVisitorWriteBinary.h>
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
+#include <base/arithmeticOverflow.h>
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <unordered_map>
 
@@ -50,11 +54,20 @@ enum BasicFeatureMask : UInt8
     ExactSum = 1u << 3,
 };
 
-const NullMap * tryGetNullMap(const IColumn & column)
+/// `IColumn::isDefaultAt` compares the bits of a float, so it does not count `-0`, which still equals `0`.
+bool containsFloat(const DataTypePtr & type)
+{
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+        return std::ranges::any_of(
+            tuple->getElements(), [](const DataTypePtr & element) { return containsFloat(removeLowCardinalityAndNullable(element)); });
+    return isFloat(type);
+}
+
+std::optional<NullMapView> tryGetNullMap(const IColumn & column)
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return &nullable->getNullMapData();
-    return nullptr;
+        return nullable->tryGetNullMapData();
+    return std::nullopt;
 }
 
 /// Sum byte lengths of *non-NULL* values in `column`. `Const`, `Sparse` and `LowCardinality` columns are not
@@ -89,7 +102,7 @@ UInt64 sumNonNullStringBytes(const ColumnPtr & column)
         return bytes;
     }
 
-    const NullMap * null_map = tryGetNullMap(*column);
+    std::optional<NullMapView> null_map = tryGetNullMap(*column);
 
     ColumnPtr values = column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(values.get()))
@@ -237,8 +250,10 @@ void StatisticsBasic::build(const ColumnPtr & column)
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(values_ptr))
         {
             const IColumn * nested_ptr = &nullable->getNestedColumn();
-            sum->function.function->addBatchSinglePlaceNotNull(
-                0, column_size, sum->state, &nested_ptr, nullable->getNullMapData().data(), nullptr);
+            if (auto null_map = nullable->tryGetNullMapData())
+                sum->function.function->addBatchSinglePlaceNotNull(0, column_size, sum->state, &nested_ptr, null_map->data(), nullptr);
+            else
+                sum->function.function->addBatchSinglePlace(0, column_size, sum->state, &nested_ptr, nullptr);
         }
         else if (sparse)
             sum->function.function->addBatchSparseSinglePlace(0, column_size, sum->state, &values_ptr, nullptr);
@@ -420,6 +435,37 @@ Field StatisticsBasic::getSum() const
     return (*column)[0];
 }
 
+/// For repeated integer keys, a small part of the key space can hold a large share of the rows.
+/// Fit a power distribution on [0, 1] to the measured mean. Its CDF is x^a and its mean is a/(a+1).
+/// Mirror it for a concentration near the maximum. A mean at the midpoint gives linear interpolation.
+template <typename T>
+static Float64 estimateLessWithSkew(const StatisticsBasic & stats, UInt64 rows, Float64 linear)
+{
+    const T min = stats.getMin().safeGet<T>();
+    const T max = stats.getMax().safeGet<T>();
+    /// Keep linear interpolation for sparse domains and when the stored `sum` could have overflowed.
+    T min_sum = 0;
+    T max_sum = 0;
+    if (static_cast<Int128>(max) - min + 1 >= rows
+        || common::mulOverflow(min, rows, min_sum) || common::mulOverflow(max, rows, max_sum))
+        return linear;
+
+    const auto sum_field = stats.getSum();
+    if (sum_field.getType() != stats.getMin().getType())
+        return linear;
+
+    const T sum = sum_field.safeGet<T>();
+    const auto lower = static_cast<Float64>(static_cast<Int128>(sum) - min_sum);
+    const auto upper = static_cast<Float64>(static_cast<Int128>(max_sum) - sum);
+    if (lower <= 0 || upper <= 0 || lower == upper)
+        return linear;
+
+    const auto count = static_cast<Float64>(rows);
+    if (lower < upper)
+        return count * std::pow(linear / count, lower / upper);
+    return -count * std::expm1(std::log1p(-linear / count) * (upper / lower));
+}
+
 std::optional<Float64> StatisticsBasic::estimateLess(const Field & val) const
 {
     if (!tracks_numeric)
@@ -436,7 +482,15 @@ std::optional<Float64> StatisticsBasic::estimateLess(const Field & val) const
     if (non_null == 0)
         return 0.0;
 
-    return StatisticsUtils::interpolateLessLinear(val, min, max, non_null, data_type);
+    const auto linear = StatisticsUtils::interpolateLessLinear(val, min, max, non_null, data_type);
+    if (hasSum() && min.getType() == max.getType() && linear && *linear > 0 && *linear < static_cast<Float64>(non_null))
+    {
+        if (min.getType() == Field::Types::UInt64)
+            return estimateLessWithSkew<UInt64>(*this, non_null, *linear);
+        if (min.getType() == Field::Types::Int64)
+            return estimateLessWithSkew<Int64>(*this, non_null, *linear);
+    }
+    return linear;
 }
 
 std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const
@@ -444,6 +498,9 @@ std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const
     /// Only a non-Nullable column exposes an exact equality-to-default count. For a Nullable column
     /// the default is NULL, whose selectivity is served by `IS NULL`, not by `col = <literal>`.
     if (is_nullable || !has_default_count)
+        return std::nullopt;
+
+    if (containsFloat(data_type))
         return std::nullopt;
 
     /// Coerce the literal to the column type (e.g. parse '0'); a value that does not convert cannot
