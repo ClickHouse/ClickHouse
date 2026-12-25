@@ -108,7 +108,7 @@ OrderedMaterializedCTEs collectMaterializedCTEs(const QueryTreeNodePtr & node, c
     CTEToLevelMap materialized_ctes;
     OrderedMaterializedCTEs ctes_by_level;
 
-    size_t level = 0;
+    std::vector<MaterializedCTEPtr> enclosing;
     traverseQueryTree(node, Everything{},
     [&](const QueryTreeNodePtr & current_node)
     {
@@ -122,19 +122,21 @@ OrderedMaterializedCTEs collectMaterializedCTEs(const QueryTreeNodePtr & node, c
             if (cte && (table_node->isMaterializedCTE() || cte->hasPlanOrBuilt()
                         || select_query_options.force_materialize_cte))
             {
-                registerMaterializedCTE(materialized_ctes, cte, table_node->getMaterializedCTESubquery(), level);
-                ++level;
+                registerMaterializedCTE(materialized_ctes, cte, table_node->getMaterializedCTESubquery(), enclosing.size());
+                if (!enclosing.empty() && enclosing.back() != cte)
+                    enclosing.back()->dependencies.insert(cte);
+                enclosing.push_back(cte);
             }
         }
     },
-    [&level, &select_query_options](const QueryTreeNodePtr & current_node)
+    [&enclosing, &select_query_options](const QueryTreeNodePtr & current_node)
     {
         if (auto * table_node = current_node->as<TableNode>())
         {
             const auto & cte = table_node->getMaterializedCTE();
             if (cte && (table_node->isMaterializedCTE() || cte->hasPlanOrBuilt()
                         || select_query_options.force_materialize_cte))
-                --level;
+                enclosing.pop_back();
         }
     });
 

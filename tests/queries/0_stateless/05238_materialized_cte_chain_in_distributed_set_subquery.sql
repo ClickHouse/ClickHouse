@@ -182,6 +182,16 @@ UPDATE t_05238_upd SET v = 100 WHERE v IN (
 
 SELECT id, v FROM t_05238_upd ORDER BY id;
 
+-- `d` reads `c` only in a branch, and then only in a column, that the query tree passes remove: `c` is never
+-- planned, so nothing may wait for it.
+WITH c AS MATERIALIZED (SELECT number AS x FROM numbers(3)),
+     d AS MATERIALIZED (SELECT if(1, number, number IN (SELECT x FROM c)) AS y FROM numbers(3))
+SELECT sum(a.y) FROM d AS a, d AS b;
+
+WITH c AS MATERIALIZED (SELECT number AS x FROM numbers(3)),
+     d AS MATERIALIZED (SELECT y FROM (SELECT number AS y, number IN (SELECT x FROM c) AS unused FROM numbers(3)))
+SELECT sum(a.y) FROM d AS a, d AS b;
+
 DROP TABLE t_05238;
 DROP TABLE t_05238_minmax;
 DROP TABLE t_05238_upd;
