@@ -17,3 +17,17 @@ x	2
 [2,2]
 --- a Nested table read by its name reads its members
 --- an ALIAS column that the default of such a column reads
+--- a change between DEFAULT and MATERIALIZED keeps the values
+MATERIALIZED	id + 1
+--- a projection replaced in the same ALTER
+1	1
+2	2
+--- a projection that only counts rows does not depend on values
+1
+1
+--- a stored default is not checked against the settings of the ALTER
+id
+x
+r
+other
+y

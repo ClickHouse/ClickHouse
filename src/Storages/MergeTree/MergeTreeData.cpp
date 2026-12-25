@@ -7187,7 +7187,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     if (!ast)
         return {};
 
-    auto analysis_context = Context::createCopy(context);
+    /// The expression is stored: the query that defined it was checked against its settings, the current one is not.
+    auto analysis_context = createContextForStoredDefinition(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
@@ -7214,6 +7215,54 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return result;
 }
 
+/// Whether a part that does not store the column computes the same values from both defaults. `DEFAULT` and `MATERIALIZED` differ
+/// only for an `INSERT`, so a change between them with the same expression keeps the values.
+bool computesSameMissingValues(ColumnDefault lhs, ColumnDefault rhs)
+{
+    for (auto * column_default : {&lhs, &rhs})
+        if (column_default->kind == ColumnDefaultKind::Materialized)
+            column_default->kind = ColumnDefaultKind::Default;
+    return lhs == rhs;
+}
+
+/// The columns of `old_columns` for which a part that does not store them computes other values after the ALTER.
+NameSet getColumnsWithChangedDefaults(
+    const AlterCommands & commands, const ColumnsDescription & old_columns, const ColumnsDescription & new_columns)
+{
+    /// `RENAME COLUMN` renames the column and the identifiers of the expressions that read it, which keeps the values:
+    /// compare the new expression with the old one renamed so. The ALTER cannot rename a column twice or transitively.
+    /// An ignored `RENAME COLUMN IF EXISTS`, such as one of a subcolumn, renames nothing.
+    std::vector<RenameColumnData> renames;
+    for (const auto & command : commands)
+        if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
+            renames.push_back(RenameColumnData{command.column_name, command.rename_to});
+
+    NameSet result;
+    for (const auto & old_column : old_columns)
+    {
+        String new_name = old_column.name;
+        ColumnDefault renamed_default = old_column.default_desc;
+        if (renamed_default.expression)
+            renamed_default.expression = renamed_default.expression->clone();
+        for (auto & rename : renames)
+        {
+            if (new_name == rename.column_name)
+                new_name = rename.rename_to;
+            if (renamed_default.expression)
+            {
+                RenameColumnVisitor rename_visitor(rename);
+                rename_visitor.visit(renamed_default.expression);
+            }
+        }
+
+        /// A dropped column is checked by the other checks of the ALTER.
+        const auto * new_column = new_columns.tryGet(new_name);
+        if (new_column && !computesSameMissingValues(renamed_default, new_column->default_desc))
+            result.insert(old_column.name);
+    }
+    return result;
+}
+
 /// A part that does not store a column, as a part written before `ADD COLUMN`, reads the column computed from its `DEFAULT` or
 /// `MATERIALIZED` expression, and a projection built for the part (by `MATERIALIZE PROJECTION` or a merge) stores the values
 /// computed so. A change of the expression creates no mutation, so the projection would keep the values of the old expression,
@@ -7225,22 +7274,23 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
     const StorageInMemoryMetadata & new_metadata,
     const ContextPtr & context)
 {
-    /// `RENAME COLUMN` renames the column and the identifiers of the expressions that read it, which keeps the values:
-    /// compare the new expression with the old one renamed so. The ALTER cannot rename a column twice or transitively.
-    /// An ignored `RENAME COLUMN IF EXISTS`, such as one of a subcolumn, renames nothing.
-    std::vector<RenameColumnData> renames;
-    for (const auto & command : commands)
-        if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
-            renames.push_back(RenameColumnData{command.column_name, command.rename_to});
-
     const auto & old_columns = old_metadata.getColumns();
-    const auto & new_columns = new_metadata.getColumns();
-    const auto & new_projections = new_metadata.getProjections();
+
+    /// The other ALTERs must not depend on whether the stored expressions can be analyzed in this query.
+    const NameSet changed_columns = getColumnsWithChangedDefaults(commands, old_columns, new_metadata.getColumns());
+    if (changed_columns.empty())
+        return;
+
+    /// The parts drop the data of such a projection, also if the ALTER adds another projection with its name.
+    NameSet dropped_projections;
+    for (const auto & command : commands)
+        if (command.type == AlterCommand::DROP_PROJECTION && !command.ignore && !command.clear && !command.partition)
+            dropped_projections.insert(command.projection_name);
 
     for (const auto & projection : old_metadata.getProjections())
     {
-        /// Dropped in the same ALTER: nothing stays stale.
-        if (!new_projections.has(projection.name))
+        /// A projection that only counts rows reads a column, but not its values.
+        if (dropped_projections.contains(projection.name) || projection.reads_column_only_to_count_rows)
             continue;
 
         NameSet visited;
@@ -7258,25 +7308,7 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
             if (!visited.insert(column_name).second)
                 continue;
 
-            const auto & old_default = old_columns.get(column_name).default_desc;
-            String new_name = column_name;
-            ColumnDefault renamed_default = old_default;
-            if (renamed_default.expression)
-                renamed_default.expression = renamed_default.expression->clone();
-            for (auto & rename : renames)
-            {
-                if (new_name == rename.column_name)
-                    new_name = rename.rename_to;
-                if (renamed_default.expression)
-                {
-                    RenameColumnVisitor rename_visitor(rename);
-                    rename_visitor.visit(renamed_default.expression);
-                }
-            }
-
-            /// A dropped column is checked by the other checks of the ALTER.
-            if (const auto * new_column = new_columns.tryGet(new_name); new_column && !(new_column->default_desc == renamed_default))
-            {
+            if (changed_columns.contains(column_name))
                 throw Exception(
                     ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "ALTER of the default expression of column {} is forbidden because projection '{}' computes from the column: "
@@ -7284,16 +7316,13 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
                     "values of the old expression. Drop the projection first to run this change",
                     backQuoteIfNeed(column_name),
                     projection.name);
-            }
 
-            if (old_default.expression)
-            {
-                /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression,
-                /// which may have the names of columns, and with the members of a `Nested` table that the expression reads by
-                /// its name, such as `n` of `toString(n)`.
-                const auto names = expressionSourceColumns(old_default.expression, old_columns, context, /*with_alias_columns=*/ true);
-                to_visit.insert(to_visit.end(), names.begin(), names.end());
-            }
+            /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression,
+            /// which may have the names of columns, and with the members of a `Nested` table that the expression reads by
+            /// its name, such as `n` of `toString(n)`.
+            const auto names = expressionSourceColumns(
+                old_columns.get(column_name).default_desc.expression, old_columns, context, /*with_alias_columns=*/ true);
+            to_visit.insert(to_visit.end(), names.begin(), names.end());
         }
     }
 }

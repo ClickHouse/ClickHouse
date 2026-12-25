@@ -104,3 +104,54 @@ CREATE TABLE t_projection_default_alias (id UInt64, v UInt64, al UInt64 ALIAS v 
 ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_projection_default_alias MODIFY COLUMN al UInt64 ALIAS v + 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE t_projection_default_alias;
+
+SELECT '--- a change between DEFAULT and MATERIALIZED keeps the values';
+DROP TABLE IF EXISTS t_projection_default_kind;
+CREATE TABLE t_projection_default_kind (id UInt64, y UInt64 DEFAULT id + 1, PROJECTION p (SELECT y, count() GROUP BY y))
+ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_projection_default_kind MODIFY COLUMN y UInt64 MATERIALIZED id + 1;
+ALTER TABLE t_projection_default_kind MODIFY COLUMN y UInt64 DEFAULT id + 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT default_kind, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_kind' AND name = 'y';
+DROP TABLE t_projection_default_kind;
+
+SELECT '--- a projection replaced in the same ALTER';
+DROP TABLE IF EXISTS t_projection_default_replace;
+CREATE TABLE t_projection_default_replace (id UInt64, x UInt64 DEFAULT 1, PROJECTION p (SELECT id, x ORDER BY id))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_replace (id) VALUES (1);
+ALTER TABLE t_projection_default_replace DROP PROJECTION p, MODIFY COLUMN x UInt64 DEFAULT 2, ADD PROJECTION p (SELECT id ORDER BY id) SETTINGS mutations_sync = 2;
+INSERT INTO t_projection_default_replace (id) VALUES (2);
+SELECT id, x FROM t_projection_default_replace ORDER BY id;
+-- `CLEAR PROJECTION` keeps the projection.
+ALTER TABLE t_projection_default_replace DROP PROJECTION p, ADD PROJECTION p (SELECT id, x ORDER BY id) SETTINGS mutations_sync = 2;
+ALTER TABLE t_projection_default_replace CLEAR PROJECTION p, MODIFY COLUMN x UInt64 DEFAULT 3; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_projection_default_replace;
+
+SELECT '--- a projection that only counts rows does not depend on values';
+DROP TABLE IF EXISTS t_projection_default_count;
+CREATE TABLE t_projection_default_count (id UInt64, x UInt8 DEFAULT 1, PROJECTION p (SELECT count()))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_count (id) VALUES (1);
+ALTER TABLE t_projection_default_count MODIFY COLUMN x UInt8 DEFAULT 2;
+SELECT count() FROM t_projection_default_count SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT count() FROM t_projection_default_count SETTINGS optimize_use_projections = 0;
+DROP TABLE t_projection_default_count;
+
+SELECT '--- a stored default is not checked against the settings of the ALTER';
+DROP TABLE IF EXISTS t_projection_default_codec;
+SET enable_wallaby_codec = 1;
+CREATE TABLE t_projection_default_codec
+(
+    id UInt64,
+    x Float64,
+    r Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x]),
+    other UInt64 DEFAULT 1,
+    PROJECTION p (SELECT id, r ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+SET enable_wallaby_codec = 0;
+ALTER TABLE t_projection_default_codec ADD COLUMN y UInt8;
+ALTER TABLE t_projection_default_codec MODIFY COLUMN other UInt64 DEFAULT 2;
+ALTER TABLE t_projection_default_codec MODIFY COLUMN x Float64 DEFAULT 5; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_codec' ORDER BY position;
+DROP TABLE t_projection_default_codec;
