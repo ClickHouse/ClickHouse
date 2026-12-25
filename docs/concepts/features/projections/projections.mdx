@@ -122,9 +122,14 @@ only if the expression is known to never throw an exception. Materialize the
 projection with `ALTER TABLE ... MATERIALIZE PROJECTION` to have it used in
 every case.
 
-The projection is chosen over the table when it has fewer marks to read. This is
-a good measure when the states of the aggregate functions have a fixed size, as
-the states of `sum`, `count`, `min`, `max` and `avg` do. A state of a function
+The projection is chosen over the table when it reduces the rows to read enough.
+A row of the projection costs more than a row of the table: its aggregate states
+are read one by one and passed through the join. So a row of the projection is
+weighed as `2 * (1 + number of aggregate functions)` rows of the table: a
+projection with three aggregate functions is read only if it has at least eight
+times fewer rows than the part of the table it replaces. This is a good measure
+when the states of the aggregate functions have a fixed size, as the states of
+`sum`, `count`, `min`, `max` and `avg` do. A state of a function
 like `uniq`, `groupArray` or `quantile` can be as large as the rows it stands
 for (a `uniq` of a column with a distinct value in nearly every row), and then
 reading the projection is not less work than reading the table. The size of

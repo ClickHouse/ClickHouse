@@ -2204,6 +2204,15 @@ static bool tryUseAggregateProjectionThroughJoin(
             [&](const auto & part) { return candidate.parent_parts.contains(part.data_part.get()); });
     };
 
+    /// Under a join, the aggregation above it gets only the rows that the join returns, which can be few, so the cost of
+    /// the query is mostly the read and the join of the table. A row of the projection costs more there than a row of
+    /// the table: every aggregate state of it is deserialized one by one and is moved through the join, while a column
+    /// of the table is read in bulk. So the number of marks alone prefers a projection that reduces the rows only a
+    /// little, which makes the query slower. A row of the projection is weighed as `2 * (1 + number of aggregates)`
+    /// rows of the table: the measured break-even is near a 4x reduction of rows for one aggregate and an 8x reduction
+    /// for three.
+    const size_t projection_row_weight = 2 * (1 + aggregates.size());
+
     /// The rows of the parts that do not have the projection are aggregated by the group keys under the joins (see
     /// below). The group keys and the arguments of the aggregate functions are computed there for every row of these
     /// parts, while the steps above the joins compute them only for the rows that the joins return.
@@ -2212,6 +2221,18 @@ static bool tryUseAggregateProjectionThroughJoin(
         if (has_parent_parts_of(candidate) && analysis_of(candidate).mayThrowBeforeAggregationByGroupKeys())
             return "the table is under a join, some of its parts do not have the projection, and an expression that would be "
                    "computed for their rows under the join may throw for the rows that the join removes";
+
+        if (!relax_projection_checks)
+        {
+            const size_t table_rows = parent_reading_select_result->selected_rows;
+            const size_t projection_cost = candidate.selected_rows * projection_row_weight + candidate.parent_rows;
+            if (projection_cost >= table_rows)
+                return fmt::format(
+                    "the table is under a join, and the projection reduces the {} rows of the table only to {} rows with {} "
+                    "aggregate states each (and {} rows of the parts without the projection), which is not cheaper to read "
+                    "and pass through the join (the setting prefer_optimize_projection reads it regardless)",
+                    table_rows, candidate.selected_rows, aggregates.size(), candidate.parent_rows);
+        }
         return {};
     };
 
