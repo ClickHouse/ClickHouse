@@ -78,14 +78,26 @@ SELECT sum(c), sum(s) FROM
 )
 SETTINGS parallel_replicas_plan_based = 1, distributed_aggregation_memory_efficient = 1;
 
--- Without it the replicas run the per-block partial aggregation and the initiator merges the states.
+-- Without it and without the memory-bound merge the replicas run the per-block partial aggregation and
+-- the initiator merges the states.
 SELECT 'plan-based parallel replicas, without the memory-efficient merge';
 SELECT sum(c), sum(s) FROM
 (
     SELECT k, count() AS c, sum(v) AS s FROM t_gb_no_merge_dist_plan GROUP BY k
     SETTINGS group_by_each_block_no_merge = 1, max_block_size = 1000
 )
-SETTINGS parallel_replicas_plan_based = 1, distributed_aggregation_memory_efficient = 0;
+SETTINGS parallel_replicas_plan_based = 1, distributed_aggregation_memory_efficient = 0,
+    enable_memory_bound_merging_of_aggregation_results = 0;
+
+-- The memory-bound merge also needs a bucket-ordered partial stage, so the aggregation stays on the initiator.
+SELECT 'plan-based parallel replicas, with the memory-bound merge';
+SELECT sum(c), sum(s) FROM
+(
+    SELECT k, count() AS c, sum(v) AS s FROM t_gb_no_merge_dist_plan GROUP BY k
+    SETTINGS group_by_each_block_no_merge = 1, max_block_size = 1000
+)
+SETTINGS parallel_replicas_plan_based = 1, distributed_aggregation_memory_efficient = 0,
+    enable_memory_bound_merging_of_aggregation_results = 1;
 
 -- The query-tree-based parallel replicas plan the remote aggregation like a distributed query, so the
 -- planner rejects the bucket-ordered combination up front (see 04322).

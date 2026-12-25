@@ -10,5 +10,7 @@ plan-based parallel replicas
 20000	199990000
 plan-based parallel replicas, without the memory-efficient merge
 20000	199990000
+plan-based parallel replicas, with the memory-bound merge
+20000	199990000
 query-tree-based parallel replicas
 20000	199990000
