@@ -1,3 +1,4 @@
+#include <AggregateFunctions/AggregateFunctionCount.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -194,7 +195,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         /// And only in the descending order. The smallest count is usually shared by a large part of the groups,
         /// so in the ascending order the buckets would be given up, with nothing in return for what the aggregation
         /// does to prune by the count.
-        if (keeps_ties && (!lone_count || ascending))
+        /// And only by the `count` that `Aggregator` ranks by its count state, not by its finalized result: the
+        /// selection by the finalized result destroys the states of the losers as well. `count` of a `Nullable`
+        /// argument is `AggregateFunctionCountNotNullUnary`, which is ranked by its finalized result.
+        if (keeps_ties && (!lone_count || ascending || !typeid_cast<const AggregateFunctionCount *>(&function)))
             return 0;
 
         if (!lone_count && !distinct_count)
