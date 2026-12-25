@@ -12,7 +12,12 @@ remote_database="${CLICKHOUSE_DATABASE}_remote"
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${remote_database}"
+    local drop="DROP DATABASE IF EXISTS ${remote_database};"
+    for i in $(seq 1 40)
+    do
+        drop="${drop} DROP TABLE IF EXISTS alias_${i};"
+    done
+    $CLICKHOUSE_CLIENT -q "${drop} DROP TABLE IF EXISTS target;"
 }
 trap cleanup EXIT
 

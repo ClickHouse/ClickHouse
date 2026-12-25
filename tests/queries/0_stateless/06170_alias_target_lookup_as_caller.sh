@@ -20,7 +20,18 @@ user="u_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${ov}; DROP DATABASE IF EXISTS ${src}; DROP USER IF EXISTS ${user}"
+    $CLICKHOUSE_CLIENT -q "
+        DROP VIEW IF EXISTS view_definer;
+        DROP VIEW IF EXISTS view_none;
+        DROP VIEW IF EXISTS view_invoker;
+        DROP VIEW IF EXISTS view_definer_of_two;
+        DROP VIEW IF EXISTS view_none_of_two;
+        DROP TABLE IF EXISTS alias;
+        DROP TABLE IF EXISTS alias_2;
+        DROP DATABASE IF EXISTS ${ov};
+        DROP DATABASE IF EXISTS ${src};
+        DROP USER IF EXISTS ${user};
+    "
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
 trap cleanup EXIT
