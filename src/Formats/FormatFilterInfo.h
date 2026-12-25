@@ -354,14 +354,12 @@ public:
     /// Makes this struct, a copy of `other` with the same `prewhere_info`, return the step order of `other`.
     void sharePrewhereStepOrder(FormatFilterInfo & other);
 
-    /// The query condition cache key of the rows `filter_actions_dag`, `prewhere_info`, and
-    /// `row_level_filter` keep, if the condition is deterministic and covers `prewhere_info`.
-    /// `row_level_filter` defaults to empty so callers that refuse a row policy keep the `WHERE` key.
+    /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
+    /// the condition is deterministic and covers `prewhere_info`.
     static std::optional<size_t> computeConditionHash(
         const ActionsDAG & filter_actions_dag,
         const PrewhereInfoPtr & prewhere_info,
-        const ContextPtr & context,
-        const FilterDAGInfoPtr & row_level_filter = nullptr);
+        const ContextPtr & context);
 
     /// Returns `base` extended with columns required by PREWHERE / row-level filter.
     /// Hint: pass `base` with `std::move` to avoid copying

@@ -6,7 +6,9 @@
 
 # A row policy is applied inside the Parquet reader, and `getMatchedBuckets` records a row group
 # with `rows_pass == 0` as unmatched. The cache key must include that policy. Otherwise a later
-# read with a different policy reuses the `WHERE`-only verdict and skips real rows.
+# read with a different policy reuses the `WHERE`-only verdict and skips real rows. The policy
+# reaches the key because `optimizePrimaryKeyConditionAndLimit` adds the row-level filter to the
+# filter DAG of the read, which `FormatFilterInfo::computeConditionHash` hashes.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
