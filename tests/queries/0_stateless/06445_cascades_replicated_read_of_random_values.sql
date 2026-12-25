@@ -9,8 +9,8 @@ DROP TABLE IF EXISTS replicated_read_left;
 DROP TABLE IF EXISTS replicated_read_right;
 DROP ROW POLICY IF EXISTS replicated_read_policy ON replicated_read_right;
 
-CREATE TABLE replicated_read_left (x UInt64, payload String) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 128, auto_statistics_types = '';
-CREATE TABLE replicated_read_right (y UInt64) ENGINE = MergeTree ORDER BY y SETTINGS auto_statistics_types = '';
+CREATE TABLE replicated_read_left (x UInt64, payload String) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 128, index_granularity_bytes = 10485760, auto_statistics_types = '';
+CREATE TABLE replicated_read_right (y UInt64) ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, auto_statistics_types = '';
 INSERT INTO replicated_read_left SELECT number, repeat('a', 100) FROM numbers(20480);
 INSERT INTO replicated_read_right SELECT number FROM numbers(1024);
 -- The part does not have these columns, so each read fills them from the `DEFAULT`.
@@ -64,6 +64,44 @@ FROM
     GROUP BY y
 );
 DROP ROW POLICY replicated_read_policy ON replicated_read_right;
+
+SELECT '-- `randConstant` with an argument has one value in the whole query: in `PREWHERE`, in a row policy, in `WHERE`, in a join condition';
+SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
+FROM
+(
+    SELECT y, count() AS matches, max(payload) AS max_payload
+    FROM replicated_read_left JOIN (SELECT y FROM replicated_read_right PREWHERE randConstant(y) % 8 = y % 8) AS filtered ON x % 1024 = y
+    GROUP BY y
+);
+CREATE ROW POLICY replicated_read_policy ON replicated_read_right USING randConstant(y) % 8 = y % 8 TO ALL;
+SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
+FROM
+(
+    SELECT y, count() AS matches, max(payload) AS max_payload
+    FROM replicated_read_left JOIN replicated_read_right ON x % 1024 = y
+    GROUP BY y
+);
+DROP ROW POLICY replicated_read_policy ON replicated_read_right;
+SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
+FROM
+(
+    SELECT y, count() AS matches, max(payload) AS max_payload
+    FROM replicated_read_left JOIN (SELECT y FROM replicated_read_right WHERE randConstant(y) % 8 = y % 8) AS filtered ON x % 1024 = y
+    GROUP BY y
+)
+SETTINGS optimize_move_to_prewhere = 0;
+SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
+FROM
+(
+    SELECT y, count() AS matches, max(payload) AS max_payload
+    FROM replicated_read_left JOIN (
+        SELECT a.y AS y FROM replicated_read_right AS a JOIN replicated_read_right AS b
+        ON a.y = b.y AND randConstant(a.y + b.y) % 7 = (a.y + b.y) % 7
+    ) AS joined ON x % 1024 = y
+    GROUP BY y
+);
+SELECT uniqExact(randConstant(x)), max(payload) = repeat('a', 100) FROM replicated_read_left;
+SELECT uniqExact(randConstant(toLowCardinality(toString(x)))), uniqExact(randConstant(toNullable(x))), max(payload) = repeat('a', 100) FROM replicated_read_left;
 
 SELECT '-- the column is in the part, so the read can be replicated';
 ALTER TABLE replicated_read_right MATERIALIZE COLUMN z SETTINGS mutations_sync = 2, make_distributed_plan = 0;
