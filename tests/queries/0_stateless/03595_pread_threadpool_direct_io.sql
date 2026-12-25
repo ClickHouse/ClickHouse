@@ -46,14 +46,18 @@ with queries as (
      and query_kind = 'Select'
      and Settings['min_bytes_to_use_direct_io'] = '1'
 )
-select queries.ordinal, thread_name, sum(ProfileEvents['OSReadBytes']) > 0 as disk_reading
+-- The threads doing the reads depend on randomized settings: without a prefetch the data is read
+-- synchronously by the query threads (`QueryPullPipeEx` or `QueryPipelineEx`), prefetches go to
+-- `ThreadPoolRead`, and the marks are read by `LoadMarksThread` unless they are already cached.
+-- So only check that every query read from the disk, which it cannot avoid with O_DIRECT.
+select queries.ordinal, sum(ProfileEvents['OSReadBytes']) > 0 as disk_reading
 from system.query_thread_log qtl
     join queries
         on queries.query_id = qtl.query_id
 where qtl.event_date >= yesterday() AND qtl.event_time >= now() - 600 AND current_database = currentDatabase()
   and query_id in (select query_id from queries)
   and ProfileEvents['OSReadBytes'] > 0
-group by 1, 2
-order by 1, 2;
+group by 1
+order by 1;
 
 drop table 03595_data;

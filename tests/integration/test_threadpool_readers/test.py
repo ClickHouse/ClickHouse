@@ -45,12 +45,15 @@ def test_local_fs_threadpool_reader(start_cluster):
 
     query_id = uuid.uuid4().hex
 
+    # A read that is not prefetched is done synchronously by the query thread,
+    # so enable the prefetches to make the reads go through `ThreadPoolRead`.
     node.query(
         sql="""
             select * from default.test_local
             format Null
             settings
                 local_filesystem_read_method = 'pread_threadpool',
+                local_filesystem_read_prefetch = 1,
                 min_bytes_to_use_direct_io = 1,
                 max_threads = 8,
                 log_query_threads = 1;
