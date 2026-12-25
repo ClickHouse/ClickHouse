@@ -1066,13 +1066,38 @@ IQueryPlanStep::ReplacedColumns FilterStep::readSubcolumnsOfFilterInputs(
     bool remove_filter_column,
     const Block & input_header,
     const ColumnsToSubcolumns & needed,
-    const ReplacedColumns & replaced)
+    const ReplacedColumns & replaced,
+    bool keep_passthrough_columns)
 {
+    if (replaced.empty())
+        return {};
+
     const size_t filter_column = getFilterColumnPosition(dag, filter_column_name);
-    auto replaced_in_expression = readSubcolumnsOfInputs(
-        dag, input_header, getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced);
+    const auto needed_in_expression = getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column);
 
     ReplacedColumns result;
+    ReplacedColumns replaced_for_dag;
+    if (keep_passthrough_columns)
+    {
+        const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
+        const size_t erased_filter = static_cast<size_t>(remove_filter_column && filter_column < dag.getOutputs().size());
+        size_t output_position = dag.getOutputs().size() - erased_filter;
+        for (size_t position = 0; position < input_header.columns(); ++position)
+        {
+            const bool passes_by = header_columns.passesThrough(position);
+            if (const auto it = replaced.find(position); it != replaced.end())
+            {
+                if (passes_by)
+                    result.emplace(output_position, it->second);
+                else
+                    replaced_for_dag.emplace(position, it->second);
+            }
+            output_position += passes_by;
+        }
+    }
+
+    auto replaced_in_expression = readSubcolumnsOfInputs(
+        dag, input_header, needed_in_expression, keep_passthrough_columns ? replaced_for_dag : replaced);
     for (auto & [position, columns] : replaced_in_expression)
         result.emplace(position - (remove_filter_column && position > filter_column), std::move(columns));
 

@@ -127,14 +127,16 @@ public:
         const ColumnsToSubcolumns & needed);
 
     /// Rewrites `dag` to read the subcolumns in `replaced` instead of the replaced input columns, and returns which
-    /// output positions of the filter's output header were replaced.
+    /// output positions of the filter's output header were replaced. When `keep_passthrough_columns` is true, replaced
+    /// columns that pass through `dag` are mapped to their output positions without pulling them into `dag` inputs.
     static ReplacedColumns readSubcolumnsOfFilterInputs(
         ActionsDAG & dag,
         const String & filter_column_name,
         bool remove_filter_column,
         const Block & input_header,
         const ColumnsToSubcolumns & needed,
-        const ReplacedColumns & replaced);
+        const ReplacedColumns & replaced,
+        bool keep_passthrough_columns = false);
 
 private:
     void updateOutputHeader() override;
