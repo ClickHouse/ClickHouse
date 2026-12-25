@@ -1449,7 +1449,7 @@ std::shared_ptr<TableSnapshot::InflightSnapshotLoad> TableSnapshot::startKernelS
     CurrentMetrics::add(CurrentMetrics::DeltaLakeSnapshotLoadWorkers);
 
     /// The build is shared, so it gets its own thread group: the starting query's context keeps the
-    /// kernel's log lines attributed to it, but its memory limits do not apply to other waiters.
+    /// kernel's log lines attributed to it, but its memory limits and its cancellation do not apply to other waiters.
     DB::ThreadGroupPtr thread_group;
     DB::ContextPtr group_context = DB::CurrentThread::tryGetQueryContext();
     if (!group_context)
@@ -1462,6 +1462,10 @@ std::shared_ptr<TableSnapshot::InflightSnapshotLoad> TableSnapshot::startKernelS
         /// The counters of the build are charged once, to the query of the first waiter (see `waitForSnapshotLoad`),
         /// so that its `ProfileEvents` show the reads it waited for; they reach the global counters from there.
         thread_group->performance_counters.setParent(nullptr);
+        /// The group would otherwise take the cancellation predicates of the starting query, and reads of the build
+        /// (e.g. `ReadBufferFromS3` retrying an error) would throw its `QUERY_WAS_CANCELLED` into the shared result,
+        /// failing every other waiter as well. Each waiter checks its own cancellation in `waitForSnapshotLoad`.
+        thread_group->setQueryCancellationPredicates({}, {});
     }
     const bool own_thread_group = thread_group != nullptr;
     if (!thread_group)
