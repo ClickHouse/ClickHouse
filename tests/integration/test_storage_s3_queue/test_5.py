@@ -1,3 +1,4 @@
+import gzip
 import json
 import logging
 import threading
@@ -42,7 +43,9 @@ def s3_queue_setup_teardown(started_cluster):
     for obj in objects:
         minio.remove_object(started_cluster.minio_bucket, obj.object_name)
 
-    container_client = started_cluster.blob_service_client.get_container_client(started_cluster.azurite_container)
+    container_client = started_cluster.blob_service_client.get_container_client(
+        started_cluster.azurite_container
+    )
 
     if container_client.exists():
         blob_names = [b.name for b in container_client.list_blobs()]
@@ -156,8 +159,12 @@ def test_filtering_files(started_cluster, mode):
     node1.query("DROP DATABASE IF EXISTS r")
     node2.query("DROP DATABASE IF EXISTS r")
 
-    node1.query(f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')")
-    node2.query(f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node2')")
+    node1.query(
+        f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')"
+    )
+    node2.query(
+        f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node2')"
+    )
 
     create_table(
         started_cluster,
@@ -186,7 +193,9 @@ def test_filtering_files(started_cluster, mode):
     incorrect_values = [
         ["failed", 1, 1],
     ]
-    incorrect_values_csv = ("\n".join((",".join(map(str, row)) for row in incorrect_values)) + "\n").encode()
+    incorrect_values_csv = (
+        "\n".join((",".join(map(str, row)) for row in incorrect_values)) + "\n"
+    ).encode()
 
     failed_file = f"{files_path}/testz_fff.csv"
     put_s3_file_content(started_cluster, failed_file, incorrect_values_csv)
@@ -218,11 +227,15 @@ def test_filtering_files(started_cluster, mode):
         is_unordered = False
 
     for file in files:
-        found_1 = node2.contains_in_log(f"StorageS3Queue (r.{table_name}): Skipping file {file[0]}: Processed")
+        found_1 = node2.contains_in_log(
+            f"StorageS3Queue (r.{table_name}): Skipping file {file[0]}: Processed"
+        )
         found_1_global = found_1_global or found_1
 
         if is_unordered:
-            found_2 = node2.contains_in_log(f"Will skip file {file[0]}: it should be processed by")
+            found_2 = node2.contains_in_log(
+                f"Will skip file {file[0]}: it should be processed by"
+            )
             found_2_global = found_2_global or found_2
             assert found_1 or found_2, "Failed with file " + file[0]
         else:
@@ -234,7 +247,9 @@ def test_filtering_files(started_cluster, mode):
     if is_unordered:
         assert found_2_global
 
-    assert node2.contains_in_log(f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed") or node1.contains_in_log(
+    assert node2.contains_in_log(
+        f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed"
+    ) or node1.contains_in_log(
         f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed"
     )
 
@@ -253,7 +268,9 @@ def test_filtering_files_multinode(started_cluster, mode):
 
     for i, node in enumerate(nodes):
         node.query("DROP DATABASE IF EXISTS r")
-        node.query(f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node{i + 1}')")
+        node.query(
+            f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node{i+1}')"
+        )
         create_table(
             started_cluster,
             node,
@@ -269,15 +286,15 @@ def test_filtering_files_multinode(started_cluster, mode):
             database_name="r",
         )
 
-    chunk = files_to_generate // len(nodes)
+    chunk = files_to_generate//len(nodes)
     for i in range(len(nodes)):
-        files_path_node = f"{files_path}node{i + 1}" if mode == "exclusive" else files_path
-        files = [(f"{files_path_node}/test_{i}.csv", i) for i in range(i * chunk, i * chunk + chunk)]
+        files_path_node = f"{files_path}node{i+1}" if mode == "exclusive" else files_path
+        files = [(f"{files_path_node}/test_{i}.csv", i) for i in range(i*chunk, i*chunk + chunk)]
         generate_random_files(
             started_cluster,
             files_path_node,
             chunk,
-            start_ind=i * chunk,
+            start_ind=i*chunk,
             row_num=1,
             files=files,
         )
@@ -285,11 +302,13 @@ def test_filtering_files_multinode(started_cluster, mode):
     incorrect_values = [
         ["failed", 1, 1],
     ]
-    incorrect_values_csv = ("\n".join((",".join(map(str, row)) for row in incorrect_values)) + "\n").encode()
+    incorrect_values_csv = (
+        "\n".join((",".join(map(str, row)) for row in incorrect_values)) + "\n"
+    ).encode()
 
     failed_files = []
     for i in range(len(nodes)):
-        files_path_node = f"{files_path}node{i + 1}" if mode == "exclusive" else files_path
+        files_path_node = f"{files_path}node{i+1}" if mode == "exclusive" else files_path
         failed_files.append(f"{files_path_node}/testz_fff.csv")
 
     for failed_file in failed_files:
@@ -314,11 +333,16 @@ def test_filtering_files_multinode(started_cluster, mode):
     else:
         log_line = lambda failed_file: f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed"
 
-    skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
-    if mode == "exclusive":
-        assert all(skips)
-    else:
-        assert any(skips)
+    def failed_files_skipped():
+        skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
+        return all(skips) if mode == "exclusive" else any(skips)
+
+    # The skip is logged by a later listing, on the node the hash ring assigns the file to.
+    for _ in range(30):
+        if failed_files_skipped():
+            break
+        time.sleep(1)
+    assert failed_files_skipped()
 
 
 def test_exclusive_replica_macro_after_restart(started_cluster):
@@ -420,8 +444,16 @@ def test_ordered_start_after_avoids_deep_relisting(started_cluster):
     assert initial_files == get_count()
 
     node.query(f"DROP TABLE {table_name}_mv SYNC")
-    baseline_list_calls = int(node.query("SELECT value FROM system.events WHERE name = 'S3ListObjects' SETTINGS system_events_show_zero_values=1"))
-    baseline_processed_files = int(node.query("SELECT value FROM system.events WHERE name = 'ObjectStorageQueueProcessedFiles' SETTINGS system_events_show_zero_values=1"))
+    baseline_list_calls = int(
+        node.query(
+            "SELECT value FROM system.events WHERE name = 'S3ListObjects' SETTINGS system_events_show_zero_values=1"
+        )
+    )
+    baseline_processed_files = int(
+        node.query(
+            "SELECT value FROM system.events WHERE name = 'ObjectStorageQueueProcessedFiles' SETTINGS system_events_show_zero_values=1"
+        )
+    )
 
     put_s3_file_content(
         started_cluster,
@@ -446,8 +478,16 @@ def test_ordered_start_after_avoids_deep_relisting(started_cluster):
         time.sleep(1)
     assert expected_rows == get_count(), f"Timed out waiting for {expected_rows} rows"
 
-    list_calls_delta = int(node.query("SELECT value FROM system.events WHERE name = 'S3ListObjects' SETTINGS system_events_show_zero_values=1")) - baseline_list_calls
-    processed_files_delta = int(node.query("SELECT value FROM system.events WHERE name = 'ObjectStorageQueueProcessedFiles' SETTINGS system_events_show_zero_values=1")) - baseline_processed_files
+    list_calls_delta = int(
+        node.query(
+            "SELECT value FROM system.events WHERE name = 'S3ListObjects' SETTINGS system_events_show_zero_values=1"
+        )
+    ) - baseline_list_calls
+    processed_files_delta = int(
+        node.query(
+            "SELECT value FROM system.events WHERE name = 'ObjectStorageQueueProcessedFiles' SETTINGS system_events_show_zero_values=1"
+        )
+    ) - baseline_processed_files
 
     # With StartAfter, the restart should list only the tail of the prefix.
     assert list_calls_delta <= 2, f"Unexpected S3 list call count: {list_calls_delta}"
@@ -473,14 +513,18 @@ def test_failed_commit(started_cluster):
             "keeper_path": keeper_path,
         },
     )
-    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=0, row_num=2)
+    generate_random_files(
+        started_cluster, files_path, files_to_generate, start_ind=0, row_num=2
+    )
 
     node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_fail_commit")
 
     create_mv(node, table_name, dst_table_name)
 
     def check_failpoint():
-        return node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files")
+        return node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files"
+        )
 
     for _ in range(100):
         if check_failpoint():
@@ -490,15 +534,25 @@ def test_failed_commit(started_cluster):
     assert check_failpoint()
 
     node.query("SYSTEM FLUSH LOGS")
-    assert 0 == int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+    assert 0 == int(
+        node.query(
+            f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+        )
+    )
 
     def get_count():
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))
 
-    count_failed = int(node.count_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files"))
+    count_failed = int(
+        node.count_in_log(
+            f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files"
+        )
+    )
     count = get_count()
     expected_rows = 2 * count_failed
-    expected_rows_upper = 2 * (count_failed + 2)  # Could get more in between getting 'count_failed' and getting 'count'
+    expected_rows_upper = 2 * (
+        count_failed + 2
+    )  # Could get more in between getting 'count_failed' and getting 'count'
 
     assert expected_rows <= count and count <= expected_rows_upper
 
@@ -507,13 +561,21 @@ def test_failed_commit(started_cluster):
     processed = False
     for _ in range(100):
         node.query("SYSTEM FLUSH LOGS")
-        processed = int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+        processed = int(
+            node.query(
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+            )
+        )
         if processed == 1:
             break
         time.sleep(1)
 
     assert processed == 1
-    assert 2 == int(node.query(f"SELECT rows_processed FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+    assert 2 == int(
+        node.query(
+            f"SELECT rows_processed FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+        )
+    )
 
 
 def test_failure_in_the_middle(started_cluster):
@@ -541,19 +603,27 @@ def test_failure_in_the_middle(started_cluster):
     values = []
     num_rows = 1000000
     for _ in range(num_rows):
-        values.append(["".join("a" for i in range(1000)), "".join("a" for i in range(1000))])
-    values_csv = ("\n".join((",".join(map(str, row)) for row in values)) + "\n").encode()
+        values.append(
+            ["".join("a" for i in range(1000)), "".join("a" for i in range(1000))]
+        )
+    values_csv = (
+        "\n".join((",".join(map(str, row)) for row in values)) + "\n"
+    ).encode()
 
     file_name = f"{table_name}_file.csv"
     put_s3_file_content(started_cluster, f"{files_path}/{file_name}", values_csv)
 
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file")
+    node.query(
+        "SYSTEM ENABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file"
+    )
 
     try:
         create_mv(node, table_name, dst_table_name, format=format)
 
         def check_failpoint():
-            return node.contains_in_log(f"StorageS3Queue (default.{table_name}): Got an error while pulling chunk: Code: 1002. DB::Exception: Failed to read file. Processed rows:")
+            return node.contains_in_log(
+                f"StorageS3Queue (default.{table_name}): Got an error while pulling chunk: Code: 1002. DB::Exception: Failed to read file. Processed rows:"
+            )
 
         for _ in range(120):
             if check_failpoint():
@@ -563,16 +633,30 @@ def test_failure_in_the_middle(started_cluster):
         assert check_failpoint()
 
         node.query("SYSTEM FLUSH LOGS")
-        assert 0 == int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+        assert 0 == int(
+            node.query(
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+            )
+        )
 
         for _ in range(20):
-            if 0 < int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'")):
+            if 0 < int(
+                node.query(
+                    f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'"
+                )
+            ):
                 break
             time.sleep(1)
 
-        assert 0 < int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'"))
+        assert 0 < int(
+            node.query(
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'"
+            )
+        )
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file"
+        )
 
     def get_count():
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))
@@ -582,13 +666,21 @@ def test_failure_in_the_middle(started_cluster):
     processed = False
     for _ in range(50):
         node.query("SYSTEM FLUSH LOGS")
-        processed = int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+        processed = int(
+            node.query(
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+            )
+        )
         if processed == 1:
             break
         time.sleep(1)
 
     assert processed == 1
-    assert num_rows == int(node.query(f"SELECT rows_processed FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+    assert num_rows == int(
+        node.query(
+            f"SELECT rows_processed FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"
+        )
+    )
     node.query(f"DROP TABLE {dst_table_name} SYNC")
 
 
@@ -634,11 +726,20 @@ def test_macros_support(started_cluster):
         database_name="r",
     )
 
-    table_uuid = node.query(f"SELECT uuid FROM system.tables WHERE database = 'r' AND name = '{table_name}'").strip()
+    table_uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = 'r' AND name = '{table_name}'"
+    ).strip()
     keeper_path = f"/clickhouse/s3queue/{table_name}/{table_uuid}/"
 
-    assert node.query(f"SELECT count() > 0 FROM system.zookeeper WHERE path = '{keeper_path}'") == "1\n"
-    assert f"keeper_path = \\'{table_name}/{{uuid}}\\'" in node.query(f"SHOW CREATE TABLE r.{table_name}")
+    assert (
+        node.query(
+            f"SELECT count() > 0 FROM system.zookeeper WHERE path = '{keeper_path}'"
+        )
+        == "1\n"
+    )
+    assert f"keeper_path = \\'{table_name}/{{uuid}}\\'" in node.query(
+        f"SHOW CREATE TABLE r.{table_name}"
+    )
 
 
 def test_disable_streaming(started_cluster):
@@ -650,7 +751,10 @@ def test_disable_streaming(started_cluster):
     files_path = f"{table_name}_data"
     files_to_generate = 10
 
-    assert "false" == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    assert (
+        "false"
+        == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    )
 
     node.replace_in_config(
         "/etc/clickhouse-server/config.d/disable_streaming.xml",
@@ -659,7 +763,10 @@ def test_disable_streaming(started_cluster):
     )
     node.query("SYSTEM RELOAD CONFIG")
 
-    assert "true" == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    assert (
+        "true"
+        == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    )
 
     create_table(
         started_cluster,
@@ -673,17 +780,24 @@ def test_disable_streaming(started_cluster):
         },
     )
 
-    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=0, row_num=1)
+    generate_random_files(
+        started_cluster, files_path, files_to_generate, start_ind=0, row_num=1
+    )
 
     create_mv(node, table_name, dst_table_name)
 
     def get_count():
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Streaming is disabled, rescheduling next check in 5000 ms")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Streaming is disabled, rescheduling next check in 5000 ms"
+    )
     assert 0 == get_count()
 
-    assert "true" == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    assert (
+        "true"
+        == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    )
 
     node.replace_in_config(
         "/etc/clickhouse-server/config.d/disable_streaming.xml",
@@ -692,7 +806,10 @@ def test_disable_streaming(started_cluster):
     )
     node.query("SYSTEM RELOAD CONFIG")
 
-    assert "false" == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    assert (
+        "false"
+        == node.query("SELECT getServerSetting('s3queue_disable_streaming')").strip()
+    )
 
     expected_rows = files_to_generate
     for _ in range(100):
@@ -712,7 +829,12 @@ def test_disable_insertion_and_mutation(started_cluster):
     files_path = f"{table_name}_data"
     files_to_generate = 10
 
-    assert "true" == node.query("SELECT getServerSetting('disable_insertion_and_mutation')").strip()
+    assert (
+        "true"
+        == node.query(
+            "SELECT getServerSetting('disable_insertion_and_mutation')"
+        ).strip()
+    )
 
     create_table(
         started_cluster,
@@ -726,14 +848,18 @@ def test_disable_insertion_and_mutation(started_cluster):
         },
     )
 
-    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=0, row_num=1)
+    generate_random_files(
+        started_cluster, files_path, files_to_generate, start_ind=0, row_num=1
+    )
 
     create_mv(node, table_name, dst_table_name)
 
     def get_count():
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Streaming is disabled, rescheduling next check in 5000 ms")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Streaming is disabled, rescheduling next check in 5000 ms"
+    )
     assert 0 == get_count()
 
 
@@ -756,17 +882,27 @@ def test_shutdown_logs(started_cluster):
             "s3queue_processing_threads_num": 5,
         },
     )
-    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=0, row_num=100)
+    generate_random_files(
+        started_cluster, files_path, files_to_generate, start_ind=0, row_num=100
+    )
     create_mv(node, table_name, dst_table_name)
     start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     node.restart_clickhouse()
 
     def check_in_text_log(message, logger_name):
-        return int(node.query(f"SELECT count() FROM system.text_log WHERE logger_name ilike '%{logger_name}%' and message ilike '%{message}%' and event_time >= toDateTime('{start_time}')"))
+        return int(
+            node.query(
+                f"SELECT count() FROM system.text_log WHERE logger_name ilike '%{logger_name}%' and message ilike '%{message}%' and event_time >= toDateTime('{start_time}')"
+            )
+        )
 
     assert 1 == check_in_text_log("Shutting down storages", "Application")
-    assert 1 == check_in_text_log("Waiting for streaming to finish...", f"StorageS3Queue (default.{table_name})")
-    assert 1 == check_in_text_log("Shut down storage", f"StorageS3Queue (default.{table_name})")
+    assert 1 == check_in_text_log(
+        "Waiting for streaming to finish...", f"StorageS3Queue (default.{table_name})"
+    )
+    assert 1 == check_in_text_log(
+        "Shut down storage", f"StorageS3Queue (default.{table_name})"
+    )
     assert 1 == check_in_text_log("Shutting down system logs", "DatabaseCatalog")
     assert 0 == check_in_text_log("Shutting down system databases", "DatabaseCatalog")
     node.query(f"DROP TABLE {dst_table_name} SYNC")
@@ -801,7 +937,9 @@ def test_shutdown_order(started_cluster):
         for i in range(files_to_generate):
             file_name = f"file_{table_name}_{table_name_suffix}_{i}.csv"
             s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-            node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(50000)")
+            node.query(
+                f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(50000)"
+            )
 
     insert()
 
@@ -820,13 +958,23 @@ def test_shutdown_order(started_cluster):
     node.query("SYSTEM FLUSH LOGS system.text_log")
 
     def check_in_text_log(message, logger_name):
-        return int(node.query(f"SELECT count() FROM system.text_log WHERE logger_name ilike '%{logger_name}%' and message ilike '%{message}%'"))
+        return int(
+            node.query(
+                f"SELECT count() FROM system.text_log WHERE logger_name ilike '%{logger_name}%' and message ilike '%{message}%'"
+            )
+        )
 
-    assert 0 == check_in_text_log("Failed to process data", f"StorageS3Queue(default.{table_name})")
+    assert 0 == check_in_text_log(
+        "Failed to process data", f"StorageS3Queue(default.{table_name})"
+    )
 
     node.query("SYSTEM FLUSH LOGS system.s3queue_log")
 
-    assert 0 == int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed'"))
+    assert 0 == int(
+        node.query(
+            f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed'"
+        )
+    )
     new_table_name = f"{table_name}_new"
     new_mv_table_name = f"{new_table_name}_mv"
     node.query(f"DROP TABLE {mv_table_name} SYNC")
@@ -844,8 +992,14 @@ def test_shutdown_order(started_cluster):
     time.sleep(0.1)
 
     node.restart_clickhouse()
-    assert 0 == check_in_text_log("Failed to process data", f"StorageS3Queue(default.{table_name})")
-    assert 0 == int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed'"))
+    assert 0 == check_in_text_log(
+        "Failed to process data", f"StorageS3Queue(default.{table_name})"
+    )
+    assert 0 == int(
+        node.query(
+            f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed'"
+        )
+    )
 
     node.query(f"DROP TABLE {new_table_name} SYNC")
     node.query(f"DROP TABLE {dst_table_name} SYNC")
@@ -909,23 +1063,41 @@ def test_cancel_during_commit_on_select(started_cluster):
 
     # A single small file is enough — the failpoint fires after the first row.
     file_name = f"file_{table_name}_{uuid.uuid4()}.csv"
-    s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-    node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(100)")
+    s3_function = (
+        f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/"
+        f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
+        f" 'minio', '{minio_secret_key}')"
+    )
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function} "
+        f"select number, randomString(100) FROM numbers(100)"
+    )
 
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_cancel_in_generate")
+    node.query(
+        "SYSTEM ENABLE FAILPOINT object_storage_queue_cancel_in_generate"
+    )
     try:
         # The SELECT MUST throw QUERY_WAS_CANCELLED via the failpoint. Assert this
         # explicitly so that if the failpoint silently does not fire (and the SELECT
         # returns normally), the test fails instead of trivially passing the
         # `Failed count == 0` check below.
         error = node.query_and_get_error(f"SELECT count() FROM {table_name}")
-        assert "QUERY_WAS_CANCELLED" in error, f"Expected QUERY_WAS_CANCELLED from failpoint, got: {error}"
+        assert "QUERY_WAS_CANCELLED" in error, (
+            f"Expected QUERY_WAS_CANCELLED from failpoint, got: {error}"
+        )
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_cancel_in_generate")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT object_storage_queue_cancel_in_generate"
+        )
 
     node.query("SYSTEM FLUSH LOGS system.s3queue_log")
 
-    assert 0 == int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed'"))
+    assert 0 == int(
+        node.query(
+            f"SELECT count() FROM system.s3queue_log "
+            f"WHERE table = '{table_name}' and status = 'Failed'"
+        )
+    )
 
     node.query(f"DROP TABLE {table_name} SYNC")
 
@@ -985,8 +1157,15 @@ def test_shutdown_dedup_off_no_duplicates(started_cluster):
     table_name_suffix = f"{uuid.uuid4()}"
     for i in range(files_to_generate):
         file_name = f"file_{table_name}_{table_name_suffix}_{i}.csv"
-        s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-        node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers({rows_per_file})")
+        s3_function = (
+            f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/"
+            f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
+            f" 'minio', '{minio_secret_key}')"
+        )
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function} "
+            f"select number, randomString(100) FROM numbers({rows_per_file})"
+        )
 
     expected_rows = files_to_generate * rows_per_file
 
@@ -1020,29 +1199,50 @@ def test_shutdown_dedup_off_no_duplicates(started_cluster):
         deadline = time.time() + 30
         parked = False
         while time.time() < deadline:
-            in_progress = int(node.query(f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path ilike '%{table_name}%' AND status = 'Processing' AND rows_processed > 0"))
+            in_progress = int(
+                node.query(
+                    f"SELECT count() FROM system.s3queue_metadata_cache "
+                    f"WHERE zookeeper_path ilike '%{table_name}%' "
+                    f"AND status = 'Processing' AND rows_processed > 0"
+                )
+            )
             if in_progress >= 1:
                 parked = True
                 break
             time.sleep(0.1)
-        assert parked, "object_storage_queue_sleep_in_generate failpoint did not park the source within 30s — test cannot exercise the dedup-off shutdown path."
+        assert parked, (
+            "object_storage_queue_sleep_in_generate failpoint did not park the "
+            "source within 30s — test cannot exercise the dedup-off shutdown path."
+        )
         node.restart_clickhouse()
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate"
+        )
 
     # Wait for all files to reach Processed state after the restart.
     processed = 0
     for _ in range(120):
         node.query("SYSTEM FLUSH LOGS system.s3queue_log")
-        processed = int(node.query(f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Processed'"))
+        processed = int(
+            node.query(
+                f"SELECT count() FROM system.s3queue_log "
+                f"WHERE table = '{table_name}' and status = 'Processed'"
+            )
+        )
         if processed >= files_to_generate:
             break
         time.sleep(1)
-    assert processed >= files_to_generate, f"Only {processed}/{files_to_generate} files reached Processed state"
+    assert processed >= files_to_generate, (
+        f"Only {processed}/{files_to_generate} files reached Processed state"
+    )
 
     # No duplicates: destination row count must equal exactly the inserted count.
     actual_rows = int(node.query(f"SELECT count() FROM {dst_table_name}"))
-    assert actual_rows == expected_rows, f"Expected {expected_rows} rows in destination, got {actual_rows} (diff: {actual_rows - expected_rows})"
+    assert actual_rows == expected_rows, (
+        f"Expected {expected_rows} rows in destination, got {actual_rows} "
+        f"(diff: {actual_rows - expected_rows})"
+    )
 
     node.query(f"DROP TABLE {mv_table_name} SYNC")
     node.query(f"DROP TABLE {table_name} SYNC")
@@ -1088,7 +1288,9 @@ def test_mv_settings(started_cluster, mode, limit):
         for i in range(files_to_generate):
             file_name = f"file_{table_name}_{table_name_suffix}_{i}.csv"
             s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-            node.query(f"INSERT INTO FUNCTION {s3_function} select randomString(10) FROM numbers({num_rows})")
+            node.query(
+                f"INSERT INTO FUNCTION {s3_function} select randomString(10) FROM numbers({num_rows})"
+            )
 
     insert()
 
@@ -1112,7 +1314,11 @@ def test_mv_settings(started_cluster, mode, limit):
         sleep_time=0.5,
     )
 
-    assert expected_parts_num == int(node.query(f"SELECT count() FROM system.parts WHERE table = '{dst_table_name}' AND level = 0"))
+    assert expected_parts_num == int(
+        node.query(
+            f"SELECT count() FROM system.parts WHERE table = '{dst_table_name}' AND level = 0"
+        )
+    )
 
 
 def test_detach_attach_table(started_cluster):
@@ -1150,7 +1356,9 @@ def test_detach_attach_table(started_cluster):
         file_count[0] += 1
         file_name = f"file_{table_name}_{table_name_suffix}_{file_count[0]}.csv"
         s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-        node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers({num_rows})")
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers({num_rows})"
+        )
 
     insert()
 
@@ -1201,9 +1409,13 @@ def test_failed_startup(started_cluster):
     zk = started_cluster.get_kazoo_client("zoo1")
 
     # Wait for table data to be removed.
-    uuid = node.query(f"select uuid from system.tables where name = '{table_name}'").strip()
+    uuid = node.query(
+        f"select uuid from system.tables where name = '{table_name}'"
+    ).strip()
     wait_message = f"StorageObjectStorageQueue({keeper_path}): Table '{uuid}' has been removed from the registry"
-    wait_message_2 = f"StorageObjectStorageQueue({keeper_path}): Table is unregistered after retry"
+    wait_message_2 = (
+        f"StorageObjectStorageQueue({keeper_path}): Table is unregistered after retry"
+    )
     for _ in range(50):
         if node.contains_in_log(wait_message) or node.contains_in_log(wait_message_2):
             break
@@ -1277,7 +1489,10 @@ def test_select_after_failed_startup(started_cluster):
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_startup")
 
     # startup() reset the metadata handle, but nothing rolled the catalog entry back.
-    assert node.query(f"SELECT count() FROM system.tables WHERE name = '{table_name}'") == "1\n"
+    assert (
+        node.query(f"SELECT count() FROM system.tables WHERE name = '{table_name}'")
+        == "1\n"
+    )
 
     assert_reports_table_is_dropped(node, table_name)
 
@@ -1315,17 +1530,36 @@ def test_rename_after_failed_startup(started_cluster):
             node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_startup")
 
         # Precondition: the failed table stays attached but is no longer registered.
-        assert node.contains_in_log(f"StreamingStorageRegistry: Unregistered table: {database}.{failed}")
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Unregistered table: {database}.{failed}"
+        )
 
         node.query(f"RENAME TABLE {database}.{failed} TO {database}.{failed}_2")
         node.query(f"RENAME DATABASE {database} TO {renamed_database}")
-        uuids = dict(row.split("\t") for row in node.query(f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}'").splitlines())
-        node.query(f"EXCHANGE TABLES {renamed_database}.{failed}_2 AND {renamed_database}.{healthy}")
+        uuids = dict(
+            row.split("\t")
+            for row in node.query(
+                f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}'"
+            ).splitlines()
+        )
+        node.query(
+            f"EXCHANGE TABLES {renamed_database}.{failed}_2 AND {renamed_database}.{healthy}"
+        )
 
-        assert node.query(f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}' ORDER BY name") == f"{failed}_2\t{uuids[healthy]}\n{healthy}\t{uuids[failed + '_2']}\n"
+        assert (
+            node.query(
+                f"SELECT name, uuid FROM system.tables WHERE database = '{renamed_database}' ORDER BY name"
+            )
+            == f"{failed}_2\t{uuids[healthy]}\n{healthy}\t{uuids[failed + '_2']}\n"
+        )
         # The running table is still tracked under each new name.
-        assert node.contains_in_log(f"StreamingStorageRegistry: Renamed table: {database}.{healthy}")
-        assert node.contains_in_log(f"StreamingStorageRegistry: Renamed table: {renamed_database}.{healthy} ({uuids[healthy]}) -> {renamed_database}.{failed}_2 ({uuids[healthy]})")
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Renamed table: {database}.{healthy}"
+        )
+        assert node.contains_in_log(
+            f"StreamingStorageRegistry: Renamed table: {renamed_database}.{healthy} ({uuids[healthy]})"
+            f" -> {renamed_database}.{failed}_2 ({uuids[healthy]})"
+        )
     finally:
         node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
         node.query(f"DROP DATABASE IF EXISTS {renamed_database} SYNC")
@@ -1340,7 +1574,9 @@ def test_select_after_failed_drop(started_cluster):
     table_name = f"test_select_after_failed_drop_{suffix}"
     database_name = f"db_{table_name}"
 
-    node.query(f"CREATE DATABASE {database_name} ENGINE = Atomic SETTINGS disk = 'plain_rw'")
+    node.query(
+        f"CREATE DATABASE {database_name} ENGINE = Atomic SETTINGS disk = 'plain_rw'"
+    )
     create_table(
         started_cluster,
         node,
@@ -1354,13 +1590,25 @@ def test_select_after_failed_drop(started_cluster):
 
     # DROP shuts the table down before the database detaches it, so a failure in
     # between leaves the table attached with its metadata handle already gone.
-    node.query("SYSTEM ENABLE FAILPOINT plain_object_storage_write_fail_on_directory_create")
+    node.query(
+        "SYSTEM ENABLE FAILPOINT plain_object_storage_write_fail_on_directory_create"
+    )
     try:
-        assert "FAULT_INJECTED" in node.query_and_get_error(f"DROP TABLE {database_name}.{table_name}")
+        assert "FAULT_INJECTED" in node.query_and_get_error(
+            f"DROP TABLE {database_name}.{table_name}"
+        )
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT plain_object_storage_write_fail_on_directory_create")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT plain_object_storage_write_fail_on_directory_create"
+        )
 
-    assert node.query(f"SELECT count() FROM system.tables WHERE database = '{database_name}' AND name = '{table_name}'") == "1\n"
+    assert (
+        node.query(
+            f"SELECT count() FROM system.tables "
+            f"WHERE database = '{database_name}' AND name = '{table_name}'"
+        )
+        == "1\n"
+    )
 
     assert_reports_table_is_dropped(node, table_name, database_name)
 
@@ -1383,7 +1631,9 @@ def test_select_racing_drop(started_cluster):
     failpoint = "object_storage_queue_pause_in_direct_select"
     node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
     try:
-        select = node.get_query_request(f"SELECT count() FROM {table_name} SETTINGS stream_like_engine_allow_direct_select=1")
+        select = node.get_query_request(
+            f"SELECT count() FROM {table_name} SETTINGS stream_like_engine_allow_direct_select=1"
+        )
         node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
         # Not SYNC: that waits for the paused SELECT to release the table.
         node.query(f"DROP TABLE {table_name}")
@@ -1409,8 +1659,12 @@ def test_create_or_replace_table(started_cluster):
     keeper_path = f"/clickhouse/test_{table_name}"
     files_path = f"{table_name}_data"
 
-    node1.query(f"CREATE DATABASE {db_name} ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')")
-    node2.query(f"CREATE DATABASE {db_name} ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node2')")
+    node1.query(
+        f"CREATE DATABASE {db_name} ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')"
+    )
+    node2.query(
+        f"CREATE DATABASE {db_name} ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node2')"
+    )
 
     create_table(
         started_cluster,
@@ -1522,7 +1776,9 @@ def test_persistent_processing(started_cluster):
     )
     file_name = f"file_{table_name}.csv"
     s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-    node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(10)")
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(10)"
+    )
 
     zk = started_cluster.get_kazoo_client("zoo1")
     nodes = zk.get_children(f"{keeper_path}/processing")
@@ -1559,7 +1815,9 @@ def test_persistent_processing(started_cluster):
 @pytest.mark.parametrize("mode", ["unordered", "ordered"])
 def test_persistent_processing_failed_commit_retries(started_cluster, mode):
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
-    table_name = f"max_persistent_processing_failed_commit_retries_{generate_random_string()}"
+    table_name = (
+        f"max_persistent_processing_failed_commit_retries_{generate_random_string()}"
+    )
     dst_table_name = f"{table_name}_dst"
     mv_name = f"{table_name}_mv"
     keeper_path = f"/clickhouse/test_{table_name}"
@@ -1591,7 +1849,9 @@ def test_persistent_processing_failed_commit_retries(started_cluster, mode):
         i[0] += 1
         file_name = f"file_{table_name}_{i[0]}.csv"
         s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-        node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(10)")
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers(10)"
+        )
 
     insert()
 
@@ -1644,7 +1904,9 @@ def test_persistent_processing_failed_commit_retries(started_cluster, mode):
 
     found = False
     for _ in range(10):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Successfully committed"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Successfully committed"
+        ):
             found = True
             break
         time.sleep(1)
@@ -1652,8 +1914,12 @@ def test_persistent_processing_failed_commit_retries(started_cluster, mode):
 
     node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_commit_once")
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 1")
-    assert not node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 5")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 1"
+    )
+    assert not node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 5"
+    )
 
     nodes = zk.get_children(f"{keeper_path}/processing")
     assert len(nodes) == 0
@@ -1663,7 +1929,9 @@ def test_persistent_processing_failed_commit_retries(started_cluster, mode):
 
     found = False
     for _ in range(20):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 999. Coordination::Exception: Failed to commit processed files"
+        ):
             found = True
             break
         time.sleep(1)
@@ -1671,7 +1939,9 @@ def test_persistent_processing_failed_commit_retries(started_cluster, mode):
     node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_commit")
     assert found
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 10")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Failed to commit processed files at try 10"
+    )
 
     found = False
     for _ in range(30):
@@ -1719,7 +1989,9 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
     )
 
     # Process 1 file first to measure exact sizeof(FileStatus)
-    generate_random_files(started_cluster, files_path, 1, start_ind=0, row_num=5)
+    generate_random_files(
+        started_cluster, files_path, 1, start_ind=0, row_num=5
+    )
     create_mv(node, table_name, dst_table_name)
 
     def get_count():
@@ -1732,9 +2004,13 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
 
     assert 5 == get_count()
 
-    cache_size_bytes_str = node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'").strip()
+    cache_size_bytes_str = node.query(
+        "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'"
+    ).strip()
 
-    cache_size_elements_str = node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'").strip()
+    cache_size_elements_str = node.query(
+        "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'"
+    ).strip()
 
     if not cache_size_bytes_str or not cache_size_elements_str:
         logging.warning("Cache metrics not available, skipping size verification")
@@ -1756,7 +2032,9 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
 
     # Process 19 more files
     files_to_generate = 19
-    generate_random_files(started_cluster, files_path, files_to_generate, start_ind=1, row_num=5)
+    generate_random_files(
+        started_cluster, files_path, files_to_generate, start_ind=1, row_num=5
+    )
 
     expected_rows = 100  # 20 files * 5 rows
     for _ in range(60):
@@ -1766,16 +2044,28 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
 
     assert expected_rows == get_count(), f"Expected {expected_rows} rows, got {get_count()}"
 
-    cache_size_bytes = int(node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'").strip())
-    cache_size_elements = int(node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'").strip())
+    cache_size_bytes = int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'"
+        ).strip()
+    )
+    cache_size_elements = int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'"
+        ).strip()
+    )
 
-    logging.info(f"Cache metrics: {cache_size_elements} elements, {cache_size_bytes} bytes")
+    logging.info(
+        f"Cache metrics: {cache_size_elements} elements, {cache_size_bytes} bytes"
+    )
 
     assert cache_size_elements == 20, f"Expected 20 cache elements, got {cache_size_elements}"
 
     # Verify exact total size = sizeof(FileStatus) * number_of_files
     expected_total_size = sizeof_file_status * 20
-    assert cache_size_bytes == expected_total_size, f"Cache size {cache_size_bytes} doesn't match expected {expected_total_size} (sizeof(FileStatus) * 20)"
+    assert cache_size_bytes == expected_total_size, (
+        f"Cache size {cache_size_bytes} doesn't match expected {expected_total_size} (sizeof(FileStatus) * 20)"
+    )
 
     # Test that ALTER immediately evicts cache entries
     size_for_10_files = sizeof_file_status * 10
@@ -1788,13 +2078,27 @@ def test_metadata_cache_exact_size_tracking(started_cluster):
         """
     )
 
-    new_cache_size_bytes = int(node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'").strip())
-    new_cache_size_elements = int(node.query("SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'").strip())
+    new_cache_size_bytes = int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeBytes'"
+        ).strip()
+    )
+    new_cache_size_elements = int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'ObjectStorageQueueMetadataCacheSizeElements'"
+        ).strip()
+    )
 
-    logging.info(f"After eviction - Cache metrics: {new_cache_size_elements} elements, {new_cache_size_bytes} bytes")
+    logging.info(
+        f"After eviction - Cache metrics: {new_cache_size_elements} elements, {new_cache_size_bytes} bytes"
+    )
 
-    assert new_cache_size_elements <= 10, f"Cache elements {new_cache_size_elements} should be evicted to <= 10"
-    assert new_cache_size_bytes <= size_for_10_files, f"Cache size {new_cache_size_bytes} should be evicted to <= {size_for_10_files}"
+    assert new_cache_size_elements <= 10, (
+        f"Cache elements {new_cache_size_elements} should be evicted to <= 10"
+    )
+    assert new_cache_size_bytes <= size_for_10_files, (
+        f"Cache size {new_cache_size_bytes} should be evicted to <= {size_for_10_files}"
+    )
 
 
 @pytest.mark.parametrize("mode", ["unordered"])
@@ -1843,7 +2147,9 @@ def test_deduplication(started_cluster, mode):
             file_name = f"file_{table_name}_{file_i}.csv"
 
         s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-        node.query(f"INSERT INTO FUNCTION {s3_function} select number, toString({i[0]}) FROM numbers({num_rows})")
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function} select number, toString({i[0]}) FROM numbers({num_rows})"
+        )
 
     files_num = 10
     for _ in range(files_num):
@@ -1866,7 +2172,9 @@ def test_deduplication(started_cluster, mode):
 
     found = False
     for _ in range(50):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 710. DB::Exception: Failed after insert"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 710. DB::Exception: Failed after insert"
+        ):
             found = True
             break
         time.sleep(1)
@@ -1879,13 +2187,17 @@ def test_deduplication(started_cluster, mode):
 
     found = False
     for _ in range(50):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Successfully committed 10 files"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Successfully committed 10 files"
+        ):
             found = True
             break
         time.sleep(1)
     assert found
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data:")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Failed to process data:"
+    )
     assert expected_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
 
     node.query(
@@ -1898,7 +2210,9 @@ def test_deduplication(started_cluster, mode):
 
     found = False
     for _ in range(50):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Successfully committed 1 files"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Successfully committed 1 files"
+        ):
             found = True
             break
         time.sleep(1)
@@ -1916,13 +2230,19 @@ def test_deduplication(started_cluster, mode):
     found = False
     for _ in range(50):
         node.query("SYSTEM FLUSH LOGS")
-        if 1 < int(node.query(f"SELECT count() FROM system.text_log WHERE message ilike '%Successfully committed 1 files%' and logger_name ilike '%{table_name}%'")):
+        if 1 < int(
+            node.query(
+                f"SELECT count() FROM system.text_log WHERE message ilike '%Successfully committed 1 files%' and logger_name ilike '%{table_name}%'"
+            )
+        ):
             found = True
             break
         time.sleep(1)
     assert found
 
-    assert files_num * num_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
+    assert files_num * num_rows == int(
+        node.query(f"SELECT count() FROM {dst_table_name}")
+    )
 
 
 @pytest.mark.parametrize("mode", ["unordered"])
@@ -1977,7 +2297,9 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
             file_name = f"file_{table_name}_{file_i}.parquet"
 
         s3_function = f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{files_path}/{file_name}', 'minio', '{minio_secret_key}')"
-        node.query(f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers({num_rows})")
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function} select number, randomString(100) FROM numbers({num_rows})"
+        )
 
     for _ in range(files_num):
         insert()
@@ -2000,38 +2322,54 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
     # Wait for commit failures due to failpoint
     found = False
     for _ in range(100):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 710. DB::Exception: Failed after insert"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Failed to process data: Code: 710. DB::Exception: Failed after insert"
+        ):
             found = True
             break
         time.sleep(1)
     assert found
 
     # We must have successfully inserted all the data
-    assert files_num * num_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
+    assert files_num * num_rows == int(
+        node.query(f"SELECT count() FROM {dst_table_name}")
+    )
 
     node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_after_insert")
 
     # Wait for successful commit after disabling failpoint
     found = False
     for _ in range(50):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Successfully committed {files_num} files"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Successfully committed {files_num} files"
+        ):
             found = True
             break
         time.sleep(1)
     assert found
 
-    assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data:")
+    assert node.contains_in_log(
+        f"StorageS3Queue (default.{table_name}): Failed to process data:"
+    )
 
-    assert files_num * num_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
+    assert files_num * num_rows == int(
+        node.query(f"SELECT count() FROM {dst_table_name}")
+    )
 
     for ii in range(files_num):
         file_name = f"{files_path}/file_{table_name}_{ii + 1}.parquet"
         step = 65409
 
         # We read at least 3 chunks per each file, each chunk will have size of 65409
-        assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: 0")
-        assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: {step}")
-        assert node.contains_in_log(f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: {step * 2}")
+        assert node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: 0"
+        )
+        assert node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: {step}"
+        )
+        assert node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: {step * 2}"
+        )
 
     node.query(
         f"""
@@ -2043,7 +2381,9 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
 
     found = False
     for _ in range(50):
-        if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Successfully committed 1 files"):
+        if node.contains_in_log(
+            f"StorageS3Queue (default.{table_name}): Successfully committed 1 files"
+        ):
             found = True
             break
         time.sleep(1)
@@ -2052,7 +2392,9 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
     # We inserted 2 files with the same name, but etag is now different,
     # so it is treated as separate files.
     files_num += 1
-    assert files_num * num_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
+    assert files_num * num_rows == int(
+        node.query(f"SELECT count() FROM {dst_table_name}")
+    )
 
     # wait for node ttl to expire and we will process the file again,
     # but now that after_processing=keep, we will deduplicate it,
@@ -2060,13 +2402,19 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
     found = False
     for _ in range(50):
         node.query("SYSTEM FLUSH LOGS")
-        if 1 < int(node.query(f"SELECT count() FROM system.text_log WHERE message ilike '%Successfully committed 1 files%' and logger_name ilike '%{table_name}%'")):
+        if 1 < int(
+            node.query(
+                f"SELECT count() FROM system.text_log WHERE message ilike '%Successfully committed 1 files%' and logger_name ilike '%{table_name}%'"
+            )
+        ):
             found = True
             break
         time.sleep(1)
     assert found
 
-    assert files_num * num_rows == int(node.query(f"SELECT count() FROM {dst_table_name}"))
+    assert files_num * num_rows == int(
+        node.query(f"SELECT count() FROM {dst_table_name}")
+    )
 
 
 def test_failed_commit_after_success(started_cluster):
@@ -2104,7 +2452,9 @@ def test_failed_commit_after_success(started_cluster):
         # Wait for the failpoint to trigger; commit fails but server must survive.
         commit_failed = False
         for _ in range(100):
-            if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to process data"):
+            if node.contains_in_log(
+                f"StorageS3Queue (default.{table_name}): Failed to process data"
+            ):
                 commit_failed = True
                 break
             time.sleep(1)
@@ -2124,7 +2474,9 @@ def test_failed_commit_after_success(started_cluster):
             if 4 == int(node.query(f"SELECT count() FROM {dst_table_name}")):
                 break
             time.sleep(1)
-        assert 4 == int(node.query(f"SELECT count() FROM {dst_table_name}")), "File was re-processed (duplicate rows inserted)"
+        assert 4 == int(node.query(f"SELECT count() FROM {dst_table_name}")), (
+            "File was re-processed (duplicate rows inserted)"
+        )
     finally:
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_commit_after_success")
 
@@ -2174,7 +2526,9 @@ def test_failed_commit_after_success_select(started_cluster):
         # Wait for the failpoint to trigger (commit failure is logged at ERROR level).
         commit_failed = False
         for _ in range(30):
-            if node.contains_in_log(f"StorageS3Queue (default.{table_name}): Failed to commit data"):
+            if node.contains_in_log(
+                f"StorageS3Queue (default.{table_name}): Failed to commit data"
+            ):
                 commit_failed = True
                 break
             time.sleep(1)
@@ -2188,6 +2542,215 @@ def test_failed_commit_after_success_select(started_cluster):
         assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
     finally:
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_fail_commit_after_success")
+
+
+@pytest.mark.parametrize("with_buckets", [False, True])
+def test_ordered_retries_failed_file_before_newer_files(started_cluster, with_buckets):
+    """
+    In ordered mode a file whose insert failed must be retried before a newer file is
+    committed. Otherwise the newer file moves the processed pointer past the failed file,
+    and it is never read again, although it has retries left.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_ordered_retry_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    files_num = 4
+
+    # The first file has the value which the constraint of the destination table rejects.
+    values = [1000 if i == 1 else i for i in range(1, files_num + 1)]
+    for i, value in enumerate(values, start=1):
+        put_s3_file_content(
+            started_cluster, f"{files_path}/host_{i}.csv", f"{value}\n".encode()
+        )
+
+    settings = {
+        "keeper_path": keeper_path,
+        "s3queue_loading_retries": 100000,
+        # One file per batch, so the newer files are listed, but not read,
+        # when the insert of the first file fails.
+        "max_processed_files_before_commit": 1,
+        "polling_min_timeout_ms": 100,
+        "polling_max_timeout_ms": 100,
+        "polling_backoff_ms": 0,
+        "processing_threads_num": 1,
+    }
+    partitioning = {}
+    if with_buckets:
+        # All files have the same partition key, so they share one bucket
+        # and one processed pointer.
+        settings["processing_threads_num"] = 2
+        settings["buckets"] = 2
+        settings["bucketing_mode"] = "partition"
+        partitioning = {
+            "partitioning_mode": "regex",
+            "partition_regex": "^(?P<host>[a-z]+)_[0-9]+[.]csv$",
+            "partition_component": "host",
+        }
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="column1 UInt32",
+        additional_settings=settings,
+        **partitioning,
+    )
+
+    node.query(
+        f"""
+        CREATE TABLE {dst_table_name}
+        (column1 UInt32, _path String, CONSTRAINT no_thousand CHECK column1 != 1000)
+        ENGINE = MergeTree ORDER BY column1
+        """
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT column1, _path FROM {table_name}
+        """
+    )
+
+    def get_retriable_nodes():
+        try:
+            nodes = zk.get_children(f"{keeper_path}/failed")
+        except NoNodeError:
+            return []
+        return [name for name in nodes if name.endswith(".retriable")]
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT column1 FROM {dst_table_name} ORDER BY column1"
+            ).split()
+        ]
+
+    # The first file failed and was tried again: its retries count is at least 1.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failed_file = None
+    for _ in range(100):
+        retriable_nodes = get_retriable_nodes()
+        if len(retriable_nodes) == 1:
+            data, _ = zk.get(f"{keeper_path}/failed/{retriable_nodes[0]}")
+            failed_file = json.loads(data)
+            if int(failed_file["retries"]) >= 1:
+                break
+        time.sleep(0.5)
+
+    assert failed_file is not None, "The insert of the first file did not fail"
+    assert failed_file["file_path"].endswith("host_1.csv"), failed_file
+    assert int(failed_file["retries"]) >= 1, failed_file
+
+    # No newer file was committed while the first file waits for its retry.
+    assert len(get_retriable_nodes()) == 1
+    assert [] == get_values()
+
+    node.query(f"ALTER TABLE {dst_table_name} DROP CONSTRAINT no_thousand")
+
+    for _ in range(100):
+        if len(get_values()) >= files_num:
+            break
+        time.sleep(0.5)
+
+    # Every file is loaded exactly once, the failed one included.
+    assert sorted(values) == get_values()
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
+
+
+@pytest.mark.parametrize("loading_retries", [0, 3])
+def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
+    """
+    A file which cannot be opened (no row is read from it) must be counted as failed,
+    the same as a file with a read error. Otherwise nothing ends its retries:
+    it is either skipped without a record or taken again forever, blocking newer files.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_ordered_open_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+
+    # The first file is not a gzip file, so its header cannot be read.
+    put_s3_file_content(started_cluster, f"{files_path}/a.json.gz", b"not gzip")
+    put_s3_file_content(
+        started_cluster,
+        f"{files_path}/b.json.gz",
+        gzip.compress(b'{"value": 2}\n'),
+    )
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="value UInt64",
+        file_format="JSONEachRow",
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_loading_retries": loading_retries,
+            "max_processed_files_before_commit": 1,
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+            "processing_threads_num": 1,
+            # With parallel parsing the header is read when the reader is created.
+            "input_format_parallel_parsing": 1,
+        },
+    )
+
+    node.query(
+        f"CREATE TABLE {dst_table_name} (value UInt64) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT value FROM {table_name}
+        """
+    )
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT value FROM {dst_table_name} ORDER BY value"
+            ).split()
+        ]
+
+    # The second file is loaded after the first one is given up.
+    for _ in range(100):
+        if get_values():
+            break
+        time.sleep(0.5)
+    assert [2] == get_values()
+
+    # The first file failed while it was opened, not while it was read.
+    assert node.contains_in_log(
+        f"Got an error while opening file {files_path}/a.json.gz"
+    )
+
+    # The first file is failed for good, after all its retries.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failed_nodes = zk.get_children(f"{keeper_path}/failed")
+    assert len(failed_nodes) == 1, failed_nodes
+    assert not failed_nodes[0].endswith(".retriable"), failed_nodes
+    data, _ = zk.get(f"{keeper_path}/failed/{failed_nodes[0]}")
+    failed_file = json.loads(data)
+    assert failed_file["file_path"].endswith("a.json.gz"), failed_file
+    assert int(failed_file["retries"]) == loading_retries, failed_file
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
 
 
 def test_concurrent_committing_selects_on_ordered_queue(started_cluster):
@@ -3635,183 +4198,6 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         node.query(f"DROP TABLE IF EXISTS {table1} SYNC")
         node.query(f"DROP TABLE IF EXISTS {table2} SYNC")
         node.query(f"DROP TABLE IF EXISTS {dst} SYNC")
-
-
-def test_destinationless_commit_pointer_race(started_cluster):
-    """
-    A destination-less ordered batch writes no processed pointer at all. If another committer
-    advances that pointer after this batch's pointer snapshot but before the batch's Keeper
-    commit, the batch's per-file "return for a re-read" decisions are stale: every file of the
-    batch is now hidden behind the advanced pointer, and resetting them without a Failed marker
-    would silently lose their rows - the files are never re-listed. The destination-less commit
-    is therefore conditional on the pointer version(s) observed in the snapshot (one check
-    request per pointer node in the Keeper multi): when the checks fail, the batch is finalized
-    as failed instead, so the loss is visible and no pointer is written (no regression possible).
-
-    table1 and table2 (same S3 prefix and keeper path) share one ordered queue. table1's MV
-    activates its background, which parks in the pausable `object_storage_queue_pause_in_background`
-    failpoint right after claiming a.csv and b.csv (before the insert pipeline build). While it
-    is parked the test drops table1's MV (waiting for the catalog to reflect it) and releases the
-    batch: the pipeline is then built with zero views, so the batch commits destination-less (its
-    rows go nowhere) and parks in the one-shot `object_storage_queue_pause_before_commit`
-    failpoint, between its prepared requests (pointer snapshot: the node does not exist) and the
-    Keeper multi. The test then disables the background pause, puts c.csv (strictly after a/b)
-    and attaches table2's MV: table2's background claims c.csv (a/b are held by the parked batch)
-    and commits it with a destination, creating the processed pointer node. Releasing the parked
-    batch fails its pointer check and it is finalized as failed: a.csv and b.csv must end up
-    Failed (not silently reset), the pointer must stay at c.csv (no regression), and attaching a
-    destination to table1 afterwards must never re-deliver a.csv or b.csv (failed + hidden
-    behind the pointer).
-    """
-    node = started_cluster.instances["instance_without_keeper_fault_injection"]
-    suffix = generate_random_string()
-    table1 = f"test_race1_{suffix}"
-    table2 = f"test_race2_{suffix}"
-    dst = f"test_race_dst_{suffix}"
-    dst1 = f"test_race_dst1_{suffix}"
-    dst2 = f"test_race_dst2_{suffix}"
-    mv = f"test_race_mv_{suffix}"
-    mv1 = f"test_race_mv1_{suffix}"
-    mv2 = f"test_race_mv2_{suffix}"
-    files_path = f"test_race_{suffix}_data"
-    zk_path = f"/clickhouse/test_race_shared_{suffix}"
-
-    put_s3_file_content(started_cluster, f"{files_path}/a.csv", "".join(f"{i}\n" for i in range(1, 101)).encode())
-    put_s3_file_content(started_cluster, f"{files_path}/b.csv", "".join(f"{i}\n" for i in range(101, 201)).encode())
-
-    common_settings = {
-        "s3queue_processing_threads_num": 1,
-        "enable_hash_ring_filtering": 0,
-        "use_persistent_processing_nodes": False,
-        "s3queue_polling_min_timeout_ms": 100,
-        "s3queue_polling_max_timeout_ms": 100,
-        "s3queue_polling_backoff_ms": 100,
-        "keeper_path": zk_path,
-    }
-
-    def create_plain_table(name):
-        create_table(
-            started_cluster,
-            node,
-            name,
-            mode="ordered",
-            files_path=files_path,
-            format="x UInt32",
-            additional_settings=common_settings,
-        )
-
-    def cache_status(file_name, status):
-        return f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' AND file_name = '{file_name}' AND status = '{status}'"
-
-    def pointer_value():
-        return node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'").strip()
-
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_in_background")
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_before_commit")
-    try:
-        node.query(f"CREATE TABLE {dst} (x UInt32) ENGINE = Memory")
-        node.query(f"CREATE TABLE {dst1} (x UInt32) ENGINE = Memory")
-        node.query(f"CREATE TABLE {dst2} (x UInt32) ENGINE = Memory")
-        create_plain_table(table1)
-        create_plain_table(table2)
-        # table2 stays without an MV (its background is inactive until its MV is attached
-        # later); table1's MV activates its background, which claims a.csv and b.csv and parks.
-        node.query(f"CREATE MATERIALIZED VIEW {mv} TO {dst} AS SELECT * FROM {table1}")
-        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_in_background PAUSE", timeout=120)
-
-        # Drop the destination while the batch is parked (waiting for the catalog to reflect
-        # it) and release: the batch then claims a/b, its pipeline is built with zero views,
-        # so it commits destination-less and parks before its Keeper multi.
-        node.query(f"DROP VIEW {mv} SYNC")
-        assert_eq_with_retry(
-            node,
-            f"SELECT count() FROM system.tables WHERE name = '{mv}'",
-            "0",
-            retry_count=120,
-            sleep_time=0.5,
-        )
-        time.sleep(10)  # margin: the dependent-views registry must be empty at pipeline build time
-        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_in_background")
-        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_before_commit PAUSE", timeout=120)
-
-        # The batch claimed both files and is parked before its destination-less multi; its
-        # rows stay 'Processing' until it is finalized (table2's own rows for the same files
-        # are not 'Processing': it never claimed them).
-        for file_name in ("a.csv", "b.csv"):
-            assert_eq_with_retry(
-                node,
-                cache_status(file_name, "Processing"),
-                "1",
-                retry_count=120,
-                sleep_time=0.5,
-            )
-
-        # table2 becomes the advancer: disable the background pause so its cycle proceeds,
-        # put c.csv (strictly after a/b) and attach its MV.
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
-        put_s3_file_content(started_cluster, f"{files_path}/c.csv", b"300\n")
-        node.query(f"CREATE MATERIALIZED VIEW {mv2} TO {dst2} AS SELECT * FROM {table2}")
-        assert_eq_with_retry(
-            node,
-            cache_status("c.csv", "Processed"),
-            "1",
-            retry_count=240,
-            sleep_time=0.5,
-        )
-        assert "c.csv" in pointer_value(), f"the pointer is not at c.csv: {pointer_value()}"
-
-        # Release the parked batch: its check (the pointer node must not exist) now fails,
-        # the batch is finalized as failed, and no pointer is written.
-        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_before_commit")
-        for file_name in ("a.csv", "b.csv"):
-            assert_eq_with_retry(
-                node,
-                cache_status(file_name, "Failed"),
-                "1",
-                retry_count=120,
-                sleep_time=0.5,
-            )
-        assert_eq_with_retry(
-            node,
-            f"SELECT count() FROM system.zookeeper WHERE path = '{zk_path}/failed'",
-            "2",
-            retry_count=10,
-            sleep_time=0.5,
-        )
-
-        # No regression: the pointer still names c.csv (the failed batch wrote nothing).
-        assert "c.csv" in pointer_value(), f"the pointer moved after the failed commit: {pointer_value()}"
-        # The victim's rows were discarded (its MV is gone): nothing landed in its destination.
-        assert node.query(f"SELECT count() FROM {dst}").strip() == "0"
-        # c.csv's rows went to table2's destination.
-        assert_eq_with_retry(node, f"SELECT count() FROM {dst2}", "1", retry_count=10, sleep_time=0.5)
-
-        # Attaching a destination to table1 must never re-deliver a.csv or b.csv: they are
-        # failed and hidden behind the pointer, which is at c.csv.
-        node.query(f"CREATE MATERIALIZED VIEW {mv1} TO {dst1} AS SELECT * FROM {table1}")
-        # Give table1's background several listing cycles: if a.csv or b.csv had become
-        # visible (a pointer regression or a stale reset), they would be re-read in this window.
-        time.sleep(5)
-        assert node.query(f"SELECT count() FROM {dst1}").strip() == "0"
-        for file_name in ("a.csv", "b.csv"):
-            assert_eq_with_retry(
-                node,
-                cache_status(file_name, "Failed"),
-                "1",
-                retry_count=10,
-                sleep_time=0.5,
-            )
-    finally:
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_before_commit")
-        node.query(f"DROP VIEW IF EXISTS {mv} SYNC")
-        node.query(f"DROP VIEW IF EXISTS {mv1} SYNC")
-        node.query(f"DROP VIEW IF EXISTS {mv2} SYNC")
-        node.query(f"DROP TABLE IF EXISTS {table1} SYNC")
-        node.query(f"DROP TABLE IF EXISTS {table2} SYNC")
-        node.query(f"DROP TABLE IF EXISTS {dst} SYNC")
-        node.query(f"DROP TABLE IF EXISTS {dst1} SYNC")
-        node.query(f"DROP TABLE IF EXISTS {dst2} SYNC")
 
 
 def test_committing_select_keyless_file_processed_node_at_bucket_path(started_cluster):
