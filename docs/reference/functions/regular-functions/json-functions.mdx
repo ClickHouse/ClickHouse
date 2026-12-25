@@ -38,7 +38,7 @@ These functions may be less performant than their case-sensitive counterparts, s
 
 ### JSONExtract functions on the JSON data type {#jsonextract-functions-on-json}
 
-Since version 26.12, these functions read a [`JSON`](/reference/data-types/newjson) value as a JSON document:
+Since version 27.1, these functions read a [`JSON`](/reference/data-types/newjson) value as a JSON document:
 `JSONHas`, `isValidJSON`, `JSONLength`, `JSONKey`, `JSONType`, `JSONExtract*`, `JSONExtractRaw`, `JSONExtractArrayRaw`,
 `JSONExtractKeys`, `JSONExtractKeysAndValues*`, and their case-insensitive variants.
 `JSONExtractLeafValues` and `JSONExtractLeafPathsAndValues` do not accept a `JSON` value, use [`JSONAllValues`](#JSONAllValues) instead.
@@ -71,7 +71,7 @@ The results differ from `String` input in a few cases:
   - a `Float64` or a `Float32` is not rounded by `output_format_float_precision`.
 
 The result depends on the format settings of the session, such as `output_format_json_quote_64bit_integers`.
-Skip indexes, projections and keys over these functions on `JSON` columns, built before version 26.12, must be rebuilt.
+Skip indexes, projections and keys over these functions on `JSON` columns, built before version 27.1, must be rebuilt.
 
 These functions read the whole value. To read one path, use the subcolumn syntax `j.a.b` or the functions [`JSONAllPaths`](#JSONAllPaths) and [`JSONDynamicPaths`](#JSONDynamicPaths).
 

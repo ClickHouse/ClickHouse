@@ -1,5 +1,5 @@
 type_json_skip_null_typed_paths = 1	t_typed	1542	0	1	
-type_json_skip_null_typed_paths = 1	t_dup	1568	0	1	
+type_json_skip_null_typed_paths = 1	t_dup	2880	0	1	
 quote_64bit_integers	t_typed	1122	0	1	
 quote_64bit_floats	t_typed	510	0	1	
 quote_decimals	t_typed	408	0	1	

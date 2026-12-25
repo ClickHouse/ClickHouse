@@ -137,7 +137,7 @@ struct ObjectView
     VectorWithMemoryTracking<Path> paths;
     const ColumnString * shared_data_paths = nullptr;
     const ColumnString * shared_data_values = nullptr;
-    const ColumnArray::Offsets * shared_data_offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> shared_data_offsets;
     DataTypePtr dynamic_type;
     bool in_row = false;
 
@@ -223,7 +223,7 @@ const ObjectView & Document::getView(const ColumnObject & column, const DataType
     std::sort(view.paths.begin(), view.paths.end(), [](const auto & left, const auto & right) { return left.path < right.path; });
 
     std::tie(view.shared_data_paths, view.shared_data_values) = column.getSharedDataPathsAndValues();
-    view.shared_data_offsets = &column.getSharedDataOffsets();
+    view.shared_data_offsets = column.getSharedDataOffsets();
     return *map.emplace(&column, std::move(view_holder)).first->second;
 }
 
@@ -794,8 +794,8 @@ void Document::objectNext(const Node & object, ObjectCursor & cursor)
 
 std::string_view Document::getKey(std::string_view path_component)
 {
-    /// A path keeps the dots of a key escaped with `json_type_escape_dots_in_keys`, and the document has them unescaped.
-    if (!escape_dots_in_keys || !path_component.contains("%2E"))
+    /// A path keeps a key escaped with `json_type_escape_dots_in_keys`, and the document has it unescaped.
+    if (!escape_dots_in_keys || !path_component.contains('%'))
         return path_component;
     auto & str = newString();
     auto key = unescapeDotInJSONKey(String(path_component));
@@ -882,7 +882,8 @@ size_t Document::objectSize(const Node & object)
 
 bool Document::objectFind(const Node & object, std::string_view key, Node & result)
 {
-    if (object.kind == Node::Kind::Paths)
+    /// With `json_type_escape_dots_in_keys` the document has a `%` where the path has `%` or `%25`, so several paths can give one key.
+    if (object.kind == Node::Kind::Paths && !(escape_dots_in_keys && key.contains('%')))
         return findMember(object, key, result);
 
     for (auto cursor = objectBegin(object); !cursor.at_end; objectNext(object, cursor))
@@ -917,10 +918,8 @@ const Lookup & Document::getLookup(const ObjectView & view, std::string_view pre
     lookup.path_with_dot.assign(prefix);
     if (escape_dots_in_keys)
     {
-        /// The escape is not a bijection (`%` is not escaped), so the key of a path can differ from the key looked up.
-        auto escaped = escapeDotInJSONKey(String(key));
-        lookup.impossible = unescapeDotInJSONKey(escaped) != key;
-        lookup.path_with_dot.append(escaped);
+        lookup.impossible = false;
+        lookup.path_with_dot.append(escapeDotInJSONKey(String(key)));
     }
     else
     {

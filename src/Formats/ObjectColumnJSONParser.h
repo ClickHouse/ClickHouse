@@ -222,9 +222,8 @@ class ObjectColumnJSONParser
     using Node = ObjectColumnJSON::Node;
     using Kind = Node::Kind;
 
-    static constexpr bool is_rapidjson = std::is_same_v<TextParser, RapidJSONParser>;
     /// `RapidJSONParser` types every integer >= 0 as `UINT64`, simdjson only those above the `Int64` range.
-    static constexpr bool non_negative_integers_are_unsigned = is_rapidjson;
+    static constexpr bool non_negative_integers_are_unsigned = std::is_same_v<TextParser, RapidJSONParser>;
 
 public:
     class Array;
@@ -511,10 +510,6 @@ public:
                 result = element.parser->wrap(found);
                 return true;
             }
-
-            /// `RapidJSONParser::Object::find` looks the key up as a C string, up to its first zero byte.
-            if constexpr (is_rapidjson)
-                key = key.substr(0, key.find('\0'));
 
             result.parser = element.parser;
             return element.parser->document.objectFind(element.node, key, result.node);

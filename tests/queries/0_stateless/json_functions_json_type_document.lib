@@ -63,6 +63,8 @@ create_tables()
         (2, '{\"a.b\":42,\"p\":{\"x\":1},\"p-c\":2,\"p!\":3}'),
         (3, '{\"a\":null,\"a.b\":{\"c\":1},\"v\":[1],\"v.w\":{\"x\":1}}');
     INSERT INTO t_dup SETTINGS $INSERT_SETTINGS, json_type_escape_dots_in_keys = 1 VALUES (4, '{\"k.x\":1,\"k\":{\"x\":2}}');
+    INSERT INTO t_dup SETTINGS $INSERT_SETTINGS, json_type_escape_dots_in_keys = 0 VALUES (5, '{\"q%25\":1,\"q%\":2,\"q%2Ez\":3,\"r%25\":{\"x\":4},\"a%20b\":5}');
+    INSERT INTO t_dup SETTINGS $INSERT_SETTINGS, json_type_escape_dots_in_keys = 1 VALUES (6, '{\"q%25\":1,\"q%\":2,\"q%2Ez\":3,\"r%25\":{\"x\":4},\"a%20b\":5}');
 
     CREATE TABLE t_nullable (id UInt64, j Nullable(JSON(t String))) ENGINE = Memory;
     INSERT INTO t_nullable SETTINGS $INSERT_SETTINGS VALUES (1, '{\"t\":\"x\",\"a\":{\"b\":1}}'), (2, NULL), (3, '{\"a\":[1,2]}');
@@ -210,14 +212,17 @@ SHARED_TYPED_CASE_INSENSITIVE_PATHS=(", 'D'|, 'D'")
 SHARED_CALLS=()
 add_table_calls SHARED_CALLS 0 SHARED_PATHS SHARED_VALUE_PATHS SHARED_CASE_INSENSITIVE_PATHS SHARED_TYPED_PATHS SHARED_TYPED_CASE_INSENSITIVE_PATHS
 
-# t_dup: a value and a sub-object at the same path, keys around `.` in the order of paths, a key with an escaped dot.
+# t_dup: a value and a sub-object at the same path, keys around `.` in the order of paths, keys with an escaped dot or `%`,
+# stored with and without `json_type_escape_dots_in_keys`: `q%` and `q%25` are one key of the document where only the reader has it.
 DUP_PATHS=("|" ", 'a'|, 'a'" ", 'v'|, 'v'" ", 'p'|, 'p'" ", 'p-c'|, 'p-c'" ", 'p!'|, 'p!'" ", 'k'|, 'k'" ", 'i8'|, 'i8'"
     ", 'v.w'|, 'v', 'w'" ", 'v', 'w', 'x'|, 'v', 'w', 'x'" ", 'a.b'|, 'a', 'b'" ", 'a.b.c'|, 'a', 'b', 'c'" ", 'a..b'|, 'a', '', 'b'"
     ", 'k.x'|, 'k', 'x'" ", 'p', 'x'|, 'p', 'x'" ", 'v', 1|, 'v', 1" ", 1|, 1" ", -1|, -1" ", 2|, 2" ", 0|, 0"
-    ", materialize('v.w')|, materialize('v'), materialize('w')" ", materialize(toInt8(-2))|, materialize(toInt8(-2))")
+    ", materialize('v.w')|, materialize('v'), materialize('w')" ", materialize(toInt8(-2))|, materialize(toInt8(-2))"
+    ", 'q%'|, 'q%'" ", 'q%25'|, 'q%25'" ", 'q%2Ez'|, 'q%2Ez'" ", 'q.z'|, 'q', 'z'" ", 'r%', 'x'|, 'r%', 'x'" ", 'r%25', 'x'|, 'r%25', 'x'"
+    ", 'a%20b'|, 'a%20b'" ", materialize('q%')|, materialize('q%')")
 DUP_VALUE_PATHS=("|" ", 'a'|, 'a'" ", 'v.w'|, 'v', 'w'" ", 'a.b'|, 'a', 'b'" ", 'k.x'|, 'k', 'x'" ", 'p-c'|, 'p-c'" ", 'p!'|, 'p!'"
-    ", 'v', 1|, 'v', 1" ", 1|, 1" ", -1|, -1")
-DUP_CASE_INSENSITIVE_PATHS=("|" ", 'V.W'|, 'V', 'W'" ", 'K.X'|, 'K', 'X'" ", 'A..B'|, 'A', '', 'B'" ", 'P', 'X'|, 'P', 'X'")
+    ", 'v', 1|, 'v', 1" ", 1|, 1" ", -1|, -1" ", 'q%'|, 'q%'" ", 'q%25'|, 'q%25'" ", 'r%', 'x'|, 'r%', 'x'")
+DUP_CASE_INSENSITIVE_PATHS=("|" ", 'V.W'|, 'V', 'W'" ", 'K.X'|, 'K', 'X'" ", 'A..B'|, 'A', '', 'B'" ", 'P', 'X'|, 'P', 'X'" ", 'Q%'|, 'Q%'")
 DUP_TYPED_PATHS=("|" ", 'a'|, 'a'" ", 'v'|, 'v'" ", 'a.b'|, 'a', 'b'" ", 'k'|, 'k'")
 DUP_TYPED_CASE_INSENSITIVE_PATHS=(", 'V'|, 'V'")
 DUP_CALLS=()
