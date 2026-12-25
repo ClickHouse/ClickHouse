@@ -531,8 +531,7 @@ public:
         /// checks that would break the loading of already-existing tables are gated on it.
         void check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const;
 
-        /// Throws if a merge of this mode gave the arrays of a `Nested` structure different sizes, while they share their sizes in a part.
-        /// `merged_block` may also have calculated columns, such as the key expressions, so only `stored_columns` are compared.
+        /// `merged_block` may also have calculated columns, such as the key expressions, which are not stored in the part.
         void checkNestedArraySizes(const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const;
 
         [[nodiscard]] String getModeName() const;
