@@ -108,6 +108,12 @@ MySQLWithFailoverSource::MySQLWithFailoverSource(
 {
 }
 
+MySQLWithFailoverSource::~MySQLWithFailoverSource()
+{
+    /// The entry in `connection` points into `pool`, which is destroyed before the members of `MySQLSource`.
+    connection.reset();
+}
+
 void MySQLWithFailoverSource::onStart()
 {
     size_t count_connect_attempts = 0;
@@ -255,7 +261,7 @@ namespace
     /// MySQL returns spatial values as a 4-byte SRID prefix followed by a standard WKB payload.
     /// Parse it and insert into the target column, which is either a concrete geometric type
     /// (`MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon`) or the umbrella `Geometry`
-    /// type (a `Variant` over all of them). `Point` is read by the dedicated `vtPoint` path.
+    /// type (a `Variant` over all of them and `GeometryCollection`). `Point` is read by the dedicated `vtPoint` path.
     void insertGeometryValue(const IDataType & data_type, IColumn & column, const mysqlxx::Value & value, UInt32 max_wkb_geometry_elements)
     {
         ReadBufferFromMemory payload(value.data(), value.size());
@@ -310,6 +316,15 @@ namespace
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPoint";
             }
+            else if constexpr (std::is_same_v<T, Geo::GeometryCollection>)
+            {
+                GeometryCollectionSerializer serializer;
+                serializer.add(geometry);
+                concrete = serializer.finalize();
+                concrete_type_name = "GeometryCollection";
+            }
+            else
+                static_assert(!sizeof(T), "Unhandled geometry type: add a case here");
         }, object);
 
         if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&data_type))
@@ -598,7 +613,7 @@ void MySQLSource::initPositionMappingFromQueryResultStructure()
 
         size_t fields_size = connection->result.getNumFields();
 
-        for (const size_t & idx : collections::range(0, fields_size))
+        for (size_t idx : collections::range(0, fields_size))
         {
             const auto & field_name = connection->result.getFieldName(idx);
             if (description.sample_block.has(field_name))

@@ -1,0 +1,9 @@
+<!-- A long AND chain over ten rows isolates the cost of building and running the filter pipeline. -->
+<test max_query_seconds="60">
+    <query type="shell"><![CDATA[
+        predicates=$(seq 2 4001 | sed 's/.*/number % & AND /' | tr -d '\n')
+        query="SELECT count() FROM numbers(10) WHERE ${predicates% AND } SETTINGS max_threads = 1, query_plan_merge_filters = 1"
+        result=$(${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}" --data-binary "$query")
+        test "$result" = 1
+    ]]></query>
+</test>
