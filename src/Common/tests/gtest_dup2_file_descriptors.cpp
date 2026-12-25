@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <system_error>
+#include <thread>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /// `dup2` and `dup3` with a target that is not open, with the randomized file descriptors of the bundled
@@ -51,6 +53,17 @@ struct TestPipe
         return fd;
     }
 };
+
+bool readByte(int fd)
+{
+    char c = 0;
+    return 1 == ::read(fd, &c, 1);
+}
+
+bool writeByte(int fd)
+{
+    return 1 == ::write(fd, "x", 1);
+}
 
 bool descriptorsAreRandomized()
 {
@@ -122,6 +135,63 @@ TEST(Dup2FileDescriptors, StaleTargetWithTakenKernelDescriptor)
     EXPECT_EQ(1, ::read(current, &c, 1));
     EXPECT_EQ('x', c);
     EXPECT_EQ(0, ::close(current));
+}
+
+/// The child of `vfork` has a copy of the table of descriptors of the parent, so a descriptor that
+/// another thread of the parent closes after `vfork` is still open in the child, and `dup2` replaces
+/// it there, as `ShellCommand` does to place the extra pipes of a command at their kernel descriptors.
+TEST(Dup2FileDescriptors, VforkChildTargetClosedByParent)
+{
+    if (!descriptorsAreRandomized())
+        GTEST_SKIP() << "File descriptors are not randomized";
+
+    TestPipe victim;
+    TestPipe source;
+    TestPipe to_helper;
+    TestPipe to_child;
+    const int kernel_fd = DB::toKernelFileDescriptor(victim.read_fd);
+
+    /// Closes `victim.read_fd` when the child has computed its target, and lets the child continue.
+    std::thread helper([&]
+    {
+        if (readByte(to_helper.read_fd))
+            victim.closeReadEnd();
+        writeByte(to_child.write_fd);
+    });
+
+    pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
+    // NOLINTBEGIN(clang-analyzer-unix.Vfork)
+    if (pid == 0)
+    {
+        const int target = DB::fromKernelFileDescriptor(kernel_fd);
+        if (!writeByte(to_helper.write_fd) || !readByte(to_child.read_fd))
+            _exit(10);
+        if (target != ::dup2(source.write_fd, target))
+            _exit(errno == EBADF ? 11 : 12);
+        /// What matters after `exec` is the kernel descriptor. The child shares the generations
+        /// with the parent, where `target` is stale now, so the kernel descriptor is written through
+        /// its current descriptor of the program.
+        if (!writeByte(DB::fromKernelFileDescriptor(kernel_fd)))
+            _exit(13);
+        _exit(0);
+    }
+    // NOLINTEND(clang-analyzer-unix.Vfork)
+
+    if (pid < 0)
+    {
+        /// Let the helper finish.
+        writeByte(to_helper.write_fd);
+        helper.join();
+        FAIL() << "Cannot vfork: " << errno;
+    }
+
+    int status = 0;
+    ASSERT_EQ(pid, ::waitpid(pid, &status, 0));
+    helper.join();
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(0, WEXITSTATUS(status));
+    EXPECT_EQ(-1, victim.read_fd);
+    EXPECT_TRUE(readByte(source.read_fd));
 }
 
 #endif
