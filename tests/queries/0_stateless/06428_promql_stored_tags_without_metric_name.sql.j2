@@ -1,0 +1,96 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- A selector with the name of one metric doesn't store the tag `__name__` if the query doesn't use it. The results must equal those of
+-- the same selector written as a regular expression, which stores all the tags.
+-- The columns: the query, the tags of its result, whether the results are equal, whether the query has selectors which store only some
+-- of the tags (with the identifier `(scope, id)`), whether it has selectors which store all the tags, and whether the plans of the two
+-- forms remove tags from the groups of the time series.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+
+-- The increments are multiples of 5, so rates over 20 seconds are calculated exactly and their sums don't depend on the order.
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('e', {'d': '1'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 10.), (toDateTime64(120, 3), 20.), (toDateTime64(130, 3), 40.)]),
+    ('e', {'d': '2'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 15.), (toDateTime64(120, 3), 35.), (toDateTime64(130, 3), 75.)]),
+    ('e', {'d': '3'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 5.), (toDateTime64(120, 3), 5.), (toDateTime64(130, 3), 10.)]),
+    ('p', {'d': '1'}, [(toDateTime64(100, 3), 1.), (toDateTime64(110, 3), 11.), (toDateTime64(120, 3), 21.), (toDateTime64(130, 3), 41.)]),
+    ('p', {'d': '2'}, [(toDateTime64(100, 3), 4.), (toDateTime64(110, 3), 14.), (toDateTime64(120, 3), 34.), (toDateTime64(130, 3), 54.)]),
+    ('p', {'d': '4'}, [(toDateTime64(100, 3), 2.), (toDateTime64(110, 3), 12.), (toDateTime64(120, 3), 32.), (toDateTime64(130, 3), 52.)]);
+
+{% for title, queries in [
+    ('the metric name is not used', [
+        'rate(<e>[20s])',
+        'rate(<e>[20s]) / rate(<p>[20s])',
+        '<e> / <p>',
+        '<e> == bool <p>',
+        '<e> offset 10s * 2',
+        'round(clamp_max(abs(<e>), 12), 5)',
+        'hour(<e>)',
+        'predict_linear(<e>[20s], 10) > 0',
+        'quantile_over_time(0.5, <e>[20s])',
+        'double_exponential_smoothing(<e>[20s], 0.5, 0.5)',
+        'integral(<e>[20s])',
+        'max_over_time(<e>[20s:10s])',
+        'sum by (d) (last_over_time(<e>[20s:10s]))',
+        'sum by (d) (<e> > 7)',
+        'topk(1, rate(<e>[20s]))',
+        'label_replace(rate(<e>[20s]), "m", "$1", "__name__", "(.+)")'
+    ]),
+    ('the metric name of a selector is used, or the selector stores all the tags anyway', [
+        '<e>',
+        '<e> > 7',
+        '7 < <e>',
+        '<e> < <p>',
+        '<e> < on (d) <p>',
+        '<e> and <p>',
+        '<e> unless <p>',
+        '<e> > 7 and <e> / <p> < 1',
+        '<e> or <p>',
+        '(<e> or <p>) * 2',
+        '<e> / on (__name__, d) <e>',
+        '<e> * on (d) group_left (__name__) <p>',
+        'label_replace(<e>, "m", "$1", "__name__", "(.+)") * 2',
+        'last_over_time(<e>[20s])',
+        'last_over_time(<e>[20s:10s])',
+        'sum by (d, __name__) (<e> > 7)',
+        'sort(<e>)',
+        'limitk(1, <e>)',
+        'count_values("v", <e>)',
+        'timestamp(<e>)',
+        '-<e>',
+        'rate(<e>[20s]) / on (d) group_left () sum by (d) ({__name__=~"e|p"})'
+    ])
+] -%}
+SELECT '-- {{ title }}';
+{% for query in queries -%}
+{% set stores_some = query | replace('<e>', 'e') | replace('<p>', 'p') -%}
+{% set stores_all = query | replace('<e>', '{__name__=~"e|no_such_metric"}') | replace('<p>', '{__name__=~"p|no_such_metric"}') -%}
+WITH
+    (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts, '{{ stores_some }}', 100, 130, 10) ORDER BY ALL)) AS result,
+    (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts, '{{ stores_all }}', 100, 130, 10) ORDER BY ALL)) AS expected,
+    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQueryRange(ts, '{{ stores_some }}', 100, 130, 10))) AS plan,
+    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQueryRange(ts, '{{ stores_all }}', 100, 130, 10))) AS expected_plan
+SELECT '{{ stores_some }}', result.1, result = expected,
+    arrayExists(line -> line ILIKE '%timeSeriesIdToGroup(tuple(%', plan),
+    arrayExists(line -> replaceAll(line, 'timeSeriesIdToGroup(tuple(', '') ILIKE '%timeSeriesIdToGroup(%', plan),
+    arrayExists(line -> line ILIKE '%timeSeriesRemove%', plan),
+    arrayExists(line -> line ILIKE '%timeSeriesRemove%', expected_plan);
+{% endfor %}
+{% endfor -%}
+
+SELECT '-- the values';
+SELECT * FROM prometheusQueryRange(ts, 'e / p', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'e > 7 and e / p < 1', 100, 130, 10) ORDER BY ALL;
+
+SELECT '-- time series of different metrics which are equal without the metric name';
+SELECT * FROM prometheusQueryRange(ts, 'rate({__name__=~"e|p"}[20s])', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+
+SELECT '-- two PromQL queries in one statement, the first one uses the metric name and the second one does not';
+SELECT tags, value FROM (SELECT * FROM prometheusQuery(ts, 'e', 130) UNION ALL SELECT * FROM prometheusQuery(ts, 'e * 2', 130)) ORDER BY ALL;
+
+DROP TABLE ts;
