@@ -430,3 +430,30 @@ select CAST(s as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) from values
 -- Direct same-default-path-type conversion promotes shared paths when max_dynamic_paths increases or SKIP frees a slot (matching format+parse).
 select toString(x), JSONDynamicPaths(x), JSONSharedDataPaths(x) from (select CAST(CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE UInt64)) as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)) as x);
 select toString(x), JSONDynamicPaths(x), JSONSharedDataPaths(x) from (select CAST(CAST('{"a":1,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64)) as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt64, SKIP a)) as x);
+-- VALUES expression evaluation without template deduction must delegate JSON conversions to column cast (preserving source path types, SKIP, and skip_invalid_typed_paths).
+drop table if exists test_values_dt;
+create table test_values_dt (j JSON(a DateTime('UTC'))) engine=Memory;
+insert into test_values_dt settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"1970-01-02"}' as JSON(a Date32)));
+select j from test_values_dt;
+drop table test_values_dt;
+drop table if exists test_values_dpt_skip;
+create table test_values_dpt_skip (j JSON(DEFAULT PATH TYPE Int64, SKIP a)) engine=Memory;
+insert into test_values_dpt_skip settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"bad","b":1}' as JSON));
+select j from test_values_dpt_skip;
+drop table test_values_dpt_skip;
+drop table if exists test_values_dpt_skip_invalid;
+create table test_values_dpt_skip_invalid (j JSON(DEFAULT PATH TYPE Int64)) engine=Memory;
+insert into test_values_dpt_skip_invalid settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0, type_json_skip_invalid_typed_paths=1 values (CAST('{"a":"bad","b":2}' as JSON));
+select j from test_values_dpt_skip_invalid;
+drop table test_values_dpt_skip_invalid;
+drop table if exists test_values_dpt_cast;
+create table test_values_dpt_cast (j JSON(DEFAULT PATH TYPE String)) engine=Memory;
+insert into test_values_dpt_cast settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":1}' as JSON));
+select j from test_values_dpt_cast;
+drop table test_values_dpt_cast;
+-- Subcolumn reads of non-Nullable DEFAULT PATH TYPE with string_serialization_version = 'with_size_stream' and nested version propagation.
+drop table if exists test_dpt_with_size_stream;
+create table test_dpt_with_size_stream (id UInt64, js JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), jt JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Tuple(Nullable(Int64), String))) engine=MergeTree order by id settings min_bytes_for_wide_part=0, string_serialization_version='with_size_stream', propagate_types_serialization_versions_to_nested_types=1, object_shared_data_buckets_for_wide_part=1, object_shared_data_buckets_for_compact_part=1;
+insert into test_dpt_with_size_stream values (1, '{"a":"hello","b":"world"}', '{"a":[1,"x"],"b":[2,"y"]}'), (2, '{}', '{}');
+select id, js.a, js.b, jt.a, jt.b from test_dpt_with_size_stream order by id;
+drop table test_dpt_with_size_stream;

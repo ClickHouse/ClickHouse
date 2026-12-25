@@ -212,3 +212,9 @@ JSON(DEFAULT PATH TYPE Bool)	{'a':'Bool'}	1
 {}
 {"a":1,"b":2}	['a']	['b']
 {"b":2}	['b']	[]
+{"a":"1970-01-02 00:00:00"}
+{"b":1}
+{"b":2}
+{"a":"1"}
+1	hello	world	(1,'x')	(2,'y')
+2			(NULL,'')	(NULL,'')

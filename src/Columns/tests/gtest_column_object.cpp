@@ -236,18 +236,19 @@ TEST(ColumnObject, DefaultPathTypeInsertFieldMismatch)
 
 TEST(ColumnObject, DefaultPathTypeInsertFieldConversion)
 {
-    /// `convertFieldToType` converts Object field values to `T`, after which `ColumnObject::insert` accepts them.
-    for (const auto & [name, value, expected] : {
-             std::tuple{"String", Field(UInt64(1)), Field(String("1"))},
-             std::tuple{"Float64", Field(UInt64(1)), Field(Float64(1))},
-             std::tuple{"Int64", Field(String("7")), Field(Int64(7))},
-             std::tuple{"Nullable(Int64)", Field(String("7")), Field(Int64(7))},
-             std::tuple{"Array(String)", Field(Array{UInt64(1), UInt64(2)}), Field(Array{String("1"), String("2")})}})
+    /// `convertFieldToType` parses JSON string literals into `Object` fields already converted to `T`,
+    /// after which `ColumnObject::insert` accepts them directly.
+    for (const auto & [name, json_text, expected] : {
+             std::tuple{"String", String(R"({"a":1,"b":1})"), Field(String("1"))},
+             std::tuple{"Float64", String(R"({"a":1,"b":1})"), Field(Float64(1))},
+             std::tuple{"Int64", String(R"({"a":"7","b":"7"})"), Field(Int64(7))},
+             std::tuple{"Nullable(Int64)", String(R"({"a":"7","b":"7"})"), Field(Int64(7))},
+             std::tuple{"Array(String)", String(R"({"a":[1,2],"b":[1,2]})"), Field(Array{String("1"), String("2")})}})
     {
         auto type = DataTypeFactory::instance().get(std::string("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE ") + name + ")");
         auto column = type->createColumn();
         auto & object = assert_cast<ColumnObject &>(*column);
-        auto converted = convertFieldToType(Field(Object{{"a", value}, {"b", value}}), *type);
+        auto converted = convertFieldToType(Field(json_text), *type);
         ASSERT_FALSE(converted.isNull()) << name;
         object.insert(converted);
         ASSERT_TRUE(object.tryInsert(converted));

@@ -30,6 +30,8 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -1227,7 +1229,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     if (type.hasDynamicStructure())
     {
         ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
-        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr(), nullptr);
+        auto arg = ColumnWithTypeAndName(const_column, source_type, "");
+        auto target_type = type.getPtr();
+        auto func_cast = createInternalCast(arg, target_type, CastType::nonAccurate, {}, context);
+        ColumnsWithTypeAndName arguments{
+            arg,
+            {DataTypeString().createColumnConst(1, target_type->getName()), make_intrusive<DataTypeString>(), ""},
+        };
+        auto casted_column = func_cast->execute(arguments, target_type, 1, /*dry_run=*/false);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
     else
