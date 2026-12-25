@@ -50,7 +50,17 @@ INSERT INTO t_nested_independent FORMAT JSONEachRow {"k": 1}
 
 INSERT INTO mv_nested_independent FORMAT JSONEachRow {"k": 2}
 
+CREATE TABLE t_nested_alias ENGINE = Alias('t_nested_independent');
+CREATE TABLE t_nested_alias_mv ENGINE = Alias('mv_nested_independent');
+INSERT INTO t_nested_alias FORMAT JSONEachRow {"k": 3}
+
+INSERT INTO t_nested_alias (k) VALUES (4);
+INSERT INTO t_nested_alias VALUES (5, [1], [1, 2]);
+INSERT INTO t_nested_alias_mv FORMAT JSONEachRow {"k": 6}
+
 SELECT k, n.a, n.b FROM t_nested_independent ORDER BY k;
+DROP TABLE t_nested_alias_mv;
+DROP TABLE t_nested_alias;
 DROP TABLE mv_nested_independent;
 DROP TABLE t_nested_independent;
 
@@ -62,7 +72,13 @@ AS SELECT k FROM t_nested_src;
 
 INSERT INTO mv_nested_shared FORMAT JSONEachRow {"k": 1}
 
-SELECT k, n.a, n.b FROM t_nested_shared;
+CREATE TABLE t_nested_alias_shared ENGINE = Alias('t_nested_shared');
+INSERT INTO t_nested_alias_shared FORMAT JSONEachRow {"k": 2}
+
+INSERT INTO t_nested_alias_shared VALUES (3, [1], [1, 2]); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+
+SELECT k, n.a, n.b FROM t_nested_shared ORDER BY k;
+DROP TABLE t_nested_alias_shared;
 DROP TABLE mv_nested_shared;
 DROP TABLE t_nested_shared;
 DROP TABLE t_nested_src;

@@ -152,6 +152,10 @@ namespace ErrorCodes
     extern const int TOO_DEEP_RECURSION;
 }
 
+/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
+/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
+static constexpr size_t max_insert_forwarding_depth = 16;
+
 namespace
 {
 /// True when `target` is an Enum that contains `source` with the same in-memory width, i.e. `source`
@@ -199,8 +203,23 @@ StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
     return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
 }
 
-bool sharesNestedOffsets(const StoragePtr & storage)
+/// The table that an `Alias` finally writes to decides: its nested INSERT checks the sizes again.
+bool sharesNestedOffsets(const StoragePtr & storage, size_t depth = 0)
 {
+    if (depth > max_insert_forwarding_depth)
+        return true;
+
+    if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+    {
+        auto target = alias->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+    if (auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load))
+    {
+        auto target = materialized_view->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+
     auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
     return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 }
@@ -773,10 +792,6 @@ private:
     std::optional<State> state;
 };
 
-
-/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
-/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
-static constexpr size_t max_insert_forwarding_depth = 16;
 
 bool InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(const StoragePtr & storage, size_t depth)
 {

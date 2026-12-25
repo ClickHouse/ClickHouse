@@ -15,8 +15,13 @@ RETURNING
 independent members
 1	[1,2]	[]
 2	[1,2]	[]
+3	[1,2]	[]
+4	[1,2]	[]
+5	[1]	[1,2]
+6	[1,2]	[]
 materialized view
 1	[1,2]	[0,0]
+2	[1,2]	[0,0]
 empty default
 1	[]	[]
 rejected
