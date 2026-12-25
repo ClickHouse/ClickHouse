@@ -121,8 +121,9 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_para
     parallel_replicas_evaluate_skip_indexes_per_task = 1, use_skip_indexes_on_data_read = 1, use_indexes_refiner_in_read_pools = 0;
 SELECT count(), sum(k) FROM t_pk WHERE k = 9999 OR b = 9999
 SETTINGS parallel_replicas_mark_segment_size = 16, log_comment = '05873_per_task';
+-- An index of `GRANULARITY 4` is evaluated per task only in tasks of at least 16 marks. On a remote disk the tasks are smaller by default.
 SELECT count(), sum(k) FROM t_g4 WHERE k = 9999 OR b = 9999
-SETTINGS parallel_replicas_mark_segment_size = 128, max_threads = 2, log_comment = '05873_per_task_g4';
+SETTINGS parallel_replicas_mark_segment_size = 128, max_threads = 2, merge_tree_min_read_task_size = 32, log_comment = '05873_per_task_g4';
 SET enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;
