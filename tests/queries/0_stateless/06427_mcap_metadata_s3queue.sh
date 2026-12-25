@@ -66,4 +66,5 @@ SELECT * FROM recordings ORDER BY file, topic;
 SELECT file_name, status FROM system.s3queue_metadata_cache WHERE zookeeper_path LIKE '%$KEEPER_PATH%' ORDER BY file_name;
 DROP TABLE recordings_view SYNC;
 DROP TABLE recordings_queue SYNC;
+DROP TABLE recordings;
 "
