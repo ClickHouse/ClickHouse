@@ -2,3 +2,7 @@ String	true	String	false
 Int64	1
 Int64	0
 Int64	123
+Int64	1
+FixedString(4)	true
+Int64	0
+Tuple(Variant(Date, Int64), UInt64, Int64, Bool)	(1,9007199254740993,123,true)

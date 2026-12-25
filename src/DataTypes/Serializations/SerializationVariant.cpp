@@ -1615,10 +1615,18 @@ bool SerializationVariant::tryDeserializeTextJSONImpl(DB::IColumn & column, cons
         return variant_serialization->tryDeserializeTextJSON(variant_column, buf, settings_);
     };
 
-    /// Numeric readers accept quoted boolean words as 1 or 0. During `Variant` inference
-    /// only unquoted JSON booleans should be converted to numbers.
+    /// Numeric readers accept quoted boolean words as 1 or 0. Prefer strings for these words,
+    /// but keep the usual order if there is no string alternative wide enough to hold the value.
     if (field == R"("true")" || field == R"("false")")
-        return tryDeserializeVariantFromField(column, field, try_deserialize_variant, settings, /* skip_numbers */ true);
+    {
+        auto fits_string = [&](const DataTypePtr & type)
+        {
+            const auto & nested = removeLowCardinality(*type);
+            return isString(nested) || (isFixedString(nested) && nested.getSizeOfValueInMemory() >= field.size() - 2);
+        };
+        if (std::any_of(variant_types.begin(), variant_types.end(), fits_string))
+            return tryDeserializeVariantFromField(column, field, try_deserialize_variant, settings, /* skip_numbers */ true);
+    }
 
     return tryDeserializeImpl(column, field, check_for_null, try_deserialize_variant, settings);
 }
