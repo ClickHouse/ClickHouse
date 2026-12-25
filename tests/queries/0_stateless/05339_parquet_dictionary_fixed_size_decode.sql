@@ -1,6 +1,12 @@
 -- Tags: no-fasttest
 -- Dictionary-encoded columns of every fixed value size, read with block sizes that split RLE and bit-packed runs.
 
+-- The test checks that every column is dictionary-encoded and corrupts bytes of the written data pages at known places,
+-- so pin the writer settings that `clickhouse-test` randomizes.
+SET output_format_parquet_max_dictionary_size = 1048576, output_format_parquet_use_data_page_v2 = 0,
+    output_format_parquet_data_page_size = 1048576, output_format_parquet_batch_size = 1024,
+    output_format_parquet_row_group_size = 1000000, output_format_parquet_row_group_size_bytes = 536870912;
+
 CREATE VIEW src AS
 SELECT
     number AS n,
