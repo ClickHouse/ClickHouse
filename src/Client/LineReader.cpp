@@ -169,7 +169,11 @@ int executeCommand(char * const argv[])
     /// action while the child runs: both processes stop together, the shell gets the terminal back,
     /// and `fg` resumes both.
     struct sigaction default_tstp{};
+    /// glibc and the Emscripten libc define `sa_handler` as a self-referential macro.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
     default_tstp.sa_handler = SIG_DFL;
+#pragma clang diagnostic pop
     sigemptyset(&default_tstp.sa_mask);
     struct sigaction saved_tstp{};
     if (0 != sigaction(SIGTSTP, &default_tstp, &saved_tstp))
