@@ -148,7 +148,8 @@ struct CostInputs
     /// Per-input statistics, aligned with the expression inputs; an entry is null when the
     /// input group has no derived statistics.
     VectorWithMemoryTracking<const ExpressionStatistics *> input_stats;
-    /// Partitioned = node_count per node; replicated = 1 (each node does the full work).
+    /// The count of the nodes that share the work. Partitioned = the nodes that can get rows, which is less than
+    /// `node_count` if the distribution columns have only a few values; replicated = 1 (each node does the full work).
     Float64 parallelism = 1.0;
     /// Node count of the expression's own distribution property.
     Float64 node_count = 1.0;
