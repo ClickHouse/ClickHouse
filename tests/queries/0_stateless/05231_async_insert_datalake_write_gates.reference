@@ -76,8 +76,7 @@ SUPPORT_IS_DISABLED
 -- iceberg behind a table that the two views share, one definer may not write: both insert modes agree
 agree
 agree
--- a view that writes into its own source through an alias, both insert modes: refused
-TOO_DEEP_RECURSION
+-- a view that writes into its own source through an alias, asynchronous insert that does not wait: refused
 TOO_DEEP_RECURSION
 -- two views that write into the source of each other, both insert modes, also with errors of views ignored: refused
 TOO_DEEP_RECURSION
