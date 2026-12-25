@@ -609,6 +609,14 @@ std::optional<ActionsDAG> buildKeyConditionForSealedView(const ActionsDAG * oute
     return condition;
 }
 
+/// How the body of a `SQL SECURITY DEFINER` / `NONE` view is read, see `Context::getSQLSecurityViewIsolationOfBody`.
+SQLSecurityViewIsolation getViewIsolation(const Context & view_context)
+{
+    if (auto isolation = view_context.getSQLSecurityViewIsolationOfBody())
+        return *isolation;
+    return view_context.getSettingsRef()[Setting::sql_security_view_isolation];
+}
+
 /// Whether the query runs with the identity the query of the view runs with: its definer, with the definer's default roles
 /// and without a limit from the authentication method. Such a query can read whatever the view reads.
 bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
@@ -875,6 +883,19 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
+    return isSealed(metadata, context, metadata.getSQLSecurityOverriddenContext(context));
+}
+
+bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const
+{
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
+        return false;
+
+    /// The definer (or the profile of a `NONE` view) decides, not the invoker: `getSQLSecurityOverriddenContext` records its
+    /// value before applying the invoker's settings. It is `transparent` with a `compatibility` before 26.10.
+    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::UNSEALED)
+        return false;
+
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
     if (getEffectiveRowPolicyFilter(*this, context))
         return true;
@@ -907,7 +928,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     }
 
     /// A row policy of the view's context on the table is applied inside the read, so the projection still hides rows.
-    return getEffectiveRowPolicyFilter(*storage, metadata.getSQLSecurityOverriddenContext(context)) != nullptr;
+    return getEffectiveRowPolicyFilter(*storage, view_context) != nullptr;
 }
 
 bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
@@ -924,7 +945,12 @@ bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadat
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
-    if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+    /// With `sql_security_view_isolation = 'transparent'` the definer keeps the plan visible, as before 26.10.
+    auto view_context = metadata.getSQLSecurityOverriddenContext(context);
+    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::UNSEALED)
+        return false;
+
+    if (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
         return false;
 
     return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
@@ -932,7 +958,9 @@ bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadat
 
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
-    if (is_parameterized_view || isSealed(*snapshot->metadata, context))
+    /// A `DEFINER` view is never pushed down, sealed or not: the pushed-down read would run as the invoker.
+    if (is_parameterized_view || snapshot->metadata->sql_security_type == SQLSecurityType::DEFINER
+        || isSealed(*snapshot->metadata, context))
     {
         return nullptr;
     }
@@ -967,9 +995,9 @@ void StorageView::readImpl(
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
     const auto & metadata = *storage_snapshot->metadata;
-    const bool sealed = (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
-        || isSealedOnlyForExplain(metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
+    const bool sealed = (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
+        || isSealedOnlyForExplain(metadata, context);
 
     /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
     /// table and of its database, which are added below (see `converts_query_result_to_columns`).
@@ -994,7 +1022,7 @@ void StorageView::readImpl(
         query_plan.addInterpreterContext(view_context);
     }
 
-    if (sealed && view_context->getSettingsRef()[Setting::sql_security_view_isolation] == SQLSecurityViewIsolation::KEY_LOOKUP)
+    if (sealed && getViewIsolation(*view_context) == SQLSecurityViewIsolation::KEY_LOOKUP)
     {
         if (auto key_condition = buildKeyConditionForSealedView(query_info.filter_actions_dag.get(), query_plan))
         {
