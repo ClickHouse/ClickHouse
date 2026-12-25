@@ -55,6 +55,7 @@
 #include <Common/setThreadName.h>
 #include <Common/Allocator.h>
 #include <Common/logger_useful.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 #include <Common/memory.h>
@@ -4009,48 +4010,38 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     }
 
                     const auto * orc_nested_type = orc_nested_column_it->second.second;
-                    /// The hint has the fields requested under the other spellings too, except one that another request reads as
-                    /// well, whole or in part: one decoding has one type for it.
-                    if (case_insensitive_matching && !column_mapper)
+                    const bool is_list = orc_nested_type->getKind() == ORC::LIST;
+                    const auto * orc_struct = is_list ? orc_nested_type->getSubtype(0) : orc_nested_type;
+                    /// The hint also has the fields requested under other spellings, except one that several requests name, whole or in
+                    /// part: one decoding has one type for it.
+                    if (case_insensitive_matching && !column_mapper && orc_struct->getKind() == ORC::STRUCT)
                     {
-                        VectorWithMemoryTracking<const ORC::Type *> requested_fields;
-                        VectorWithMemoryTracking<std::pair<const ORC::Type *, NameAndTypePair>> other_spellings;
-                        for (const auto & [name, type] : header.getNamesAndTypesList())
+                        MapWithMemoryTracking<size_t, NamesAndTypes> requests_by_field;
+                        for (const auto & request : header.getNamesAndTypesList())
                         {
-                            const auto [root, subcolumn] = Nested::splitName(name);
+                            const auto [root, subcolumn] = Nested::splitName(request.name);
                             /// A column of the file that has the whole requested name is read instead of a field.
-                            if (subcolumn.empty() || !boost::iequals(root, nested_table_name)
-                                || find_orc_column(root) != orc_nested_column_it || find_orc_column(name) != name_to_column_ptr.end())
+                            if (!boost::iequals(root, nested_table_name) || find_orc_column(root) != orc_nested_column_it
+                                || find_orc_column(request.name) != name_to_column_ptr.end())
                                 continue;
-                            auto field_type = type;
                             bool ambiguous = false;
-                            const auto * field
-                                = traverseDownORCTypeByName(subcolumn, orc_nested_type, field_type, /*ignore_case=*/true, &ambiguous);
-                            if (!field)
-                                continue;
-                            requested_fields.push_back(field);
-                            if (root != nested_table_name)
-                                other_spellings.emplace_back(
-                                    field, NameAndTypePair(Nested::concatenateName(nested_table_name, subcolumn), type));
+                            const String field_name = Nested::splitName(subcolumn).first;
+                            if (auto field = matchORCStructFieldsByName(orc_struct, {field_name}, /*ignore_case=*/true, &ambiguous).front())
+                                requests_by_field[*field].push_back(request);
                         }
-                        for (const auto & [field, request] : other_spellings)
+                        for (const auto & [_, requests] : requests_by_field)
                         {
-                            const auto overlaps = [&](const ORC::Type * other)
-                            {
-                                return other->getColumnId() <= field->getMaximumColumnId()
-                                    && field->getColumnId() <= other->getMaximumColumnId();
-                            };
-                            if (std::ranges::count_if(requested_fields, overlaps) == 1)
-                                nested_columns.push_back(request);
+                            const auto & [name, type] = requests.front();
+                            const auto [root, subcolumn] = Nested::splitName(name);
+                            if (requests.size() != 1 || root == nested_table_name || subcolumn.contains('.'))
+                                continue;
+                            /// `collect` lists a request that is not an array first, so it would replace the hint of a list.
+                            if (!is_list || isArray(type))
+                                nested_columns.emplace_back(Nested::concatenateName(nested_table_name, subcolumn), type);
                         }
                     }
 
-                    /// `collect` lists the requests it does not group, such as the `size0` of a list, before the grouped `Nested`.
-                    const auto collected_columns = Nested::collect(nested_columns);
-                    auto nested_table_type = collected_columns.front().type;
-                    for (const auto & [name, type] : collected_columns)
-                        if (orc_nested_type->getKind() == ORC::LIST && name == nested_table_name)
-                            nested_table_type = type;
+                    auto nested_table_type = Nested::collect(nested_columns).front().type;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which

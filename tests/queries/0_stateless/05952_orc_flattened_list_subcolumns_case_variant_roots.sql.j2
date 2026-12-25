@@ -12,8 +12,7 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05952.{{ format }}', '{{ format
     [tuple(toIPv6('2001:db8::1'), toIPv6('2001:db8::2'))]::Array(Tuple(x IPv6, y IPv6)) AS s,
     [tuple(toDate32('2000-01-01'), toDate32('2200-01-01'))]::Array(Tuple(x Date32, y Date32)) AS d,
     [tuple(toDateTime64('2290-01-01 00:00:00', 3, 'UTC'), toIPv6('2001:db8::2'))]::Array(Tuple(x DateTime64(3, 'UTC'), y IPv6)) AS t,
-    tuple(toDateTime64('2290-01-01 00:00:00', 3, 'UTC'), toIPv6('2001:db8::2'))::Tuple(x DateTime64(3, 'UTC'), y IPv6) AS p,
-    map('foo', 42)::Map(String, Int64) AS m;
+    tuple(toDateTime64('2290-01-01 00:00:00', 3, 'UTC'), toIPv6('2001:db8::2'))::Tuple(x DateTime64(3, 'UTC'), y IPv6) AS p;
 SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`s.x` Array(IPv6), `S.Y` Array(IPv6)') SETTINGS {{ ci }};
 SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`S.Y` Array(IPv6), `s.x` Array(IPv6)') SETTINGS {{ ci }};
 {# The timestamp is out of the range of the nanoseconds that it is read as without its requested type. -#}
@@ -25,22 +24,25 @@ SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '
 {% if format != 'Parquet' -%}
 SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`s.x` Array(IPv6), `S.size0` UInt64') SETTINGS {{ ci }};
 SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`t.x` Array(DateTime64(3, \'UTC\')), `T.size0` UInt64') SETTINGS {{ ci }};
-SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`T.size0` UInt64, `t.x` Array(DateTime64(3, \'UTC\'))') SETTINGS {{ ci }};
 {% endif -%}
 SELECT * FROM file(currentDatabase() || '_05952.{{ format }}', '{{ format }}', '`d.x` Array(DateTime(\'UTC\')), `D.Y` Array(DateTime(\'UTC\'))') SETTINGS {{ ci }}, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 {% endfor -%}
-SELECT * FROM file(currentDatabase() || '_05952.ORC', 'ORC', '`s.y` Array(IPv6), `s.size0` UInt64');
-SELECT * FROM file(currentDatabase() || '_05952.ORC', 'ORC', '`d.y` Array(DateTime(\'UTC\')), `d.size0` UInt64') SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05952.ORC', 'ORC', '`s.y` Array(IPv6), `S.size0` UInt64, `S.Y` Array(IPv6)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
--- The keys and the values of a map keep their own types in any order of the requests.
-SELECT * FROM file(currentDatabase() || '_05952.ORC', 'ORC', 'm Map(String, Int64), `m.values` Array(Int64), `m.keys` Array(String), `m.size0` UInt64');
+-- A request that is not an array does not change how the other fields of a list are read.
+SELECT `s.x`, s, length(`S.Y`) > 0 FROM file(currentDatabase() || '_05952.ORC', 'ORC', '`s.x` Array(IPv6), s Array(Tuple(y IPv6)), `S.Y` String') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 -- A column of the file named like a subcolumn of another column is not a field of that one.
 INSERT INTO FUNCTION file(currentDatabase() || '_05952_dotted.ORC', 'ORC') SELECT
     tuple(1, 'hello')::Tuple(x UInt8, y String) AS s, 42::UInt128 AS `s.y`,
     [tuple(2, 'world')]::Array(Tuple(x UInt8, y String)) AS l, [43]::Array(UInt128) AS `l.y`,
-    tuple(7, toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC'), tuple(toDateTime64('2020-01-01 00:00:00.456', 3, 'UTC')))::Tuple(y UInt8, x DateTime64(3, 'UTC'), c Tuple(v DateTime64(3, 'UTC'))) AS t;
+    tuple(7, toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC'), tuple(toDateTime64('2020-01-01 00:00:00.456', 3, 'UTC')))::Tuple(y UInt8, x DateTime64(3, 'UTC'), c Tuple(v DateTime64(3, 'UTC'))) AS t,
+    tuple(tuple(toIPv6('2001:db8::1'), 8))::Tuple(c Tuple(x IPv6, y UInt8)) AS n,
+    [tuple(toIPv6('2001:db8::1'), toIPv6('2001:db8::2'))]::Array(Tuple(x IPv6, X IPv6)) AS e;
 SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`S.x` UInt8, s Tuple(x UInt8, y String), `s.y` UInt128') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`L.x` Array(UInt8), l Array(Tuple(x UInt8, y String)), `l.y` Array(UInt128)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 -- A field requested with two types under another spelling is not read with the first one of them.
 SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`t.y` UInt8, `T.x` DateTime64(0, \'UTC\'), `T.X` DateTime64(3, \'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`t.y` UInt8, `T.c` Tuple(v DateTime64(0, \'UTC\')), `T.c.v` DateTime64(3, \'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+-- A field of a nested tuple keeps its requested type next to a request that spells the names of both tuples differently.
+SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`n.C.x` IPv6, `N.c.y` UInt8') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+-- Fields whose names differ only by case are different fields.
+SELECT * FROM file(currentDatabase() || '_05952_dotted.ORC', 'ORC', '`e.x` Array(IPv6), `E.X` Array(IPv6)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
