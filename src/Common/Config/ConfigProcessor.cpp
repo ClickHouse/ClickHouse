@@ -242,7 +242,6 @@ static void deleteAttributesRecursive(Node * root)
     }
 }
 
-/// The number of nested elements in the deepest place of the tree, including `node` itself.
 static size_t getMaxDepth(const Node * node)
 {
     size_t max_child_depth = 0;
@@ -535,7 +534,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
 
-    /// A document has at most `MAX_DEPTH` nested elements, and each of them is visited twice if it has a substitution.
+    /// An element is visited again after its substitution, so it can take two levels of the recursion.
     if (depth >= 2 * DOMBuilder::MAX_DEPTH)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
             "Elements and substitutions are nested deeper than {} levels at element <{}>, probably a substitution includes itself",
