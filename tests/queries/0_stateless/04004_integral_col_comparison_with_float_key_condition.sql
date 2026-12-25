@@ -239,6 +239,10 @@ SELECT count() FROM test_nullable_uint8_second_key WHERE a >= 2 AND NOT (b = 2.5
 SELECT count() FROM test_nullable_uint8_second_key WHERE a >= 2 AND NOT (b != 2.5) SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, use_query_condition_cache = 0;
 SELECT count() FROM test_nullable_uint8_second_key WHERE a >= 2 AND b != 2.5 SETTINGS optimize_use_implicit_projections = 0, use_query_condition_cache = 0;
 SELECT count() FROM test_nullable_uint8_second_key WHERE a >= 2 AND b = 2.5 SETTINGS force_primary_key = 1, max_rows_to_read = 2;
+-- The same with a `_part_offset` condition instead of a condition on the first key column
+SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b != 2.5 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, use_query_condition_cache = 0;
+SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b > -1.0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, use_query_condition_cache = 0;
+SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b != 2.5 SETTINGS optimize_use_implicit_projections = 0, use_query_condition_cache = 0;
 
 DROP TABLE IF EXISTS test_int64_2pow53;
 CREATE TABLE test_int64_2pow53 (uid Int64) ENGINE = MergeTree ORDER BY uid SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
