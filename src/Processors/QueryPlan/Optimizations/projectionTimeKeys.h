@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -10,7 +11,7 @@ namespace DB
 
 /// Functions of time that are computed from a key of an aggregate projection instead of the source column.
 ///
-/// A projection keyed by a `DateTime` expression `t` rounded to a unit of time, such as `toStartOfMinute(t)`, `toStartOfHour(t)`,
+/// A projection keyed by a `DateTime` column `t` rounded to a unit of time, such as `toStartOfMinute(t)`, `toStartOfHour(t)`,
 /// `toDate(t)` or `toStartOfMonth(t)`, has one group per unit. A query can ask for a function that has one value over every
 /// such group: the same unit in another form, as `CAST(t AS Date)` for the key `toStartOfDay(t)`, or a larger unit, as
 /// `toStartOfHour(t)` for the key `toStartOfMinute(t)` and `toYear(t)` for the key `toStartOfMonth(t)`. The value of such
@@ -67,6 +68,8 @@ namespace DB
 /// the hours that repeat the start of a part that was over before.
 struct FunctionsOfTimeFromKeys
 {
+    /// Other keys read alongside a substitution must also be independent of the settings of the `INSERT`.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> stable_keys;
     /// Holds the nodes that compute the functions from the keys.
     ActionsDAG dag;
     /// A function of the query -> the node of `dag` that has the same value.

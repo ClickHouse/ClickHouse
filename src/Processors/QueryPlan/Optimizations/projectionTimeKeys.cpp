@@ -5,7 +5,6 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/IntervalKind.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -17,6 +16,7 @@
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Storages/VirtualColumnUtils.h>
 
 #include <algorithm>
 #include <limits>
@@ -193,7 +193,9 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
         if (i != call.moment_argument && !node.children[i]->column)
             return {};
 
-    const auto & moment_time_zone = assert_cast<const DataTypeDateTime &>(*call.moment->result_type).getTimeZone();
+    const auto & moment_type = assert_cast<const DataTypeDateTime &>(*call.moment->result_type);
+    call.time_zone = &moment_type.getTimeZone();
+    call.has_explicit_time_zone = moment_type.hasExplicitTimeZone();
 
     if (name == "CAST" || name == "_CAST")
     {
@@ -201,8 +203,6 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
         if (node.children.size() != 2 || !isDateOrDate32(node.result_type))
             return {};
 
-        call.time_zone = &moment_time_zone;
-        call.has_explicit_time_zone = assert_cast<const DataTypeDateTime &>(*call.moment->result_type).hasExplicitTimeZone();
         call.is_cast = true;
         return call;
     }
@@ -265,11 +265,6 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
         call.time_zone = &DateLUT::instance(time_zone_name);
         call.has_explicit_time_zone = true;
     }
-    else
-    {
-        call.time_zone = &moment_time_zone;
-        call.has_explicit_time_zone = assert_cast<const DataTypeDateTime &>(*call.moment->result_type).hasExplicitTimeZone();
-    }
 
     /// Another function that returns a `DateTime`, such as `toStartOfDay`, takes the day in the time zone of its result.
     /// Without an argument with the time zone, it is the time zone of the session when the type of the moment does not name
@@ -281,6 +276,22 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
     }
 
     return call;
+}
+
+/// The settings of the `INSERT` that computed the key are unknown. Even when the query uses the server time zone,
+/// the `INSERT` could have used another one. A cast of a string can also depend on `cast_string_to_date_time_mode`.
+/// Require a column and an explicit time zone. A constant computed over a column stays a function in the actions.
+/// The caller checks the query tree for constants folded into literals before the actions were built.
+bool isStableAcrossSessions(const FunctionOfTimeCall & call)
+{
+    if (!call.has_explicit_time_zone || skipAliases(call.moment)->type != ActionsDAG::ActionType::INPUT)
+        return false;
+
+    for (const auto * argument : call.node->children)
+        if (argument != call.moment && skipAliases(argument)->type != ActionsDAG::ActionType::COLUMN)
+            return false;
+
+    return VirtualColumnUtils::isDeterministic(call.node);
 }
 
 /// Whether distinct days give distinct values of the function, so that a key with this function has a group per day.
@@ -990,22 +1001,19 @@ FunctionsOfTimeFromKeys computeFunctionsOfTimeFromKeys(
     FunctionsOfTimeFromKeys res;
 
     VectorWithMemoryTracking<KeyOfTime> keys_of_time;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> key_nodes;
     for (const auto * key : keys)
     {
         const auto * key_node = skipAliases(key);
-        key_nodes.insert(key_node);
+        if (key_node->type == ActionsDAG::ActionType::INPUT)
+        {
+            res.stable_keys.insert(key_node);
+            continue;
+        }
 
         auto call = tryGetFunctionOfTimeCall(*key_node);
-        if (!call)
+        if (!call || !isStableAcrossSessions(*call))
             continue;
-
-        /// The parts were written with the key computed in some time zone. If no argument or type names it, it is the
-        /// default time zone, and it is taken to be the time zone of the server, as for a key that the query has as it
-        /// is. The query is planned in the time zone of its session, and the key computed there can have other groups:
-        /// `toStartOfHour(t)` written in UTC has other hours than in `Asia/Kolkata`.
-        if (!call->has_explicit_time_zone && call->time_zone != &DateLUT::serverTimezoneInstance())
-            continue;
+        res.stable_keys.insert(key_node);
 
         KeyOfTime key_of_time;
         key_of_time.key = key;
@@ -1038,7 +1046,7 @@ FunctionsOfTimeFromKeys computeFunctionsOfTimeFromKeys(
 
         /// The function itself is a key of the projection.
         if (auto match = matches.find(&node);
-            match != matches.end() && !match->second.monotonicity && key_nodes.contains(match->second.node))
+            match != matches.end() && !match->second.monotonicity && res.stable_keys.contains(match->second.node))
             continue;
 
         const auto * moment = call ? call->moment : comparison->moment;
