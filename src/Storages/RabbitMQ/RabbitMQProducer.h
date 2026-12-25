@@ -44,6 +44,8 @@ private:
 
     /// Written by the producing task, read in `finishImpl` after `deactivate` waited for the task.
     String publish_error;
+    /// The code of the exception that failed publishing, e.g. `BAD_ARGUMENTS` for a routing key that cannot be encoded.
+    int publish_error_code = 0;
     bool stopped_by_shutdown = false;
 
     QueryStatusPtr query_status;
