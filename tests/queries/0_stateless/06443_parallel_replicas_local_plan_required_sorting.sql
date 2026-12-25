@@ -1,6 +1,6 @@
 -- The initiator's local plan is optimized on its own and then inserted into the plan of the query, where redundant sorts
 -- are removed once more. Sorts that a merge join or a DISTINCT in order of that local plan needs must stay.
--- The EXPLAIN checks do not depend on how many marks the initiator reads itself, unlike the results.
+-- The EXPLAIN checks also show that the query used parallel replicas, and they do not depend on how many marks the initiator reads itself.
 
 DROP TABLE IF EXISTS a;
 DROP TABLE IF EXISTS b;
@@ -31,19 +31,19 @@ SET join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0,
 SELECT '-- multiway merge join, query-based';
 SET parallel_replicas_plan_based = 0, query_plan_join_multiway_merge = 1;
 SELECT count(), sum(a.k) FROM a JOIN b ON a.k = b.k JOIN c ON b.k = c.k;
-SELECT countIf(explain LIKE '%MultiwayMergeJoin%'), countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%MultiwayMergeJoin%'), countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromRemoteParallelReplicas%') > 0
 FROM (EXPLAIN description = 0 SELECT count(), sum(a.k) FROM a JOIN b ON a.k = b.k JOIN c ON b.k = c.k);
 
 SELECT '-- multiway merge join, plan-based';
 SET parallel_replicas_plan_based = 1;
 SELECT count(), sum(a.k) FROM a JOIN b ON a.k = b.k JOIN c ON b.k = c.k;
-SELECT countIf(explain LIKE '%MultiwayMergeJoin%'), countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%MultiwayMergeJoin%'), countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromParallelReplicas%') > 0
 FROM (EXPLAIN description = 0 SELECT count(), sum(a.k) FROM a JOIN b ON a.k = b.k JOIN c ON b.k = c.k);
 
 SELECT '-- two-table merge join and inequality join';
-SELECT countIf(explain LIKE '%Join%'), countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%Join%'), countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromParallelReplicas%') > 0
 FROM (EXPLAIN description = 0 SELECT count(), sum(a.k) FROM a JOIN b ON a.k = b.k);
-SELECT countIf(explain LIKE '%InequalityJoin%'), countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%InequalityJoin%'), countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromParallelReplicas%') > 0
 FROM (EXPLAIN description = 0 SELECT count(), sum(a.k) FROM a JOIN b ON a.k < b.k AND a.v > b.v SETTINGS join_algorithm = 'inequality');
 
 -- The sorts are the two of the merge join and the ORDER BY below the DISTINCT.
@@ -54,7 +54,7 @@ SELECT count() FROM
 (
     SELECT l.k, q.b FROM l JOIN (SELECT DISTINCT a, b FROM (SELECT a, b FROM r ORDER BY b, a)) AS q ON l.k = q.a LIMIT 1000000
 );
-SELECT countIf(explain LIKE '%Distinct%') > 0, countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%Distinct%') > 0, countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromParallelReplicas%') > 0
 FROM
 (
     EXPLAIN description = 0 SELECT count() FROM
@@ -69,7 +69,7 @@ SELECT count() FROM
 (
     SELECT l.k, q.b FROM l JOIN (SELECT DISTINCT a, b FROM (SELECT a, b FROM r ORDER BY b, a)) AS q ON l.k = q.a LIMIT 1000000
 );
-SELECT countIf(explain LIKE '%Distinct%') > 0, countIf(explain LIKE '%Sorting%')
+SELECT countIf(explain LIKE '%Distinct%') > 0, countIf(explain LIKE '%Sorting%'), countIf(explain LIKE '%ReadFromRemoteParallelReplicas%') > 0
 FROM
 (
     EXPLAIN description = 0 SELECT count() FROM
