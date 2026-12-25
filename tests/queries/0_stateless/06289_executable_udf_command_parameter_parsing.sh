@@ -68,6 +68,9 @@ EOS
 # arguments, as in 02833_local_udf_options.sh. --ignore-error keeps the remaining statements
 # running after a failing one, so one invocation covers every case:
 #   plain       one `{p:UInt64}`, the documented form: the parameter value replaces it
+#   cg_plain without its parameter must raise BAD_ARGUMENTS. When probing the arity of
+#   a bare function name, the analyzer must catch that error so the column wins instead.
+#   Passing that integer column to arrayMap then raises ILLEGAL_TYPE_OF_ARGUMENT.
 #   unclosed    `{p:UInt64` has no closing brace, so it is no parameter at all and the
 #               function takes none; the fragment stays one command line argument
 #   late-colon  `{p}` carries no type and the next colon belongs to the following fragment,
@@ -82,6 +85,8 @@ EOS
 # five well formed ones, and not cg_two_types.
 $CLICKHOUSE_LOCAL --ignore-error --output-format TSV -q "
     SELECT 'plain', cg_plain(5)(1);
+    SELECT cg_plain(1);
+    SELECT arrayMap(cg_plain, [1, 2, 3]) FROM (SELECT 1 AS cg_plain);
     SELECT 'unclosed', cg_unclosed(1);
     SELECT 'late-colon', cg_late_colon(7)(1);
     SELECT 'empty-type', cg_empty_type(1);
@@ -97,6 +102,6 @@ $CLICKHOUSE_LOCAL --ignore-error --output-format TSV -q "
 cat "$DIR"/out
 # Only the error code names are kept: the messages carry the function name and the type names.
 # They are sorted and deduplicated, so a repeated report of the same refusal reads the same.
-grep -oa -E '\((UNKNOWN_FUNCTION|TYPE_MISMATCH)\)' "$DIR"/err | sort -u
+grep -oa -E '\((BAD_ARGUMENTS|ILLEGAL_TYPE_OF_ARGUMENT|UNKNOWN_FUNCTION|TYPE_MISMATCH)\)' "$DIR"/err | sort -u
 
 rm -rf "$DIR"
