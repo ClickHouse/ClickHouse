@@ -567,7 +567,7 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
             for (const auto & regexp : path_regexps_to_skip)
                 writeStringBinary(regexp, buf);
             if (default_path_type)
-                encodeDataTypeImpl<encode_for_hash_calculation>(default_path_type, buf);
+                encodeDataTypeImpl<encode_for_hash_calculation>(default_path_type, buf, version);
             break;
         }
         default:
@@ -929,7 +929,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             }
             DataTypePtr default_path_type;
             if (serialization_version >= TYPE_JSON_SERIALIZATION_VERSION_WITH_DEFAULT_PATH_TYPE)
-                default_path_type = decodeDataTypeImpl(buf, complexity, max_complexity);
+                default_path_type = decodeDataTypeImpl(buf, complexity, max_complexity, stored_definition);
 
             return make_intrusive<DataTypeObject>(
                 DataTypeObject::SchemaFormat::JSON,
