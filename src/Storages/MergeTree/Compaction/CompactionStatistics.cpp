@@ -92,6 +92,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
     extern const MergeTreeSettingsBool materialize_projections_on_merge;
     extern const MergeTreeSettingsBool materialize_skip_indexes_on_merge;
+    extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
     extern const MergeTreeSettingsString exclude_materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsString marks_compression_codec;
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
@@ -2476,6 +2477,16 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             || !future_part.patch_parts.empty()
             || merge_merging_params.mode != MergeTreeData::MergingParams::Ordinary);
 
+    /// An over-approximation of `MergeTask::getRowsReduction` returning `OnlyDrops`: the conditions it checks
+    /// that are knowable here. The rest (pending mutations, system columns of the source parts) can only turn
+    /// the merge into one that rewrites rows, which is priced in any case.
+    const bool merge_may_only_drop_rows = settings[MergeTreeSetting::merge_text_indexes_and_projections_on_delete_only_merges]
+        && future_part.patch_parts.empty()
+        && (merge_merging_params.mode == MergeTreeData::MergingParams::Ordinary
+            || merge_merging_params.mode == MergeTreeData::MergingParams::Replacing
+            || merge_merging_params.mode == MergeTreeData::MergingParams::Collapsing
+            || merge_merging_params.mode == MergeTreeData::MergingParams::VersionedCollapsing);
+
     /// Missing-ness is probed under the source part's own name for the column (a pending rename target is
     /// stored - and read - under its old name, and is default-filled only for the rows of parts that lack
     /// that old name, exactly as the reader behaves). default_filled_columns keeps the OUTPUT names (it is
@@ -3586,6 +3597,22 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 = (merge_may_reduce_rows && (projection_mode != DeduplicateMergeProjectionMode::IGNORE || is_special_projection))
                 || (some_source_column_expired && projection_mode != DeduplicateMergeProjectionMode::IGNORE);
 
+            /// A row-reducing merge that only drops rows (`MergeTask::RowsReduction::OnlyDrops`) merges the existing
+            /// parts of a `_parent_part_offset` projection instead of rebuilding it, filtering out the rows of the
+            /// dropped parent rows (`can_merge_with_drops` in prepareProjectionsToMergeAndRebuild). The existing
+            /// projection parts keep their own format (a `Wide` one forces a `Wide` result), so that merge can need
+            /// much more memory than a rebuild into small temporary parts. Whether the merge only drops rows
+            /// depends on state known only at merge time (pending mutations, the source parts' system columns), so
+            /// over-approximate it here and price both paths, taking the larger one.
+            const bool may_merge_with_drops = merge_may_reduce_rows
+                && merge_may_only_drop_rows
+                && projection.with_parent_part_offset
+                && !projection.with_block_number
+                && !projection.with_block_offset
+                && !projection.where_clause_ast
+                && !some_source_column_expired
+                && metadata_snapshot->hasSortingKey();
+
             /// An existing projection part may lack a column the current projection metadata expects (an
             /// ALIAS selected by the projection re-pointed by ALTER): the merge rebuilds the projection
             /// from the parent rows rather than bake stale defaults into the merged part - the same check
@@ -3662,7 +3689,12 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             const MergeTreeSettings & projection_settings
                 = projection_settings_holder ? *projection_settings_holder : settings;
 
-            if (!rebuild_projection)
+            /// Mirrors prepareProjectionsToMergeAndRebuild under `can_merge_with_drops`: the existing parts are
+            /// merged only when every source part has the projection and none of them misses a column.
+            const bool also_price_merge_with_drops = rebuild_projection && may_merge_with_drops
+                && !projection_part_misses_column && projection_parts.size() == future_part.parts.size();
+
+            if (!rebuild_projection || also_price_merge_with_drops)
             {
                 FutureMergedMutatedPart projection_future_part;
                 projection_future_part.assign(std::move(projection_parts), /*patch_parts_=*/ {}, &projection, base_settings);
@@ -3676,6 +3708,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 projection_merging_params.mode = projection.type == ProjectionDescription::Type::Aggregate
                     ? MergeTreeData::MergingParams::Aggregating
                     : MergeTreeData::MergingParams::Ordinary;
+                /// A merge with drops filters the projection rows by their parent rows and is always horizontal:
+                /// passing `deduplicate` makes the nested estimate price the horizontal algorithm.
                 projection_memory = std::max(projection_memory, estimateNeededMemoryForMergeImpl(
                     projection_future_part,
                     projection.metadata,
@@ -3685,12 +3719,12 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                     time_of_merge,
                     output_on_remote_disk,
                     remote_write_buffer_memories,
-                    deduplicate,
+                    deduplicate || also_price_merge_with_drops,
                     cleanup,
                     &projection_merging_params,
                     &part_codec));
             }
-            else
+            if (rebuild_projection)
             {
                 /// The temporary parts are written into the result part's own storage, so they share the
                 /// destination disk's write buffer sizing and are read back from that same disk. The rebuilt
