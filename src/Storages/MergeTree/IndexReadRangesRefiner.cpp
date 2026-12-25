@@ -31,13 +31,15 @@ MarkRanges IndexReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, Ma
     const auto all_updated_columns = info.alter_conversions->getColumnsInvalidatingIndexes();
     const auto & value_updated_columns = info.alter_conversions->getValueUpdatedColumns();
 
+    const RangesInDataParts no_projection_parts;
+
     /// Built once per part; concurrent callers wait on a shared future inside the pool.
     /// The same cached result is later reused by MergeTreeReaderIndex for granule- and row-level filtering.
     auto index_read_result = index_build_context->index_reader_pool->getOrBuildIndexReadResult(
         info.part_index_in_query,
         info.data_part_info,
         skip_index_input,
-        has_projection_ranges ? projection_it->second : RangesInDataParts{},
+        has_projection_ranges ? projection_it->second : no_projection_parts,
         metadata_snapshot,
         all_updated_columns,
         value_updated_columns);
