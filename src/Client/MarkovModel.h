@@ -48,8 +48,8 @@ public:
 
     struct WeightedStats
     {
-        long double weighted_types_count = 0.0l;
-        long double weighted_count = 0.0l;
+        double weighted_types_count = 0.0;
+        double weighted_count = 0.0;
     };
 
     struct UnigramsWithStats
@@ -59,16 +59,16 @@ public:
         UnigramMapType unigram_map;
         WeightedStats stats;
 
-        [[nodiscard]] long double getWeightedTypesCount() const;
-        [[nodiscard]] long double getWeightedCount() const;
-        [[nodiscard]] long double getWeightedWordCount(const std::string & word) const;
-        [[nodiscard]] long double getWeightedWordTypesCount(const std::string & word) const;
+        [[nodiscard]] double getWeightedTypesCount() const;
+        [[nodiscard]] double getWeightedCount() const;
+        [[nodiscard]] double getWeightedWordCount(const std::string & word) const;
+        [[nodiscard]] double getWeightedWordTypesCount(const std::string & word) const;
     };
 
     struct SuffixStats
     {
-        std::unordered_map<std::string, long double> ngrams_with_word_weighted_count;
-        long double total_weighted_types_count = 0.0l;
+        std::unordered_map<std::string, double> ngrams_with_word_weighted_count;
+        double total_weighted_types_count = 0.0;
     };
 
     using MapType = std::unordered_map<std::vector<std::string>, UnigramsWithStats, TransparentVectorHash, TransparentVectorEqual>;
@@ -126,7 +126,7 @@ private:
         size_t cnt;
         size_t last_timestamp;
 
-        [[nodiscard]] long double getWeightedScore() const;
+        [[nodiscard]] double getWeightedScore() const;
         bool operator==(const WordWithCount & other) const;
         bool operator>(const WordWithCount & other) const;
         bool operator<(const WordWithCount & other) const;
@@ -136,7 +136,7 @@ private:
     const size_t order;
     /// The share of one observation of a word in a context that is given to the shorter context
     /// (see `calcAlphaGamma`). The larger it is, the less the model trusts what it has seen once.
-    const long double discount = 0.5L;
+    const double discount = 0.5;
     size_t timestamp = 1;
     std::vector<NGram> ngrams; // ngrams from the lowest context size (1) to highest (order - 1)
     std::set<WordWithCount> words_sorted_by_freq;
@@ -145,24 +145,23 @@ private:
     size_t n_most_frequent_to_rank = 1000;
 
     [[nodiscard]] bool isContextNew(std::span<const std::string> context) const;
-    [[nodiscard]] std::pair<long double, long double> continuationCounts(const std::string & word, std::span<const std::string> context) const;
-    [[nodiscard]] std::pair<long double, long double> calcAlphaGamma(const std::string & word, std::span<const std::string> context) const;
+    [[nodiscard]] std::pair<double, double> continuationCounts(const std::string & word, std::span<const std::string> context) const;
+    [[nodiscard]] std::pair<double, double> calcAlphaGamma(const std::string & word, std::span<const std::string> context) const;
     void updateUnigrams(NGram::UnigramsWithStats & unigrams, const std::string & word, size_t timestamp);
-    [[nodiscard]] long double unigramScore(const std::string & word) const;
+    [[nodiscard]] double unigramScore(const std::string & word) const;
 
 public:
     NGram::UnigramsWithStats unigrams;
 
     explicit KneserNey(size_t order);
-    ~KneserNey() = default;
 
     [[nodiscard]] bool empty() const { return unigrams.unigram_map.empty(); }
-    [[nodiscard]] long double score(std::string word, std::span<const std::string> context) const;
+    [[nodiscard]] double score(std::string word, std::span<const std::string> context) const;
 
     struct Prediction
     {
         std::string word;
-        long double score;
+        double score;
     };
 
     /// The `n_words_to_predict` most probable next words after `context` among the words accepted

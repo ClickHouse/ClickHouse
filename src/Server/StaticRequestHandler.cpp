@@ -19,8 +19,6 @@
 
 #include <memory>
 #include <unordered_map>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <filesystem>
 
@@ -40,7 +38,7 @@ void StaticRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServer
 {
     applyHTTPResponseHeaders(response, http_response_headers_override);
 
-    if (request.getVersion() == Poco::Net::HTTPServerRequest::HTTP_1_1)
+    if (request.getVersion() == Poco::Net::HTTPMessage::HTTP_1_1)
         response.setChunkedTransferEncoding(true);
 
     auto response_output = responseWriteBuffer(request, response);

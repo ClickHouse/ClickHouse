@@ -18,16 +18,15 @@ Block appendGroupingSetColumn(Block header);
 Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls);
 
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
-/// can dispatch to the single-`String` method, i.e. whether `enable_packed_string_keys_in_aggregation` can affect it
-/// at all. See `AggregatedDataVariants::chooseMethod` and `Aggregator::Params::enable_packed_string_keys`.
-/// Returns `true` when a key type cannot be resolved from `header`, so that a caller which uses this to decide whether
-/// the choice has to be communicated to a remote peer errs on the side of communicating it.
-bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
-
-/// The same for the methods of fixed-width keys and one `String` key (see
-/// `AggregatedDataVariants::isKeysAndPackedString`): whether `enable_fixed_and_packed_string_keys_in_aggregation` can
-/// affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
+/// can dispatch to the methods of fixed-width keys and one `String` key (see
+/// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
+/// can affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
 bool aggregationCanUseFixedAndPackedStringKeys(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The same with a nullable key: whether `Aggregator::Params::enable_nullable_fixed_and_packed_string_keys`
+/// can affect it.
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
 /// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
@@ -104,11 +103,16 @@ public:
     [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(size_t n, bool ascending, size_t rank_index)
+    void enableBucketTopK(
+        size_t n,
+        bool ascending,
+        size_t rank_index,
+        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None)
     {
         params.bucket_top_k = n;
         params.bucket_top_k_ascending = ascending;
         params.bucket_top_k_rank_index = rank_index;
+        params.bucket_top_k_extremum = extremum;
     }
 
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)

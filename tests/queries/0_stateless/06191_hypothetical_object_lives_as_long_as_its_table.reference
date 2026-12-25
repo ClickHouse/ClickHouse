@@ -1,0 +1,29 @@
+--- index, ordinary table
+0
+(none):
+t_index	idx
+t_index_renamed	idx
+t_index_other	idx
+t_index_renamed	idx_other
+t_index_other	idx
+0
+0
+--- index, temporary table
+(none):
+With idx (minmax, hypothetical):
+--- projection, ordinary table
+0
+(none):
+t_projection	p
+t_projection_renamed	p
+t_projection_other	p
+t_projection_renamed	p_other
+t_projection_other	p
+0
+0
+--- projection, temporary table
+(none):
+With p (normal projection, hypothetical):
+--- index and projection, dropped database
+0
+0

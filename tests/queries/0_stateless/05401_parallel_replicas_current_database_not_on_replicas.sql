@@ -35,5 +35,5 @@ SELECT sum(length(samples)) FROM (SELECT * FROM timeSeriesSamples({CLICKHOUSE_DA
 
 SELECT '-- table functions on the right side of a JOIN';
 SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.mt AS l
-    INNER JOIN timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(0, 3), toDateTime64(10, 3), 'timestamp_and_value') AS r
+    INNER JOIN timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', min_time = toDateTime64(0, 3), max_time = toDateTime64(10, 3), return_columns = 'timestamp_and_value') AS r
     ON l.x = toUInt64(r.value);

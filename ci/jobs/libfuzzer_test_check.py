@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import zipfile
 from pathlib import Path
@@ -39,7 +40,10 @@ TIMEOUT_MINIMIZATION = 60 * 60
 NO_CHANGES_MSG = "Nothing to run"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
-FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
+FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
+# `codec_by_method_fuzzer` instances fixed to one codec by `CODEC_METHOD`, its method byte in
+# `CompressionInfo.h`. A name must not match a dedicated `<name>_decompress_fuzzer`, which it would replace.
+CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco_codec": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
 RUNNER_OUTPUT = "/test_output"
 DICTIONARY_RESULT_NAME = "fuzzer dictionary"
 # The tail of the update_dict.sh output kept in the report, enough for the list
@@ -57,6 +61,16 @@ def zipdir(path, ziph):
             )
 
 
+def add_single_binary_fuzzers(path: Path) -> None:
+    """Link each target of `clickhouse-fuzzers` (`FUZZERS_SINGLE_BINARY`), which runs the target named by argv[0]."""
+    targets_list = path / "clickhouse-fuzzers.list"
+    if not targets_list.exists():
+        return
+    for name in targets_list.read_text().split():
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("clickhouse-fuzzers")
+
+
 def add_format_fuzzer_instances(path: Path) -> None:
     """Link `<format>_format_fuzzer` to `format_fuzzer`, with its options plus `FORMAT_NAME`."""
     if not (path / "format_fuzzer").exists():
@@ -68,6 +82,19 @@ def add_format_fuzzer_instances(path: Path) -> None:
         (path / name).unlink(missing_ok=True)
         (path / name).symlink_to("format_fuzzer")
         (path / f"{name}.options").write_text(f"{options}\n[env]\nformat_name = {format_name}\n")
+
+
+def add_codec_fuzzer_instances(path: Path) -> None:
+    """Link `<codec>_decompress_fuzzer` to `codec_by_method_fuzzer`, with its options plus `CODEC_METHOD`."""
+    if not (path / "codec_by_method_fuzzer").exists():
+        return
+    options_path = path / "codec_by_method_fuzzer.options"
+    options = options_path.read_text() if options_path.exists() else ""
+    for codec_name, method_byte in CODEC_FUZZER_METHODS.items():
+        name = f"{codec_name}_decompress_fuzzer"
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("codec_by_method_fuzzer")
+        (path / f"{name}.options").write_text(f"{options}\n[env]\ncodec_method = {method_byte:#04x}\n")
 
 
 def get_run_command(
@@ -82,7 +109,8 @@ def get_run_command(
         '-e S3_URL="https://s3.amazonaws.com"',
     ]
 
-    envs += [f"-e {e}" for e in additional_envs]
+    # `FUZZER_TARGETS` is made of downloaded file names, and the command is run by a shell.
+    envs += [f"-e {shlex.quote(e)}" for e in additional_envs]
 
     env_str = " ".join(envs)
     uid = os.getuid()
@@ -367,7 +395,7 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     trace_file = ""
     stack_trace = []
     TEST_UNIT_LINE = (
-        r"^artifact_prefix='.*\/'; Test unit written to ((?:(?!slow-unit-).)+)$"
+        r"^artifact_prefix='.*'; Test unit written to ((?:(?!slow-unit-).)+)$"
     )
     error_info = []  # [(error_source, error_reason, test_unit, trace_file), ...]
     is_error = False
@@ -382,7 +410,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 trace_file = f"{test_unit}.trace"
                 trace_path = f"{fuzzer_result_dir}/{trace_file}"
 
-                if not is_error and len(stack_trace) > 0:
+                # libFuzzer writes a timeout unit before its own report, so a finished report is not its stack.
+                if not is_error and len(stack_trace) > 0 and not test_unit.startswith(("timeout-", "mini-timeout-")):
                     with open(trace_path, "w", encoding="utf-8") as tracef:
                         tracef.write("\n".join(stack_trace))
                     error_info.append(
@@ -636,6 +665,8 @@ def process_results(result_path: Path):
 
             if file_path_out_mini.exists():
                 err = process_error(file_path_out_mini, fuzzer_result_dir)
+                # A merge restarts its inner process after a crash, so a unit can be reported once per attempt.
+                err = list({e[2]: e for e in err}.values())
                 if len(err):
                     raw_logs.append(
                         "Possible regressions:"
@@ -658,6 +689,8 @@ def process_results(result_path: Path):
             for file in list(fuzzer_result_dir.glob("mini-timeout-*")):
                 log_files.append(str(file))
             for file in list(fuzzer_result_dir.glob("mini-slow-unit-*")):
+                log_files.append(str(file))
+            for file in list(fuzzer_result_dir.glob("mini-oom-*")):
                 log_files.append(str(file))
 
             result.set_info("\n".join(raw_logs))
@@ -754,7 +787,9 @@ def main():
 
     fuzzers_path = temp_path
     # Before the corpus download, which drops the corpora of targets that do not exist
+    add_single_binary_fuzzers(fuzzers_path)
     add_format_fuzzer_instances(fuzzers_path)
+    add_codec_fuzzer_instances(fuzzers_path)
     targets = select_shard(list_fuzzers(fuzzers_path), args.shard)
     logging.info(
         "Shard %s runs %d targets: %s", args.shard, len(targets), " ".join(sorted(targets))

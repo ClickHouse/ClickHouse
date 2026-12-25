@@ -53,7 +53,9 @@ metric_logged=0
 
 for _ in {1..20}
 do
-    $CLICKHOUSE_CLIENT -m -q "
+    # SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+    # about the server's state (e.g. high CPU usage) would reach stderr.
+    $CLICKHOUSE_CLIENT --send_logs_level=error -m -q "
     SET use_reader_executor = 1;
     SET remote_filesystem_read_method = 'read';
     SET enable_filesystem_cache = 0;

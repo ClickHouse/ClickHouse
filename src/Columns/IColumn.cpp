@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] > 1)
+        if (counts[i] != 0)
             columns[i]->reserve(counts[i]);
     }
 
@@ -391,6 +391,17 @@ void IColumn::insertFromEither(
             insertFrom(src_true, src_true_is_const ? 0 : row);
         else
             insertFrom(src_false, src_false_is_const ? 0 : row);
+    }
+}
+
+void IColumn::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    for (const auto & range : ranges)
+    {
+        if (range.length == 1)
+            insertFrom(*range.column, range.start);
+        else
+            insertRangeFrom(*range.column, range.start, range.length);
     }
 }
 
@@ -458,6 +469,19 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
         insertFromEitherImpl<false, true>(dst, src_true, src_false, condition);
     else
         insertFromEitherImpl<false, false>(dst, src_true, src_false, condition);
+}
+
+template <typename Derived, typename Parent>
+void IColumnHelper<Derived, Parent>::insertRangesFrom(std::span<const IColumn::SourceRange> ranges)
+{
+    auto & dst = static_cast<Derived &>(*this);
+    for (const auto & range : ranges)
+    {
+        if (range.length == 1)
+            dst.insertFrom(*range.column, range.start);
+        else
+            dst.insertRangeFrom(*range.column, range.start, range.length);
+    }
 }
 
 template <typename Derived, bool reversed>
@@ -894,7 +918,11 @@ ALWAYS_INLINE char * IColumnHelper<Derived, Parent>::serializeValueIntoMemory(si
 
     const auto & self = static_cast<const Derived &>(*this);
     auto raw_data = self.getDataAt(n);
-    memcpy(memory, raw_data.data(), raw_data.size());
+    if constexpr (std::endian::native != std::endian::little && EndianSerialization<Derived>)
+        reverseMemcpy(memory, raw_data.data(), raw_data.size());
+    else
+        memcpy(memory, raw_data.data(), raw_data.size());
+
     return memory + raw_data.size();
 }
 
@@ -1126,14 +1154,23 @@ template class IColumnHelper<ColumnBLOB, IColumn>;
 
 void intrusive_ptr_add_ref(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_add_ref<IColumn, boost::thread_safe_counter>(c);
+    c->incrementRefCount();
+}
+
+namespace
+{
+
+NO_INLINE void deleteColumn(const IColumn * c) noexcept
+{
+    delete c;
+}
+
 }
 
 void intrusive_ptr_release(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_release<IColumn, boost::thread_safe_counter>(c);
+    if (c->decrementRefCount())
+        deleteColumn(c);
 }
 
 ColumnPlanes IColumn::getPlanes() const

@@ -18,9 +18,6 @@ namespace ErrorCodes
 
 class FileSegment;
 
-/// Whether an `errno` value means that the filesystem has no room for the data: it is full, or a quota is used up.
-bool isNoSpaceLeftOnDevice(int err);
-
 class WriteBufferToFileSegment : public WriteBufferFromFileBase, public IReadableWriteBuffer, public IFilesystemCacheWriteBuffer
 {
 public:
@@ -28,6 +25,10 @@ public:
     explicit WriteBufferToFileSegment(FileSegmentsHolderPtr segment_holder_, size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE);
 
     void nextImpl() override;
+
+    /// Reserves `size` bytes of the segment ahead of the writes, which then take their space from the reservation
+    /// instead of reserving it. Returns false on a refusal, after which the segment is not to be written.
+    static bool reserveAhead(FileSegment & file_segment, size_t size, FileCacheReserveStat & reserve_stat, std::string & failure_reason);
 
     std::string getFileName() const override { return file_segment->getPath(); }
 
