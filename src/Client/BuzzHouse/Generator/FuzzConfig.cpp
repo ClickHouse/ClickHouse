@@ -1539,6 +1539,13 @@ void FuzzConfig::validateClickHouseHealth()
     /// and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets).
     /// Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
     static const String data_function_errors = "(32, 43, 69, 117, 128, 131, 190)";
+    /// A codec in `TTL ... RECOMPRESS` or `default_compression_codec`, or on a `Dynamic` or `JSON` column, meets the data types only when a part
+    /// is written. `allow_suspicious_codecs` accepts one that does not fit them, and then the merges and mutations fail on every retry
+    static const String codec_type_mismatch
+        = R"('^Code: (36|270|431)[.] DB::Exception: ()"
+          R"(Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column) |)"
+          R"(T64 codec (is not supported for specified type|doesn.t support compression without information about column type)|)"
+          R"(Cannot compress with ALP codec, data size [0-9]+ is not aligned to)')";
     /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
@@ -1558,6 +1565,7 @@ void FuzzConfig::validateClickHouseHealth()
           R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)|)"
           R"(Fault injected [(](before|after) part commit[)]')))"
         + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
+        + R"( AND NOT match("last_exception", )" + codec_type_mismatch + ")"
         /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
         + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
           R"("last_exception" LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %'))";
@@ -1573,6 +1581,7 @@ void FuzzConfig::validateClickHouseHealth()
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
         + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
         + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
+        + " AND NOT match(exception, " + codec_type_mismatch + ")"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
