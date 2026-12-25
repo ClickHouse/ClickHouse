@@ -492,10 +492,10 @@ if (RUST_BUILD_CACHE_DIR)
     # included, for added and removed files) re-runs CMake.
     set(_rust_native_dirs ${CXX_INCLUDE_DIR} ${CMAKE_C_IMPLICIT_INCLUDE_DIRECTORIES} ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
     # CMake generates two include directories of musl in the build directory: `bits/*.h`, and links to the kernel headers
-    # of the sysroot. The build scripts get a copy in the cache, one per checkout and architecture, hashed into the key
-    # with the kernel headers, like the other headers above.
+    # of the sysroot. The build scripts get a copy in the cache, one per checkout, architecture and sysroot, hashed into the
+    # key with the kernel headers, like the other headers above.
     if (USE_MUSL)
-        string(SHA256 _rust_musl_dir "${ClickHouse_SOURCE_DIR} ${MUSL_ARCH}")
+        string(SHA256 _rust_musl_dir "${ClickHouse_SOURCE_DIR} ${MUSL_ARCH} ${CMAKE_SYSROOT}")
         string(SUBSTRING "${_rust_musl_dir}" 0 16 _rust_musl_dir)
         set(_rust_musl_dir "${RUST_BUILD_CACHE_DIR}/musl-${_rust_musl_dir}")
         foreach (_file bits/alltypes.h bits/syscall.h)
