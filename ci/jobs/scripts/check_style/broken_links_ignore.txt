@@ -7,10 +7,10 @@ https://storage.azure.com
 # The page is reachable, but CI runners get exactly this error for it: HTTP 520 from Cloudflare.
 https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
 https://oauth2.googleapis.com/token
-# Not pages: the endpoints of the BigQuery REST API and of the BigQuery Storage Read API.
+# Not pages: API endpoints that return a non-200 status for a bare GET — the BigQuery REST API, the
+# BigQuery Storage Read API, and the DockerHub registry API (which lives under /v2/).
 https://bigquery.googleapis.com
 https://bigquerystorage.googleapis.com
-# Not a page: the DockerHub registry API endpoint; a bare GET returns 404 since the API lives under /v2/.
 https://registry-1.docker.io
 
 # XML namespace and relationship type identifiers of Office Open XML (`XLSX`), not web pages.
