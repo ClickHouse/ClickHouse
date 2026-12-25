@@ -77,7 +77,7 @@ struct SubgraphProperties
     bool depends_on_some_column = false;
 };
 
-using SubgraphPropertiesMap = std::unordered_map<const ActionsDAG::Node *, SubgraphProperties>;
+using SubgraphPropertiesMap = std::unordered_map<const ActionsDAG::Node *, SubgraphProperties>; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the map type `computeForNodes` takes
 
 /// Each node is computed once and remembered in `properties`. A node can be reached by many paths:
 /// expressions that reuse a subexpression, such as `concat(x, x)` nested over several subqueries,
