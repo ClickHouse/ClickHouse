@@ -3526,7 +3526,10 @@ const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTr
     if (top_k_filter_info != other.top_k_filter_info)
         return "top-K";
 
-    if (vector_search_parameters != other.vector_search_parameters)
+    /// A read that replaced the vector column with `_distance` takes the distances from the analysis, which has them only if
+    /// the vector index was used for `other`. With equal parameters a primary key condition of one plan only can still keep
+    /// the index from being used for `other`, and every row of this read would get distance 0.
+    if (vector_search_parameters != other.vector_search_parameters || (isVectorColumnReplaced() && !other.isVectorColumnReplaced()))
         return "vector search";
 
     /// `LIMIT 0` skips the analysis of ranges.
