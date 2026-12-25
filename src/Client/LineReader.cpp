@@ -7,12 +7,14 @@
 #include <Parsers/Lexer.h>
 #include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
-#include <base/pathToString.h>
 #include <base/scope_guard.h>
 
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 
 #include <algorithm>
@@ -41,10 +43,8 @@
 #    include <dlfcn.h>
 #endif
 #include <fcntl.h>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
 #include <fmt/format.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
@@ -319,52 +319,89 @@ public:
 ///     ### YYYY-MM-DD HH:MM:SS.SSS
 ///     select 1
 ///
-/// The streams are opened by `std::filesystem::path` rather than by the string: the path is
-/// UTF-8, and on Windows a narrow string given to a stream constructor is interpreted through
-/// the active code page, so a profile directory outside it would silently lose its history.
+/// The file is opened by `platformOpenFile`: the path is UTF-8, and on Windows a narrow string
+/// given to the C runtime is interpreted through the active code page, so a profile directory
+/// outside it would silently lose its history.
 void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_editor)
 {
-    std::ifstream in(pathFromString(path));
-    if (!in)
+    std::string content;
     {
-        line_editor.print(fmt::format("Cannot open {} reading (for conversion): {}\n", path, errnoToString()));
-        return;
-    }
+        int fd = DB::platformOpenFile(path, O_RDONLY);
+        if (fd < 0)
+        {
+            line_editor.print(fmt::format("Cannot open {} reading (for conversion): {}\n", path, errnoToString()));
+            return;
+        }
+        SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
-    std::string line;
-    if (getline(in, line).bad())
-    {
-        line_editor.print(fmt::format("Cannot read from {} (for conversion): {}\n", path, errnoToString()));
-        return;
+        try
+        {
+            DB::ReadBufferFromFileDescriptor in(fd);
+            DB::readStringUntilEOF(content, in);
+        }
+        catch (const DB::ErrnoException & e)
+        {
+            line_editor.print(fmt::format("Cannot read from {} (for conversion): {}\n", path, errnoToString(e.getErrno())));
+            return;
+        }
     }
 
     /// This is the marker of the date, no need to convert.
     static constexpr std::string_view timestamp_pattern = "### dddd-dd-dd dd:dd:dd.ddd";
-    if (line.empty() || (line.starts_with("### ") && line.size() == timestamp_pattern.size()))
+    /// The file is read in binary mode, so a line written with the CRLF line ending still has the carriage return.
+    std::string_view first_line = std::string_view(content).substr(0, content.find('\n'));
+    if (first_line.ends_with('\r'))
+        first_line.remove_suffix(1);
+    if (first_line.empty() || (first_line.starts_with("### ") && first_line.size() == timestamp_pattern.size()))
         return;
 
+    /// Only the lines that end with a line feed: the rest of the file after the last line feed is not a line of the history.
     std::vector<std::string> lines;
-    in.seekg(0);
-    while (getline(in, line).good())
-        lines.push_back(line);
-    in.close();
+    for (size_t line_begin = 0;;)
+    {
+        const size_t line_end = content.find('\n', line_begin);
+        if (line_end == std::string::npos)
+            break;
+        size_t line_size = line_end - line_begin;
+        if (line_size && content[line_end - 1] == '\r')
+            --line_size;
+        lines.emplace_back(content, line_begin, line_size);
+        line_begin = line_end + 1;
+    }
 
     size_t lines_size = lines.size();
     std::sort(lines.begin(), lines.end());
     lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
     line_editor.print(fmt::format("The history file ({}) is in old format. {} lines, {} unique lines.\n", path, lines_size, lines.size()));
 
-    std::ofstream out(pathFromString(path));
-    if (!out)
+    int fd = DB::platformOpenFile(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
     {
         line_editor.print(fmt::format("Cannot open {} for writing (for conversion): {}\n", path, errnoToString()));
         return;
     }
+    SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
+    /// A failure to write (e.g. no space left on the device) is reported, and the client starts anyway,
+    /// as on a failure to open or to read the file.
     const std::string timestamp = DB::LineEditor::History::currentTimestamp();
-    for (const auto & out_line : lines)
-        out << "### " << timestamp << "\n" << out_line << std::endl;
-    out.close();
+    try
+    {
+        DB::WriteBufferFromFileDescriptor out(fd);
+        for (const auto & out_line : lines)
+        {
+            DB::writeString("### ", out);
+            DB::writeString(timestamp, out);
+            DB::writeChar('\n', out);
+            DB::writeString(out_line, out);
+            DB::writeChar('\n', out);
+        }
+        out.finalize();
+    }
+    catch (const DB::ErrnoException & e)
+    {
+        line_editor.print(fmt::format("Cannot write to {} (for conversion): {}\n", path, errnoToString(e.getErrno())));
+    }
 }
 
 }
@@ -669,10 +706,14 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
     bool is_ai_chat = false;
     first_line_prompt = first_prompt;
 
-    SCOPE_EXIT({ reading_continuation_line = false; });
+    SCOPE_EXIT({
+        reading_continuation_line = false;
+        previous_lines->clear();
+    });
     while (true)
     {
         reading_continuation_line = !line.empty();
+        *previous_lines = line.empty() ? String{} : line + '\n';
         const auto status = readOneLine(need_next_line ? second_prompt : first_prompt);
         if (!status)
             break;
@@ -758,7 +799,7 @@ LineReader::LineReader(Options && options)
     , extenders(std::move(options.extenders))
     , delimiters(std::move(options.delimiters))
     , in_fd(options.in_fd)
-    , line_editor(options.input_stream, options.in_fd, options.out_fd, options.err_fd)
+    , line_editor(options.in_fd, options.out_fd, options.err_fd)
     , highlighter(std::move(options.highlighter))
     , suggest(options.suggest)
     , autocomplete(options.autocomplete)
@@ -874,15 +915,18 @@ LineReader::LineReader(Options && options)
     /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
     /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
     ///
+    /// The model predicts the next token of the query, so it is given the lines of the query that
+    /// were entered before this one as well (see `previous_lines`).
+    ///
     /// The callback is kept by `suggest`, which outlives this reader, so it captures the model and
     /// not the reader.
     if (autocomplete)
     {
         suggest.setCompletionsCallback(
-            [model = autocomplete](const String & prefix, size_t prefix_length) -> Suggest::Words
+            [model = autocomplete, lines = previous_lines](const String & prefix, size_t prefix_length) -> Suggest::Words
             {
                 const size_t context_length = prefix.size() - std::min(prefix_length, prefix.size());
-                return model->predictNextTokens(prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
+                return model->predictNextTokens(*lines + prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
             });
     }
 
@@ -1008,9 +1052,11 @@ LineReader::LineReader(Options && options)
                 /// a word that is being typed. `context_size` becomes 0: there is nothing to
                 /// overwrite, so accepting inserts the whole predicted token. The completion snapshot
                 /// is filled exactly as below, so acceptance reuses it.
-                if (autocomplete)
+                /// Nothing is predicted in a line that is empty, also when it continues a query:
+                /// the hints would be there at every prompt.
+                if (autocomplete && !context.empty())
                 {
-                    auto predictions = autocomplete->predictNextTokens(context);
+                    auto predictions = autocomplete->predictNextTokens(*previous_lines + context);
                     if (!predictions.empty())
                     {
                         context_size = 0;

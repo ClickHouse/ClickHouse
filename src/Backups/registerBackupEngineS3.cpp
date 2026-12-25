@@ -193,7 +193,7 @@ void registerBackupEngineS3(BackupFactory &);
 
 void registerBackupEngineS3(BackupFactory & factory)
 {
-    auto creator_fn = []([[maybe_unused]] const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
+    auto creator_fn = [](const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
     {
 #if USE_AWS_S3
         const auto & args = params.backup_info.args;
@@ -360,8 +360,13 @@ void registerBackupEngineS3(BackupFactory & factory)
         {
             auto reader = make_reader(S3::URI{s3_uri});
 
-            auto snapshot_reader_creator = [make = std::move(make_reader)](const String & s3_uri_, const String & s3_bucket_)
+            auto snapshot_reader_creator = [make = std::move(make_reader),
+                                            collection = location.collection,
+                                            context = params.context](
+                                               const String & s3_uri_, const String & s3_bucket_)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    context, AccessTypeObjects::Source::S3, collection, {"url"}, s3BackupSecretArguments());
                 String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
@@ -391,26 +396,29 @@ void registerBackupEngineS3(BackupFactory & factory)
             return std::make_unique<BackupImpl>(params, archive_params, writer);
         }
 #else
+        UNUSED(params);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto destination_identity_fn = []([[maybe_unused]] const BackupInfo & backup_info, [[maybe_unused]] ContextPtr context) -> Strings
+    auto destination_identity_fn = [](const BackupInfo & backup_info, ContextPtr context) -> Strings
     {
 #if USE_AWS_S3
         return getS3DestinationIdentity(backup_info, context);
 #else
+        UNUSED(backup_info, context);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto source_access_fn = []([[maybe_unused]] const BackupInfo & backup_info,
-                               [[maybe_unused]] ContextPtr context,
-                               [[maybe_unused]] IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
+    auto source_access_fn = [](const BackupInfo & backup_info,
+                               ContextPtr context,
+                               IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
     {
 #if USE_AWS_S3
         return getS3SourceAccess(backup_info, context, open_mode);
 #else
+        UNUSED(backup_info, context, open_mode);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
