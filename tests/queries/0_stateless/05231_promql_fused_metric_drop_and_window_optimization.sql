@@ -44,18 +44,24 @@ SET prefer_column_name_to_alias = 1;
 SELECT count() FROM prometheusQueryRange('prometheus', 'rate({host="h1"}[20])', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 SET prefer_column_name_to_alias = 0;
 
-SELECT '-- explain plan verifies single aggregation step when metric name is exact';
-SELECT countIf(explain LIKE '%Aggregating%') AS aggregating_steps,
-       countIf(explain LIKE '%any(timeSeriesRateToGrid%') AS has_redundant_array_aggregation
-FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20])', 100, 130, 10));
+SELECT '-- the fused metric drop must not produce a separate dropMetricName subquery (new_group) in the generated SQL';
 
-SELECT countIf(explain LIKE '%Aggregating%') AS aggregating_steps,
-       countIf(explain LIKE '%any(timeSeriesLinearRegressionToGrid%') AS has_redundant_array_aggregation
-FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'predict_linear(m[20], 10)', 100, 130, 10));
+-- Exact metric name window queries; tagged so their generated SQL can be located in text_log through query_log.
+SELECT count() FROM prometheusQueryRange('prometheus', 'rate(m[20])', 100, 130, 10) SETTINGS log_comment = 'promql_fused_drop_range';
+SELECT count() FROM prometheusQueryRange('prometheus', 'predict_linear(m[20], 10)', 100, 130, 10) SETTINGS log_comment = 'promql_fused_drop_predict';
+SELECT count() FROM prometheusQueryRange('prometheus', 'quantile_over_time(0.5, m[20])', 100, 130, 10) SETTINGS log_comment = 'promql_fused_drop_quantile';
 
-SELECT countIf(explain LIKE '%Aggregating%') AS aggregating_steps,
-       countIf(explain LIKE '%any(timeSeriesQuantileToGrid%') AS has_redundant_array_aggregation
-FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'quantile_over_time(0.5, m[20])', 100, 130, 10));
+SYSTEM FLUSH LOGS query_log, text_log;
+SELECT count() AS generated_sql_with_separate_drop_metric_name
+FROM system.text_log AS t
+INNER JOIN
+(
+    SELECT query_id
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, 'promql_fused_drop_')
+) AS q USING (query_id)
+WHERE t.event_date >= yesterday() AND t.logger_name = 'StoragePrometheusQuery' AND startsWith(t.message, 'Will execute query:') AND t.message LIKE '%new_group%'
+SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
 SELECT '-- a table of version 10 stores one sample per row';
 DROP TABLE IF EXISTS prometheus_v10;
