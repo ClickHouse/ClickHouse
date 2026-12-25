@@ -70,4 +70,18 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE e != 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AND e != 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AND e != 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toString(e) = 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR toString(e) = 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR toString(e) = 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)) WHERE explain LIKE 'WHERE%';
 
+SELECT '-- an Enum constant goes to the list in the type of the expression';
+WITH 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c1, 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c2, 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c3 SELECT countIf(i32 = c1 OR i32 = c2 OR i32 = c3), countIf(i32 != c1 AND i32 != c2 AND i32 != c3) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
+WITH 'x'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c1, 'y'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c2, 'a'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c3 SELECT countIf(e = c1 OR e = c2 OR e = c3), countIf(e != c1 AND e != c2 AND e != c3) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 WITH 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c1, 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c2, 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c3 SELECT count() FROM t_in_list_type WHERE i32 = c1 OR i32 = c2 OR i32 = c3) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 WITH 'x'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c1, 'y'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c2, 'a'::Enum8('x' = 1, 'y' = 2, 'a' = 4) AS c3 SELECT count() FROM t_in_list_type WHERE e = c1 OR e = c2 OR e = c3) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- an Enum in a tuple is compared by name with a String and by value with an Enum';
+WITH ('a', -1)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c1, ('b', 0)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c2, ('c', 3)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c3 SELECT countIf(materialize((e, i32)) = c1 OR materialize((e, i32)) = c2 OR materialize((e, i32)) = c3), countIf(materialize((e, i32)) != c1 AND materialize((e, i32)) != c2 AND materialize((e, i32)) != c3) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
+WITH ('a', -1)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c1, ('b', 0)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c2, ('c', 3)::Tuple(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4), Int32) AS c3 SELECT countIf(materialize((toString(e), i32)) = c1 OR materialize((toString(e), i32)) = c2 OR materialize((toString(e), i32)) = c3), countIf(materialize((toString(e), i32)) != c1 AND materialize((toString(e), i32)) != c2 AND materialize((toString(e), i32)) != c3) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
+
+SELECT '-- a chain that is kept can have an Enum value that is not in the definition';
+WITH 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c1, arrayElement(['a']::Array(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)), 5) AS c2 SELECT countIf(e = c1 OR e = c2 OR e = 2.5) FROM t_in_list_type;
+WITH 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AS c1, arrayElement(['a']::Array(Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)), 5) AS c2 SELECT countIf(e != c1 AND e != c2 AND e != 2.5) FROM t_in_list_type;
+
 DROP TABLE t_in_list_type;

@@ -47,3 +47,14 @@ WHERE __table1.e IN (\'b\', \'c\')
 WHERE __table1.e IN (\'a\', \'b\', \'d\')
 WHERE __table1.e NOT IN (\'a\', \'b\', \'d\')
 WHERE toString(__table1.e) IN (\'a\', \'b\', \'d\')
+-- an Enum constant goes to the list in the type of the expression
+6	6
+10	2
+WHERE __table1.i32 IN _CAST((1, 2, 4), \'Tuple(Int32, Int32, Int32)\')
+WHERE __table1.e IN (\'a\', \'b\', \'d\')
+-- an Enum in a tuple is compared by name with a String and by value with an Enum
+4	8
+4	8
+-- a chain that is kept can have an Enum value that is not in the definition
+2
+4
