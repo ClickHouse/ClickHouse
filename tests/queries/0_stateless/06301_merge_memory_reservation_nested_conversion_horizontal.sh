@@ -5,6 +5,7 @@
 # (the mutation is killed, so the conversion happens on read). With `share_nested_offsets`,
 # `MergeTask::chooseMergeAlgorithm` then always selects the horizontal algorithm, so the reservation must not
 # depend on `enable_vertical_merge_algorithm`: all writer streams of the horizontal merge are concurrent.
+# `n.x` is the only member of `n`: `ALTER` refuses to turn a member into an array when `n` has other array members.
 #
 # The reservation is observed as in 06186: a background merge parks on the plain_merge_task_pause_before_prepare
 # failpoint after it has reserved its estimate.
@@ -26,7 +27,7 @@ function measure()
     data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06301_merge_memory_reservation_XXXXXX")
 
     timeout 300 ${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
-        CREATE TABLE t (id UInt64, \`n.x\` String, \`n.a\` Array(UInt64) ${COLUMNS}) ENGINE = MergeTree ORDER BY id
+        CREATE TABLE t (id UInt64, \`n.x\` String ${COLUMNS}) ENGINE = MergeTree ORDER BY id
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
             share_nested_offsets = 1, skip_empty_columns_on_insert = 0,
             enable_vertical_merge_algorithm = ${vertical}, vertical_merge_algorithm_min_columns_to_activate = 1,
@@ -34,8 +35,8 @@ function measure()
             min_columns_to_activate_adaptive_write_buffer = 0, max_memory_ratio_to_activate_adaptive_write_buffer = 0,
             enable_block_number_column = 0, enable_block_offset_column = 0, max_compress_block_size = 1048576;
         SYSTEM STOP MERGES t;
-        INSERT INTO t SELECT number, toString([number]), [number] ${VALUES} FROM numbers(1000);
-        INSERT INTO t SELECT number, toString([number]), [number] ${VALUES} FROM numbers(1000, 1000);
+        INSERT INTO t SELECT number, toString([number]) ${VALUES} FROM numbers(1000);
+        INSERT INTO t SELECT number, toString([number]) ${VALUES} FROM numbers(1000, 1000);
         ALTER TABLE t MODIFY COLUMN \`n.x\` Array(UInt64) SETTINGS alter_sync = 0, mutations_sync = 0;
         KILL MUTATION WHERE database = currentDatabase() AND table = 't' SYNC FORMAT Null;
         SYSTEM ENABLE FAILPOINT plain_merge_task_pause_before_prepare;
