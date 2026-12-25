@@ -43,17 +43,16 @@ elf += section(27, 3, shstr_off, len(shstr))
 open(sys.argv[1], 'wb').write(elf)
 PYEOF
 
-# With one parsing thread, most of the units are parsed after the first rows are returned.
-$CLICKHOUSE_CLIENT --query_id "$query_id" --max_threads 1 --max_parsing_threads 1 \
-    -q "SELECT count() FROM file('$file', DWARF) WHERE sleepEachRow(0.2) = 0" &
-client_pid=$!
+# The rows are much larger than all the buffers between the server and this script, so the query cannot finish before they are read below.
+# With one parsing thread, at most one unit is parsed ahead.
+exec {result}< <($CLICKHOUSE_CLIENT --query_id "$query_id" --max_threads 1 --max_parsing_threads 1 \
+    --output_format_parallel_formatting 0 --compression 0 \
+    -q "SELECT repeat(leftPad(toString(offset), 1000, 'a'), 5000) FROM file('$file', DWARF) FORMAT TSV")
 
-while kill -0 "$client_pid" 2>/dev/null
-do
-    read_rows=$($CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "SELECT sum(read_rows) FROM system.processes WHERE query_id = '$query_id'")
-    [[ "$read_rows" -gt 0 ]] && break
-    sleep 0.1
-done
+# The first byte arrives when the file is loaded and is being parsed.
+read -r -n 1 -u "$result" _
+$CLICKHOUSE_CLIENT -q "SELECT read_rows BETWEEN 1 AND 29 FROM system.processes WHERE query_id = '$query_id'"
 
 : > "$file"
-wait "$client_pid"
+wc -l <&"$result"
+exec {result}<&-
