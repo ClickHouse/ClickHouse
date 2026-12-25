@@ -27,6 +27,9 @@ private:
     struct Task;
 
 public:
+    /// Defined where `InMemoryFile` is complete.
+    Prefetcher();
+
     /// If `is_cancelled` is given and gets set while the whole file is being read into memory (when the input is not
     /// seekable), reading stops early: the caller has to check `is_cancelled` before using the data.
     void init(
@@ -53,6 +56,9 @@ public:
     /// If likely_to_be_used is true, Prefetcher will be more eager to piggy-back this range when
     /// reading other ranges.
     PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used);
+
+    /// Already read bytes of the file at `offset`: finalizeRanges serves the registered ranges inside them from memory.
+    void keepTail(size_t offset, PaddedPODArray<char> && data);
 
     /// Called at most once, after all registerRange calls and before all enqueue/getRangeData calls.
     void finalizeRanges();
@@ -226,10 +232,15 @@ private:
     std::mutex read_mutex;
     ReadMode read_mode{};
     SeekableReadBuffer * reader = nullptr;
-    PaddedPODArray<char> entire_file;
+    /// The whole file, when the input is not seekable (`ReadMode::EntireFileIsInMemory`).
+    class InMemoryFile;
+    std::unique_ptr<InMemoryFile> entire_file;
 
     size_t file_size{};
     bool is_local_file = false;
+    /// See keepTail.
+    size_t tail_offset = 0;
+    PaddedPODArray<char> tail;
     size_t min_bytes_for_seek{};
     /// splitRange reads a range shorter than this in one piece.
     size_t min_bytes_for_page_read{};

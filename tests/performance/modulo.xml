@@ -2,4 +2,11 @@
     <query>SELECT number % 128 FROM numbers(300000000) FORMAT Null</query>
     <query>SELECT number % 255 FROM numbers(300000000) FORMAT Null</query>
     <query>SELECT number % 256 FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT toInt32(number) % 7 FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT toInt64(number) % 7 FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT (toInt64(number) - 150000000) % 1000 FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT positiveModulo(toInt64(number) - 150000000, 7) FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT positiveModulo(number, 100) FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT (number + 4294967296) % 255 FROM numbers(300000000) FORMAT Null</query>
+    <query>SELECT (toInt64(number) - 150000000) % toInt8(-7) FROM numbers(300000000) FORMAT Null</query>
 </test>

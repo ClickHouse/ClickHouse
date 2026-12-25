@@ -1,9 +1,12 @@
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNothing.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnNothing.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -25,6 +28,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
@@ -116,6 +120,37 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
     }
 }
 
+/// Use `Array(Nothing)` to check offsets without materializing elements.
+static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
+{
+    auto full_column = column.column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(full_column.get());
+    const auto & values = replicated ? replicated->getNestedColumn() : full_column;
+
+    const auto * sizes = typeid_cast<const ColumnUInt64 *>(values.get());
+    const auto * array = sizes ? nullptr : getArrayJoinColumnRawPtr(values);
+    if (!sizes && !array)
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array or map argument, or the sizes of an array");
+
+    auto offsets_column = ColumnArray::ColumnOffsets::create(full_column->size());
+    auto & offsets = offsets_column->getData();
+    UInt64 total = 0;
+    for (size_t row = 0; row < offsets.size(); ++row)
+    {
+        const size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
+        const UInt64 size = sizes ? sizes->getData()[index] : array->getSize(index);
+        /// A serialized plan can supply arbitrary `UInt64` sizes.
+        if (common::addOverflow(total, is_left ? std::max<UInt64>(size, 1) : size, total))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "The total size of the arrays in ARRAY JOIN is too large");
+        offsets[row] = total;
+    }
+
+    return {
+        ColumnArray::create(ColumnNothing::create(total), std::move(offsets_column)),
+        make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>()),
+        column.name};
+}
+
 ArrayJoinResultIteratorPtr ArrayJoinAction::execute(Block block)
 {
     if (columns.empty())
@@ -164,6 +199,12 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     const auto & function_array_resize = array_join->function_array_resize;
     const auto & function_builder = array_join->function_builder;
 
+    for (const auto & name : array_join->only_sizes_columns)
+    {
+        auto & column = block.getByName(name);
+        column = getArrayOfSizes(column, is_left);
+    }
+
     any_array_map_ptr = block.getByName(*columns.begin()).column->convertToFullColumnIfConst();
     initAnyArray();
 
@@ -204,6 +245,11 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         for (const auto & name : columns)
         {
             const auto & src_col = block.getByName(name);
+            if (array_join->only_sizes_columns.contains(name))
+            {
+                non_empty_array_columns[name] = src_col.column;
+                continue;
+            }
             /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
             ColumnWithTypeAndName array_col{getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
             ColumnsWithTypeAndName tmp_block{array_col};
@@ -313,6 +359,9 @@ Block ArrayJoinResultIterator::next()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
+            if (array_join->only_sizes_columns.contains(current.name))
+                continue;
+
             current.column = array.getDataPtr();
             current.type = type->getNestedType();
         }
@@ -329,6 +378,8 @@ Block ArrayJoinResultIterator::next()
     }
 
     current_row = next_row;
+    if (!res.columns())
+        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
     return res;
 }
 

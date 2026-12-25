@@ -20,6 +20,8 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
+#include <vector>
+
 #include "config.h"
 
 #include <Access/Common/AccessFlags.h>
@@ -48,10 +50,9 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
-
-#include <vector>
 
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
@@ -542,7 +543,7 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
 #if USE_PROMETHEUS_PROTOBUFS
         /// Unsupported content types and encodings get 415 Unsupported Media Type.
@@ -644,6 +645,7 @@ public:
         response.setChunkedTransferEncoding(false);
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote write protocol is disabled");
 #endif
     }
@@ -662,7 +664,7 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
         rejectURLPathRoutingForNonWriteEndpoint();
 
@@ -733,13 +735,14 @@ public:
         snappy_out.finalize();
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote read protocol is disabled");
 #endif
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query, metadata, and capability endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/features).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -822,7 +825,10 @@ public:
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         /// With URL path routing the handler is write-only: the lookup is skipped, and the request is rejected in the `try` block below.
         StoragePtr table;
-        if (!config().enable_table_name_url_routing && !Poco::URI(uri).getPath().ends_with("/format_query"))
+        /// Decode once for both table lookup and suffix-based endpoint dispatch.
+        /// Decoding also handles percent-encoded label names in /label/<name>/values.
+        const String uri_path = Poco::URI(uri).getPath();
+        if (!config().enable_table_name_url_routing && !uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
@@ -840,12 +846,6 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
-
             setResponseCompression(request, response);
 
             if (uri_path.ends_with("/format_query"))
@@ -853,6 +853,12 @@ public:
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (uri_path.ends_with("/features"))
+            {
+                writeFeatures(getOutputStream(response));
                 return;
             }
 
@@ -1079,6 +1085,41 @@ private:
         writeChar('}', out);
     }
 
+    /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, const std::vector<std::string_view> & capabilities)
+    {
+        const auto & format_settings = getDefaultFormatSettings();
+        writeJSONString(category, out, format_settings);
+        writeChar(':', out);
+        writeChar('{', out);
+        bool first = true;
+        for (const auto capability : capabilities)
+        {
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(capability, out, format_settings);
+            writeString(":true", out);
+        }
+        writeChar('}', out);
+    }
+
+    static void writeFeatures(WriteBuffer & out)
+    {
+        /// Supported features may have limitations on particular argument forms.
+        writeString(R"({"status":"success","data":{)", out);
+        writeFeatureGroup(out, "api", {
+            "label_values_match", "time_range_labels", "time_range_series",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql", PrometheusQueryToSQL::getSupportedSyntaxFeatures());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_functions", PrometheusQueryToSQL::getSupportedFunctions());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_operators", PrometheusQueryToSQL::getSupportedOperators());
+        writeString("}}", out);
+    }
+
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
     [[nodiscard]] Int64 getMetadataLimitParam(const String & name) const
     {
@@ -1189,7 +1230,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, features)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
@@ -1213,7 +1254,7 @@ PrometheusRequestHandler::PrometheusRequestHandler(
     , metrics_writer(metrics_writer_)
     , log(getLogger("PrometheusRequestHandler"))
 {
-    response_headers = response_headers_;
+    response_headers = std::move(response_headers_);
     createImpl();
 }
 
