@@ -448,7 +448,7 @@ TEST(TransformQueryForExternalDatabase, MultipleAndSubqueries)
         "SELECT column FROM test.table WHERE 1 = 1 AND toString(column) = '42' AND column = 42 AND left(toString(column), 10) = "
         "RIGHT(toString(column), 10) AND column IN (1, 42) AND SUBSTRING(toString(column) FROM 1 FOR 2) = 'Hello' AND column != 4",
         R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)) AND ("column" != 4))",
-        R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42))");
+        R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)))");
     check(state, 1, {"column"},
           "SELECT column FROM test.table WHERE toString(column) = '42' AND left(toString(column), 10) = RIGHT(toString(column), 10) AND column = 42",
           R"(SELECT "column" FROM "test"."table" WHERE "column" = 42)");
@@ -755,11 +755,11 @@ TEST(TransformQueryForExternalDatabase, Limit)
 
     /// SHUFFLE must sample before applying LIMIT.
     checkNewAnalyzer(state, {"column"},
-        "SELECT column FROM table SHUFFLE LIMIT 10 SETTINGS allow_experimental_shuffle_query = 1",
+        "SELECT column FROM table SHUFFLE LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     checkNewAnalyzer(state, {"column"},
-        "SELECT column FROM table SHUFFLE LIMIT 10 OFFSET 5 SETTINGS allow_experimental_shuffle_query = 1",
+        "SELECT column FROM table SHUFFLE LIMIT 10 OFFSET 5",
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column"},
