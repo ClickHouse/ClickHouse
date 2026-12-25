@@ -18,14 +18,14 @@ left
 left
 -- a global aggregation above the sub-join: swapped
 right
--- a FULL JOIN below, estimated at both inputs: swapped
-right
--- an ANY LEFT JOIN below, estimated exactly at its left input: swapped
-right
+-- a FULL JOIN of tables without column statistics below: written sides
+left
+-- an ANY LEFT JOIN of tables without column statistics below: written sides
+left
 -- an aggregation by a key whose NDV was clamped to an assumed estimate: written sides
 left
--- an ANY LEFT JOIN over a sub-join without NDV, estimated exactly at its left input: swapped
-right
+-- an ANY LEFT JOIN over a sub-join without NDV: written sides
+left
 -- the result does not depend on the build sides
 2000	4000	23997000
 2000	4000	23997000

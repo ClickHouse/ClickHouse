@@ -807,8 +807,11 @@ std::optional<RelationStats> estimateDirectRelationStats(
         /// estimated at its larger input, which can be far below the size of a many-to-many join, and the parent would
         /// then build its hash table from that join. Runtime-filter transport takes the estimate as a hard row cap, so
         /// it gets none under a filter.
-        const bool keep_estimate = !has_plan_time_filter
+        const bool keep_estimate_under_filter = !has_plan_time_filter
             || (filter_is_join_condition && !join_step->hasImpreciseEstimate() && !options.for_runtime_filter_transport);
+        /// The same holds without a filter: the row count of a join of tables without column statistics is a guess. The
+        /// parent must neither order its joins nor choose its build side by it, so the join has no row count for it.
+        const bool keep_estimate = keep_estimate_under_filter && !join_step->isEstimatedWithoutStatistics();
         auto stats = RelationStats{
             .estimated_rows = keep_estimate ? join_step->getResultRowsEstimation() : std::nullopt,
             .column_stats = join_step->getResultColumnStats(),

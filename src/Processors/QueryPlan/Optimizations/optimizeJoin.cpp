@@ -1259,10 +1259,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     Strings relations_without_statistics;
     Strings relations_estimated_from_data_lake_metadata;
     VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_without_statistics(query_graph.relation_stats.size());
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
         leaf_imprecise[i] = rel.imprecise_estimate;
+        leaf_without_statistics[i] = isMissingStatisticsSource(rel.source);
 
         relation_infos[BitSet().set(i)] = RelationEstimateInfo{
             .name = rel.table_name.empty() ? fmt::format("R{}", i) : rel.table_name,
@@ -1653,9 +1655,15 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
+            bool estimated_without_statistics = false;
             for (size_t i = 0; i < leaf_imprecise.size(); ++i)
+            {
                 if (entry->relations.test(i))
+                {
                     imprecise_estimate |= leaf_imprecise[i];
+                    estimated_without_statistics |= leaf_without_statistics[i];
+                }
+            }
 
             join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
             relation_infos[entry->relations] = RelationEstimateInfo{
@@ -1669,6 +1677,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             join_step->setOptimized(
                 entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
                 estimate_assumes_unique_key);
+            join_step->setEstimatedWithoutStatistics(estimated_without_statistics);
 
             auto & new_node = nodes.emplace_back();
 

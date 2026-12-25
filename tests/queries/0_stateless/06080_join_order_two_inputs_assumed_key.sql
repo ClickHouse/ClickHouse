@@ -2,6 +2,7 @@
 -- assumed unique for lack of NDV statistics. `query_plan_optimize_join_order_limit = 1` optimizes every join on
 -- its own, so each sub-join enters the next graph with its estimate. Each case prints the kind of the top join:
 -- `left` keeps the written sides (the subquery on the right is built), `right` swaps them.
+-- A sub-join of tables without column statistics has no row count for its parent, whatever its kind.
 -- https://github.com/ClickHouse/ClickHouse/issues/132551
 
 SET explain_query_plan_default = 'pretty'; -- the asserted lines are part of this format
@@ -133,7 +134,7 @@ SELECT extract(explain, 'Type: (\\w+)')
 FROM (EXPLAIN SELECT count(), sum(c2.v) FROM (SELECT 1 AS k, count() AS n FROM f JOIN d ON d.k = f.k) AS s LEFT JOIN c2 ON c2.k = s.k)
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- a FULL JOIN below, estimated at both inputs: swapped';
+SELECT '-- a FULL JOIN of tables without column statistics below: written sides';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(d.v), sum(g.s)
@@ -141,7 +142,7 @@ FROM (
 )
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- an ANY LEFT JOIN below, estimated exactly at its left input: swapped';
+SELECT '-- an ANY LEFT JOIN of tables without column statistics below: written sides';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(d.v), sum(g.s)
@@ -159,7 +160,7 @@ FROM (
 )
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- an ANY LEFT JOIN over a sub-join without NDV, estimated exactly at its left input: swapped';
+SELECT '-- an ANY LEFT JOIN over a sub-join without NDV: written sides';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(s.w), sum(c2.v)
