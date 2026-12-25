@@ -472,6 +472,13 @@ public:
 
     /// If it is a projection part, it can be broken sometimes.
     mutable std::atomic<bool> is_broken {false};
+
+    /// Set on a server that follows a `leader_election` leader, once the server has found the outdated part held by
+    /// nothing and is about to tell the leader that it can remove the files of the part. It is set under the exclusive
+    /// lock of the parts and never cleared. Whatever acquires outdated parts afterwards (`CHECK TABLE ... PART`, the
+    /// tables `system.parts` and alike) skips the part: its files may be gone at any time. See
+    /// `MergeTreeData::collectPartsToKeepOnSharedStorage`.
+    mutable std::atomic<bool> released_to_leader_cleanup {false};
     mutable std::string exception;
     mutable int exception_code = 0;
     mutable std::mutex broken_reason_mutex;
