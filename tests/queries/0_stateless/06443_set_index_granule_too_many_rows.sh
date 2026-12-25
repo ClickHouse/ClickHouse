@@ -9,12 +9,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The detached part keeps the files of the old index (#122282). Its granule is one UInt64: the bit of the token 'f', 2^62.
+# The detached part keeps the files of the old index (#122282). Its granule is one UInt64 with the bits of the tokens 'f' (2^62)
+# and 'd' (2^6): these bytes are the same in both byte orders.
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS t;
     CREATE TABLE t (id UInt64, s String, v Nullable(UInt8), INDEX i s TYPE tokenbf_v1(8, 1, 0) GRANULARITY 1)
     ENGINE = MergeTree ORDER BY id;
-    INSERT INTO t VALUES (1, 'f', 1);
+    INSERT INTO t VALUES (1, 'f d', 1);
 
     ALTER TABLE t DETACH PARTITION tuple();
     ALTER TABLE t DROP INDEX i;
