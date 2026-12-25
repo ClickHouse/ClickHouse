@@ -125,16 +125,10 @@ bool areTableNamesStillBound(const IQueryTreeNode & node, const ContextPtr & con
     return true;
 }
 
-/// Not checked on a follower, which would then read the whole table outside of the coordination.
-static bool isNameRebound(const IQueryTreeNode & table_expression, const ContextPtr & context)
-{
-    return !context->getClientInfo().collaborate_with_initiator && !isTableExpressionNameStillBound(table_expression, context);
-}
-
 bool isTableNodeEligibleForParallelReplicas(const TableNode & table_node, const StoragePtr & storage, const ContextPtr & context)
 {
     const bool has_final = table_node.hasTableExpressionModifiers() && table_node.getTableExpressionModifiers()->hasFinal();
-    return isStorageEligibleForParallelReplicas(storage, has_final, context) && !isNameRebound(table_node, context);
+    return isStorageEligibleForParallelReplicas(storage, has_final, context);
 }
 
 /// A table function that denotes the same source on every replica (`ITableFunction::getParallelReplicasReadID`)
@@ -186,8 +180,7 @@ static bool canUseTableFunctionForParallelReplicas(
 
     const bool has_final
         = table_function_node.hasTableExpressionModifiers() && table_function_node.getTableExpressionModifiers()->hasFinal();
-    return isStorageEligibleForParallelReplicas(table_function_node.getStorage(), has_final, context)
-        && !isNameRebound(table_function_node, context);
+    return isStorageEligibleForParallelReplicas(table_function_node.getStorage(), has_final, context);
 }
 
 bool canRunQueryOnEachReplicaShare(const QueryNode & query_node)
