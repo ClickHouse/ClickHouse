@@ -120,9 +120,7 @@ String CostConfig::dump() const
     obj.set("row_cost", row_cost);
     obj.set("task_start_overhead", task_start_overhead);
     obj.set("filter_column_read_weight", filter_column_read_weight);
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    obj.stringify(oss);
-    return oss.str();
+    return obj.stringify();
 }
 
 namespace ErrorCodes
@@ -197,9 +195,13 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
 {
     const auto [distinct_state_values, distinct_state_bytes] = distinctValuesInHashSets(inputs);
+    const Float64 bytes_per_group = inputs.output_stats.estimated_bytes_per_row;
+    Float64 written_groups = inputs.output_stats.estimated_row_count;
+    if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step))
+        written_groups = divide_by * aggregating_step->estimateWrittenGroups(written_groups / divide_by, bytes_per_group);
     Cost cost;
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
-                 + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
+                 + written_groups * bytes_per_group
                  + inputs.config.row_cost * distinct_state_values + distinct_state_bytes
                  + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;
