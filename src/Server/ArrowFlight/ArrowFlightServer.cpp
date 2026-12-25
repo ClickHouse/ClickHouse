@@ -1392,12 +1392,13 @@ arrow::Status ArrowFlightServer::DoAction(
             auto query_id = request.info->app_metadata();
             auto result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kNotCancellable};
 
-            /// The queries of the session are registered under the session context's user.
-            const auto user_name = session->tryGetSessionUserName();
-            if (!query_id.empty() && user_name)
+            /// The queries of the session are registered under the session context's user, whose name another user can reuse.
+            const auto user_id = session->sessionOrGlobalContext()->getUserID();
+            auto & process_list = server.context()->getProcessList();
+            const auto own_query = (!query_id.empty() && user_id) ? process_list.tryGetOwnRunningQuery(query_id, *user_id) : std::nullopt;
+            if (own_query)
             {
-                auto & process_list = server.context()->getProcessList();
-                auto cancel_result = process_list.sendCancelToQuery(query_id, *user_name);
+                auto cancel_result = process_list.sendCancelToQuery(query_id, own_query->user, *user_id);
                 if (cancel_result == CancellationCode::CancelSent)
                 {
                     result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kCancelled};
