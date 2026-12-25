@@ -1153,7 +1153,7 @@ Since version 27.1, a document can be read into these columns:
 
 - `Tuple` with element names. Fields are matched by name. A missing or null field gets the default value. Other fields are ignored.
 - `Map`. The field names are the keys.
-- `JSON`. The types are inferred as for JSON text: a string with a date also becomes a date, and doubles without a fraction become `Int64`. MongoDB dates become `DateTime64(9)`, or `String` outside the range of this type. For a typed path use `DateTime` or `DateTime64`, not `Date`.
+- `JSON`. The types are inferred as for JSON text: a string with a date also becomes a date, and doubles without a fraction become `Int64`. If `date_time_input_format` is `basic`, `best_effort` is used instead. MongoDB dates become `DateTime64(9)`, or `String` outside the range of this type. For a typed path use `DateTime` or `DateTime64`, not `Date`.
 
 Use `Array(Tuple(...))`, `Array(Map(...))` or `Array(JSON)` for an array of documents.
 

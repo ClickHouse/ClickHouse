@@ -110,6 +110,7 @@ $CLIENT -q "
     $(nested "dynamicType(json.date), json.date::DateTime64(3, 'UTC')" 'json JSON') SETTINGS date_time_input_format = 'basic';
     $(nested 'us_date.text, us_date.date' 'us_date JSON') SETTINGS date_time_input_format = 'best_effort';
     $(nested 'us_date.text, us_date.date' 'us_date JSON') SETTINGS date_time_input_format = 'best_effort_us';
+    $(nested 'us_date.text, us_date.date' 'us_date JSON') SETTINGS date_time_input_format = 'basic';
 
     $(nested '*' 'repeated JSON'); -- { serverError INCORRECT_DATA }
     $(nested '*' 'repeated JSON') SETTINGS type_json_skip_duplicated_paths = 1;"
