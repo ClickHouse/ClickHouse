@@ -579,7 +579,7 @@ private:
                 bytea_columns = describeByteaColumns(tx, describe_query);
         }
 
-        bool isBytea(size_t column) const { return column < bytea_columns.size() && bytea_columns[column]; }
+        [[nodiscard]] bool isBytea(size_t column) const { return column < bytea_columns.size() && bytea_columns[column]; }
 
         virtual ~Inserter() = default;
 

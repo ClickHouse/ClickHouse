@@ -2082,7 +2082,7 @@ def test_postgres_bytea(started_cluster):
         == "1\tDEADBEEF\t005C\n2\t616263\t\n3\t\\N\t\\N\n"
     )
     node1.query(
-        f"""INSERT INTO test.test_bytea_copy (id, b, f, a)
+        """INSERT INTO test.test_bytea_copy (id, b, f, a)
         SELECT 5, 'x', 'yz', [] SETTINGS postgresql_decode_bytea = 1"""
     )
     node1.query(
