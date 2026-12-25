@@ -80,7 +80,7 @@ def check():
     signal.signal(signal.SIGALRM, _raise_selection_timeout)
     signal.alarm(PREHOOK_SELECTION_TIMEOUT_SECONDS)
     try:
-        payload = run_perf_prehook_selection(info)
+        payload = run_perf_prehook_selection(info, int(options[-1].split("/")[1]))
     except _SelectionTimeout as ex:
         payload = {"status": "cidb_timeout", "message": str(ex)}
         print(f"WARNING: [{info.job_name}] performance selection timed out: {ex}")
