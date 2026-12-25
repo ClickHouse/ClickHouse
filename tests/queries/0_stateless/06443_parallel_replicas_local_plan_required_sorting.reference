@@ -1,0 +1,15 @@
+-- multiway merge join, query-based
+1000	499500
+1	3
+-- multiway merge join, plan-based
+1000	499500
+1	3
+-- two-table merge join and inequality join
+1	2
+1	2
+-- DISTINCT in order below a merge join, plan-based
+10
+1	3
+-- DISTINCT in order below a merge join, query-based
+10
+1	3
