@@ -2107,7 +2107,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
             return {};
 
-        for (const auto & sizes_source : getNestedSizesSources(
+        for (const auto & sizes_source : getNestedSizesSourcesInPart(
                  {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
                  /*share_nested_offsets=*/ true))
         {

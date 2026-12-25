@@ -309,7 +309,7 @@ const NameSet * IMergeTreeReader::tryGetNestedSizesSourcesInPart(const String & 
         const bool for_data_mutation = alter_conversions && alter_conversions->mayServeDataMutation();
 
         /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
-        auto sizes_sources = getNestedSizesSources(
+        auto sizes_sources = getNestedSizesSourcesInPart(
             requested_nested_names,
             for_data_mutation ? getStoredColumns() : storage_snapshot->metadata->getColumns(),
             data_part_info_for_read->getColumnsDescription(),

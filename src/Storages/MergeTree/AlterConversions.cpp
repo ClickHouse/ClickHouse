@@ -762,7 +762,7 @@ void MutationCounters::assertNotNegative() const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "On-fly metadata mutations counter is negative ({})", num_metadata);
 }
 
-std::vector<NestedSizesSource> getNestedSizesSources(
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
     const NameSet & nested_names,
     const ColumnsDescription & columns,
     const ColumnsDescription & part_columns,
