@@ -1,4 +1,5 @@
 #include <Columns/ColumnIndex.h>
+#include <Common/iota.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
@@ -42,6 +43,18 @@ namespace
 [[noreturn]] NO_INLINE void throwUnexpectedSizeOfIndexType(size_t size_of_type)
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type: {}", size_of_type);
+}
+
+/// Whether every index of `[begin, end)` is equal to the previous one or is greater by one. The difference wraps
+/// around on purpose when an index goes back to an earlier row: then it is large and the check fails. The wraparound
+/// keeps the loop free of branches, so that it vectorizes.
+template <typename IndexType>
+NO_SANITIZE_UNSIGNED_OVERFLOW bool indexesAreConsecutive(const IndexType * data, size_t begin, size_t end)
+{
+    bool consecutive = true;
+    for (size_t i = begin; i < end; ++i)
+        consecutive &= static_cast<IndexType>(data[i] - data[i - 1]) <= 1;
+    return consecutive;
 }
 
 }
@@ -504,6 +517,29 @@ void ColumnIndex::insertIndexesRange(size_t start, size_t length)
     checkSizeOfType();
 }
 
+void ColumnIndex::insertIndexes(const UInt32 * new_indexes, size_t length, size_t max_index)
+{
+    if (length == 0)
+        return;
+
+    while (max_index > getMaxIndexForCurrentType())
+        expandType();
+
+    auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        auto & indexes_data = getIndexesData<CurIndexType>();
+        const size_t old_size = indexes_data.size();
+        indexes_data.resize(old_size + length);
+        CurIndexType * out = indexes_data.data() + old_size;
+        for (size_t i = 0; i < length; ++i)
+            out[i] = static_cast<CurIndexType>(new_indexes[i]);
+    };
+
+    callForType(std::move(insert), size_of_type);
+
+    checkSizeOfType();
+}
+
 void ColumnIndex::resizeAssumeReserve(size_t n)
 {
     auto resize = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
@@ -553,6 +589,57 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
     auto find = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         const auto & data = getIndexesData<CurIndexType>();
+
+        /// The rows of the indexed data are often used all, and in their order: the first use of a row comes after
+        /// the first use of the previous one. It is so for a column whose equal values were found while it was read
+        /// and for a block that a join has replicated. Then the positions are the indexes, and it is found out
+        /// without a table. The first row is used first then.
+        if (num_rows != 0 && indexed_data_size <= num_rows && data[start] == 0)
+        {
+            /// A join or an array join repeats every row in place, so every index is equal to the previous one or is
+            /// greater by one. This is checked first, because the check vectorizes, while the general one below goes
+            /// through a chain of dependent operations, which is slower than the table. It stops at the first chunk
+            /// where an index goes back to an earlier row.
+            static constexpr size_t chunk_size = 256;
+            bool consecutive = true;
+            for (size_t chunk_begin = 1; consecutive && chunk_begin < num_rows; chunk_begin += chunk_size)
+            {
+                const size_t chunk_end = std::min(num_rows, chunk_begin + chunk_size);
+                consecutive = indexesAreConsecutive(data.data() + start, chunk_begin, chunk_end);
+            }
+
+            if (consecutive)
+            {
+                /// Otherwise the last rows of the indexed data are not used.
+                if (static_cast<size_t>(data[start + num_rows - 1]) + 1 == indexed_data_size)
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        positions_data[i] = static_cast<UInt32>(data[start + i]);
+                    rows.resize(indexed_data_size);
+                    iota(rows.data(), rows.size(), UInt64(0));
+                    return;
+                }
+            }
+            else
+            {
+                size_t next_row = 0;
+                bool in_order = true;
+                for (size_t i = 0; i < num_rows; ++i)
+                {
+                    const size_t row = data[start + i];
+                    in_order &= row <= next_row;
+                    next_row += row == next_row;
+                    positions_data[i] = static_cast<UInt32>(row);
+                }
+
+                if (in_order && next_row == indexed_data_size)
+                {
+                    rows.resize(indexed_data_size);
+                    iota(rows.data(), rows.size(), UInt64(0));
+                    return;
+                }
+            }
+        }
 
         /// A table of positions by the row of the indexed data. But the indexed data may be much larger than the range
         /// (the right table of a join, which all blocks share): then the table would take its memory and time for every range.

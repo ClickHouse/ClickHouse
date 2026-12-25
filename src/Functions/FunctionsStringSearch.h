@@ -231,6 +231,15 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments) const override
+    {
+        [[maybe_unused]] const size_t needle_argument = argument_order == ArgumentOrder::HaystackNeedle ? 1 : 0;
+        if constexpr (requires { Impl::isCostlyPerValue(arguments, needle_argument); })
+            return Impl::isCostlyPerValue(arguments, needle_argument);
+        else
+            return false;
+    }
+
     [[nodiscard]] bool isBooleanValued() const override
     {
         if constexpr (requires { Impl::is_boolean_valued; })

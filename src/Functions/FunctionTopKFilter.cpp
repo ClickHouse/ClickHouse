@@ -1,5 +1,6 @@
 #include <Functions/FunctionTopKFilter.h>
 #include <Columns/Collator.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -114,6 +115,12 @@ public:
     /// The default implementation would convert a sparse argument to a full column on every call.
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
 
+    /// The default implementation calculates a function on the nested column of a replicated argument only if
+    /// the function is deterministic, and this one is not, because the threshold changes between the calls.
+    /// So it would copy every value into a full column on every call. Within one call the threshold is one,
+    /// and the values of the nested column are compared with it once.
+    [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const override { return false; }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (input_rows_count == 0)
@@ -164,6 +171,19 @@ private:
 
     ColumnPtr compare(const ColumnWithTypeAndName & argument, const Field & current_threshold, size_t input_rows_count, Mode mode) const
     {
+        if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(argument.column.get()))
+        {
+            const auto & nested_column = column_replicated->getNestedColumn();
+            /// After a filter the rows may refer to a small part of the nested column: then only they are compared.
+            if (nested_column->size() > input_rows_count)
+                return compare(
+                    {column_replicated->convertToFullColumnIfReplicated(), argument.type, argument.name},
+                    current_threshold, input_rows_count, mode);
+
+            auto nested_result = compare({nested_column, argument.type, argument.name}, current_threshold, nested_column->size(), mode);
+            return nested_result->index(*column_replicated->getIndexesColumn(), 0);
+        }
+
         /// The stored values of a sparse column start with its default value.
         if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(argument.column.get()))
         {

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 
@@ -251,6 +252,12 @@ size_t MergeTreeRangeReader::DelayedStream::finalize(MutableColumns & columns, C
         {
             MutableColumns tmp_columns(columns.size());
             Columns tmp_shared_columns(columns.size());
+
+            /// The values of these rows are not needed, and the filter of the rows of the block is not about them.
+            const auto rows_filter = merge_tree_reader->getRowsFilter();
+            merge_tree_reader->setRowsFilter({.skip_all = true});
+            SCOPE_EXIT({ merge_tree_reader->setRowsFilter(rows_filter); });
+
             readRows(tmp_columns, tmp_shared_columns, current_offset);
         }
     }
@@ -1216,18 +1223,54 @@ static size_t getBytesInColumn(const IColumn & column)
         return getBytesInColumn(values)
             + offsets.size() * getLengthOfVarInt(offsets.getInt(offsets.size() - 1));
     }
+    else if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(&column))
+    {
+        /// The values that the deduplication on read (`deduplicate_strings_on_read`) did not store twice were read
+        /// from the disk as well. So every row counts with the value it refers to, the same way as in a full column:
+        /// otherwise the limits on the bytes to read would depend on the representation of the column in memory.
+        const size_t num_rows = col_replicated->size();
+        if (num_rows == 0)
+            return 0;
+
+        const IColumn & nested = *col_replicated->getNestedColumn();
+        ColumnUInt64::Container rows_per_value(nested.size(), 0);
+        col_replicated->getIndexes().countRowsInIndexedData(rows_per_value);
+
+        if (const auto * nested_str = typeid_cast<const ColumnString *>(&nested))
+        {
+            const auto & nested_offsets = nested_str->getOffsets();
+            size_t chars_size = 0;
+            for (size_t i = 0; i < rows_per_value.size(); ++i)
+                chars_size += rows_per_value[i] * (nested_offsets[i] - nested_offsets[static_cast<ssize_t>(i) - 1]);
+
+            /// The last offset of the full column would be the size of its chars (see above).
+            return chars_size + num_rows * getLengthOfVarUInt(chars_size);
+        }
+
+        size_t bytes = 0;
+        for (size_t i = 0; i < rows_per_value.size(); ++i)
+            bytes += rows_per_value[i] * nested.byteSizeAt(i);
+        return bytes;
+    }
     else
     {
         return column.byteSize();
     }
 }
 
-static size_t getTotalBytesInColumns(const Columns & columns)
+static size_t getTotalBytesInColumns(const Columns & columns, const IMergeTreeReader & reader)
 {
     size_t total_bytes = 0;
-    for (const auto & column : columns)
+    for (size_t pos = 0; pos < columns.size(); ++pos)
     {
-        if (column)
+        const auto & column = columns[pos];
+        if (!column)
+            continue;
+
+        /// A reader that deduplicated the values of a column has counted the bytes while reading them.
+        if (const auto bytes = reader.tryGetBytesReadIntoDeduplicatedColumn(pos, *column))
+            total_bytes += *bytes;
+        else
             total_bytes += getBytesInColumn(*column);
     }
     return total_bytes;
@@ -1383,7 +1426,7 @@ MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
         }
     }
 
-    result.addNumBytesRead(getTotalBytesInColumns(result.columns));
+    result.addNumBytesRead(getTotalBytesInColumns(result.columns, *merge_tree_reader));
 
     return result;
 }
@@ -1619,6 +1662,26 @@ Columns MergeTreeRangeReader::continueReadingChain(ReadResult & result, size_t &
     MutableColumns read_columns(merge_tree_reader->numColumnsInResult());
     Columns shared_columns(read_columns.size());
 
+    /// If the previous steps have filtered the rows of the block, the columns of this step are filtered right
+    /// after they are read (see `MergeTreeReadersChain::executeActionsBeforePrewhere`), so the values of the rows
+    /// that did not pass are not needed. A reader that can skip the work on such values is told which they are.
+    const bool rows_are_filtered = merge_tree_reader->usesRowsFilter()
+        && result.final_filter.present()
+        && result.num_rows != result.total_rows_per_granule
+        && result.final_filter.size() == result.total_rows_per_granule
+        && result.final_filter.countBytesInFilter() == result.num_rows;
+
+    if (rows_are_filtered)
+    {
+        const auto filter = result.final_filter.getData();
+        merge_tree_reader->setRowsFilter({.data = filter.data(), .size = filter.size(), .num_needed = result.num_rows});
+    }
+
+    SCOPE_EXIT({
+        if (rows_are_filtered)
+            merge_tree_reader->setRowsFilter({});
+    });
+
     const auto & rows_per_granule = result.rows_per_granule;
     const auto & started_ranges = result.started_ranges;
 
@@ -1667,7 +1730,7 @@ Columns MergeTreeRangeReader::continueReadingChain(ReadResult & result, size_t &
     fillVirtualColumns(columns, result);
 
     updatePerformanceCounters(num_rows);
-    result.addNumBytesRead(getTotalBytesInColumns(columns));
+    result.addNumBytesRead(getTotalBytesInColumns(columns, *merge_tree_reader));
 
     return columns;
 }

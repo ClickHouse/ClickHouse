@@ -41,6 +41,11 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return Regexps::isCostlyPerValue(arguments, 1, /*searches_required_substring=*/ false);
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String, const String, [Integer]) -> String";

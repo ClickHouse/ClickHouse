@@ -17,6 +17,12 @@ namespace
 
 struct ExtractImpl
 {
+    /// See `IFunctionBase::isCostlyPerValue`. The pattern is the second argument.
+    static bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments)
+    {
+        return Regexps::isCostlyPerValue(arguments, 1, /*searches_required_substring=*/ true);
+    }
+
 #ifndef NDEBUG
     /// Assert that the JIT-compiled extraction agrees with RE2 for every row. Debug builds only.
     static void verifyExtractAgainstRE2(
