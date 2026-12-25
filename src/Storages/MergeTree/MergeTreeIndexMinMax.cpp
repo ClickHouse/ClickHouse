@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 
 #include <base/arithmeticOverflow.h>
@@ -206,7 +207,16 @@ namespace
 
 KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
 {
-    return KeyCondition{filter_dag, context, index.column_names, index.expression};
+    /// A `NOT IN` atom can skip only a granule that holds one value.
+    return KeyCondition{
+        filter_dag,
+        context,
+        index.column_names,
+        index.expression,
+        /* single_point_ = */ false,
+        /* skip_analysis_ = */ false,
+        /* require_ready_sets_ = */ false,
+        /* require_ready_sets_for_not_in_ = */ true};
 }
 
 }
@@ -263,6 +273,21 @@ MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
 {
     ActionsDAGWithInversionPushDown filter_dag(predicate, context, /* boolean_context */ true);
     return std::make_shared<MergeTreeIndexConditionMinMax>(index, filter_dag, context);
+}
+
+bool MergeTreeIndexMinMax::mayBeUsefulForFilter(const NameSet & filter_leaf_names) const
+{
+    if (!index.expression)
+        return true;
+    /// `KeyCondition` matches a filter node to a key subexpression by name: a leaf is named by its result name,
+    /// any other node `f(...)`. Without a match the condition has no key atom and is never useful.
+    for (const auto & action : index.expression->getActions())
+    {
+        const auto & name = action.node->result_name;
+        if (name.ends_with(')') || filter_leaf_names.contains(name))
+            return true;
+    }
+    return false;
 }
 
 MergeTreeIndexFormat MergeTreeIndexMinMax::getPhysicalFormat(

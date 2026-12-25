@@ -539,6 +539,11 @@ public:
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
     void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
 
+    using NodeNameToNode = std::unordered_map<std::string_view, const Node *>;
+    /// `node_name_to_node` indexes this DAG's nodes by name: built if empty, extended with the merged nodes,
+    /// so it can be reused for the next merge into this DAG as long as nothing else changes the DAG in between.
+    void mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr);
+
     /// Union current nodes with second dag without any matching of inputs and outputs.
     void unite(ActionsDAG && second);
 
@@ -552,7 +557,7 @@ public:
     ///   initial DAG    : (a, b, c, d, e) -> (w, x, y, z)  | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 3 4 5 6 w x y z
     ///   split (first)  : (a, c, d) -> (i, j, k, w, y)     | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 b 3 4 5 e 6 i j k w y
     ///   split (second) : (i, j, k, y, b, e) -> (x, y, z)  | 1 2 b 3 4 5 e 6 i j k w y  ->  1 2 3 4 5 6 w x y z
-    [[nodiscard]] SplitResult split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
+    [[nodiscard]] SplitResult split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
 
     /// Splits actions into two parts. Returned first half may be swapped with ARRAY JOIN.
     [[nodiscard]] SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;
