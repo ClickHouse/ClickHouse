@@ -15,4 +15,6 @@ done | $CLICKHOUSE_LOCAL
 
 # The offsets at the end of this file are from the start of its second recording, so they find the summary section of the first one.
 cat "$TMP_DIR/valid/recording.mcap" "$TMP_DIR/valid/recording.mcap" > "$TMP_DIR/two_recordings.mcap"
-$CLICKHOUSE_LOCAL -q "SELECT * FROM file('$TMP_DIR/two_recordings.mcap', MCAPMetadata); -- { serverError INCORRECT_DATA }"
+$CLICKHOUSE_LOCAL -q "
+SELECT * FROM file('$TMP_DIR/two_recordings.mcap', MCAPMetadata); -- { serverError INCORRECT_DATA }
+SELECT chunks FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAPMetadata); -- { serverError INCORRECT_DATA }"

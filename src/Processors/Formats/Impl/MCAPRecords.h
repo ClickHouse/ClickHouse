@@ -2,6 +2,7 @@
 
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <IO/ByteRange.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 
@@ -95,6 +96,8 @@ public:
     std::string_view readPrefixed() { return take(read<UInt32>()); }
     MCAPRecordFields readNested() { return {readPrefixed(), name}; }
     MCAPMap readMap();
+    /// The place of other records, which must be inside `section`.
+    ByteRange readRange(ByteRange section);
 
     MCAPRecordHeader readHeader()
     {

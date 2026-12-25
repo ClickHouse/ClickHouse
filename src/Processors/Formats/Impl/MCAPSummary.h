@@ -26,8 +26,7 @@ struct MCAPChunkIndex
 {
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
-    UInt64 offset = 0;
-    UInt64 length = 0;
+    ByteRange range;
     StringWithMemoryTracking compression;
     UInt64 compressed_size = 0;
     UInt64 uncompressed_size = 0;
@@ -37,8 +36,7 @@ struct MCAPChunkIndex
 
 struct MCAPAttachmentIndex
 {
-    UInt64 offset = 0;
-    UInt64 length = 0;
+    ByteRange range;
     UInt64 log_time = 0;
     UInt64 data_size = 0;
     StringWithMemoryTracking name;

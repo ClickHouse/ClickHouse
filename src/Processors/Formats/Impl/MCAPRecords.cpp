@@ -37,6 +37,17 @@ MCAPMap MCAPRecordFields::readMap()
     return res;
 }
 
+ByteRange MCAPRecordFields::readRange(ByteRange section)
+{
+    const auto offset = read<UInt64>();
+    const auto length = read<UInt64>();
+    if (offset < section.offset || offset > section.end() || length > section.end() - offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Damaged MCAP file: a {} refers to {} bytes at {}, which are not between {} and {}",
+            name, length, offset, section.offset, section.end());
+    return {offset, length};
+}
+
 MCAPSchema readMCAPSchema(std::string_view record)
 {
     MCAPRecordFields fields(record, "Schema record");

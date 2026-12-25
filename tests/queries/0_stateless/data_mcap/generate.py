@@ -64,6 +64,10 @@ def recording(num_chunks=3, count_channels=True, padding=b""):
     return data, [group for group in [schema, channel, statistics, chunk_index, attachment_index, metadata_index] if group]
 
 
+def replace_uint64(record, position, value):
+    return record[:position] + struct.pack("<Q", value) + record[position + 8 :]
+
+
 def summary_offsets(data, groups):
     """Return the opcode, the start and the size of each group."""
     starts = [len(data) + sum(map(len, groups[:i])) for i in range(len(groups))]
@@ -108,6 +112,7 @@ write("valid/long", *recording(num_chunks=6000))
 
 # Can be read only without the `chunks` column.
 write("damaged_chunk_index", data, [schema, channel, statistics, pack_record(0x08, b""), attachment_index, metadata_index])
+write("chunk_outside_of_data", data, [*groups[:3], replace_uint64(chunk_index, 25, start), attachment_index, metadata_index])
 
 # Each of these files differs from `valid/recording.mcap` in one place.
 write("malformed/start_magic", bytes(len(MAGIC)) + data[len(MAGIC) :], groups)
@@ -122,5 +127,7 @@ write("malformed/part_of_a_record", data, [*groups, b"\x0d"])
 write("malformed/record_size", data, [struct.pack("<BQ", 0x03, 1 << 62), *groups[1:]])
 write("malformed/string_size", data, [schema, pack_record(0x04, struct.pack("<HHI", 1, 1, 1000)), *groups[2:]])
 write("malformed/zero_opcode", data, [schema + pack_record(0, b""), *groups[1:]])
+write("malformed/attachment_offset", data, [*groups[:4], replace_uint64(attachment_index, 9, start), metadata_index])
+write("malformed/attachment_length", data, [*groups[:4], replace_uint64(attachment_index, 17, (1 << 64) - 1), metadata_index])
 write("malformed/metadata_outside_of_file", data, [*groups[:-1], pack_record(0x0D, struct.pack("<QQ", 1 << 62, 9) + pack_string(b"robot"))])
 write("malformed/metadata_opcode", data, [*groups[:-1], pack_record(0x0D, struct.pack("<QQ", 8, 36) + pack_string(b"robot"))])

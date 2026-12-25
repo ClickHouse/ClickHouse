@@ -190,7 +190,7 @@ Array getAttachments(const MCAPSummary & summary)
     for (const auto & attachment : summary.attachments)
         res.push_back(Tuple{
             toField(attachment.name), toField(attachment.media_type), toTimeField(attachment.log_time),
-            attachment.data_size, attachment.offset, attachment.length});
+            attachment.data_size, attachment.range.offset, attachment.range.size});
     return res;
 }
 
@@ -214,8 +214,8 @@ void insertChunks(IColumn & column, const MCAPSummary & summary)
     {
         message_start_time.push_back(mcapTimeToDateTime64(index.message_start_time));
         message_end_time.push_back(mcapTimeToDateTime64(index.message_end_time));
-        offset.push_back(index.offset);
-        length.push_back(index.length);
+        offset.push_back(index.range.offset);
+        length.push_back(index.range.size);
         compression.insertData(index.compression.data(), index.compression.size());
         compressed_size.push_back(index.compressed_size);
         uncompressed_size.push_back(index.uncompressed_size);
