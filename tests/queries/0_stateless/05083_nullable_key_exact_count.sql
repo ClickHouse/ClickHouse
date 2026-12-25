@@ -141,7 +141,7 @@ SELECT count() FROM t_null_set_all WHERE x NOT IN (0) SETTINGS use_lightweight_p
 SELECT count() FROM t_null_set_all WHERE x NOT IN (0) SETTINGS optimize_use_implicit_projections = 0;
 
 -- The `global` spellings are separate entries of the key condition's atom table, so they take the
--- exemption separately: these two arms are the same reads as above under `GLOBAL IN` and `GLOBAL NOT IN`.
+-- exemption separately: these two cases are the same reads as above under `GLOBAL IN` and `GLOBAL NOT IN`.
 SELECT 'the global spelling of a set holding only NULL';
 SELECT count() > 0 FROM (EXPLAIN projections = 1 SELECT count() FROM t_null_set WHERE x GLOBAL IN (SELECT arrayJoin(CAST([NULL], 'Array(Nullable(UInt64))')))) WHERE explain ILIKE '%exact count optimization is applied%' SETTINGS use_lightweight_primary_key_index_analysis = 0;
 SELECT count() FROM t_null_set WHERE x GLOBAL IN (SELECT arrayJoin(CAST([NULL], 'Array(Nullable(UInt64))'))) SETTINGS use_lightweight_primary_key_index_analysis = 0;
