@@ -173,7 +173,7 @@ static bool isCurrentManifestListAboveThreshold(
 {
     LoggerPtr log = getLogger("IcebergCompaction::isCurrentManifestListAboveThreshold");
 
-    if (!metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (!metadata_object->has(Iceberg::f_current_snapshot_id) || metadata_object->isNull(Iceberg::f_current_snapshot_id))
         return false;
     Int64 current_snapshot_id = metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
     if (current_snapshot_id < 0)
@@ -581,7 +581,7 @@ static bool writeConsolidatedManifestFile(
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage, ContextPtr context,
     SharedHeader sample_block_,
-    String write_format,
+    const String & write_format,
     CompressionMethod compression_method,
     const DataLakeStorageSettings & data_lake_settings,
     std::shared_ptr<DataLake::ICatalog> catalog,
@@ -590,7 +590,7 @@ static bool writeConsolidatedManifestFile(
     auto log = getLogger("IcebergManifestConsolidation");
 
     // Derive current snapshot info directly from the metadata file.
-    if (!metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (!metadata_object->has(Iceberg::f_current_snapshot_id) || metadata_object->isNull(Iceberg::f_current_snapshot_id))
     {
         LOG_INFO(log, "No current snapshot found, skipping manifest consolidation");
         return true;
@@ -916,7 +916,7 @@ static bool writeMetadataFiles(
     ObjectStoragePtr object_storage,
     ContextPtr context,
     SharedHeader sample_block_,
-    String write_format,
+    const String & write_format,
     String table_path,
     IcebergColumnSketches * column_sketches)
 {
@@ -1172,7 +1172,7 @@ static bool writeMetadataFiles(
     /// The current snapshot holds every rewritten row.
     /// TODO: keep the statistics of the retained snapshots, whose files `clearOldFiles` deletes.
     std::optional<String> statistics_file_path;
-    if (column_sketches && metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (column_sketches && metadata_object->has(Iceberg::f_current_snapshot_id) && !metadata_object->isNull(Iceberg::f_current_snapshot_id))
         if (auto current = snapshot_id_to_snapshot.find(metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id));
             current != snapshot_id_to_snapshot.end())
             statistics_file_path = writeIcebergTableStatisticsNdv(
