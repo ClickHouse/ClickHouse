@@ -16,6 +16,7 @@
 #include <Access/Common/AccessFlags.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
@@ -1601,6 +1602,7 @@ namespace
             const ContextPtr & context_)
             : WithContext(context_)
             , archive_info(archive_info_)
+            , query_status(context_->getProcessListElementSafe())
             , format(std::move(format_))
             , compression_method(compression_method_)
             , format_settings(format_settings_)
@@ -1627,6 +1629,9 @@ namespace
             std::unique_ptr<ReadBuffer> read_buf;
             while (true)
             {
+                if (query_status)
+                    query_status->checkTimeLimit();
+
                 if (current_archive_index == archive_info.paths_to_archives.size())
                 {
                     if (is_first)
@@ -1714,6 +1719,7 @@ namespace
                     auto entry_position = entry_positions.onEntry(*filename);
                     while (!archive_info.filter(*filename))
                     {
+                        checkTimeLimitDuringEnumeration(current_entry_index);
                         if (!file_enumerator->nextFile())
                         {
                             archive_reader = nullptr;
@@ -1826,6 +1832,7 @@ namespace
             file_enumerator = archive_reader->firstFile();
             for (size_t i = 0; file_enumerator && i < current_entry_index; ++i)
             {
+                checkTimeLimitDuringEnumeration(i);
                 if (!file_enumerator->nextFile())
                     file_enumerator.reset();
             }
@@ -1881,7 +1888,14 @@ namespace
             return std::nullopt;
         }
 
+        void checkTimeLimitDuringEnumeration(size_t index) const
+        {
+            if (query_status && index % 256 == 0)
+                query_status->checkTimeLimit();
+        }
+
         const StorageFile::ArchiveInfo & archive_info;
+        const QueryStatusPtr query_status;
 
         size_t current_archive_index = 0;
 
