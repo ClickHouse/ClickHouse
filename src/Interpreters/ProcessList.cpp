@@ -195,6 +195,7 @@ ProcessList::EntryPtr ProcessList::insert(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query id cannot be empty");
 
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
+    const IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
     std::shared_ptr<QueryStatus> query;
 
     // Acquire a query slot and a memory reservation from the resource scheduler if necessary.
@@ -228,7 +229,10 @@ ProcessList::EntryPtr ProcessList::insert(
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
                 query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
         }
-        String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+        /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+        String memory_reservation_resource_name;
+        if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
+            memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
             // The same for a resource being recreated: run without a reservation
@@ -243,8 +247,6 @@ ProcessList::EntryPtr ProcessList::insert(
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
         auto & lock = locker.getUnderlyingLock();
-        IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
-
         const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
         if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
         {
@@ -682,7 +684,7 @@ void QueryStatus::ExecutorHolder::remove()
     executor = nullptr;
 }
 
-CancellationCode QueryStatus::cancelQuery(CancelReason reason, std::exception_ptr exception)
+CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::exception_ptr & exception)
 {
     {
         std::lock_guard<std::mutex> lock(cancel_mutex);
