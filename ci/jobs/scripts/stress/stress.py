@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import os
+import queue
 import random
 import re
 import shlex
@@ -1151,6 +1152,56 @@ def make_query_command(query: str) -> str:
     )
 
 
+def detach_databases_in_background(
+    databases: List[str], max_clients: int
+) -> Tuple[List[threading.Thread], "queue.SimpleQueue[str]"]:
+    """`DETACH DATABASE` each of `databases` in daemon threads, with at most `max_clients` clients at a
+    time: each client is a whole `clickhouse` process, charged to the memory of the server's container.
+    Returns the threads and the queue of the databases not issued yet."""
+    pending: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+    for database in databases:
+        pending.put(database)
+
+    def detach() -> None:
+        while True:
+            try:
+                database = pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                call(make_query_command(f"DETACH DATABASE {database}"), shell=True)
+            except OSError as ex:
+                logging.error("Failed to start DETACH DATABASE %s: %s", database, ex)
+
+    workers = [
+        threading.Thread(target=detach, daemon=True)
+        for _ in range(min(max_clients, len(databases)))
+    ]
+    for worker in workers:
+        worker.start()
+    return workers, pending
+
+
+def stop_detaching(
+    workers: List[threading.Thread], pending: "queue.SimpleQueue[str]", timeout: float
+) -> bool:
+    """Issue no more `DETACH DATABASE` and wait up to `timeout` seconds for the clients still running.
+    Returns whether all of them exited."""
+    left = 0
+    while True:
+        try:
+            pending.get_nowait()
+        except queue.Empty:
+            break
+        left += 1
+    if left:
+        logging.warning("%d databases stay attached: DETACH did not keep up", left)
+    deadline = time.time() + timeout
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.time()))
+    return not any(worker.is_alive() for worker in workers)
+
+
 def serving_server_pid() -> str:
     """The PID of the process that serves. With the filesystem isolation and `CAP_SYS_ADMIN`, the pid file has the PID
     of its supervisor, whose child is the init of the PID namespace, whose child is the watchdog or the server."""
@@ -1169,7 +1220,7 @@ def serving_server_pid() -> str:
     return pid
 
 
-def prepare_for_hung_check(drop_databases: bool) -> bool:
+def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
     # FIXME this function should not exist, but...
 
     # We attach gdb to clickhouse-server before running tests
@@ -1238,6 +1289,8 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
         )
     )
 
+    detach_workers: List[threading.Thread] = []
+    unissued: "queue.SimpleQueue[str]" = queue.SimpleQueue()
     if drop_databases:
         for i in range(5):
             try:
@@ -1255,13 +1308,6 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
                     .strip()
                     .split()
                 )
-                for db in databases:
-                    if db in KEEP_DATABASES:
-                        continue
-                    command = make_query_command(f"DETACH DATABASE {db}")
-                    # we don't wait for drop
-                    # pylint:disable-next=consider-using-with
-                    Popen(command, shell=True)
                 break
             except Exception as ex:
                 logging.error(
@@ -1273,25 +1319,45 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
                 "Cannot drop databases after stress tests. Probably server consumed "
                 "too much memory and cannot execute simple queries"
             )
+        detach_workers, unissued = detach_databases_in_background(
+            [db for db in databases if db not in KEEP_DATABASES], max_clients
+        )
 
     # Wait for last queries to finish if any, not longer than 300 seconds
     cutoff_time = time.time() + 300
     while time.time() < cutoff_time:
-        queries = int(
-            check_output(
-                make_query_command(
-                    "SELECT count() FROM system.processes WHERE query NOT LIKE '%FROM system.processes%'"
-                ),
-                shell=True,
-                stderr=STDOUT,
-                timeout=30,
+        try:
+            queries = int(
+                check_output(
+                    make_query_command(
+                        "SELECT count() FROM system.processes WHERE query NOT LIKE '%FROM system.processes%'"
+                    ),
+                    shell=True,
+                    stderr=STDOUT,
+                    timeout=30,
+                )
+                .decode("utf-8")
+                .strip()
             )
-            .decode("utf-8")
-            .strip()
-        )
-        if queries == 0:
-            break
+        except Exception as ex:
+            # A server at its memory limit refuses connections for a few seconds at a time.
+            output = getattr(ex, "output", None) or b""
+            logging.warning(
+                "Failed to count running queries, will retry until the cutoff: %s %s",
+                ex,
+                output.decode("utf-8", errors="replace").strip(),
+            )
+        else:
+            if queries == 0 and not any(worker.is_alive() for worker in detach_workers):
+                break
         time.sleep(1)
+
+    long_running = "elapsed > 300"
+    if detach_workers:
+        if not stop_detaching(detach_workers, unissued, timeout=60):
+            return True
+        # No DETACH client is left, so a DETACH still running is stuck or slow, whatever its age.
+        long_running += " OR query LIKE 'DETACH DATABASE %'"
 
     # Even if all clickhouse-test processes are finished, there are probably some sh scripts,
     # which still run some new queries. Let's ignore them.
@@ -1299,7 +1365,7 @@ def prepare_for_hung_check(drop_databases: bool) -> bool:
         output = (
             check_output(
                 make_query_command(
-                    "SELECT count() FROM system.processes where elapsed > 300"
+                    f"SELECT count() FROM system.processes where {long_running}"
                 ),
                 shell=True,
                 stderr=STDOUT,
@@ -1465,7 +1531,9 @@ def run_stress_test(args: argparse.Namespace) -> None:
     if args.hung_check:
         server_died = False
         try:
-            have_long_running_queries = prepare_for_hung_check(args.drop_databases)
+            have_long_running_queries = prepare_for_hung_check(
+                args.drop_databases, args.num_parallel
+            )
         except ServerDied:
             server_died = True
             status_message = "Server died\tFAIL\t\\N\t\n"

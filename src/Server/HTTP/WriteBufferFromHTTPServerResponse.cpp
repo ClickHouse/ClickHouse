@@ -113,6 +113,13 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     writeHeaderSummary();
     writeExceptionCode();
 
+    /// Without a length or chunks, only closing the connection ends a body (RFC 9112, 6.3).
+    const auto status = response.getStatus();
+    const bool has_body = !is_http_method_head && status >= 200 && status != Poco::Net::HTTPResponse::HTTP_NO_CONTENT
+        && status != Poco::Net::HTTPResponse::HTTP_NOT_MODIFIED;
+    if (has_body && !response.getChunkedTransferEncoding() && !response.hasContentLength())
+        response.setKeepAlive(false);
+
     WriteBufferFromOwnString header;
     response.writeHeaders(header);
     socketSendStr(header.str());
@@ -171,6 +178,12 @@ void WriteBufferFromHTTPServerResponse::onProgress(const Progress & progress, Co
     }
 
     accumulated_progress.incrementPiecewiseAtomically(progress);
+
+    /// Skip updates with nothing to show in X-ClickHouse-Progress: the async_accepted_* counters
+    /// are reported only in the summary. Note that elapsed_ns and memory_usage are not part of `empty`.
+    if (progress.empty() && !progress.elapsed_ns && !progress.memory_usage)
+        return;
+
     if (send_progress && (progress_watch.elapsed() >= send_progress_interval_ms * 1000000))
     {
         accumulated_progress.incrementElapsedNs(progress_watch.elapsed());
