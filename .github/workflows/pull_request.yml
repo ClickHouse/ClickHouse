@@ -6353,7 +6353,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_release_excluded_from_llvm)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_debug:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_debug
     - build_arm_tidy_1_4
@@ -6399,7 +6399,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_debug)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_asan_ubsan:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_asan_ubsan
     - build_arm_tidy_1_4
@@ -6445,7 +6445,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_tsan:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
@@ -6537,7 +6537,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_msan)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_asan_ubsan_function_prop_fuzzer:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_asan_ubsan
     - build_arm_tidy_1_4
@@ -6583,7 +6583,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan, function_prop_fuzzer)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_tsan_function_prop_fuzzer:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
@@ -6675,7 +6675,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_msan, function_prop_fuzzer)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_debug_wyrd:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_debug
     - build_arm_tidy_1_4
@@ -6721,7 +6721,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_debug, wyrd)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_asan_ubsan_wyrd:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_asan_ubsan
     - build_arm_tidy_1_4
@@ -6767,7 +6767,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan, wyrd)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_tsan_wyrd:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
