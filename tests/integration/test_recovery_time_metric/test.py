@@ -2,7 +2,6 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.database_disk import get_database_disk_name
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -10,8 +9,6 @@ node = cluster.add_instance(
     main_configs=["configs/config.xml"],
     stay_alive=True,
 )
-
-FAILPOINT = "database_replicated_pause_after_snapshot_identity_check"
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +43,7 @@ def test_recovery_time_metric(start_cluster):
 
     db_disk_name = get_database_disk_name(node)
     metadata_path = node.query(
-        "SELECT metadata_path FROM system.tables WHERE database='rdb' AND name='t'"
+        f"SELECT metadata_path FROM system.tables WHERE database='rdb' AND name='t'"
     ).strip()
 
     node.exec_in_container(
@@ -64,36 +61,18 @@ def test_recovery_time_metric(start_cluster):
         user="root",
     )
 
-    # The failpoint parks the recovery, so the metric is read while it runs.
-    node.replace_in_config(
-        "/etc/clickhouse-server/config.d/config.xml",
-        f"<{FAILPOINT}>false</{FAILPOINT}>",
-        f"<{FAILPOINT}>true</{FAILPOINT}>",
-    )
-    try:
-        node.restart_clickhouse()
-        node.query(f"SYSTEM WAIT FAILPOINT {FAILPOINT} PAUSE", timeout=60)
-        assert_eq_with_retry(
-            node,
-            "SELECT recovery_time > 0 FROM system.clusters WHERE cluster = 'rdb'",
-            "1",
-        )
-    finally:
-        node.replace_in_config(
-            "/etc/clickhouse-server/config.d/config.xml",
-            f"<{FAILPOINT}>true</{FAILPOINT}>",
-            f"<{FAILPOINT}>false</{FAILPOINT}>",
-        )
-        node.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
+    node.restart_clickhouse()
 
-    assert_eq_with_retry(
-        node,
-        "SELECT is_active IS NOT NULL AND recovery_time IS NULL FROM system.clusters WHERE cluster = 'rdb'",
-        "1",
-        retry_count=60,
-        sleep_time=0.5,
+    ret = int(
+        node.query(
+            """
+            SELECT recovery_time
+            FROM system.clusters
+            WHERE cluster = 'rdb'
+            """
+        ).strip()
     )
-    assert node.query("EXISTS TABLE rdb.t").strip() == "1"
+    assert ret > 0
 
     node.query(
         """

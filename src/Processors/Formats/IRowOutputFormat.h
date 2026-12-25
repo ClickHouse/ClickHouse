@@ -1,18 +1,17 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Processors/Formats/IOutputFormat.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 class IDataType;
-using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
+using DataTypePtr = std::shared_ptr<const IDataType>;
+using DataTypes = std::vector<DataTypePtr>;
 
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
-using Serializations = VectorWithMemoryTracking<SerializationPtr>;
+using Serializations = std::vector<SerializationPtr>;
 
 class WriteBuffer;
 

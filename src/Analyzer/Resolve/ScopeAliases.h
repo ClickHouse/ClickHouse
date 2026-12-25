@@ -2,7 +2,6 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Resolve/IdentifierLookup.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -24,7 +23,7 @@ struct ScopeAliases
     /// Cloned resolved expressions with aliases that must be removed
     QueryTreeNodes node_to_remove_aliases;
 
-    UnorderedMapWithMemoryTracking<std::string, DataTypePtr> alias_name_to_expression_type;
+    std::unordered_map<std::string, DataTypePtr> alias_name_to_expression_type;
 
     std::unordered_map<std::string, QueryTreeNodePtr> & getAliasMap(IdentifierLookupContext lookup_context)
     {
@@ -51,7 +50,7 @@ struct ScopeAliases
         }
     }
 
-    QueryTreeNodePtr * find(const IdentifierLookup & lookup, FindOption find_option)
+    QueryTreeNodePtr * find(IdentifierLookup lookup, FindOption find_option)
     {
         auto & alias_map = getAliasMap(lookup.lookup_context);
         const std::string * key = &getKey(lookup.identifier, find_option);
@@ -64,7 +63,7 @@ struct ScopeAliases
         return &it->second;
     }
 
-    [[nodiscard]] const QueryTreeNodePtr * find(const IdentifierLookup & lookup, FindOption find_option) const
+    const QueryTreeNodePtr * find(IdentifierLookup lookup, FindOption find_option) const
     {
         return const_cast<ScopeAliases *>(this)->find(lookup, find_option);
     }

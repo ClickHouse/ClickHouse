@@ -5,8 +5,6 @@
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Examples/clickhouse_examples.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 /// How to test:
@@ -16,10 +14,7 @@
 
 using namespace DB;
 
-namespace
-{
-
-MapWithMemoryTracking<TokenType, const char *> hilite =
+std::map<TokenType, const char *> hilite =
 {
     {TokenType::Whitespace, "\033[0;44m"},
     {TokenType::Comment, "\033[1;46m"},
@@ -66,9 +61,8 @@ MapWithMemoryTracking<TokenType, const char *> hilite =
     {TokenType::ErrorMaxQuerySizeExceeded, "\033[0;41m"},
 };
 
-}
 
-int mainEntryExampleLexer(int, char **)
+int main(int, char **)
 {
     String query;
     ReadBufferFromFileDescriptor in(STDIN_FILENO);

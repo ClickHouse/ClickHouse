@@ -1,12 +1,13 @@
 #include <Access/MultipleAccessStorage.h>
 #include <Access/Credentials.h>
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <base/range.h>
 #include <base/insertAtEnd.h>
-#include <ranges>
-#include <algorithm>
+#include <boost/range/adaptor/map.hpp>
+#include <boost/range/adaptor/reversed.hpp>
+#include <boost/range/algorithm/copy.hpp>
+#include <boost/range/algorithm/find.hpp>
 
 
 namespace DB
@@ -48,7 +49,7 @@ void MultipleAccessStorage::shutdown()
 {
     /// It's better to shutdown the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | std::views::reverse)
+    for (const auto & storage : *storages | boost::adaptors::reversed)
     {
         storage->shutdown();
     }
@@ -64,7 +65,7 @@ void MultipleAccessStorage::setStorages(const std::vector<StoragePtr> & storages
 void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 {
     std::lock_guard lock{mutex};
-    if (std::ranges::find(*nested_storages, new_storage) != nested_storages->end())
+    if (boost::range::find(*nested_storages, new_storage) != nested_storages->end())
         return;
     auto new_storages = std::make_shared<Storages>(*nested_storages);
     new_storages->push_back(new_storage);
@@ -74,7 +75,7 @@ void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 void MultipleAccessStorage::removeStorage(const StoragePtr & storage_to_remove)
 {
     std::lock_guard lock{mutex};
-    auto it = std::ranges::find(*nested_storages, storage_to_remove);
+    auto it = boost::range::find(*nested_storages, storage_to_remove);
     if (it == nested_storages->end())
         return;
     size_t index = it - nested_storages->begin();
@@ -88,7 +89,7 @@ void MultipleAccessStorage::removeAllStorages()
 {
     /// It's better to remove the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | std::views::reverse)
+    for (const auto & storage : *storages | boost::adaptors::reversed)
     {
         removeStorage(storage);
     }
@@ -104,7 +105,7 @@ std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
     auto storages = getStoragesInternal();
     std::vector<ConstStoragePtr> res;
     res.reserve(storages->size());
-    std::ranges::copy(*storages, std::back_inserter(res));
+    boost::range::copy(*storages, std::back_inserter(res));
     return res;
 }
 
@@ -252,29 +253,35 @@ StoragePtr MultipleAccessStorage::findExcludingStorage(AccessEntityType type, co
 
 void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, const String & source_storage_name, const String & destination_storage_name)
 {
-    std::lock_guard lock{move_mutex};
     auto source_storage = getStorageByName(source_storage_name);
     auto destination_storage = getStorageByName(destination_storage_name);
 
     auto to_move = source_storage->read(ids);
 
-    /// `removeImpl` rather than `remove`: the entities keep their ids, so nothing may cascade to the
-    /// entities which reference them.
-    VectorWithMemoryTracking<size_t> removed;
-    VectorWithMemoryTracking<size_t> inserted;
+    /// The same name must not refer to entities in different storages, so a move is refused if any storage
+    /// other than the source one already holds the name (e.g. a user of the config with the same name).
+    /// This is checked before anything is removed from the source storage.
+    auto storages = getStoragesInternal();
+    for (const auto & entity : to_move)
+    {
+        for (const auto & other_storage : *storages)
+        {
+            if (other_storage == source_storage)
+                continue;
+            if (other_storage->find(entity->getType(), entity->getName()))
+                throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot move to {} because {} already exists in {}",
+                    entity->formatTypeWithName(), backQuote(destination_storage_name), entity->formatTypeWithName(),
+                    backQuote(other_storage->getStorageName()));
+        }
+    }
+
+    bool need_rollback = false;
+
     try
     {
-        for (size_t i = 0; i != ids.size(); ++i)
-        {
-            if (source_storage->removeImpl(ids[i], /* throw_if_not_exists= */ true))
-                removed.push_back(i);
-        }
-
-        for (size_t i = 0; i != ids.size(); ++i)
-        {
-            if (destination_storage->insert(ids[i], to_move[i], /* replace_if_exists= */ false, /* throw_if_exists= */ true))
-                inserted.push_back(i);
-        }
+        source_storage->remove(ids); // NOLINT
+        need_rollback = true;
+        destination_storage->insert(to_move, ids);
     }
     catch (Exception & e)
     {
@@ -291,52 +298,8 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
 
         e.addMessage("while moving {} from {} to {}", message, source_storage_name, destination_storage_name);
 
-        if (!removed.empty())
-        {
-            String removed_names;
-            for (size_t i : removed)
-            {
-                if (!removed_names.empty())
-                    removed_names += ", ";
-                removed_names += backQuote(to_move[i]->getName());
-            }
-            e.addMessage("After successfully removing {}/{}: {}", removed.size(), ids.size(), removed_names);
-        }
-
-        String rollback_errors;
-        auto add_rollback_error = [&]
-        {
-            if (!rollback_errors.empty())
-                rollback_errors += "; ";
-            rollback_errors += getCurrentExceptionMessage(false);
-        };
-
-        for (size_t i : inserted | std::views::reverse)
-        {
-            try
-            {
-                destination_storage->removeImpl(ids[i], /* throw_if_not_exists= */ false); // NOLINT
-            }
-            catch (...) // Ok: Save a rollback exception and append it to the original exception.
-            {
-                add_rollback_error();
-            }
-        }
-
-        for (size_t i : removed)
-        {
-            try
-            {
-                source_storage->insert(ids[i], to_move[i], /* replace_if_exists= */ false, /* throw_if_exists= */ true);
-            }
-            catch (...) // Ok: Save a rollback exception and append it to the original exception.
-            {
-                add_rollback_error();
-            }
-        }
-
-        if (!rollback_errors.empty())
-            e.addMessage("Rollback failed: {}", rollback_errors);
+        if (need_rollback)
+            source_storage->insert(to_move, ids);
 
         throw;
     }
@@ -432,7 +395,42 @@ void MultipleAccessStorage::reload(ReloadMode reload_mode)
 
 bool MultipleAccessStorage::insertImpl(const UUID & id, const AccessEntityPtr & entity, bool replace_if_exists, bool throw_if_exists, UUID * conflicting_id)
 {
-    auto storage_for_insertion = getStorageForInsertion(entity);
+    std::shared_ptr<IAccessStorage> storage_for_insertion;
+
+    auto storages = getStoragesInternal();
+    for (const auto & storage : *storages)
+    {
+        if (!storage->isReadOnly() || storage->find(entity->getType(), entity->getName()))
+        {
+            storage_for_insertion = storage;
+            break;
+        }
+    }
+
+    if (!storage_for_insertion)
+    {
+        throw Exception(
+            ErrorCodes::ACCESS_STORAGE_FOR_INSERTION_NOT_FOUND,
+            "Could not insert {} because there is no writeable access storage in {}",
+            entity->formatTypeWithName(),
+            getStorageName());
+    }
+
+    /// The same name must not refer to entities in different storages.
+    /// A replacement replaces only an entity of the destination storage, so it is refused too if another storage holds the name.
+    for (const auto & other_storage : *storages)
+    {
+        if (other_storage == storage_for_insertion)
+            continue;
+        if (auto existing_id = other_storage->find(entity->getType(), entity->getName()))
+        {
+            if (conflicting_id)
+                *conflicting_id = *existing_id;
+            if (throw_if_exists || replace_if_exists)
+                throwNameCollisionCannotInsert(entity->getType(), entity->getName(), other_storage->getStorageName());
+            return false;
+        }
+    }
 
     if (storage_for_insertion->insert(id, entity, replace_if_exists, throw_if_exists, conflicting_id))
     {
@@ -442,23 +440,6 @@ bool MultipleAccessStorage::insertImpl(const UUID & id, const AccessEntityPtr & 
     }
 
     return false;
-}
-
-
-StoragePtr MultipleAccessStorage::getStorageForInsertion(const AccessEntityPtr & entity) const
-{
-    auto storages = getStoragesInternal();
-    for (const auto & storage : *storages)
-    {
-        if (!storage->isReadOnly() || storage->find(entity->getType(), entity->getName()))
-            return storage;
-    }
-
-    throw Exception(
-        ErrorCodes::ACCESS_STORAGE_FOR_INSERTION_NOT_FOUND,
-        "Could not insert {} because there is no writeable access storage in {}",
-        entity->formatTypeWithName(),
-        getStorageName());
 }
 
 

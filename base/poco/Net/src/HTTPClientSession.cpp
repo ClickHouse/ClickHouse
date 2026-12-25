@@ -16,12 +16,18 @@
 #include "Poco/Net/HTTPSessionInstantiator.h"
 #include "Poco/Net/HTTPRequest.h"
 #include "Poco/Net/HTTPResponse.h"
+#include "Poco/Net/HTTPHeaderStream.h"
+#include "Poco/Net/HTTPStream.h"
+#include "Poco/Net/HTTPFixedLengthStream.h"
+#include "Poco/Net/HTTPChunkedStream.h"
 #include "Poco/Net/HTTPBasicCredentials.h"
 #include "Poco/Net/NetException.h"
 #include "Poco/NumberFormatter.h"
+#include "Poco/CountingStream.h"
 #include "Poco/RegularExpression.h"
 #include "Poco/Stopwatch.h"
 #include <Poco/Exception.h>
+#include <sstream>
 
 
 using Poco::NumberFormatter;
@@ -42,7 +48,8 @@ HTTPClientSession::HTTPClientSession():
 	_keepAliveTimeout(DEFAULT_KEEP_ALIVE_TIMEOUT, 0),
 	_reconnect(false),
 	_mustReconnect(false),
-	_expectResponseBody(false)
+	_expectResponseBody(false),
+	_responseReceived(false)
 {
 	_proxySessionFactory.registerProtocol("http", new HTTPSessionInstantiator);
 }
@@ -55,7 +62,8 @@ HTTPClientSession::HTTPClientSession(const StreamSocket& socket):
 	_keepAliveTimeout(DEFAULT_KEEP_ALIVE_TIMEOUT, 0),
 	_reconnect(false),
 	_mustReconnect(false),
-	_expectResponseBody(false)
+	_expectResponseBody(false),
+	_responseReceived(false)
 {
 	_proxySessionFactory.registerProtocol("http", new HTTPSessionInstantiator);
 }
@@ -68,7 +76,8 @@ HTTPClientSession::HTTPClientSession(const SocketAddress& address):
 	_keepAliveTimeout(DEFAULT_KEEP_ALIVE_TIMEOUT, 0),
 	_reconnect(false),
 	_mustReconnect(false),
-	_expectResponseBody(false)
+	_expectResponseBody(false),
+	_responseReceived(false)
 {
 	_proxySessionFactory.registerProtocol("http", new HTTPSessionInstantiator);
 }
@@ -81,7 +90,8 @@ HTTPClientSession::HTTPClientSession(const std::string& host, Poco::UInt16 port)
 	_keepAliveTimeout(DEFAULT_KEEP_ALIVE_TIMEOUT, 0),
 	_reconnect(false),
 	_mustReconnect(false),
-	_expectResponseBody(false)
+	_expectResponseBody(false),
+	_responseReceived(false)
 {
 	_proxySessionFactory.registerProtocol("http", new HTTPSessionInstantiator);
 }
@@ -94,7 +104,8 @@ HTTPClientSession::HTTPClientSession(const std::string& host, Poco::UInt16 port,
 	_keepAliveTimeout(DEFAULT_KEEP_ALIVE_TIMEOUT, 0),
 	_reconnect(false),
 	_mustReconnect(false),
-	_expectResponseBody(false)
+	_expectResponseBody(false),
+	_responseReceived(false)
 {
 	_proxySessionFactory.registerProtocol("http", new HTTPSessionInstantiator);
 }
@@ -182,7 +193,7 @@ void HTTPClientSession::setProxyTunnel(bool tunnel)
 void HTTPClientSession::setProxyCredentials(const std::string& username, const std::string& password)
 {
 	_proxyConfig.username = username;
-	_proxyConfig.password.assign(password.begin(), password.end());
+	_proxyConfig.password = password;
 }
 
 
@@ -194,7 +205,7 @@ void HTTPClientSession::setProxyUsername(const std::string& username)
 
 void HTTPClientSession::setProxyPassword(const std::string& password)
 {
-	_proxyConfig.password.assign(password.begin(), password.end());
+	_proxyConfig.password = password;
 }
 
 
@@ -250,19 +261,14 @@ void HTTPClientSession::setLastRequest(Poco::Timestamp time)
 }
 
 
-HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& request, uint64_t * connect_time, uint64_t * first_byte_time)
+std::ostream& HTTPClientSession::sendRequest(HTTPRequest& request, uint64_t * connect_time, uint64_t * first_byte_time)
 {
-	/// The caller sends the body right after the headers: the session has no way to wait for `100 Continue`.
-	if (request.getExpectContinue())
-		throw Poco::NotImplementedException("Expect: 100-continue is not supported by HTTPClientSession::sendRequestHeaders");
-
+	_pRequestStream = 0;
+    _pResponseStream = 0;
 	clearException();
-	/// A new exchange starts: nothing of it has been transferred yet.
-	_requestBodyComplete = false;
-	_responseBodyComplete = false;
-	_responseParser.reset(HTTPHeaderLimits{});
+	_responseReceived = false;
 
-	_keepAliveCurrentRequest += 1;
+    _keepAliveCurrentRequest += 1;
 
 	bool keepAlive = getKeepAlive();
 	if (((connected() && !keepAlive) || mustReconnect()) && !_host.empty())
@@ -270,18 +276,17 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 		close();
 		_mustReconnect = false;
 	}
-	Stopwatch first_byte_watch;
+    Stopwatch first_byte_watch;
 	try
 	{
 		if (!connected())
 			reconnect(connect_time);
-		if (!request.has(HTTPMessage::CONNECTION))
-			request.setKeepAlive(keepAlive);
-		if (keepAlive && !request.getSuppressKeepAliveHeader() && !request.has(HTTPMessage::CONNECTION_KEEP_ALIVE)
-			&& _keepAliveTimeout.totalSeconds() > 0)
-			request.setKeepAliveTimeout(_keepAliveTimeout.totalSeconds(), _keepAliveMaxRequests);
+        if (!request.has(HTTPMessage::CONNECTION))
+            request.setKeepAlive(keepAlive);
+        if (keepAlive && !request.has(HTTPMessage::CONNECTION_KEEP_ALIVE) && _keepAliveTimeout.totalSeconds() > 0)
+            request.setKeepAliveTimeout(_keepAliveTimeout.totalSeconds(), _keepAliveMaxRequests);
 		if (!request.has(HTTPRequest::HOST) && !_host.empty())
-            request.setHost(_host, _port, originScheme());
+			request.setHost(_host, _port);
 		if (!_proxyConfig.host.empty() && !bypassProxy())
 		{
 			request.setURI(proxyRequestPrefix() + request.getURI());
@@ -290,148 +295,152 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 		_reconnect = keepAlive;
 		_expectResponseBody = request.getMethod() != HTTPRequest::HTTP_HEAD;
 		const std::string& method = request.getMethod();
-
-		BodyInfo body;
+        first_byte_watch.restart();
 		if (request.getChunkedTransferEncoding())
 		{
-			body.encoding = BodyEncoding::Chunked;
+			HTTPHeaderOutputStream hos(*this);
+			request.write(hos);
+			/// flush header to make sure that it is sent before the body
+			/// if flash is delayed until d-tor of HTTPHeaderOutputStream, then possible exception is muted and lost
+			hos.flush();
+			_pRequestStream = new HTTPChunkedOutputStream(*this);
 		}
 		else if (request.hasContentLength())
 		{
-			body.encoding = BodyEncoding::ContentLength;
-			body.content_length = static_cast<Poco::UInt64>(request.getContentLength64());
+			Poco::CountingOutputStream cs;
+			request.write(cs);
+			_pRequestStream = new HTTPFixedLengthOutputStream(*this, request.getContentLength64() + cs.chars());
+			request.write(*_pRequestStream);
 		}
 		else if ((method != HTTPRequest::HTTP_PUT && method != HTTPRequest::HTTP_POST && method != HTTPRequest::HTTP_PATCH) || request.has(HTTPRequest::UPGRADE))
 		{
-			body.encoding = BodyEncoding::NoBody;
+			Poco::CountingOutputStream cs;
+			request.write(cs);
+			_pRequestStream = new HTTPFixedLengthOutputStream(*this, cs.chars());
+			request.write(*_pRequestStream);
 		}
 		else
 		{
-			body.encoding = BodyEncoding::UntilEOF;
+			_pRequestStream = new HTTPOutputStream(*this);
+			request.write(*_pRequestStream);
 		}
-
-		first_byte_watch.restart();
-
-		std::string header;
-		request.write(header);
-		writeAllRaw(header.data(), static_cast<std::streamsize>(header.size()));
-
-		if (first_byte_time)
-			*first_byte_time = first_byte_watch.elapsed();
+        if (first_byte_time)
+            *first_byte_time = first_byte_watch.elapsed();
 		_lastRequest.update();
-		_requestBodyComplete = body.encoding == BodyEncoding::NoBody;
-		return body;
+		return *_pRequestStream;
 	}
 	catch (Exception&)
 	{
-		if (first_byte_time)
-			*first_byte_time = first_byte_watch.elapsed();
+        if (first_byte_time)
+            *first_byte_time = first_byte_watch.elapsed();
 		close();
 		throw;
 	}
 }
 
 
-HTTPClientSession::BodyInfo HTTPClientSession::receiveResponseHeaders(HTTPResponse& response)
+void HTTPClientSession::flushRequest()
 {
+	_pRequestStream = 0;
+	if (networkException()) networkException()->rethrow();
+}
+
+
+std::istream& HTTPClientSession::receiveResponse(HTTPResponse& response)
+{
+	flushRequest();
+	if (!_responseReceived)
+	{
+		try
+		{
+			readFinalResponseHeader(response);
+		}
+		catch (Exception&)
+		{
+			close();
+			if (networkException())
+				networkException()->rethrow();
+			else
+				throw;
+			throw;
+		}
+	}
+
+	_mustReconnect = getKeepAlive() && !response.getKeepAlive();
+	/// A response that is not final, such as a `101 Switching Protocols`, ends the HTTP exchange on
+	/// the connection: what follows it is not a response to the next request.
+	if (response.getStatus() < 200)
+		_mustReconnect = true;
+
+    if (!_mustReconnect)
+    {
+        /// when server sends its keep alive timeout, client has to follow that value
+        auto timeout = response.getKeepAliveTimeout();
+        if (timeout > 0)
+            _keepAliveTimeout = std::min(_keepAliveTimeout, Poco::Timespan(timeout, 0));
+        auto max_requests = response.getKeepAliveMaxRequests();
+        if (max_requests > 0)
+            _keepAliveMaxRequests = std::min(_keepAliveMaxRequests, max_requests);
+    }
+
+	if (!_expectResponseBody || response.getStatus() < 200 || response.getStatus() == HTTPResponse::HTTP_NO_CONTENT || response.getStatus() == HTTPResponse::HTTP_NOT_MODIFIED)
+		_pResponseStream = new HTTPFixedLengthInputStream(*this, 0);
+	else if (response.getChunkedTransferEncoding())
+		_pResponseStream = new HTTPChunkedInputStream(*this);
+	else if (response.hasContentLength())
+		_pResponseStream = new HTTPFixedLengthInputStream(*this, response.getContentLength64());
+	else
+		_pResponseStream = new HTTPInputStream(*this);
+
+	return *_pResponseStream;
+}
+
+
+bool HTTPClientSession::peekResponse(HTTPResponse& response)
+{
+	poco_assert (!_responseReceived);
+
+	_pRequestStream->flush();
+
+	if (networkException()) networkException()->rethrow();
+
+	response.clear();
+	HTTPHeaderInputStream his(*this);
 	try
 	{
-		for (;;)
-		{
-			/// The bytes after the header stay in the buffer of the session: they belong to the body.
-			if (buffered() > 0)
-				consumeBuffered(static_cast<int>(_responseParser.feed(bufferedData(), static_cast<std::size_t>(buffered()))));
-			if (_responseParser.complete())
-				break;
-			/// The parser took all the buffered data, so the buffer has space.
-			const int received = fillBuffer();
-			if (received < 0)
-			{
-				/// The connection ended inside the header. The parser tells if no response has arrived,
-				/// or if the status line or the name of a field is cut off. Otherwise it completes the header,
-				/// as `HTTPResponse::read` does at the end of a stream, but a header without the empty line
-				/// that ends it is a response cut off, not a response.
-				_responseParser.feedEof();
-				throw MessageException("Unexpected EOF in the HTTP response header");
-			}
-			if (received == 0)
-				throw IllegalStateException("A blocking read of an HTTP response header returned no data");
-		}
+		response.read(his);
 	}
 	catch (Exception&)
 	{
 		close();
 		if (networkException())
 			networkException()->rethrow();
+		else
+			throw;
 		throw;
 	}
-
-	const HTTPResponse& parsed = _responseParser.response();
-	response.clear();
-	response.setVersion(parsed.getVersion());
-	response.setStatusAndReason(parsed.getStatus(), parsed.getReason());
-	for (const auto& field : parsed)
-		response.add(field.first, field.second);
-
-	return onResponseHeadersReceived(response);
+	_responseReceived = response.getStatus() != HTTPResponse::HTTP_CONTINUE;
+	return !_responseReceived;
 }
 
 
-HTTPClientSession::BodyInfo HTTPClientSession::onResponseHeadersReceived(const HTTPResponse& response)
+void HTTPClientSession::readFinalResponseHeader(HTTPResponse& response)
 {
-	/// Behind an interim `1xx` response, the final response to the request is still on the wire,
-	/// and the next request on the connection would read it. The parsers skip interim responses,
-	/// so this is only a guard: the connection is closed and `_responseBodyComplete` stays false.
-	if (response.getStatus() < 200)
+	for (int interim = 0;; ++interim)
 	{
-		close();
-		throw IllegalStateException("The HTTP response " + std::to_string(response.getStatus())
-			+ (response.getStatus() < 100 ? " has an invalid status" : " is not final"));
+		response.clear();
+		HTTPHeaderInputStream his(*this);
+		response.read(his);
+		if (!response.isInterim())
+			return;
+		if (interim == HTTPResponse::MAX_INTERIM_RESPONSES)
+			throw MalformedMessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
 	}
-
-	_mustReconnect = getKeepAlive() && !response.getKeepAlive();
-
-	if (!_mustReconnect)
-	{
-		/// when server sends its keep alive timeout, client has to follow that value
-		auto timeout = response.getKeepAliveTimeout();
-		if (timeout > 0)
-			_keepAliveTimeout = std::min(_keepAliveTimeout, Poco::Timespan(timeout, 0));
-		auto max_requests = response.getKeepAliveMaxRequests();
-		if (max_requests > 0)
-			_keepAliveMaxRequests = std::min(_keepAliveMaxRequests, max_requests);
-	}
-
-	BodyInfo body;
-	if (!_expectResponseBody || response.getStatus() == HTTPResponse::HTTP_NO_CONTENT
-		|| response.getStatus() == HTTPResponse::HTTP_NOT_MODIFIED)
-	{
-		body.encoding = BodyEncoding::NoBody;
-	}
-	else if (response.getChunkedTransferEncoding())
-	{
-		body.encoding = BodyEncoding::Chunked;
-	}
-	else if (response.hasContentLength())
-	{
-		body.encoding = BodyEncoding::ContentLength;
-		body.content_length = static_cast<Poco::UInt64>(response.getContentLength64());
-	}
-	else
-	{
-		body.encoding = BodyEncoding::UntilEOF;
-	}
-
-	_responseBodyComplete = body.encoding == BodyEncoding::NoBody;
-	return body;
 }
 
 
 void HTTPClientSession::reset()
 {
-	/// No request is in flight anymore, so nothing is left half-sent or half-received.
-	_requestBodyComplete = true;
-	_responseBodyComplete = true;
 	/// The unread bytes came from the socket that is closed here, and the next request goes over
 	/// another one: a pooled session gets it with `assign`, which refuses a session with buffered data.
 	consumeBuffered(buffered());
@@ -475,12 +484,16 @@ void HTTPClientSession::reconnect(uint64_t * connect_time)
     try
     {
         connect_watch.restart();
-        _connect_address.clear();
-        const auto address = (_proxyConfig.host.empty() || bypassProxy())
-            ? SocketAddress(_resolved_host.empty() ? _host : _resolved_host, _port)
-            : SocketAddress(_proxyConfig.host, _proxyConfig.port);
-        _connect_address = address.toString();
-        connect(address);
+        if (_proxyConfig.host.empty() || bypassProxy())
+        {
+            SocketAddress addr(_resolved_host.empty() ? _host : _resolved_host, _port);
+            connect(addr);
+        }
+        else
+        {
+            SocketAddress addr(_proxyConfig.host, _proxyConfig.port);
+            connect(addr);
+        }
         if (connect_time)
             *connect_time = connect_watch.elapsed();
     }
@@ -499,20 +512,18 @@ void HTTPClientSession::reconnect(uint64_t * connect_time)
 }
 
 
-std::string HTTPClientSession::originScheme() const
-{
-    /// An HTTP forward proxy can make an HTTPS request on behalf of a plain HTTP session.
-    return secure() ? "https" : _proxyConfig.originalRequestProtocol;
-}
-
-
 std::string HTTPClientSession::proxyRequestPrefix() const
 {
-    URI origin;
-    origin.setScheme(originScheme());
-    origin.setHost(_host);
-    origin.setPort(_port);
-    return origin.toString();
+	std::string result(_proxyConfig.originalRequestProtocol + "://");
+	result.append(_host);
+	/// Do not append default by default, since this may break some servers.
+	/// One example of such server is GCS (Google Cloud Storage).
+	if (_port != HTTPSession::HTTP_PORT)
+	{
+		result.append(":");
+		NumberFormatter::append(result, _port);
+	}
+	return result;
 }
 
 bool HTTPClientSession::isKeepAliveExpired(double reliability) const
@@ -540,13 +551,13 @@ void HTTPClientSession::proxyAuthenticateImpl(HTTPRequest& request)
 {
 	if (!_proxyConfig.username.empty())
 	{
-		HTTPBasicCredentials creds(_proxyConfig.username, getProxyPassword());
+		HTTPBasicCredentials creds(_proxyConfig.username, _proxyConfig.password);
 		creds.proxyAuthenticate(request);
 	}
 }
 
 
-StreamSocket HTTPClientSession::proxyConnect(const SocketAddress * resolvedProxyAddress)
+StreamSocket HTTPClientSession::proxyConnect()
 {
 	URI proxyUri;
 	proxyUri.setScheme(getProxyProtocol());
@@ -554,11 +565,6 @@ StreamSocket HTTPClientSession::proxyConnect(const SocketAddress * resolvedProxy
 	proxyUri.setPort(getProxyPort());
 
 	SharedPtr<HTTPClientSession> proxySession (_proxySessionFactory.createClientSession(proxyUri));
-
-	_connect_address.clear();
-	const SocketAddress proxyAddress = resolvedProxyAddress ? *resolvedProxyAddress : SocketAddress(getProxyHost(), getProxyPort());
-	_connect_address = proxyAddress.toString();
-	proxySession->setResolvedHost(proxyAddress.host().toString());
 
 	proxySession->setTimeout(getTimeout());
 	std::string targetAddress(_host);
@@ -570,9 +576,8 @@ StreamSocket HTTPClientSession::proxyConnect(const SocketAddress * resolvedProxy
 	proxyRequest.set("Host", targetAddress);
 	proxyAuthenticateImpl(proxyRequest);
 	proxySession->setKeepAlive(true);
-	/// `CONNECT` has no body, and what follows the header of the answer belongs to the tunnel.
-	proxySession->sendRequestHeaders(proxyRequest);
-	proxySession->receiveResponseHeaders(proxyResponse);
+	proxySession->sendRequest(proxyRequest);
+	proxySession->receiveResponse(proxyResponse);
 	if (proxyResponse.getStatus() != HTTPResponse::HTTP_OK)
 		throw HTTPException("Cannot establish proxy connection", proxyResponse.getReason());
 	return proxySession->detachSocket();
@@ -608,7 +613,6 @@ void HTTPClientSession::assign(Poco::Net::HTTPClientSession & session)
     poco_assert(!connected());
 
     setResolvedHost(session.getResolvedHost());
-    _connect_address = session._connect_address;
     setProxyConfig(session.getProxyConfig());
 
     setTimeout(session.getConnectionTimeout(), session.getSendTimeout(), session.getReceiveTimeout());
