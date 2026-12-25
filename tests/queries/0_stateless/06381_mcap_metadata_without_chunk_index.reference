@@ -1,17 +1,17 @@
 === a read without the chunks column gives the same values of the other columns ===
-attachments: equal
-cli_zstd: equal
-padded: equal
-unchunked: equal
-no_summary: equal
-empty: equal
-unused_schema: equal
-repeated_channel: equal
-large_messages: equal
-ros2: equal
-=== the chunks of a file with many chunks ===
-6	1972	3	['zstd']
+attachments.mcap: equal
+cli_zstd.mcap: equal
+padded.mcap: equal
+unchunked.mcap: equal
+no_summary.mcap: equal
+no_summary_offsets.mcap: equal
+partial_summary_offsets.mcap: equal
+empty.mcap: equal
+unused_channel.mcap: equal
+long.mcap: equal
+=== a file with many chunks ===
+ros2	clickhouse-test	5000	['/log']	[5000]	['map.bin']	[100000]	[('robot',{'name':'r2'})]
+5000	165000	[[1]]	100189	665076	82	1767225604999000000
 === a Summary Offset record that refers to a place outside of the summary section ===
-INCORRECT_DATA
 INCORRECT_DATA
 30	7

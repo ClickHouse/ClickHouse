@@ -15,9 +15,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/SeekableReadBuffer.h>
-#include <Processors/Formats/Impl/MCAPColumns.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <algorithm>
@@ -191,8 +191,8 @@ Chunk MCAPMetadataInputFormat::read()
     {
         if (offset + size <= head.size())
             return {head.data() + offset, size};
-        if (offset >= summary.tail_offset && offset + size <= summary.tail_offset + summary.tail.size())
-            return {summary.tail.data() + (offset - summary.tail_offset), size};
+        if (const char * bytes = summary.tail.find(offset, size))
+            return {bytes, size};
 
         seekToMCAPRange(*seekable, offset, std::min<UInt64>(file_size, offset + size));
         return readMCAPRecord(*in, size, buffer);
@@ -202,12 +202,11 @@ Chunk MCAPMetadataInputFormat::read()
     Field library;
     if (need[COL_PROFILE] || need[COL_LIBRARY])
     {
-        head.resize(std::min(file_size, header_read_size));
-        seekToMCAPRange(*seekable, 0, head.size());
-        in->readStrict(head.data(), head.size());
+        const std::string_view start = get_bytes(0, std::min(file_size, header_read_size));
+        head.assign(start.begin(), start.end());
 
         ReadBufferFromMemory head_in(head.data(), head.size());
-        readMCAPMagic(head_in, "start");
+        readMCAPMagic(head_in);
         const MCAPRecordHeader header = readMCAPRecordHeader(head_in);
         if (header.opcode != MCAPOpcode::Header || header.size > summary.data_end)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not start with the Header record");
@@ -245,7 +244,10 @@ Chunk MCAPMetadataInputFormat::read()
     const bool has_messages = statistics && statistics->message_count != 0;
 
     const auto & header = getPort().getHeader();
-    const RequestedTypeCastSettings cast_settings = getMCAPCastSettings(format_settings);
+    const RequestedTypeCastSettings cast_settings{
+        .null_as_default = format_settings.null_as_default,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .format_settings = &format_settings};
     BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
 
     Columns columns;
@@ -381,8 +383,7 @@ file and produces one row per file. MCAP is a container file format for
 timestamped messages. It is used to record the data of robots, for example by
 ROS 2 and by Foxglove.
 
-The format does not read the messages, which the [MCAP](/reference/formats/MCAP)
-format does. An MCAP file can end with a *summary
+The format does not read the messages. An MCAP file can end with a *summary
 section*, where the writer puts a copy of the channels and of the schemas, the
 statistics of the messages, and an index of the chunks, of the attachments and
 of the metadata records. The format reads this section, so its cost does not
@@ -393,10 +394,9 @@ This makes it possible to keep a catalog of the files of an object storage in
 a table, and to find the files that have the messages of a topic for a time
 range without a request to every file, see [Example usage](#example-usage).
 
-A catalog does not need the `chunks` column. The [MCAP](/reference/formats/MCAP)
-format finds the chunks of a file by itself, from its summary section. The column
-shows how a file is written, for example the sizes of its chunks and their
-compression. The index of the chunks is most of the summary section of a long
+The `chunks` column has the place of every chunk in the file. With it, a program
+that reads the recordings directly from the storage requests only the chunks that
+it needs. The index of the chunks is most of the summary section of a long
 recording: it takes tens of megabytes for a recording of tens of thousands of
 chunks. A query that does not use the column does not read it, if the file has
 the offsets of the groups of its summary section, as the files of the common
@@ -413,8 +413,7 @@ does not scan the file to find the rest.
 A file that ends before its Footer record, for example a recording that was
 interrupted, is an error. With the setting
 `input_format_mcap_allow_truncated_file` such a file gives a row with `NULL`
-counts and times and empty arrays. The [MCAP](/reference/formats/MCAP) format
-then reads its messages.
+counts and times and empty arrays.
 </Note>
 
 <Note>
@@ -471,8 +470,8 @@ The elements of `chunks`:
 |---------|------|-------------|
 | `message_start_time` | `DateTime64(9)` | The earliest `log_time` of a message in the chunk |
 | `message_end_time` | `DateTime64(9)` | The latest `log_time` of a message in the chunk |
-| `offset` | `UInt64` | Offset of the chunk from the start of the file, in bytes |
-| `length` | `UInt64` | Length of the chunk in the file, in bytes |
+| `offset` | `UInt64` | Offset of the chunk record from the start of the file, in bytes |
+| `length` | `UInt64` | Length of the chunk record in the file, in bytes |
 | `compression` | `String` | Compression of the chunk: `zstd`, `lz4`, or an empty string for no compression |
 | `compressed_size` | `UInt64` | Size of the messages of the chunk in the file, in bytes |
 | `uncompressed_size` | `UInt64` | Size of the messages of the chunk after decompression, in bytes |
@@ -566,26 +565,67 @@ SETTINGS input_format_mcap_allow_truncated_file = 1;
 as a recording that was interrupted. Such a file has one row with an empty topic,
 and its `num_messages` is `NULL`.
 
-Read the messages of a topic for a time range from the files that have them.
-Only these files are opened:
+Find the files that have the messages of a topic for a time range:
 
 ```sql title="Query"
-SELECT log_time, message
-FROM file('recordings/*.mcap', MCAP)
-WHERE topic = '/log' AND log_time >= '2026-01-01 00:00:00.020' AND log_time < '2026-01-01 00:00:00.025'
-    AND _path IN
-    (
-        SELECT path
-        FROM recordings
-        WHERE topic = '/log' AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
-    )
+SELECT basename(path) AS file, num_messages
+FROM recordings
+WHERE topic = '/log' AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
 ```
 
 ```text title="Response"
-┌──────────────────────log_time─┬─message───────────┐
-│ 2026-01-01 00:00:00.020000000 │ {"msg":"step 20"} │
-│ 2026-01-01 00:00:00.023000000 │ {"msg":"step 23"} │
-└───────────────────────────────┴───────────────────┘
+┌─file───────────┬─num_messages─┐
+│ recording.mcap │           10 │
+└────────────────┴──────────────┘
+```
+
+Keep the places of the chunks in a table. A chunk without message indexes does not
+name its channels, so it gets all the topics of the file:
+
+```sql title="Query"
+CREATE TABLE recording_chunks
+(
+    path String,
+    topics Array(LowCardinality(String)),
+    start_time DateTime64(9),
+    end_time DateTime64(9),
+    offset UInt64,
+    length UInt64
+)
+ENGINE = MergeTree
+ORDER BY (path, start_time);
+
+INSERT INTO recording_chunks
+SELECT
+    _path,
+    arrayMap(c -> c.topic, arrayFilter(c -> empty(chunk.channel_ids) OR has(chunk.channel_ids, c.id), channels)),
+    chunk.message_start_time,
+    chunk.message_end_time,
+    chunk.offset,
+    chunk.length
+FROM
+(
+    SELECT _path, channels, chunks
+    FROM file('recordings/*.mcap', MCAPMetadata)
+)
+ARRAY JOIN chunks AS chunk
+SETTINGS input_format_mcap_allow_truncated_file = 1;
+```
+
+Find the parts of the files that can have the messages of a topic for a time range:
+
+```sql title="Query"
+SELECT basename(path) AS file, offset, length
+FROM recording_chunks
+WHERE has(topics, '/log') AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
+ORDER BY path, offset
+```
+
+```text title="Response"
+┌─file───────────┬─offset─┬─length─┐
+│ recording.mcap │   1598 │    214 │
+│ recording.mcap │   1937 │    225 │
+└────────────────┴────────┴────────┘
 ```
 
 Keep the catalog up to date. A table of the `S3Queue` engine finds the new

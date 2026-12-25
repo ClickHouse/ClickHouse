@@ -5,32 +5,34 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 DATA_DIR="$CUR_DIR/data_mcap"
+TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
+trap 'rm -rf "$TMP_DIR"' EXIT
+mkdir -p "$TMP_DIR"
 
-function error()
-{
-    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 -E 'INCORRECT_DATA' || echo "no error"
-}
+# The index of the chunks of this file does not fit into the end of the file that the format reads first.
+python3 "$DATA_DIR/write_long_recording.py" > "$TMP_DIR/long.mcap"
 
 echo "=== a read without the chunks column gives the same values of the other columns ==="
 # Without the column the format reads the groups of the summary section by their offsets, and with it the whole section.
-for name in attachments cli_zstd padded unchunked no_summary empty unused_schema repeated_channel large_messages ros2; do
-    with_chunks=$($CLICKHOUSE_LOCAL -q "SELECT cityHash64(toString(tuple(* EXCEPT chunks))), length(chunks) FROM file('$DATA_DIR/$name.mcap', MCAPMetadata) FORMAT TSV" | cut -f1)
-    without_chunks=$($CLICKHOUSE_LOCAL -q "SELECT cityHash64(toString(tuple(* EXCEPT chunks))) FROM file('$DATA_DIR/$name.mcap', MCAPMetadata) FORMAT TSV")
+for path in "$DATA_DIR"/{attachments,cli_zstd,padded,unchunked,no_summary,no_summary_offsets,partial_summary_offsets,empty,unused_channel}.mcap "$TMP_DIR/long.mcap"; do
+    with_chunks=$($CLICKHOUSE_LOCAL -q "SELECT cityHash64(toString(tuple(* EXCEPT chunks))), length(chunks) FROM file('$path', MCAPMetadata) FORMAT TSV" | cut -f1)
+    without_chunks=$($CLICKHOUSE_LOCAL -q "SELECT cityHash64(toString(tuple(* EXCEPT chunks))) FROM file('$path', MCAPMetadata) FORMAT TSV")
     if [ "$with_chunks" == "$without_chunks" ]; then
-        echo "$name: equal"
+        echo "$(basename "$path"): equal"
     else
-        echo "$name: $with_chunks with the chunks, $without_chunks without them"
+        echo "$(basename "$path"): $with_chunks with the chunks, $without_chunks without them"
     fi
 done
 
-echo "=== the chunks of a file with many chunks ==="
+echo "=== a file with many chunks ==="
 $CLICKHOUSE_LOCAL -q "
-    SELECT length(chunks), arraySum(c -> c.uncompressed_size, chunks), arrayUniq(arrayFlatten(arrayMap(c -> c.channel_ids, chunks))),
-        arrayDistinct(arrayMap(c -> c.compression, chunks))
-    FROM file('$DATA_DIR/cli_zstd.mcap', MCAPMetadata) FORMAT TSV"
+    SELECT profile, library, num_messages, channels.topic, channels.num_messages, attachments.name, attachments.data_size, metadata
+    FROM file('$TMP_DIR/long.mcap', MCAPMetadata) FORMAT TSV;
+    SELECT length(chunks), arraySum(c -> c.uncompressed_size, chunks), arrayDistinct(chunks.channel_ids),
+        chunks[1].offset, chunks[5000].offset, chunks[5000].length, toUnixTimestamp64Nano(chunks[5000].message_start_time)
+    FROM file('$TMP_DIR/long.mcap', MCAPMetadata) FORMAT TSV"
 
 echo "=== a Summary Offset record that refers to a place outside of the summary section ==="
-error "SELECT num_messages FROM file('$DATA_DIR/bad_summary_offset.mcap', MCAPMetadata)"
-error "SELECT count() FROM file('$DATA_DIR/bad_summary_offset.mcap', MCAP)"
+$CLICKHOUSE_LOCAL -q "SELECT num_messages FROM file('$DATA_DIR/bad_summary_offset.mcap', MCAPMetadata)" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 # The whole summary section is read without the offsets of its groups.
 $CLICKHOUSE_LOCAL -q "SELECT num_messages, length(chunks) FROM file('$DATA_DIR/bad_summary_offset.mcap', MCAPMetadata) FORMAT TSV"

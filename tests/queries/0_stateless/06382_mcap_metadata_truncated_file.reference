@@ -1,0 +1,21 @@
+=== a file that ends inside its first record, inside a chunk, after a chunk, inside the summary section, inside the last magic bytes ===
+20 bytes: \N	\N	\N	\N	0	0	0	0	0
+  without the setting: INCORRECT_DATA
+2000 bytes: \N	\N	\N	\N	0	0	0	0	0
+  without the setting: INCORRECT_DATA
+2186 bytes: \N	\N	\N	\N	0	0	0	0	0
+  without the setting: INCORRECT_DATA
+3200 bytes: \N	\N	\N	\N	0	0	0	0	0
+  without the setting: INCORRECT_DATA
+4501 bytes: \N	\N	\N	\N	0	0	0	0	0
+  without the setting: INCORRECT_DATA
+=== the Header record is at the start of the file ===
+clickhouse-test	\N
+INCORRECT_DATA
+=== metadata that the file does not have, in columns without NULL ===
+0	1970-01-01 00:00:00.000000000
+clickhouse-test	5	\N
+=== the cached number of rows is only for the same value of the setting ===
+1
+=== a file that is not an MCAP file ===
+INCORRECT_DATA

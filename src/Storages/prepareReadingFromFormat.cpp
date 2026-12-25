@@ -889,8 +889,7 @@ bool formatNeedsEagerKeyConditionSets(const String & format_name)
 {
     return boost::iequals(format_name, "Parquet")
         || boost::iequals(format_name, "ORC")
-        || boost::iequals(format_name, "Vortex")
-        || boost::iequals(format_name, "MCAP");
+        || boost::iequals(format_name, "Vortex");
 }
 
 bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings)

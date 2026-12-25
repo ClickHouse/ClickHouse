@@ -1,9 +1,0 @@
-=== the start of a file is read after its end ===
-clickhouse-test	30	3	7	['calibration.txt','notes.txt']	[('robot',{'name':'r2','site':'lab'})]
-clickhouse-test	1280	3	80	[]	[]
-=== all the messages, a part of them, the messages of a topic ===
-30	595871989745437959
-1280	929670476919303027
-801	100	900
-145	-10
-chunks read	51	pruned	29

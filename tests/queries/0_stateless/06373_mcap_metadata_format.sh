@@ -13,7 +13,7 @@ echo "--- a file with chunks, attachments and a metadata record ---"
 $CLICKHOUSE_LOCAL -q "SELECT * FROM file('$DATA_DIR/attachments.mcap', MCAPMetadata) FORMAT Vertical SETTINGS session_timezone = 'UTC'"
 
 echo "--- files of other writers, without chunks, without a summary section, without messages ---"
-for name in cli_zstd padded unchunked no_summary empty; do
+for name in cli_zstd padded unchunked no_summary empty unused_channel; do
     echo "$name: $($CLICKHOUSE_LOCAL -q "
         SELECT library, num_messages, num_chunks, toUnixTimestamp64Nano(message_start_time), toUnixTimestamp64Nano(message_end_time),
             length(schemas), arrayMap(c -> (c.topic, c.num_messages), channels), length(chunks), length(attachments), length(metadata)

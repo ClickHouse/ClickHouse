@@ -38,10 +38,8 @@ void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record
             MCAPRecordFields fields(record, "Statistics");
             MCAPStatistics statistics;
             statistics.message_count = fields.read<UInt64>();
-            statistics.schema_count = fields.read<UInt16>();
-            statistics.channel_count = fields.read<UInt32>();
-            /// The numbers of attachments and of metadata records.
-            fields.take(2 * sizeof(UInt32));
+            /// The numbers of schemas, channels, attachments and metadata records.
+            fields.take(sizeof(UInt16) + 3 * sizeof(UInt32));
             statistics.chunk_count = fields.read<UInt32>();
             statistics.message_start_time = fields.read<UInt64>();
             statistics.message_end_time = fields.read<UInt64>();
@@ -71,7 +69,8 @@ void addRecord(MCAPSummary & summary, MCAPOpcode opcode, std::string_view record
                 message_index_offsets.take(sizeof(UInt64));
             }
 
-            chunk.message_index_length = fields.read<UInt64>();
+            /// The length of the message indexes of the chunk.
+            fields.take(sizeof(UInt64));
             chunk.compression.assign(fields.readPrefixed());
             chunk.compressed_size = fields.read<UInt64>();
             chunk.uncompressed_size = fields.read<UInt64>();
@@ -149,7 +148,7 @@ void readRecords(ReadBuffer & in, UInt64 size, UInt32 opcodes, AddRecord && add_
 MCAPSummary readTruncatedMCAPSummary(SeekableReadBuffer & in, size_t file_size)
 {
     seekToMCAPRange(in, 0, std::min(file_size, mcap_magic.size()));
-    readMCAPMagic(in, "start");
+    readMCAPMagic(in);
     in.setReadUntilEnd();
 
     MCAPSummary summary;
@@ -191,14 +190,15 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: it has only {} bytes", file_size);
     }
 
-    const size_t tail_size = std::min(file_size, tail_size_limit);
-    const size_t tail_offset = file_size - tail_size;
-    PaddedPODArray<char> tail(tail_size);
-    in.seek(tail_offset, SEEK_SET);
-    in.readStrict(tail.data(), tail_size);
+    MCAPSummary summary;
+    MCAPTail & tail = summary.tail;
+    tail.bytes.resize_exact(std::min(file_size, tail_size_limit));
+    tail.offset = file_size - tail.bytes.size();
+    in.seek(tail.offset, SEEK_SET);
+    in.readStrict(tail.bytes.data(), tail.bytes.size());
 
     const size_t footer_offset = file_size - magic_and_footer_size;
-    const char * footer = tail.data() + (footer_offset - tail_offset);
+    const char * footer = tail.find(footer_offset, magic_and_footer_size);
     if (std::string_view(footer + mcap_footer_size, mcap_magic.size()) != mcap_magic)
     {
         if (allow_truncated_file)
@@ -212,9 +212,7 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
     if (footer_header.opcode != MCAPOpcode::Footer || footer_header.size != mcap_footer_size - mcap_record_header_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not end with the Footer record");
 
-    MCAPSummary summary;
     summary.data_end = footer_offset;
-    summary.tail_offset = tail_offset;
 
     /// Zero if the file has no summary section.
     if (const auto summary_offset = unalignedLoadLittleEndian<UInt64>(footer + mcap_record_header_size))
@@ -227,9 +225,9 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
 
         auto read_records = [&](UInt64 offset, UInt64 size, UInt32 opcodes, auto && add_record)
         {
-            if (offset >= tail_offset)
+            if (const char * records = tail.find(offset, size))
             {
-                ReadBufferFromMemory part_in(tail.data() + (offset - tail_offset), size);
+                ReadBufferFromMemory part_in(records, size);
                 readRecords(part_in, size, opcodes, add_record);
                 return;
             }
@@ -254,6 +252,7 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
                     "Damaged MCAP file: the offsets of its summary section start at {}, and the summary section is from {} to {}",
                     groups_offset, summary_offset, footer_offset);
 
+            UInt64 size_of_groups = 0;
             read_records(groups_offset, footer_offset - groups_offset, opcodeBit(MCAPOpcode::SummaryOffset),
                 [&](MCAPOpcode, std::string_view record)
                 {
@@ -264,9 +263,17 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
                     if (group_offset < summary_offset || group_offset > groups_offset || group_size > groups_offset - group_offset)
                         throw Exception(ErrorCodes::INCORRECT_DATA,
                             "Damaged MCAP file: a Summary Offset record refers to {} bytes at {}", group_size, group_offset);
+                    size_of_groups += group_size;
                     if (group_size != 0 && hasOpcode(opcodes, group_opcode))
                         parts.emplace_back(group_offset, group_offset + group_size);
                 });
+
+            /// The writer did not write the offset of some group, so it can be anywhere in the section.
+            if (size_of_groups != groups_offset - summary_offset)
+            {
+                parts.clear();
+                parts.emplace_back(summary_offset, groups_offset);
+            }
 
             /// The groups that are next to each other take one read.
             std::ranges::sort(parts);
@@ -289,7 +296,6 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
         in.setReadUntilEnd();
     }
 
-    summary.tail = std::move(tail);
     return summary;
 }
 

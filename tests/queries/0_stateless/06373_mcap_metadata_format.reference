@@ -30,6 +30,7 @@ padded: 	10	1	0	9	1	[('example',10)]	1	0	0
 unchunked: clickhouse-test	30	0	1767225600000000000	1767225600029000000	2	[('/imu',10),('/pose',10),('/log',10)]	0	0	0
 no_summary: clickhouse-test	\N	\N	\N	\N	0	[]	0	0	0
 empty: clickhouse-test	0	0	\N	\N	2	[('/imu',NULL),('/pose',NULL),('/log',NULL)]	0	0	0
+unused_channel: clickhouse-test	30	7	1767225600000000000	1767225600029000000	3	[('/imu',10),('/pose',10),('/log',10),('/unused',0)]	7	0	0
 --- one row per file ---
 3
 --- the chunks of a time range ---

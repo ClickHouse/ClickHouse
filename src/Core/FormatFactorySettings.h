@@ -445,38 +445,10 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
-    DECLARE(String, input_format_mcap_topic, "", R"(
-The `MCAP` input format reads only the messages of this topic. The schema inference then takes the type of the `message` column from the schema of the topic, so the fields of the messages have their own types instead of the type `JSON`. An empty string means all the topics.
-)", 0, \
-        {"27.1", "", "", "New setting: the topic whose messages the `MCAP` input format reads."}) \
-    DECLARE(UInt64, input_format_mcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
-The `MCAP` input format stops filling a block once its messages have this many bytes, even if the block has fewer than `input_format_mcap_max_block_size` rows. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. Each row also counts the fixed size of the types of its columns, and the values of its channel in the columns that are not `LowCardinality`. 0 means no byte limit.
-)", 0, \
-        {"27.1", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `MCAP` input format stops filling a block once its messages have this many bytes."}) \
-    DECLARE(Bool, input_format_mcap_verify_checksums, true, R"(
-Verify the checksums of chunks when reading `MCAP` files.
-)", 0, \
-        {"27.1", true, true, "New setting: verify the checksums of chunks when reading `MCAP` files."}) \
-    DECLARE(NonZeroUInt64, input_format_mcap_max_block_size, DEFAULT_BLOCK_SIZE, R"(
-The maximum number of messages (rows) in one block produced by the `MCAP` input format.
-)", 0, \
-        {"27.1", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting: the maximum number of messages in one block produced by the `MCAP` input format."}) \
-    DECLARE(Bool, input_format_mcap_filter_push_down, true, R"(
-When reading `MCAP` files, use the `WHERE` condition to read less: skip the chunks whose time range and channels cannot have matching messages, by the index of chunks in the summary section of the file, and skip the messages of the channels that cannot match. ClickHouse applies the full condition to the rows that are read.
-)", 0, \
-        {"27.1", true, true, "New setting: skip the chunks and the messages of an `MCAP` file that cannot match the `WHERE` condition."}) \
-    DECLARE(Bool, input_format_mcap_use_message_index, true, R"(
-When a query needs only the `log_time` column and the columns of a channel, read the message indexes of an `MCAP` file instead of its chunks, if the file has them for all its messages and it is less work. The chunks are then not read and not decompressed, and the rows are the same.
-)", 0, \
-        {"27.1", true, true, "New setting: read the message indexes of an `MCAP` file instead of its chunks when a query needs only the time and the channel of the messages."}) \
     DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
-Read an `MCAP` file that ends before its Footer record, such as the recording of a process that was stopped. The `MCAP` input format returns the messages before the place where the file ends, without the messages of a chunk that is not whole. The `MCAPMetadata` input format returns `NULL` for the counts and the times of such a file. Without the setting such a file gives an exception.
+Read an `MCAP` file that ends before its Footer record, such as the recording of a process that was stopped. The `MCAPMetadata` input format returns `NULL` for the counts and the times of such a file, and empty arrays. Without the setting such a file gives an exception.
 )", 0, \
         {"27.1", false, false, "New setting: read an `MCAP` file that ends before its Footer record."}) \
-    DECLARE(UInt64, input_format_mcap_max_array_size_in_message, 4096, R"(
-The `message` column of the `MCAP` input format has `NULL` in place of an array with more elements than this, and in place of a Protobuf `bytes` field with more bytes. Images and point clouds are such arrays. They stay in the `data` column.
-)", 0, \
-        {"27.1", 4096, 4096, "New setting: the largest array that the `MCAP` input format puts into a decoded message."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \
