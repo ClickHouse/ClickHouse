@@ -56,6 +56,7 @@ QueryTreeNodePtr resolveMissingDefaults(
 /// If `enable_experimental_settings` is set, the defaults are resolved with all the experimental and suspicious
 /// features enabled, as the expressions stored in a table that were checked when it was created, while the tables
 /// they read (the views of `x IN view`) are still read with the settings of `context`.
+/// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
 /// Return nullptr if no actions required.
 std::optional<ActionsDAG> evaluateMissingDefaults(
     const Block & header,
@@ -66,7 +67,8 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool null_as_default = false,
     bool allow_reading_tables = true,
     DefaultExpressionsSets * reused_sets = nullptr,
-    bool enable_experimental_settings = false);
+    bool enable_experimental_settings = false,
+    const NameToNameMap & nested_sizes_sources = {});
 
 /// The actions of `evaluateMissingDefaults`, built only to be inspected, such as to tell whether the defaults are
 /// deterministic. They must not be executed: a default that reads a table (`x IN table`) has its set left unbuilt,
@@ -78,17 +80,29 @@ std::optional<ActionsDAG> analyzeMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true);
 
+/// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
+/// `available_columns`, whose defaults are inlined into the evaluation.
+NameSet getColumnsReadByDefault(
+    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
+
+/// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
+/// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the
+/// missing members without a default, also through the default of a column in `block` that `null_as_default` evaluates.
+/// A structure that any default reads as a whole gets no source.
+NameToNameMap getNestedSizesSources(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
+
 /// Tries to convert columns in block to required_columns
 /// A conversion of `NULL` to the default of a column may read a table (`x IN table`), as in `evaluateMissingDefaults`.
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
-    const ColumnDefaults & column_defaults, bool forbid_default_defaults = false, bool allow_reading_tables = true,
+    const ColumnsDescription & columns, bool forbid_default_defaults = false, bool allow_reading_tables = true,
     DefaultExpressionsSets * reused_sets = nullptr, bool enable_experimental_settings = false);
 
 /// Checks that the columns of `block` can be converted to `required_columns`, as `performRequiredConversions`
 /// would do, without changing `block`. It is meant for the validation of metadata (`ALTER`), so it never reads
 /// the tables of the defaults (`x IN table`): such a conversion is only resolved and type-checked, not executed.
 void checkRequiredConversions(const Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
-    const ColumnDefaults & column_defaults, bool forbid_default_defaults = false);
+    const ColumnsDescription & columns, bool forbid_default_defaults = false);
 
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with

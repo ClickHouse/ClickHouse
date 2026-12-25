@@ -7,7 +7,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 
@@ -32,7 +31,6 @@
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/NestedUtils.h>
 
 
 namespace DB
@@ -139,57 +137,6 @@ static MutableColumnPtr mixColumns(
         column_mixed->insertFrom(*col_read.column, i);
 
     return column_mixed;
-}
-
-/// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
-/// A name is resolved as the table resolves it: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn
-/// `a.x.y` belongs to `a.x`, not to `a`. Only a name the table does not know is matched against `available_columns`.
-static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Block & available_columns, const String & name)
-{
-    if (columns.has(name) || available_columns.has(name))
-        return name;
-
-    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-        return column->getNameInStorage();
-
-    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
-    {
-        if (const auto * available = available_columns.findByName(column_name);
-            available && available->type->tryGetSubcolumnType(subcolumn_name))
-            return String(column_name);
-    }
-    return name;
-}
-
-/// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
-/// `available_columns`, whose defaults are inlined into the evaluation.
-static NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
-{
-    NameSet result;
-    NameSet visited{column_name};
-    VectorWithMemoryTracking<ASTPtr> expressions{column_defaults.at(column_name).expression};
-    while (!expressions.empty())
-    {
-        auto expression = expressions.back()->clone();
-        expressions.pop_back();
-
-        RequiredSourceColumnsVisitor::Data data;
-        RequiredSourceColumnsVisitor(data).visit(expression);
-        for (const auto & required : data.requiredColumns())
-        {
-            auto name = getColumnOfSubcolumn(columns, available_columns, required);
-            if (!visited.insert(name).second)
-                continue;
-
-            result.insert(name);
-            if (available_columns.has(name))
-                continue;
-            if (auto it = column_defaults.find(name); it != column_defaults.end())
-                expressions.push_back(it->second.expression);
-        }
-    }
-    return result;
 }
 
 

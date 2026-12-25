@@ -22,7 +22,7 @@ using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
 /// because most implementations don't use most of this struct.
 struct FormatParserSharedResources
 {
-    const size_t max_parsing_threads = 0;
+    size_t max_parsing_threads = 0;
     const size_t max_io_threads = 0;
 
     std::atomic<size_t> num_streams{0};
@@ -43,6 +43,9 @@ struct FormatParserSharedResources
     /// Parsing happens in the threads that read from the formats, without a thread pool.
     /// `num_streams` is the number of formats reading at the same time, they share the memory limits.
     static FormatParserSharedResourcesPtr singleThreaded(const Settings & settings, size_t num_streams_ = 1);
+
+    /// Parse in the threads that read from the formats, as `singleThreaded`. Call before any format initializes the runners.
+    void parseInReadingThreads();
 
     void finishStream();
 

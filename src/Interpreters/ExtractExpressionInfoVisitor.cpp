@@ -53,7 +53,7 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
         /// function evaluated twice per row.
         ///
         /// Skip lambda, tuple and other special functions
-        if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
+        if (const auto properties = tryGetFunctionProperties(ast_function, data.getContext()))
         {
             if (properties->is_stateful)
                 data.is_stateful_function = true;
