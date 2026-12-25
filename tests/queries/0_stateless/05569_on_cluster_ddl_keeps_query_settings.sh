@@ -17,7 +17,15 @@ URL_FORMAT="/on_cluster_format_${CLICKHOUSE_DATABASE}"
 
 cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP HANDLER IF EXISTS ${H_FILTER}; DROP HANDLER IF EXISTS ${H_FORMAT}"
+    ${CLICKHOUSE_CLIENT} --query "
+        DROP HANDLER IF EXISTS ${H_FILTER};
+        DROP HANDLER IF EXISTS ${H_FORMAT};
+        DROP TABLE IF EXISTS rmv;
+        DROP TABLE IF EXISTS mv;
+        DROP TABLE IF EXISTS mq;
+        DROP TABLE IF EXISTS src;
+        DROP TABLE IF EXISTS src2;
+    "
 }
 trap cleanup EXIT
 cleanup
