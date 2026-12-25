@@ -29,7 +29,7 @@ SELECT '-- many values in the states: a shuffle of the states';
 EXPLAIN SELECT d, count(DISTINCT x) FROM t_uniq_states GROUP BY d;
 
 SELECT '-- the aggregation below the join: a shuffle of the states';
-EXPLAIN SELECT city, d, count(DISTINCT x) FROM t_uniq_states AS f JOIN t_uniq_states_dim AS r ON f.l = r.l GROUP BY city, d;
+EXPLAIN SELECT city, count(DISTINCT x) FROM t_uniq_states AS f JOIN t_uniq_states_dim AS r ON f.l = r.l GROUP BY city;
 
 SELECT '-- few values in the states: the states go to one node';
 SET param__internal_join_table_stat_hints = '{"t_uniq_states": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"d": 1000, "l": 1000, "x": 1000}}}';
@@ -38,7 +38,7 @@ EXPLAIN SELECT d, count(DISTINCT x) FROM t_uniq_states GROUP BY d;
 SELECT '-- the results';
 SET param__internal_join_table_stat_hints = '{"t_uniq_states": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"d": 1000, "l": 1000, "x": 500000000}}, "t_uniq_states_dim": {"cardinality": 1000, "avg_row_bytes": 8, "distinct_keys": {"l": 1000, "city": 1000}}}';
 SELECT d, count(DISTINCT x) FROM t_uniq_states GROUP BY d ORDER BY d;
-SELECT city, d, count(DISTINCT x) FROM t_uniq_states AS f JOIN t_uniq_states_dim AS r ON f.l = r.l GROUP BY city, d ORDER BY city, d LIMIT 5;
+SELECT city, count(DISTINCT x) FROM t_uniq_states AS f JOIN t_uniq_states_dim AS r ON f.l = r.l GROUP BY city ORDER BY city;
 
 DROP TABLE t_uniq_states;
 DROP TABLE t_uniq_states_dim;

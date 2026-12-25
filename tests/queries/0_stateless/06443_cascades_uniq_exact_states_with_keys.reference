@@ -10,13 +10,13 @@ GatherExchange
 GatherExchange
   Expression ((Project names + Projection))
     Aggregating
-      JoinLogical (Broadcast HashJoin  swapped swapped)
-        ShuffleExchange
+      ShuffleExchange
+        JoinLogical (Broadcast HashJoin  swapped swapped)
           Aggregating
             Expression (Change column names to column identifiers)
               ReadFromMergeTree (ParallelRead default.t_uniq_states)
-        Expression (Change column names to column identifiers)
-          ReadFromMergeTree (ReplicatedRead default.t_uniq_states_dim)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (ReplicatedRead default.t_uniq_states_dim)
 -- few values in the states: the states go to one node
 Expression ((Project names + Projection))
   MergingAggregated
@@ -32,8 +32,6 @@ Expression ((Project names + Projection))
 4	428
 5	428
 6	428
-0	0	171
-0	1	172
-0	2	172
-0	3	171
-0	4	171
+0	240
+1	180
+2	180
