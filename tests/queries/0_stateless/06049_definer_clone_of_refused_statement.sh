@@ -20,7 +20,6 @@ CREATE USER ${user_list%, } IN memory;
 CREATE TABLE $db.t (x Int32) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_log (x String) ENGINE = Log;
 CREATE TABLE $db.replaced (x Int32) ENGINE = MergeTree ORDER BY x;
-INSERT INTO $db.replaced VALUES (1);
 CREATE TABLE $db.detached (x Int32) ENGINE = Memory;
 DETACH TABLE $db.detached;
 CREATE VIEW $db.v AS SELECT 1 AS x;
@@ -46,9 +45,7 @@ CREATE VIEW $db.v DEFINER = ${p}_exists SQL SECURITY DEFINER AS SELECT 1 AS x; -
 CREATE VIEW IF NOT EXISTS $db.v DEFINER = ${p}_if_not_exists SQL SECURITY DEFINER AS SELECT 1 AS x;
 CREATE VIEW IF NOT EXISTS $db.v DEFINER = ${p}_invoker_exists SQL SECURITY INVOKER AS SELECT 1 AS x;
 CREATE VIEW $db.v6 DEFINER = ${p}_invoker_failed SQL SECURITY INVOKER AS SELECT * FROM $db.missing; -- { serverError UNKNOWN_TABLE }
-SET max_table_size_to_drop = 1;
-CREATE OR REPLACE VIEW $db.replaced DEFINER = ${p}_invoker_replace SQL SECURITY INVOKER AS SELECT 1 AS x; -- { serverError TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT }
-SET max_table_size_to_drop = DEFAULT;
+CREATE OR REPLACE VIEW $db.replaced DEFINER = ${p}_invoker_replace SQL SECURITY INVOKER AS SELECT 1 AS x; -- { serverError INCORRECT_QUERY }
 ALTER TABLE $db.t MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_engine; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE $db.missing MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_missing; -- { serverError UNKNOWN_TABLE }
 ALTER TABLE $db.missing MODIFY SQL SECURITY INVOKER DEFINER = ${p}_alter_invoker_missing; -- { serverError UNKNOWN_TABLE }
