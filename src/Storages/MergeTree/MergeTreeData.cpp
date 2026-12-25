@@ -566,6 +566,7 @@ namespace FailPoints
     extern const char merge_tree_leader_election_stale_lease_mid_cleanup[];
 
     extern const char merge_tree_grab_old_parts_skip[];
+    extern const char merge_tree_leader_election_pause_after_publication_epoch_check[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
     /// background. Used to test that the loading is retried later instead of terminating the server.
     extern const char merge_tree_load_outdated_parts_retryable_error[];
@@ -10382,6 +10383,11 @@ static std::shared_lock<SharedMutex> lockPublicationAtEpoch(const MergeTreeData 
             part_name);
 
     data.assertWritableLeaderAtEpoch(epoch);
+
+    /// Test hook: an operation that has checked its epoch and holds the publication lock, before the rename. A takeover
+    /// by this instance that begins now must wait for the rename, so that its listing sees the published part.
+    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_leader_election_pause_after_publication_epoch_check);
+
     return publication_lock;
 }
 
