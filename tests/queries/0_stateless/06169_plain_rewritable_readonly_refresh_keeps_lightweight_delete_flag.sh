@@ -61,6 +61,15 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM RESTART DISK 06169_reader_${CLICKHOUSE_DATA
 echo "after a refresh that loads a part without a mask: $(${CLICKHOUSE_CLIENT} --query "$merge_count")"
 echo "direct count: $(${CLICKHOUSE_CLIENT} --query "SELECT count() FROM reader")"
 
+# Once the writer merges the masked part away, a refresh clears the flag again and the metadata count is used.
+trivial_count="SELECT count() FROM (EXPLAIN $merge_count) WHERE explain LIKE '%Optimized trivial count%'"
+echo "trivial count before the merge: $(${CLICKHOUSE_CLIENT} --query "$trivial_count")"
+${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES writer"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE writer FINAL SETTINGS optimize_throw_if_noop = 1"
+${CLICKHOUSE_CLIENT} --query "SYSTEM RESTART DISK 06169_reader_${CLICKHOUSE_DATABASE}"
+echo "after the writer merges away the masked part: $(${CLICKHOUSE_CLIENT} --query "$merge_count")"
+echo "trivial count after the merge: $(${CLICKHOUSE_CLIENT} --query "$trivial_count")"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE merge_reader"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE reader SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE writer SYNC"
