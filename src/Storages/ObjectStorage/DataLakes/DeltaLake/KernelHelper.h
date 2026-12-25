@@ -53,7 +53,16 @@ public:
     /// with object storage layer.
     [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
-    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder(ObjectMetadataCachePtr metadata_cache = {}) const;
+    /// Same as createBuilder(); also returns the fingerprint of the credentials the builder was filled with.
+    [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilderWithFingerprint(DB::UInt128 & credentials_fingerprint) const
+    {
+        credentials_fingerprint = getCredentialsFingerprint();
+        return createBuilder();
+    }
+
+    /// If `credentials_fingerprint` is not null, it is set to the fingerprint of the credentials the builder was filled with.
+    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder(
+        ObjectMetadataCachePtr metadata_cache = {}, DB::UInt128 * credentials_fingerprint = nullptr) const;
 
     void readThroughObjectStorage(DB::ObjectStoragePtr object_storage) { read_object_storage = std::move(object_storage); }
 

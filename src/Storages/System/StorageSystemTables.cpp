@@ -58,6 +58,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
 }
 namespace Setting
 {
@@ -508,6 +510,7 @@ protected:
                             = !alias || alias->isDeclaredTargetGranted(context, AccessType::SHOW_COLUMNS, {});
                         size_t src_index = 0;
                         size_t res_index = 0;
+                        bool totals_timed_out = false;
 
                         // database
                         if (columns_mask[src_index++])
@@ -594,8 +597,14 @@ protected:
                                     else
                                         res_columns[res_index]->insertDefault();
                                 }
-                                catch (const Exception &)
+                                catch (const Exception & e)
                                 {
+                                    /// A killed query stops instead of going on to the totals of other tables.
+                                    if (e.code() == ErrorCodes::QUERY_WAS_CANCELLED)
+                                        throw;
+                                    /// E.g. a stuck snapshot load of a data lake table: do not wait for it again for the total bytes.
+                                    if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                                        totals_timed_out = true;
                                     /// Even if the method throws, it should not prevent querying system.tables.
                                     tryLogCurrentException("StorageSystemTables");
                                     res_columns[res_index]->insertDefault();
@@ -607,13 +616,16 @@ protected:
                             {
                                 try
                                 {
-                                    if (auto total_bytes = table.second->totalBytes(totals_context))
+                                    if (auto total_bytes = totals_timed_out ? std::nullopt : table.second->totalBytes(totals_context))
                                         res_columns[res_index]->insert(*total_bytes);
                                     else
                                         res_columns[res_index]->insertDefault();
                                 }
-                                catch (const Exception &)
+                                catch (const Exception & e)
                                 {
+                                    /// A killed query stops instead of going on to the totals of other tables.
+                                    if (e.code() == ErrorCodes::QUERY_WAS_CANCELLED)
+                                        throw;
                                     /// Even if the method throws, it should not prevent querying system.tables.
                                     tryLogCurrentException("StorageSystemTables");
                                     res_columns[res_index]->insertDefault();
@@ -724,6 +736,7 @@ protected:
 
                 size_t src_index = 0;
                 size_t res_index = 0;
+                bool totals_timed_out = false;
 
                 if (columns_mask[src_index++])
                     res_columns[res_index++]->insert(database_name);
@@ -890,8 +903,14 @@ protected:
                         else
                             res_columns[res_index]->insertDefault();
                     }
-                    catch (const Exception &)
+                    catch (const Exception & e)
                     {
+                        /// A killed query stops instead of going on to the totals of other tables.
+                        if (e.code() == ErrorCodes::QUERY_WAS_CANCELLED)
+                            throw;
+                        /// E.g. a stuck snapshot load of a data lake table: do not wait for it again for the total bytes.
+                        if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                            totals_timed_out = true;
                         /// Even if the method throws, it should not prevent querying system.tables.
                         tryLogCurrentException("StorageSystemTables");
                         res_columns[res_index]->insertDefault();
@@ -903,14 +922,17 @@ protected:
                 {
                     try
                     {
-                        auto total_bytes = table ? table->totalBytes(totals_context) : std::nullopt;
+                        auto total_bytes = table && !totals_timed_out ? table->totalBytes(totals_context) : std::nullopt;
                         if (total_bytes)
                             res_columns[res_index]->insert(*total_bytes);
                         else
                             res_columns[res_index]->insertDefault();
                     }
-                    catch (const Exception &)
+                    catch (const Exception & e)
                     {
+                        /// A killed query stops instead of going on to the totals of other tables.
+                        if (e.code() == ErrorCodes::QUERY_WAS_CANCELLED)
+                            throw;
                         /// Even if the method throws, it should not prevent querying system.tables.
                         tryLogCurrentException("StorageSystemTables");
                         res_columns[res_index]->insertDefault();

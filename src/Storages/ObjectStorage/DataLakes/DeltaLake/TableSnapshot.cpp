@@ -20,11 +20,15 @@
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/setThreadName.h>
+#include <Common/Stopwatch.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/MemoryTracker.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
@@ -34,13 +38,22 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <delta_kernel_ffi.hpp>
+#include <base/scope_guard.h>
 #include <fmt/ranges.h>
 #include <roaring/roaring.hh>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <future>
 
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
+    extern const int TIMEOUT_EXCEEDED;
+    extern const int CANNOT_SCHEDULE_TASK;
+    extern const int LOGICAL_ERROR;
     extern const int S3_ERROR;
 }
 
@@ -50,6 +63,8 @@ namespace DB::Setting
     extern const SettingsInt64 delta_lake_snapshot_version;
     extern const SettingsBool delta_lake_throw_on_engine_predicate_error;
     extern const SettingsBool delta_lake_enable_engine_predicate;
+    extern const SettingsMilliseconds delta_lake_snapshot_load_timeout_ms;
+    extern const SettingsSeconds max_execution_time;
     extern const SettingsBool delta_lake_report_scan_totals_upfront;
 }
 
@@ -63,6 +78,14 @@ namespace ProfileEvents
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_stale_token_error[];
+    extern const char delta_kernel_snapshot_load_pause[];
+    extern const char delta_kernel_snapshot_load_worker_dropped[];
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric DeltaLakeSnapshotLoadsStuck;
+    extern const Metric DeltaLakeSnapshotLoadWorkers;
 }
 
 namespace DeltaLake
@@ -130,7 +153,7 @@ public:
         LoggerPtr log_)
         : DB::WithContext(query_context_)
         , kernel_snapshot_state(kernel_snapshot_state_)
-        , captured_credentials_fingerprint(helper_->getCredentialsFingerprint())
+        , captured_credentials_fingerprint(kernel_snapshot_state_->credentials_fingerprint)
         , query_engine(kernel_snapshot_state_->createQueryEngine(*helper_))
         , helper(helper_)
         , read_schema(read_schema_)
@@ -309,10 +332,12 @@ public:
             "scan state (refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
             refreshed_via_callback, fingerprint_drifted, msg);
 
-        kernel_snapshot_state = std::make_shared<KernelSnapshotState>(
-            *helper,
-            std::optional<size_t>(kernel_snapshot_state->snapshot_version));
-        captured_credentials_fingerprint = post_fingerprint;
+        /// Through the interruptible load, so the rebuild stays killable on this thread too. The scope of the
+        /// entrypoint lives on the thread which created the iterator; bound the rebuild by the same context.
+        SnapshotLoadContextScope snapshot_load_context_scope(getContext());
+        kernel_snapshot_state = loadKernelSnapshotState(
+            helper, std::optional<size_t>(kernel_snapshot_state->snapshot_version), log);
+        captured_credentials_fingerprint = kernel_snapshot_state->credentials_fingerprint;
         scan = KernelScan();
         scan_data_iterator = KernelScanDataIterator();
         return true;
@@ -1009,8 +1034,30 @@ TableSnapshot::TableSnapshot(
 
 size_t TableSnapshot::getVersion() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     return getVersionUnlocked();
+}
+
+TableSnapshot::VersionAndTableId TableSnapshot::getVersionAndTableId() const
+{
+    initOrUpdateSnapshot();
+    std::lock_guard lock(mutex);
+    auto state = getKernelSnapshotState();
+    return VersionAndTableId{.version = state->snapshot_version, .table_id = state->table_id};
+}
+
+bool TableSnapshot::isAbandonedWithoutWaiters() const
+{
+    std::lock_guard lock(mutex);
+    return !kernel_snapshot_state && inflight_load
+        && inflight_load->state.load() == InflightSnapshotLoad::State::Abandoned
+        && inflight_load->waiters.load() == 0;
+}
+
+bool TableSnapshot::isInitialized() const
+{
+    return has_kernel_snapshot_state.load();
 }
 
 size_t TableSnapshot::getVersionUnlocked() const
@@ -1020,28 +1067,32 @@ size_t TableSnapshot::getVersionUnlocked() const
 
 TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStats() const
 {
-    if (snapshot_stats.has_value())
-        return snapshot_stats.value();
-
-    const auto pre_fingerprint = kernel_state_credentials_fingerprint;
-    try
+    for (size_t attempt = 0;; ++attempt)
     {
-        snapshot_stats = getSnapshotStatsImpl();
-    }
-    catch (const DB::Exception & e)
-    {
-        if (!tryRefreshAfterStaleTokenError(e, pre_fingerprint, "stats scan"))
-            throw;
-        /// Invalidate the cached engine so `initOrUpdateSnapshot` rebuilds with the
-        /// freshened credentials, then re-run the stats scan against the new engine.
-        kernel_snapshot_state.reset();
         initOrUpdateSnapshot();
-        snapshot_stats = getSnapshotStatsImpl();
+
+        std::lock_guard lock(mutex);
+        if (snapshot_stats.has_value())
+            return snapshot_stats.value();
+
+        const auto pre_fingerprint = kernel_state_credentials_fingerprint;
+        try
+        {
+            snapshot_stats = getSnapshotStatsImpl();
+        }
+        catch (const DB::Exception & e)
+        {
+            if (attempt > 0 || !tryRefreshAfterStaleTokenError(e, pre_fingerprint, "stats scan"))
+                throw;
+            /// Rebuild the engine in the next `initOrUpdateSnapshot` and retry.
+            kernel_state_needs_rebuild = true;
+            continue;
+        }
+        LOG_TEST(
+            log, "Updated statistics for snapshot version {}",
+            getVersionUnlocked());
+        return snapshot_stats.value();
     }
-    LOG_TEST(
-        log, "Updated statistics for snapshot version {}",
-        getVersionUnlocked());
-    return snapshot_stats.value();
 }
 
 TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
@@ -1168,13 +1219,11 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
 
 std::optional<size_t> TableSnapshot::getTotalRows() const
 {
-    std::lock_guard lock(mutex);
     return getSnapshotStats().total_rows;
 }
 
 std::optional<size_t> TableSnapshot::getTotalBytes() const
 {
-    std::lock_guard lock(mutex);
     return getSnapshotStats().total_bytes;
 }
 
@@ -1207,17 +1256,33 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     return true;
 }
 
+namespace
+{
+    /// A shared future rethrows one exception object to every waiter, and callers add to its message
+    /// as it propagates: each waiter gets a copy of its own.
+    template <typename T>
+    T getForThisWaiter(const std::shared_future<T> & future)
+    {
+        try
+        {
+            return future.get();
+        }
+        catch (...)
+        {
+            std::rethrow_exception(DB::copyMutableException(std::current_exception()));
+        }
+    }
+}
+
 void TableSnapshot::initOrUpdateSnapshot() const
 {
+    std::unique_lock lock(mutex);
+
     /// Rebuild when credentials rotate so the engine never outlives its embedded STS token.
     const auto current_credentials_fingerprint = helper->getCredentialsFingerprint();
-    if (kernel_snapshot_state && current_credentials_fingerprint == kernel_state_credentials_fingerprint)
+    if (kernel_snapshot_state && !kernel_state_needs_rebuild
+        && current_credentials_fingerprint == kernel_state_credentials_fingerprint)
         return;
-
-    /// Pin rebuilds to the already-resolved version so cached latest snapshots don't drift.
-    const std::optional<size_t> version_to_build = kernel_snapshot_state
-        ? std::optional<size_t>(kernel_snapshot_state->snapshot_version)
-        : snapshot_version_to_read;
 
     ProfileEvents::increment(ProfileEvents::DeltaLakeSnapshotInitializations);
 
@@ -1225,40 +1290,386 @@ void TableSnapshot::initOrUpdateSnapshot() const
         log, "{}",
         kernel_snapshot_state ? "Rebuilding kernel snapshot state (credentials rotated)" : "Initializing snapshot");
 
-    try
+    for (size_t attempt = 0;; ++attempt)
     {
-        kernel_snapshot_state = std::make_shared<KernelSnapshotState>(*helper, version_to_build);
-    }
-    catch (const DB::Exception & e)
-    {
-        if (!tryRefreshAfterStaleTokenError(e, current_credentials_fingerprint, "snapshot init"))
+        /// A sibling may have installed a state while this waiter handled a failed build.
+        if (attempt > 0 && kernel_snapshot_state && !kernel_state_needs_rebuild
+            && helper->getCredentialsFingerprint() == kernel_state_credentials_fingerprint)
+            break;
+
+        /// Pin rebuilds to the installed version, so an object never changes its version.
+        const std::optional<size_t> version_to_build = kernel_snapshot_state
+            ? std::optional<size_t>(kernel_snapshot_state->snapshot_version)
+            : snapshot_version_to_read;
+
+        /// Queries share one in-flight build. A load nobody waits for any more may be stuck for
+        /// good, so it is restarted, but only for a pinned version (the result is the same version);
+        /// a latest-version object is replaced by the metadata layer instead.
+        auto load = inflight_load;
+        const bool given_up = load && load->state.load() == InflightSnapshotLoad::State::Abandoned
+            && load->waiters.load() == 0;
+        if (!load || (version_to_build.has_value() && given_up))
+        {
+            load = startKernelSnapshotLoad(helper, version_to_build);
+            inflight_load = load;
+        }
+
+        /// Registered and unregistered under the mutex, consistently with the `given_up` check.
+        load->waiters.fetch_add(1, std::memory_order_relaxed);
+
+        /// Wait outside the mutex, so that every waiter stays killable.
+        lock.unlock();
+        try
+        {
+            waitForSnapshotLoad(*load, *helper);
+        }
+        catch (...)
+        {
+            lock.lock();
+            if (load->waiters.fetch_sub(1, std::memory_order_relaxed) == 1)
+                markAbandoned(*load, *helper, log);
             throw;
-        kernel_snapshot_state = std::make_shared<KernelSnapshotState>(*helper, version_to_build);
+        }
+        lock.lock();
+        load->waiters.fetch_sub(1, std::memory_order_relaxed);
+
+        /// A superseded load may install only while nothing is installed; afterwards only the
+        /// registered load may replace the state, so an object never changes its version.
+        const bool is_current_load = (inflight_load == load);
+        if (is_current_load)
+            inflight_load = nullptr;
+
+        std::shared_ptr<KernelSnapshotState> built;
+        try
+        {
+            built = getForThisWaiter(load->future);
+        }
+        catch (const DB::Exception & e)
+        {
+            /// Against the credentials the build used: the client may have rotated meanwhile.
+            if (attempt > 0 || !tryRefreshAfterStaleTokenError(e, load->credentials_fingerprint, "snapshot init"))
+                throw;
+            continue;
+        }
+        if (!is_current_load && kernel_snapshot_state)
+            break;  /// Already installed by the registered load (or a sibling waiter): keep it.
+        kernel_snapshot_state = built;
+        has_kernel_snapshot_state.store(true);
+        kernel_state_credentials_fingerprint = built->credentials_fingerprint;
+        kernel_state_needs_rebuild = false;
+        break;
     }
-    kernel_state_credentials_fingerprint = helper->getCredentialsFingerprint();
 
     LOG_TRACE(
         log, "Initialized snapshot. Snapshot version: {}",
         kernel_snapshot_state->snapshot_version);
 }
 
+namespace
+{
+    /// Cap on live snapshot-load workers, stuck ones included: a share of the global thread pool,
+    /// at most 128, always leaving two pool threads free (0 for a pool of 2 or fewer).
+    Int64 maxSnapshotLoadWorkers()
+    {
+        const auto pool_size = static_cast<Int64>(GlobalThreadPool::instance().getMaxThreads());
+        return std::clamp<Int64>(std::min<Int64>(std::max<Int64>(pool_size / 8, 1), pool_size - 2), 0, 128);
+    }
+    std::atomic<Int64> snapshot_load_worker_permits{0};
+}
+
+std::shared_ptr<TableSnapshot::InflightSnapshotLoad> TableSnapshot::startKernelSnapshotLoad(
+    KernelHelperPtr kernel_helper, std::optional<size_t> version_to_build)
+{
+    /// The kernel FFI has no cancellation hook, so a stuck call could not be killed (#117280).
+    /// It runs on a worker thread which never touches `this` and may outlive every waiter.
+
+    /// Owns the worker permit and answers the waiters. It lives in the scheduled job, so it is also
+    /// destroyed when the pool drops the job without running it (setting up the pool thread can
+    /// throw): the permit is returned and the waiters get an error either way.
+    struct Job : private boost::noncopyable
+    {
+        std::shared_ptr<InflightSnapshotLoad> load = std::make_shared<InflightSnapshotLoad>();
+        std::promise<std::shared_ptr<KernelSnapshotState>> result;
+        std::string table_location;
+        bool answered = false;
+        bool holds_permit = false;
+
+        ~Job()
+        {
+            if (!answered)
+            {
+                try
+                {
+                    result.set_exception(std::make_exception_ptr(DB::Exception(
+                        DB::ErrorCodes::CANNOT_SCHEDULE_TASK,
+                        "The worker thread loading the snapshot of the Delta Lake table at {} did not start",
+                        table_location)));
+                }
+                catch (...)
+                {
+                    /// The broken promise still answers the waiters.
+                    DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
+            }
+            if (!holds_permit)
+                return;
+            /// If every waiter already gave up, undoing the stuck-load accounting is ours to do.
+            if (load->state.exchange(InflightSnapshotLoad::State::Finished) == InflightSnapshotLoad::State::Abandoned)
+                CurrentMetrics::sub(CurrentMetrics::DeltaLakeSnapshotLoadsStuck);
+            CurrentMetrics::sub(CurrentMetrics::DeltaLakeSnapshotLoadWorkers);
+            snapshot_load_worker_permits.fetch_sub(1, std::memory_order_relaxed);
+        }
+    };
+    auto job = std::make_shared<Job>();
+    job->table_location = kernel_helper->getTableLocation();
+    auto load = job->load;
+    load->future = job->result.get_future().share();
+
+    /// Reserve a permit before launching, so the bound holds under concurrency.
+    const Int64 max_workers = maxSnapshotLoadWorkers();
+    if (max_workers == 0)
+        throw DB::Exception(
+            DB::ErrorCodes::CANNOT_SCHEDULE_TASK,
+            "Refusing to load the snapshot of the Delta Lake table at {}: the global thread pool is too small "
+            "(max_thread_pool_size = {}) to run a snapshot-load worker without starving other tasks",
+            kernel_helper->getTableLocation(), GlobalThreadPool::instance().getMaxThreads());
+    if (snapshot_load_worker_permits.fetch_add(1, std::memory_order_relaxed) >= max_workers)
+    {
+        snapshot_load_worker_permits.fetch_sub(1, std::memory_order_relaxed);
+        throw DB::Exception(
+            DB::ErrorCodes::CANNOT_SCHEDULE_TASK,
+            "Refusing to load the snapshot of the Delta Lake table at {}: {} snapshot-load workers are "
+            "already running or stuck inside delta-kernel ({} of them were given up by their queries, "
+            "see the DeltaLakeSnapshotLoadsStuck metric); not starting another one until a worker returns",
+            kernel_helper->getTableLocation(), max_workers,
+            CurrentMetrics::get(CurrentMetrics::DeltaLakeSnapshotLoadsStuck));
+    }
+    /// From here on the job returns the permit when it is destroyed, whether it ran or not.
+    job->holds_permit = true;
+    CurrentMetrics::add(CurrentMetrics::DeltaLakeSnapshotLoadWorkers);
+
+    /// The build is shared, so it gets its own thread group: the starting query's context keeps the
+    /// kernel's log lines attributed to it, but its memory limits and its cancellation do not apply to other waiters.
+    DB::ThreadGroupPtr thread_group;
+    DB::ContextPtr group_context = DB::CurrentThread::tryGetQueryContext();
+    if (!group_context)
+        group_context = DB::Context::getGlobalContextInstance();
+    if (group_context)
+    {
+        thread_group = std::make_shared<DB::ThreadGroup>(group_context, /* os_threads_nice_value */ 0);
+        thread_group->memory_tracker.setDescription("Delta Lake snapshot load");
+        thread_group->memory_tracker.setParent(&total_memory_tracker);
+        /// The counters of the build are charged once, to the query of the first waiter (see `waitForSnapshotLoad`),
+        /// so that its `ProfileEvents` show the reads it waited for; they reach the global counters from there.
+        thread_group->performance_counters.setParent(nullptr);
+        /// The group would otherwise take the cancellation predicates of the starting query, and reads of the build
+        /// (e.g. `ReadBufferFromS3` retrying an error) would throw its `QUERY_WAS_CANCELLED` into the shared result,
+        /// failing every other waiter as well. Each waiter checks its own cancellation in `waitForSnapshotLoad`.
+        thread_group->setQueryCancellationPredicates({}, {});
+    }
+    const bool own_thread_group = thread_group != nullptr;
+    if (!thread_group)
+        thread_group = DB::CurrentThread::getGroup();
+
+    ThreadFromGlobalPool thread(
+        [job, kernel_helper, version_to_build, thread_group, own_thread_group]
+        {
+            /// Simulates the pool dropping the job before it runs (used by tests).
+            fiu_do_on(DB::FailPoints::delta_kernel_snapshot_load_worker_dropped, { return; });
+
+            std::shared_ptr<KernelSnapshotState> built;
+            std::exception_ptr error;
+            {
+                DB::ThreadGroupSwitcher switcher(thread_group, DB::ThreadName::DATALAKE_TABLE_SNAPSHOT);
+                try
+                {
+                    /// Simulates a kernel call which never returns (used by tests).
+                    DB::FailPointInjection::pauseFailPoint(DB::FailPoints::delta_kernel_snapshot_load_pause);
+                    built = std::make_shared<KernelSnapshotState>(
+                        *kernel_helper, version_to_build, job->load->credentials_fingerprint);
+                }
+                catch (...)
+                {
+                    error = std::current_exception();
+                }
+            }
+
+            /// After the switcher has detached the thread, so the group has all counters of the build.
+            if (own_thread_group)
+            {
+                try
+                {
+                    job->load->profile_counters = thread_group->performance_counters.getPartiallyAtomicSnapshot();
+                }
+                catch (...)
+                {
+                    /// Only the statistics of the build are lost; the waiters still get the result.
+                    DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
+            }
+
+            if (error)
+                job->result.set_exception(error);
+            else
+                job->result.set_value(std::move(built));
+            job->answered = true;
+        });
+    /// Waiters wait on the future; the job keeps the worker's data alive.
+    thread.detach();
+    return load;
+}
+
+namespace
+{
+thread_local const SnapshotLoadContextScope * current_snapshot_load_context_scope = nullptr;
+}
+
+SnapshotLoadContextScope::SnapshotLoadContextScope(DB::ContextPtr context_)
+    : context(std::move(context_))
+    , previous(current_snapshot_load_context_scope)
+{
+    current_snapshot_load_context_scope = this;
+}
+
+SnapshotLoadContextScope::~SnapshotLoadContextScope()
+{
+    current_snapshot_load_context_scope = previous;
+}
+
+DB::ContextPtr SnapshotLoadContextScope::current()
+{
+    for (const auto * scope = current_snapshot_load_context_scope; scope; scope = scope->previous)
+        if (scope->context)
+            return scope->context;
+    return nullptr;
+}
+
+void TableSnapshot::waitForSnapshotLoad(InflightSnapshotLoad & load, const IKernelHelper & kernel_helper)
+{
+    DB::QueryStatusPtr process_list_element;
+    UInt64 timeout_ms = 0;
+    Int64 max_execution_time_us = 0;
+    /// The context of the entrypoint counts only if it belongs to a query. A storage is constructed with the global
+    /// context, which has no process list element: using it would make the waiting query unkillable.
+    auto context = SnapshotLoadContextScope::current();
+    if (!context || !context->getProcessListElementSafe())
+        context = DB::CurrentThread::tryGetQueryContext();
+    if (!context)
+        context = DB::Context::getGlobalContextInstance();
+    if (context)
+    {
+        process_list_element = context->getProcessListElementSafe();
+        const auto & settings = context->getSettingsRef();
+        timeout_ms = settings[DB::Setting::delta_lake_snapshot_load_timeout_ms].totalMilliseconds();
+        /// The limit of `QueryStatus` is copied from the settings of the outermost query; a subquery with its own
+        /// `max_execution_time` is bounded here, from the start of the wait.
+        if (process_list_element)
+            max_execution_time_us = settings[DB::Setting::max_execution_time].totalMicroseconds();
+    }
+
+    Stopwatch watch;
+    while (load.future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+    {
+        /// Throws if the query was killed or `max_execution_time` is exceeded. Under
+        /// `timeout_overflow_mode = 'break'` it returns false instead, but there is no partial
+        /// snapshot to return, so throw in that case too.
+        if ((process_list_element && !process_list_element->checkTimeLimit())
+            || (max_execution_time_us > 0 && watch.elapsedMicroseconds() > static_cast<UInt64>(max_execution_time_us)))
+            throw DB::Exception(
+                DB::ErrorCodes::TIMEOUT_EXCEEDED,
+                "Timeout exceeded while loading the snapshot of the Delta Lake table at {}: "
+                "max_execution_time is exceeded",
+                kernel_helper.getTableLocation());
+
+        if (timeout_ms && watch.elapsedMilliseconds() >= timeout_ms)
+            throw DB::Exception(
+                DB::ErrorCodes::TIMEOUT_EXCEEDED,
+                "Timeout exceeded while loading the snapshot of the Delta Lake table at {}: "
+                "waited {} ms, delta_lake_snapshot_load_timeout_ms is {} ms",
+                kernel_helper.getTableLocation(), watch.elapsedMilliseconds(), timeout_ms);
+    }
+
+    /// The future is ready, so the worker has written the counters.
+    if (load.profile_counters && !load.profile_counters_charged.exchange(true))
+    {
+        for (auto event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
+            if (const auto value = (*load.profile_counters)[event])
+                ProfileEvents::incrementNoTrace(event, value);
+    }
+}
+
+TableSnapshot::InflightSnapshotLoad::~InflightSnapshotLoad()
+{
+    /// Nobody has seen the result: keep the global counters complete.
+    if (profile_counters && !profile_counters_charged.load())
+    {
+        for (auto event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
+            if (const auto value = (*profile_counters)[event])
+                ProfileEvents::global_counters.incrementNoTrace(event, value);
+    }
+}
+
+void TableSnapshot::markAbandoned(InflightSnapshotLoad & load, const IKernelHelper & kernel_helper, const LoggerPtr & log)
+{
+    /// The worker keeps running and undoes the stuck-load count when the kernel call returns.
+    auto expected = InflightSnapshotLoad::State::Running;
+    if (load.state.compare_exchange_strong(expected, InflightSnapshotLoad::State::Abandoned))
+    {
+        CurrentMetrics::add(CurrentMetrics::DeltaLakeSnapshotLoadsStuck);
+        LOG_WARNING(
+            log,
+            "Giving up waiting for the delta-kernel snapshot load of the table at {}: no waiter is left; "
+            "the worker thread keeps running until the kernel call returns "
+            "(stuck loads: {}, snapshot-load workers are capped at {})",
+            kernel_helper.getTableLocation(),
+            CurrentMetrics::get(CurrentMetrics::DeltaLakeSnapshotLoadsStuck), maxSnapshotLoadWorkers());
+    }
+}
+
+std::shared_ptr<TableSnapshot::KernelSnapshotState> TableSnapshot::loadKernelSnapshotState(
+    KernelHelperPtr kernel_helper, std::optional<size_t> version_to_build, const LoggerPtr & log)
+{
+    auto load = startKernelSnapshotLoad(kernel_helper, version_to_build);
+    try
+    {
+        waitForSnapshotLoad(*load, *kernel_helper);
+    }
+    catch (...)
+    {
+        /// Not shared, so nobody else waits for it.
+        markAbandoned(*load, *kernel_helper, log);
+        throw;
+    }
+    return load->future.get();
+}
+
 std::shared_ptr<TableSnapshot::KernelSnapshotState> TableSnapshot::getKernelSnapshotState() const
 {
-    initOrUpdateSnapshot();
+    if (!kernel_snapshot_state)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Kernel snapshot state is not initialized");
     return kernel_snapshot_state;
 }
 
-TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_)
+TableSnapshot::KernelSnapshotState::KernelSnapshotState(
+    const IKernelHelper & helper_,
+    std::optional<size_t> snapshot_version_,
+    DB::UInt128 & used_credentials_fingerprint)
 {
+    object_metadata_cache = createObjectMetadataCache();
+    /// Published before the kernel calls below, which may throw.
+    auto * engine_builder = helper_.createReadBuilder(object_metadata_cache, &credentials_fingerprint);
+    used_credentials_fingerprint = credentials_fingerprint;
+
+    /// Simulates the kernel rejecting the credentials the engine is built with. It fires after the
+    /// fingerprint is published, like a real stale-token error, so the caller compares the refreshed
+    /// credentials against the ones actually used and does not mistake an unset fingerprint for a rotation.
     fiu_do_on(DB::FailPoints::delta_kernel_force_stale_token_error,
     {
+        ::free_engine_builder(engine_builder);
         throw DB::Exception(
             DB::ErrorCodes::DELTA_KERNEL_ERROR,
             "ExpiredToken: forced by delta_kernel_force_stale_token_error failpoint");
     });
-
-    object_metadata_cache = createObjectMetadataCache();
-    auto * engine_builder = helper_.createReadBuilder(object_metadata_cache);
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
@@ -1277,6 +1688,44 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
         "snapshot_builder_build");
 
     snapshot_version = ::version(snapshot.get());
+
+    {
+        using KernelMetadata = KernelPointerWrapper<::SharedMetadata, ::free_metadata>;
+        KernelMetadata metadata(::snapshot_get_metadata(snapshot.get()));
+
+        struct TableIdVisitor
+        {
+            std::string table_id;
+            /// The callback runs inside a Rust `extern "C"` frame, which a C++ exception must not cross.
+            std::exception_ptr exception;
+
+            static void visit(
+                ::NullableCvoid context,
+                ::KernelStringSlice id,
+                const ::KernelStringSlice * /* name */,
+                const ::KernelStringSlice * /* description */,
+                ::KernelStringSlice /* format_provider */,
+                bool /* has_created_time */,
+                int64_t /* created_time_ms */)
+            {
+                auto * visitor = static_cast<TableIdVisitor *>(context);
+                try
+                {
+                    visitor->table_id = KernelUtils::fromDeltaString(id);
+                }
+                catch (...)
+                {
+                    visitor->exception = std::current_exception();
+                }
+            }
+        };
+        TableIdVisitor visitor;
+        ::visit_metadata(metadata.get(), &visitor, TableIdVisitor::visit);
+        if (visitor.exception)
+            std::rethrow_exception(visitor.exception);
+        table_id = std::move(visitor.table_id);
+    }
+
     scan = KernelUtils::unwrapResult(
         ::scan(snapshot.get(), engine.get(), /* predicate */{}, /* engine_schema */nullptr),
         "scan");
@@ -1297,6 +1746,7 @@ DB::ObjectIterator TableSnapshot::iterate(
     DB::ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     auto state = getKernelSnapshotState();
@@ -1383,6 +1833,7 @@ void TableSnapshot::initOrUpdateSchemaIfChanged() const
 
 const DB::NamesAndTypesList & TableSnapshot::getTableSchema() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->table_schema;
@@ -1390,6 +1841,7 @@ const DB::NamesAndTypesList & TableSnapshot::getTableSchema() const
 
 const DB::NamesAndTypesList & TableSnapshot::getReadSchema() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->read_schema;
@@ -1397,6 +1849,7 @@ const DB::NamesAndTypesList & TableSnapshot::getReadSchema() const
 
 Poco::JSON::Array::Ptr TableSnapshot::getRawDeltaSchemaFields() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     auto state = getKernelSnapshotState();
     return getDeltaSchemaFieldsFromSnapshot(state->snapshot.get());
@@ -1411,6 +1864,7 @@ DB::NameSet TableSnapshot::getUtcAdjustedTimestampColumns(const DB::Names & colu
 
 const DB::Names & TableSnapshot::getPartitionColumns() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->partition_columns;
@@ -1418,6 +1872,7 @@ const DB::Names & TableSnapshot::getPartitionColumns() const
 
 const DB::NameToNameMap & TableSnapshot::getPhysicalNamesMap() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->physical_names_map;
@@ -1425,6 +1880,7 @@ const DB::NameToNameMap & TableSnapshot::getPhysicalNamesMap() const
 
 const std::unordered_set<String> & TableSnapshot::getTimestampNtzPaths() const
 {
+    initOrUpdateSnapshot();
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->timestamp_ntz_paths;
