@@ -1,5 +1,4 @@
 #include <unordered_set>
-#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -23,6 +22,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/ISource.h>
@@ -34,6 +34,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -148,10 +149,6 @@ protected:
             QueryAnalyzer analyzer(false);
             analyzer.resolveConstantExpression(expression, fake_table_expression, execution_context);
 
-            /// addQueryTreePasses does not run on this tree, so this pass has to be invoked
-            /// here: a correlated subquery must not be read with parallel replicas.
-            DisableParallelReplicasPass{}.run(expression, execution_context);
-
             GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
             auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
 
@@ -173,12 +170,9 @@ protected:
             {
                 auto query_tree = subquery->detachQueryTree();
                 createUniqueAliasesIfNecessary(query_tree, execution_context);
-                /// The `Planner` mutates the options it is given (see `Planner::markDistributedPlanContext`),
-                /// so each subquery gets its own copy and cannot affect the planning of its siblings.
-                SelectQueryOptions current_subquery_options = subquery_options;
                 Planner subquery_planner(
                     query_tree,
-                    current_subquery_options,
+                    subquery_options,
                     std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
                 subquery_planner.buildQueryPlanIfNeeded();
 
@@ -218,7 +212,6 @@ protected:
             .query_info = query_info,
             .context = context,
             .indexes = *indexes,
-            .index_read_tasks = {},
             .top_k_filter_info = std::nullopt,
             .reader_settings = reader_settings,
             .log = getLogger("MergeTreeAnalyzeIndexSource"),
@@ -252,7 +245,7 @@ private:
 class ReadFromMergeTreeAnalyzeIndexes : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeAnalyzeIndexes"; }
+    std::string getName() const override { return "ReadFromMergeTreeAnalyzeIndexes"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromMergeTreeAnalyzeIndexes(
@@ -342,8 +335,8 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
 VirtualColumnsDescription StorageMergeTreeAnalyzeIndexes::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -357,7 +350,19 @@ void StorageMergeTreeAnalyzeIndexes::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
-    context->checkAccess(AccessType::SELECT, source_table->getStorageID());
+    auto source_storage_id = source_table->getStorageID();
+    context->checkAccess(AccessType::SELECT, source_storage_id);
+
+    /// The indexes are analyzed for all the rows of the table, and a row policy cannot be applied to granules.
+    /// The ranges that are left for a predicate tell whether the table has rows that match it,
+    /// so a user could find out about the rows that a row policy hides, one predicate after another.
+    auto row_policy_filter = context->getRowPolicyFilter(
+        source_storage_id.getDatabaseName(), source_storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeAnalyzeIndexes` because a row policy is applied on table {}. "
+            "Analyzing the indexes could violate the row policy",
+            source_storage_id.getNameForLogs());
 
     auto sample = storage_snapshot->metadata->getSampleBlock();
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);

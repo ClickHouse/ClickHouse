@@ -85,7 +85,10 @@ k_revoke_mixed_name|ATTACH USER k_revoke_mixed_name; ATTACH GRANT ALL ON *.* TO 
 k_revoke_mixed_star|ATTACH USER k_revoke_mixed_star; ATTACH GRANT ALL ON *.* TO k_revoke_mixed_star; ATTACH REVOKE SELECT, NO SUCH ACCESS TYPE ON * FROM k_revoke_mixed_star;
 CASES
 
-local_query "${D2}" --ignore-error -q "SHOW GRANTS FOR k_revoke_param; SHOW GRANTS FOR k_revoke_nodb; SHOW GRANTS FOR k_revoke_mixed_name; SHOW GRANTS FOR k_revoke_mixed_star;" > "${OUT}" 2> "${ERR}"
+# A query per entity, without `--ignore-error`: on this version it does not print the exceptions it skips.
+for name in k_revoke_param k_revoke_nodb k_revoke_mixed_name k_revoke_mixed_star; do
+    local_query "${D2}" -q "SHOW GRANTS FOR ${name}"
+done > "${OUT}" 2> "${ERR}"
 cat "${OUT}"
 while IFS=$'\t' read -r name entity_id; do
     printf '%s\t%s\n' "${name}" "$(grep -F "${entity_id}.sql" "${ERR}" | grep -oE '\([A-Z_]+\)$' | tr -d '()')"

@@ -27,6 +27,11 @@
     #define CRC_INT __crc32cd
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    #include <arm_neon.h>
+    #pragma clang diagnostic ignored "-Wreserved-identifier"
+#endif
+
 #if defined(__s390x__)
     #include <base/crc32c_s390x.h>
     #define CRC_INT s390x_crc32c
@@ -77,15 +82,18 @@ inline bool compare64(const char * p1, const char * p2)
 
 inline bool compare16(const char * p1, const char * p2)
 {
-    uint64_t mask = getNibbleMask(simdEqual(simdLoad16(p1), simdLoad16(p2)));
+    uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(p1)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2))));
     return 0xFFFFFFFFFFFFFFFF == mask;
 }
 
 inline bool compare64(const char * p1, const char * p2)
 {
-    uint64_t mask = getNibbleMask(
-        (simdEqual(simdLoad16(p1), simdLoad16(p2)) & simdEqual(simdLoad16(p1 + 16), simdLoad16(p2 + 16)))
-        & (simdEqual(simdLoad16(p1 + 32), simdLoad16(p2 + 32)) & simdEqual(simdLoad16(p1 + 48), simdLoad16(p2 + 48))));
+    uint64_t mask = getNibbleMask(vandq_u8(
+        vandq_u8(vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2))),
+            vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 16)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 16)))),
+        vandq_u8(vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 32)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 32))),
+            vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 48)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 48))))));
     return 0xFFFFFFFFFFFFFFFF == mask;
 }
 
@@ -126,14 +134,6 @@ inline bool memequalWide(const char * p1, const char * p2, size_t size)
             return *p1 == *p2;
         }
         return true;
-    }
-
-    if (size <= 32)
-    {
-        /// Chunks of 17..32 bytes: two overlapping 16-byte chunks, tested together.
-        const bool head_equal = compare16(p1, p2);
-        const bool tail_equal = compare16(p1 + size - 16, p2 + size - 16);
-        return head_equal & tail_equal;
     }
 
     while (size >= 64)
@@ -254,8 +254,7 @@ inline UInt64 rotateByAtLeast1(UInt64 val, UInt8 shift)
     return (val >> shift) | (val << (64 - shift));
 }
 
-/// Parts taken from CityHash wrap around on purpose.
-inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan8(const char * data, size_t size)
+inline size_t hashLessThan8(const char * data, size_t size)
 {
     static constexpr UInt64 k2 = 0x9ae16a3b2f90404fULL;
     static constexpr UInt64 k3 = 0xc949d7c7509e6557ULL;
@@ -279,7 +278,7 @@ inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan8(const char * data, siz
     return k2;
 }
 
-inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan16(const char * data, size_t size)
+inline size_t hashLessThan16(const char * data, size_t size)
 {
     if (size > 8)
     {
@@ -309,7 +308,7 @@ struct CRC32Hash
         }
 
         const char * end = pos + size;
-        size_t res = ~0U;
+        size_t res = static_cast<size_t>(-1U);
 
         do
         {
