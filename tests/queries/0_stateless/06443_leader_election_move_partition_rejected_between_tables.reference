@@ -1,0 +1,18 @@
+-- merge_tree_leader_election_stale_lease_between_move_publishes
+Simulated leadership loss between the two publishes of MOVE PARTITION TO TABLE
+src	10	45
+dst	2	201
+keys in either table	12
+-- merge_tree_leader_election_stale_lease_between_move_commits
+Simulated leadership loss between the two commits of MOVE PARTITION TO TABLE
+src	10	45
+dst	2	201
+keys in either table	12
+-- the same after both tables are loaded from the storage again
+src	11	45
+dst	3	201
+keys in either table	14
+-- the move succeeds without the failpoints
+src	5	25
+dst	9	221
+keys in either table	14
