@@ -1499,6 +1499,17 @@ bool isOptimizationEnabled(const Settings & settings, bool only_filter_clauses)
         && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
 }
 
+/// The initiator uses the hash of a deferred `IN` subquery in the set name.
+/// Even rewriting its `WHERE` or `PREWHERE` on a shard would change that name.
+bool isDeferredInSubquery(const QueryTreeNodePtr & node)
+{
+    if (const auto * query = node->as<QueryNode>())
+        return query->isRemovalOfUnusedColumnsDeferred();
+    if (const auto * union_node = node->as<UnionNode>())
+        return union_node->isRemovalOfUnusedColumnsDeferred();
+    return false;
+}
+
 /// First pass collects info about identifiers to determine which identifiers are allowed to optimize.
 class FunctionToSubcolumnsVisitorFirstPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorFirstPass>
 {
@@ -1619,6 +1630,9 @@ public:
 
     bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
     {
+        if (only_filter_clauses && isDeferredInSubquery(child))
+            return false;
+
         if (const auto * query_node = parent->as<QueryNode>())
         {
             if (!in_where_prewhere_stack.empty())
@@ -2054,6 +2068,9 @@ public:
 
     bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
     {
+        if (only_filter_clauses && isDeferredInSubquery(child))
+            return false;
+
         if (const auto * query_node = parent->as<QueryNode>())
         {
             if (!in_where_prewhere_stack.empty())
