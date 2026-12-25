@@ -31,6 +31,9 @@ DROP TABLE IF EXISTS t_shard_map_dst_local;
 DROP TABLE IF EXISTS t_shard_map_dst_dist;
 DROP TABLE IF EXISTS t_shard_map_bf_local;
 DROP TABLE IF EXISTS t_shard_map_bf_dist;
+DROP ROW POLICY IF EXISTS rp_shard_map ON t_shard_map_rls_local;
+DROP TABLE IF EXISTS t_shard_map_rls_dist;
+DROP TABLE IF EXISTS t_shard_map_rls_local;
 
 CREATE TABLE t_shard_map_local
 (
@@ -544,6 +547,193 @@ CREATE TABLE t_shard_map_bf_dist AS t_shard_map_bf_local
 ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_shard_map_bf_local, id);
 SELECT id FROM t_shard_map_bf_dist WHERE mapContainsKey(m, 'k2') ORDER BY id SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_mk';
 
+SELECT '--- 11. Explicit PREWHERE subcolumn pushdown on shards and views ---';
+-- Verify explicit PREWHERE on Distributed local read rewrites both PREWHERE and SELECT Map keys.
+SELECT
+    countIf(explain LIKE '%string_params.key_k_400%') > 0,
+    countIf(explain LIKE '%int_params.key_k_400%') > 0
+FROM (
+    EXPLAIN PLAN header = 1, actions = 1
+    SELECT count(), sum(int_params['k_400']) FROM t_shard_map_dist PREWHERE string_params['k_400'] = 'val_400'
+    SETTINGS prefer_localhost_replica = 1
+);
+
+-- Verify non-Map Tuple `getSubcolumn` inside explicit PREWHERE also pushes down even when `optimize_functions_to_subcolumns = 0`.
+SELECT countIf(explain LIKE '%nested.tag%') > 0
+FROM (
+    EXPLAIN actions = 1
+    SELECT id FROM t_shard_map_local PREWHERE getSubcolumn(nested, 'tag') = 't_80'
+    SETTINGS optimize_functions_to_subcolumns = 0
+);
+
+-- Pure PREWHERE on wide bucketed Map (Map column is not in SELECT) reduces remote shard I/O > 4x.
+SELECT count(), sum(id)
+FROM t_shard_map_wide_dist
+PREWHERE m['k_042'] != ''
+SETTINGS
+    prefer_localhost_replica = 0,
+    optimize_functions_to_subcolumns = 1,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
+    log_comment = 'shard_map_wide_prewhere_opt_on';
+
+SELECT count(), sum(id)
+FROM t_shard_map_wide_dist
+PREWHERE m['k_042'] != ''
+SETTINGS
+    prefer_localhost_replica = 0,
+    optimize_functions_to_subcolumns = 0,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
+    log_comment = 'shard_map_wide_prewhere_opt_off';
+
+-- `cluster(..., view(SELECT ... FROM ... PREWHERE ...))` pushes down PREWHERE key subcolumns on remote shards.
+SELECT count(), sum(id)
+FROM cluster('test_cluster_two_shards_localhost', view(
+    SELECT id
+    FROM {CLICKHOUSE_DATABASE:Identifier}.t_shard_map_wide_local
+    PREWHERE m['k_042'] != ''
+))
+SETTINGS
+    prefer_localhost_replica = 0,
+    optimize_functions_to_subcolumns = 1,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
+    log_comment = 'shard_map_view_prewhere_opt_on';
+
+SELECT count(), sum(id)
+FROM cluster('test_cluster_two_shards_localhost', view(
+    SELECT id
+    FROM {CLICKHOUSE_DATABASE:Identifier}.t_shard_map_wide_local
+    PREWHERE m['k_042'] != ''
+))
+SETTINGS
+    prefer_localhost_replica = 0,
+    optimize_functions_to_subcolumns = 0,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
+    log_comment = 'shard_map_view_prewhere_opt_off';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT
+    countIf(log_comment = 'shard_map_wide_prewhere_opt_on') >= 1,
+    countIf(log_comment = 'shard_map_wide_prewhere_opt_off') >= 1,
+    maxIf(read_bytes, log_comment = 'shard_map_wide_prewhere_opt_off') > 4 * maxIf(read_bytes, log_comment = 'shard_map_wide_prewhere_opt_on'),
+    countIf(log_comment = 'shard_map_view_prewhere_opt_on') >= 1,
+    countIf(log_comment = 'shard_map_view_prewhere_opt_off') >= 1,
+    maxIf(read_bytes, log_comment = 'shard_map_view_prewhere_opt_off') > 4 * maxIf(read_bytes, log_comment = 'shard_map_view_prewhere_opt_on')
+FROM system.query_log
+WHERE event_date >= yesterday()
+  AND type = 'QueryFinish'
+  AND query_kind = 'Select'
+  AND NOT is_initial_query
+  AND has(tables, concat(currentDatabase(), '.t_shard_map_wide_local'))
+  AND (current_database = currentDatabase() OR has(databases, currentDatabase()))
+  AND log_comment IN (
+      'shard_map_wide_prewhere_opt_on',
+      'shard_map_wide_prewhere_opt_off',
+      'shard_map_view_prewhere_opt_on',
+      'shard_map_view_prewhere_opt_off'
+  );
+
+-- PREWHERE key + SELECT same & different keys on the same Map, and `remove_prewhere_column = false`.
+SELECT id, string_params['k_400'], string_params['k_401'], int_params['k_401']
+FROM t_shard_map_dist
+PREWHERE string_params['k_400'] = 'val_400'
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0;
+
+SELECT id, string_params['k_400'] = 'val_400'
+FROM t_shard_map_dist
+PREWHERE string_params['k_400'] = 'val_400'
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0;
+
+-- Pass-through subcolumn already present in `all_column_names` alongside PREWHERE on the parent Map preserves header order.
+SELECT id, v
+FROM cluster('test_cluster_two_shards_localhost', view(
+    SELECT id, string_params.key_k_400 AS v
+    FROM {CLICKHOUSE_DATABASE:Identifier}.t_shard_map_local
+    PREWHERE string_params['k_400'] = 'val_400'
+))
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0;
+
+-- Whole Map also required in SELECT keeps Map whole while PREWHERE remains correct.
+SELECT id, length(toString(string_params)) > 0, string_params['k_409']
+FROM t_shard_map_dist
+PREWHERE string_params['k_400'] = 'val_400' AND id = 80
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0;
+
+-- Map functions in PREWHERE, indexed `mapKeys` skip index preservation, and subcolumn skip index in PREWHERE.
+SELECT count(), sum(int_params['k_400'])
+FROM t_shard_map_dist
+PREWHERE mapContainsKey(int_params, 'k_400') AND notEmpty(int_params) AND length(int_params) = 10
+SETTINGS prefer_localhost_replica = 0;
+
+SELECT id FROM t_shard_map_bf_dist
+PREWHERE mapContainsKey(m, 'k2')
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_mk';
+
+SELECT count() FROM t_shard_map_idx_dist
+PREWHERE m_subidx['k'] = 25
+SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_sub';
+
+-- Shadowed physical column `m.key_x` must not be aliased in PREWHERE; non-shadowed `m['y']` still works.
+SELECT id, `m.key_x` FROM t_shard_map_shadow_dist PREWHERE m['x'] = 10 ORDER BY id SETTINGS prefer_localhost_replica = 0;
+SELECT id, `m.key_x` FROM t_shard_map_shadow_dist PREWHERE m['y'] = 20 ORDER BY id SETTINGS prefer_localhost_replica = 0;
+
+-- Non-Map Tuple `getSubcolumn` in distributed PREWHERE, and FINAL + deferred PREWHERE on ReplacingMergeTree.
+SELECT id FROM t_shard_map_dist PREWHERE getSubcolumn(nested, 'tag') = 't_80' ORDER BY id SETTINGS prefer_localhost_replica = 0;
+
+SELECT id
+FROM cluster('test_cluster_two_shards_localhost', view(
+    SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.t_shard_map_rep FINAL PREWHERE m['a'] = 20
+))
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0, apply_prewhere_after_final = 1;
+
+SELECT count()
+FROM cluster('test_cluster_two_shards_localhost', view(
+    SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.t_shard_map_rep FINAL PREWHERE m['a'] = 10
+))
+SETTINGS prefer_localhost_replica = 0, apply_prewhere_after_final = 1;
+
+-- Row policy (`row_level_filter`) alone, chained with PREWHERE on a different key, and chained with PREWHERE on the same key.
+CREATE TABLE t_shard_map_rls_local (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    min_bytes_for_wide_part = 0,
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    max_buckets_in_map = 8,
+    map_buckets_strategy = 'constant',
+    map_buckets_min_avg_size = 0;
+INSERT INTO t_shard_map_rls_local VALUES
+    (1, {'k1': 'allow', 'k2': 'hit', 'k3': 's1'}),
+    (2, {'k1': 'deny', 'k2': 'hit', 'k3': 's2'}),
+    (3, {'k1': 'allow', 'k2': 'miss', 'k3': 's3'});
+CREATE TABLE t_shard_map_rls_dist AS t_shard_map_rls_local
+ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_shard_map_rls_local, id);
+CREATE ROW POLICY rp_shard_map ON t_shard_map_rls_local FOR SELECT USING m['k1'] = 'allow' TO ALL;
+
+SELECT id FROM t_shard_map_rls_dist ORDER BY id SETTINGS prefer_localhost_replica = 0;
+SELECT id, m['k3'] FROM t_shard_map_rls_dist PREWHERE m['k2'] = 'hit' ORDER BY id SETTINGS prefer_localhost_replica = 0;
+SELECT id, m['k1'] FROM t_shard_map_rls_dist PREWHERE m['k1'] != '' ORDER BY id SETTINGS prefer_localhost_replica = 0;
+
+SELECT
+    countIf(explain LIKE '%m.key_k1%') > 0,
+    countIf(explain LIKE '%m.key_k2%') > 0,
+    countIf(explain LIKE '%m.key_k3%') > 0
+FROM (
+    EXPLAIN PLAN header = 1, actions = 1
+    SELECT id, m['k3'] FROM t_shard_map_rls_dist PREWHERE m['k2'] = 'hit'
+    SETTINGS prefer_localhost_replica = 1
+);
+
+DROP ROW POLICY IF EXISTS rp_shard_map ON t_shard_map_rls_local;
+DROP TABLE t_shard_map_rls_dist;
+DROP TABLE t_shard_map_rls_local;
 DROP TABLE t_shard_map_bf_dist;
 DROP TABLE t_shard_map_bf_local;
 DROP TABLE t_shard_map_dst_dist;

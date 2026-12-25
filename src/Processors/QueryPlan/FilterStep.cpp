@@ -1048,25 +1048,46 @@ getSubcolumnsNeededOfExpression(const IQueryPlanStep::ColumnsToSubcolumns & need
     return result;
 }
 
-VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+IQueryPlanStep::ColumnsToSubcolumns FilterStep::getSubcolumnsNeededOfFilterInputs(
+    const ActionsDAG & dag,
+    const String & filter_column_name,
+    bool remove_filter_column,
+    const Block & input_header,
+    const ColumnsToSubcolumns & needed)
 {
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
-    return {getSubcolumnsNeededOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column))};
+    const size_t filter_column = getFilterColumnPosition(dag, filter_column_name);
+    return getSubcolumnsNeededOfInputs(
+        dag, input_header, getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column));
 }
 
-IQueryPlanStep::ReplacedColumns FilterStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+IQueryPlanStep::ReplacedColumns FilterStep::readSubcolumnsOfFilterInputs(
+    ActionsDAG & dag,
+    const String & filter_column_name,
+    bool remove_filter_column,
+    const Block & input_header,
+    const ColumnsToSubcolumns & needed,
+    const ReplacedColumns & replaced)
 {
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
+    const size_t filter_column = getFilterColumnPosition(dag, filter_column_name);
     auto replaced_in_expression = readSubcolumnsOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced.front());
+        dag, input_header, getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced);
 
     ReplacedColumns result;
     for (auto & [position, columns] : replaced_in_expression)
         result.emplace(position - (remove_filter_column && position > filter_column), std::move(columns));
 
     return result;
+}
+
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    return {getSubcolumnsNeededOfFilterInputs(actions_dag, filter_column_name, remove_filter_column, *input_headers.front(), needed)};
+}
+
+IQueryPlanStep::ReplacedColumns FilterStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+{
+    return readSubcolumnsOfFilterInputs(actions_dag, filter_column_name, remove_filter_column, *input_headers.front(), needed, replaced.front());
 }
 
 FilterStep::RemoveUnusedColumnsResult

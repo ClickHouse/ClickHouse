@@ -116,6 +116,26 @@ public:
         bool remove_filter_column,
         const Block & input_header);
 
+    /// The subcolumns of `input_header` that `dag` and its callers need, given `needed` on the output header of the
+    /// filter. For a filter that is not a step of its own, as PREWHERE and the row policy filter of `ReadFromMergeTree`
+    /// are.
+    static ColumnsToSubcolumns getSubcolumnsNeededOfFilterInputs(
+        const ActionsDAG & dag,
+        const String & filter_column_name,
+        bool remove_filter_column,
+        const Block & input_header,
+        const ColumnsToSubcolumns & needed);
+
+    /// Rewrites `dag` to read the subcolumns in `replaced` instead of the replaced input columns, and returns which
+    /// output positions of the filter's output header were replaced.
+    static ReplacedColumns readSubcolumnsOfFilterInputs(
+        ActionsDAG & dag,
+        const String & filter_column_name,
+        bool remove_filter_column,
+        const Block & input_header,
+        const ColumnsToSubcolumns & needed,
+        const ReplacedColumns & replaced);
+
 private:
     void updateOutputHeader() override;
 

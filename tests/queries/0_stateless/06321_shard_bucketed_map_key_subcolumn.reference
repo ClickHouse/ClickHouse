@@ -88,3 +88,49 @@ first	second
 ['int_params']
 2
 2
+--- 11. Explicit PREWHERE subcolumn pushdown on shards and views ---
+1	1
+1
+4000	3998000
+4000	3998000
+4000	3998000
+4000	3998000
+1	1	1	1	1	1
+80	val_400	val_401	402
+80	val_400	val_401	402
+90	val_400	val_401	402
+90	val_400	val_401	402
+80	1
+80	1
+90	1
+90	1
+80	val_400
+80	val_400
+90	val_400
+90	val_400
+80	1	val_409
+80	1	val_409
+4	1604
+2
+2
+2
+1	999
+1	999
+1	999
+1	999
+80
+80
+1
+1
+0
+1
+1
+3
+3
+1	s1
+1	s1
+1	allow
+1	allow
+3	allow
+3	allow
+1	1	1

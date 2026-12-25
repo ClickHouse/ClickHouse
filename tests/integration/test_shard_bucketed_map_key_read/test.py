@@ -144,6 +144,121 @@ def test_bucketed_shards_read_single_bucket_and_reduce_io():
             node.query(f"DROP TABLE IF EXISTS {table}")
 
 
+def test_prewhere_and_row_policy_subcolumn_pushdown_on_shards():
+    table = "t_wide_prewhere"
+    dist = "t_wide_prewhere_dist"
+    try:
+        for idx, node in enumerate((shard1, shard2)):
+            node.query(f"DROP ROW POLICY IF EXISTS rp_wide_map ON default.{table}")
+            node.query("DROP USER IF EXISTS rls_wide_user")
+            node.query(f"DROP TABLE IF EXISTS {table}")
+            node.query(
+                f"CREATE TABLE {table} (id UInt64, m Map(String, String)) "
+                f"ENGINE = MergeTree ORDER BY id {BUCKETED_TABLE_SETTINGS}"
+            )
+            offset = idx * 4000
+            node.query(
+                f"INSERT INTO {table} "
+                f"SELECT number + {offset}, "
+                "mapFromArrays("
+                "  arrayMap(j -> concat('k_', leftPad(toString(j), 3, '0')), range(160)), "
+                "  arrayMap(j -> concat('payload_', toString(j), '_', repeat('x', 32)), range(160))"
+                ") FROM numbers(4000)"
+            )
+
+        router.query(f"DROP TABLE IF EXISTS {dist}")
+        router.query(f"CREATE TABLE {dist} (id UInt64, m Map(String, String)) ENGINE = Distributed(map_shards, default, {table})")
+
+        # 1. Explicit PREWHERE on Distributed table (Map only in PREWHERE, not in SELECT).
+        qid_pw_opt = str(uuid.uuid4())
+        res_pw_opt = router.query(
+            f"SELECT count(), sum(id) FROM {dist} PREWHERE m['k_042'] != ''",
+            settings=SHARD_SETTINGS,
+            query_id=qid_pw_opt,
+        )
+        qid_pw_raw = str(uuid.uuid4())
+        res_pw_raw = router.query(
+            f"SELECT count(), sum(id) FROM {dist} PREWHERE m['k_042'] != ''",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_pw_raw,
+        )
+        assert res_pw_opt == res_pw_raw == f"8000\t{sum(range(8000))}\n"
+        for node in (shard1, shard2):
+            opt_bytes, opt_files, _, _ = get_shard_query_log(node, table, qid_pw_opt)
+            raw_bytes, raw_files, _, _ = get_shard_query_log(node, table, qid_pw_raw)
+            assert opt_bytes * 4 < raw_bytes, f"{node.name} prewhere: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+            assert opt_files < raw_files, f"{node.name} prewhere: opt_files={opt_files} raw_files={raw_files}"
+
+        # 2. Explicit PREWHERE on one key + SELECT on a different key of the same Map.
+        qid_pw_sel_opt = str(uuid.uuid4())
+        res_pw_sel_opt = router.query(
+            f"SELECT count(), any(m['k_099']) FROM {dist} PREWHERE m['k_042'] != ''",
+            settings=SHARD_SETTINGS,
+            query_id=qid_pw_sel_opt,
+        )
+        qid_pw_sel_raw = str(uuid.uuid4())
+        res_pw_sel_raw = router.query(
+            f"SELECT count(), any(m['k_099']) FROM {dist} PREWHERE m['k_042'] != ''",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_pw_sel_raw,
+        )
+        assert res_pw_sel_opt == res_pw_sel_raw == f"8000\tpayload_99_{'x' * 32}\n"
+        for node in (shard1, shard2):
+            opt_bytes, _, _, _ = get_shard_query_log(node, table, qid_pw_sel_opt)
+            raw_bytes, _, _, _ = get_shard_query_log(node, table, qid_pw_sel_raw)
+            assert opt_bytes * 3 < raw_bytes, f"{node.name} prewhere+select: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+
+        # 3. `cluster('map_shards', view(SELECT ... FROM default.t_wide_prewhere PREWHERE m['k_042'] != ''))`.
+        qid_view_opt = str(uuid.uuid4())
+        res_view_opt = router.query(
+            f"SELECT count(), sum(id) FROM cluster('map_shards', view(SELECT id FROM default.{table} PREWHERE m['k_042'] != ''))",
+            settings=SHARD_SETTINGS,
+            query_id=qid_view_opt,
+        )
+        qid_view_raw = str(uuid.uuid4())
+        res_view_raw = router.query(
+            f"SELECT count(), sum(id) FROM cluster('map_shards', view(SELECT id FROM default.{table} PREWHERE m['k_042'] != ''))",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_view_raw,
+        )
+        assert res_view_opt == res_view_raw == f"8000\t{sum(range(8000))}\n"
+        for node in (shard1, shard2):
+            opt_bytes, opt_files, _, _ = get_shard_query_log(node, table, qid_view_opt)
+            raw_bytes, raw_files, _, _ = get_shard_query_log(node, table, qid_view_raw)
+            assert opt_bytes * 4 < raw_bytes, f"{node.name} cluster(view PREWHERE): opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+            assert opt_files < raw_files, f"{node.name} cluster(view PREWHERE): opt_files={opt_files} raw_files={raw_files}"
+
+        # 4. Row policy on `m['k_042']` + explicit PREWHERE on `m['k_099']` + SELECT `m['k_120']` all push down together.
+        for node in (shard1, shard2):
+            node.query("CREATE USER rls_wide_user IDENTIFIED WITH no_password")
+            node.query(f"GRANT SELECT ON default.{table} TO rls_wide_user")
+            node.query(f"CREATE ROW POLICY rp_wide_map ON default.{table} FOR SELECT USING m['k_042'] != '' TO rls_wide_user")
+
+        qid_rls_opt = str(uuid.uuid4())
+        res_rls_opt = router.query(
+            f"SELECT count(), any(m['k_120']) FROM remote('shard1,shard2', default, {table}, 'rls_wide_user') PREWHERE m['k_099'] != ''",
+            settings=SHARD_SETTINGS,
+            query_id=qid_rls_opt,
+        )
+        qid_rls_raw = str(uuid.uuid4())
+        res_rls_raw = router.query(
+            f"SELECT count(), any(m['k_120']) FROM remote('shard1,shard2', default, {table}, 'rls_wide_user') PREWHERE m['k_099'] != ''",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_rls_raw,
+        )
+        assert res_rls_opt == res_rls_raw == f"8000\tpayload_120_{'x' * 32}\n"
+        for node in (shard1, shard2):
+            opt_bytes, _, _, _ = get_shard_query_log(node, table, qid_rls_opt)
+            raw_bytes, _, _, _ = get_shard_query_log(node, table, qid_rls_raw)
+            assert opt_bytes * 3 < raw_bytes, f"{node.name} rls+prewhere+select: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+    finally:
+        router.query(f"DROP TABLE IF EXISTS {dist}")
+        for node in (shard1, shard2):
+            node.query(f"DROP ROW POLICY IF EXISTS rp_wide_map ON default.{table}")
+            node.query("DROP USER IF EXISTS rls_wide_user")
+            node.query(f"DROP TABLE IF EXISTS {table}")
+
+
 def test_heterogeneous_shards_bucketed_and_basic_or_memory():
     table = "t_hetero"
     dist = "t_hetero_dist"
