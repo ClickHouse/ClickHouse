@@ -120,3 +120,7 @@ FROM t_in_lists
 SETTINGS optimize_redundant_comparisons = 0;
 
 DROP TABLE t_in_lists;
+
+SELECT '-- Date and Date32 constants for a DateTime expression';
+SELECT x FROM values('x DateTime', '2024-01-01 00:00:00', '2024-01-02 00:00:00', '2024-01-03 00:00:00') WHERE (x = toDate('2024-01-01') OR x = toDate('2024-01-02') OR x = toDate('2024-01-03')) AND x != '2024-01-03 00:00:00' SETTINGS optimize_redundant_comparisons = 1, optimize_min_equality_disjunction_chain_length = 4;
+SELECT x FROM values('x DateTime', '2024-01-01 00:00:00', '2024-01-02 00:00:00', '2024-01-03 00:00:00') WHERE (x = toDate32('2024-01-01') OR x = toDate32('2024-01-02') OR x = toDate32('2024-01-03')) AND x IN ('2024-01-02 00:00:00', '2024-01-03 00:00:00') SETTINGS optimize_redundant_comparisons = 1, optimize_min_equality_disjunction_chain_length = 4;

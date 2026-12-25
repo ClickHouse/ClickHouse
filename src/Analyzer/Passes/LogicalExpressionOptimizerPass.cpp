@@ -3146,9 +3146,10 @@ private:
             const String function_name = is_single_value ? "equals" : *in_function_name;
             /// An integer and a string are written as the literal, the other types need the type of the expression.
             const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
-            /// A literal that is not negative is unsigned.
-            if (is_single_value && values.front().getType() == Field::Types::Int64 && values.front().safeGet<Int64>() >= 0)
-                values.front() = static_cast<UInt64>(values.front().safeGet<Int64>());
+            /// A value that is not negative is unsigned, as in a literal, and `DateTime` takes no `Int64` (e.g. of a `Date` constant).
+            for (auto & value : values)
+                if (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() >= 0)
+                    value = static_cast<UInt64>(value.safeGet<Int64>());
             auto constant = is_single_value
                 ? (is_plain_literal ? std::make_shared<ConstantNode>(std::move(values.front()))
                                     : std::make_shared<ConstantNode>(std::move(values.front()), expression_type))
