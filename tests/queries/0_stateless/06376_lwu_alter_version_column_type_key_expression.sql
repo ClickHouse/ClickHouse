@@ -51,7 +51,7 @@ SELECT count(), sum(v) FROM t_lwu_ver_expr;
 
 DROP TABLE t_lwu_ver_expr SYNC;
 
--- The key column before the expression is still used.
+-- A key column before the expression. 06375 checks that it still narrows the read.
 CREATE TABLE t_lwu_ver_expr (k UInt64, v UInt64, sign Int8, ver UInt8)
 ENGINE = VersionedCollapsingMergeTree(sign, ver) PRIMARY KEY k ORDER BY (k, toString(ver))
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
