@@ -1,0 +1,5 @@
+100000	19999900000
+100000	19999900000
+-- is the partial aggregation adaptive in the tasks
+gather	0
+shuffle	1

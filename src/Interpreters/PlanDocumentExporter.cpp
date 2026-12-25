@@ -62,6 +62,7 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageMerge.h>
 #include <Storages/System/StorageSystemOne.h>
 #include <TableFunctions/ITableFunction.h>
 
@@ -1293,6 +1294,10 @@ private:
                 "Plan document: a read from the table function `{}` has no form in a plan document", table.table_name);
         if (table.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a temporary table has no form in a plan document");
+        if (const auto * read_from_merge = typeid_cast<const ReadFromMerge *>(&step); read_from_merge && read_from_merge->hasPushedDownFilters())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a filter inside the read of the `Merge` table {} has no form in a plan document. "
+                "Set `query_plan_filter_push_down = 0` to keep the filter above the read", table.getNameForLogs());
 
         const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step);
         const auto & query_info = source ? source->getQueryInfo() : typeid_cast<const ReadFromStorageStep &>(step).getQueryInfo();
@@ -1972,12 +1977,34 @@ private:
                 "Plan document: an `ARRAY JOIN` step with a filter of the elements has no form in a plan document");
 
         auto columns = columnNames(array_join.getColumns(), input, "an `ARRAY JOIN`");
+        input = withArraysOfSizes(array_join, std::move(input));
 
         /// The step puts the elements in the place of the arrays, so the columns keep their names.
         auto & node = addNode(NodeKind::ArrayJoin, "array_join", {input.node});
         node.columns = std::move(columns);
         node.is_left = array_join.isLeft();
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    /// When the query uses no element of an array, the step can get the size of the array in its place. The node needs
+    /// arrays, so a `project` node makes arrays of these sizes.
+    Relation withArraysOfSizes(const ArrayJoinStep & array_join, Relation input)
+    {
+        NameSet columns_with_sizes;
+        for (const auto & column : array_join.getColumnsWithOnlySizes())
+            if (isUInt64(array_join.getInputHeaders().front()->getByName(column).type))
+                columns_with_sizes.insert(names.get(column));
+        if (columns_with_sizes.empty())
+            return input;
+
+        Names expressions;
+        for (const auto & name : input.columns)
+        {
+            const auto identifier = identifierText(name);
+            expressions.push_back(
+                columns_with_sizes.contains(name) ? fmt::format("arrayWithConstant({}, 0) AS {}", identifier, identifier) : identifier);
+        }
+        return addProject(input, std::move(expressions), input.columns);
     }
 
     Relation exportDistinct(const DistinctStep & distinct, Relation input)
@@ -2117,6 +2144,8 @@ void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
     context->setSetting("query_plan_optimize_lazy_final", false);
     context->setSetting("cascades_aggregation_pushdown", false);
     context->setSetting("query_plan_fuse_filter_into_array_join", false);
+    /// The server reads from the text index again when it runs the document.
+    context->setSetting("query_plan_direct_read_from_text_index", false);
 }
 
 }

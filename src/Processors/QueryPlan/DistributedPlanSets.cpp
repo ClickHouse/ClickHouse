@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Core/Settings.h>
 #include <Common/Exception.h>
@@ -132,9 +133,23 @@ bool optimizeSetSourceForDistributedPlan(
     return optimization_settings.make_distributed_plan;
 }
 
+void cutPlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings optimization_settings)
+{
+    /// A run on one node would not be the plan that the exchanges describe.
+    optimization_settings.distributed_plan_fallback_to_local_execution = false;
+    plan.applyDistributedPlanFallbackToLocal(optimization_settings);
+    plan.materializeConstantsOfSetOperations();
+    plan.convertToDistributed(optimization_settings);
+}
+
 void convertSetSourceForDistributedPlan(QueryPlan & source_plan, const ContextPtr & context)
 {
     QueryPlanOptimizationSettings optimization_settings(context);
+    if (QueryPlanOptimizations::hasExchange(*source_plan.getRootNode()))
+    {
+        cutPlanWithExchanges(source_plan, optimization_settings);
+        return;
+    }
     if (optimizeSetSourceForDistributedPlan(source_plan, context, optimization_settings))
         source_plan.convertToDistributed(optimization_settings);
 }

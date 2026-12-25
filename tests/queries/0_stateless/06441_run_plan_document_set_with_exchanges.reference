@@ -1,0 +1,5 @@
+1000	499500
+1000	499500
+-- the distributed plans that the query ran: the plan of the set and the plan of the result
+set_without_key	2
+set_with_key	2

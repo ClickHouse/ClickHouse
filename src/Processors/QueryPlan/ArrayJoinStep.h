@@ -44,6 +44,8 @@ public:
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
     [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
 
+    /// The array join columns of which only the number of elements is used. The input can have the size in their place.
+    [[nodiscard]] const NameSet & getColumnsWithOnlySizes() const { return only_sizes_columns; }
     [[nodiscard]] bool canFuseElementFilter() const { return !element_filter && only_sizes_columns.empty(); }
 
     /// Attach an element-space filter (the fuse-filter pass sets this); the DAG references only joined columns

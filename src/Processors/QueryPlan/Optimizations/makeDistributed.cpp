@@ -577,11 +577,12 @@ void checkCascadesSupported(const QueryPlan::Node & root)
     }
 }
 
-/// True if every equi-join key pair has a common supertype. Must run before preCalculateKeys()
+/// True if an exchange that hashes the keys at their common type brings the rows that match into one task: each
+/// equi-join key pair has such a type, and equal values have equal hashes. Must run before preCalculateKeys()
 /// mutates the join step. Key selection mirrors JoinStepLogical::preCalculateKeys.
-static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
+static bool canShuffleByJoinKeys(const JoinStepLogical & join_step)
 {
-    for (const auto & expr : join_info.expression)
+    for (const auto & expr : join_step.getJoinOperator().expression)
     {
         auto [predicate_op, lhs, rhs] = expr.asBinaryPredicate();
         if (predicate_op != JoinConditionOperator::Equals)
@@ -591,6 +592,8 @@ static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
 
         const auto & left_type = lhs.getType();
         const auto & right_type = rhs.getType();
+        if (!hashBringsMatchingRowsTogether(join_step, left_type, right_type))
+            return false;
         if (left_type->equals(*right_type))
             continue;
 
@@ -708,9 +711,9 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
             row_count_b.transform(toString<UInt64>).value_or("unknown"),
             bucket_count);
 
-        /// Keep type-incompatible joins single-node. Must precede preCalculateKeys(): bailing after
+        /// Keep a join that a shuffle by its keys would break on a single node. Must precede preCalculateKeys(): bailing after
         /// it would leave the step with an input no child produces (LOGICAL_ERROR on deserialize).
-        if (!shuffleJoinKeysHaveCommonType(join_info))
+        if (!canShuffleByJoinKeys(*join_step))
             return;
 
         /// Extract expressions for calculating join on keys

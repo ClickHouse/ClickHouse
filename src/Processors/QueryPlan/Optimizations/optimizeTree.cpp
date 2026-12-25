@@ -116,12 +116,6 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
 namespace
 {
 
-bool hasExchange(const QueryPlan::Node & node)
-{
-    return dynamic_cast<const LogicalExchangeStep *>(node.step.get())
-        || std::ranges::any_of(node.children, [](const auto * child) { return hasExchange(*child); });
-}
-
 bool isRuntimeFilterOnly(const QueryPlan::Node & node)
 {
     const auto * filter = typeid_cast<const FilterStep *>(node.step.get());

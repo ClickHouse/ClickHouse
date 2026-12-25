@@ -16,7 +16,9 @@ namespace DB
 {
 
 class ActionsDAG;
+class JoinStepLogical;
 class ReadFromMergeTree;
+class SourceStepWithFilter;
 
 struct IDescriptionHolder
 {
@@ -85,6 +87,9 @@ enum class FilterResult
 /// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
 [[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
 
+/// Whether the plan has a logical exchange step, so it is a distributed plan that is not cut into parts yet.
+[[nodiscard]] bool hasExchange(const QueryPlan::Node & root);
+
 /// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
 [[nodiscard]] std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
@@ -92,6 +97,17 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
+
+/// Whether each run of the read over the same parts gives the same rows, so more than one task can run it, each for itself.
+[[nodiscard]] bool givesSameRowsInEachRun(const SourceStepWithFilter & read);
+
+/// Whether a run of the join over the same input rows always gives the same rows. Then each task of a distributed plan
+/// can run the join for itself. An `ANY` join, for example, takes one of the rows that match, and which one depends on
+/// the order of the rows.
+[[nodiscard]] bool givesSameRowsInEachRun(const JoinStepLogical & join);
+
+/// Whether an exchange that hashes the keys with these types brings all rows that match in the join into one task.
+[[nodiscard]] bool hashBringsMatchingRowsTogether(const JoinStepLogical & join, const DataTypePtr & left_key, const DataTypePtr & right_key);
 
 [[nodiscard]] bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag);
 

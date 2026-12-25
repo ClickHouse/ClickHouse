@@ -68,14 +68,14 @@ LimitBy
   {"id": "exchange_3", "op": "exchange", "input": "sort_2", "kind": "gather", "sorted_by": ["v_score DESC"]},
   {"id": "limit_by_4", "op": "limit_by", "input": "exchange_3", "by": ["v_city"], "limit": 2}]}
 -- the node saves rows on disk: `sorted_by` keeps the order of the gather, then the same query
-8	c0	16
-16	c0	12
 17	c1	19
-5	c1	15
 14	c2	18
-2	c2	14
 11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
 19	c3	13
+16	c0	12
 17	c1	19
 14	c2	18
 11	c3	17

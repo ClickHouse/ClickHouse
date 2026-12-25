@@ -1,0 +1,18 @@
+-- small, small, nullable: all are split
+900	450000
+900	450000
+-- small, small, big: all are split
+1000	499500
+1000	499500
+-- small, big, nullable: all are split
+900	450000
+900	450000
+-- big, small, small: all are split
+1000	499500
+1000	499500
+-- small, small, nullable: the second one is a copy
+900	450000
+900	450000
+-- small, small, big: the second one is a copy
+1000	499500
+1000	499500

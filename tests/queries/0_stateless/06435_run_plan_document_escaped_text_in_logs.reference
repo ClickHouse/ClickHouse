@@ -1,0 +1,18 @@
+38
+38
+38
+38
+38	16
+38
+38
+21
+escaped slashes	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'escaped slashes\'
+escaped letter	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'escaped letter\'
+escaped colon	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'escaped colon\'
+plain	RUN PLAN $plan${"version": 1, "result": "p", "nodes": [\n  {"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]},\n  {"id": "p", "op": "project", "input": "r", "columns": ["length(\'https://[HIDDEN]@host/path\') AS n"]}]}$plan$\nSETTINGS log_queries = 1, log_comment = \'plain\';
+plain, with another secret	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n","length(encrypt(\\\'aes-128-ecb\\\', \\\'[HIDDEN]\\\')) AS e"]}]}\' SETTINGS log_queries = 1, log_comment = \'plain, with another secret\'
+escaped slashes in a quoted string	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'escaped slashes in a quoted string\'
+escaped code in a quoted string	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'https://[HIDDEN]@host/path\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'escaped code in a quoted string\'
+no secret	RUN PLAN \'{"version":1,"result":"p","nodes":[{"id":"r","op":"read","table":"system.one","columns":["dummy"]},{"id":"p","op":"project","input":"r","columns":["length(\\\'a \\\\"quoted\\\\" text / \\\\\\\\\\\\\\\\ \\\\n\\\') AS n"]}]}\' SETTINGS log_queries = 1, log_comment = \'no secret\'
+-- the lines of `system.text_log`: all, and the ones that show a secret
+1	0

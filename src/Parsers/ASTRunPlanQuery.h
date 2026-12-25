@@ -15,7 +15,8 @@ namespace DB
 class ASTRunPlanQuery : public ASTQueryWithOutput
 {
 public:
-    /// What the logs show in place of a document that has secrets.
+    /// What the logs show in place of a document that has secrets, or has characters written as escapes that could hide
+    /// a secret from the rules for logged texts.
     struct DocumentForLogs
     {
         /// The document with its secrets hidden.
@@ -24,7 +25,7 @@ public:
         Strings hidden_values;
     };
 
-    /// `document_for_logs_` is empty when the document has no secrets.
+    /// `document_for_logs_` is empty when the logs can show the document as it is.
     ASTRunPlanQuery(String plan_document_, std::optional<DocumentForLogs> document_for_logs_)
         : plan_document(std::move(plan_document_))
         , document_for_logs(std::move(document_for_logs_))

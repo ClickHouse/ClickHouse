@@ -1,0 +1,14 @@
+200	10100
+{"version": 1, "result": "project_9", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.array_sizes", "columns": ["id", "a.size0"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["id", "`a.size0` AS a_1"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["id", "a_1 AS element_1"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["id", "arrayWithConstant(element_1, 0) AS element_1"]},
+  {"id": "array_join_5", "op": "array_join", "input": "project_4", "columns": ["element_1"]},
+  {"id": "project_6", "op": "project", "input": "array_join_5", "columns": ["id"]},
+  {"id": "aggregate_7", "op": "aggregate", "input": "project_6", "aggregates": ["count() AS count_1", "sum(id) AS sum_1"]},
+  {"id": "project_8", "op": "project", "input": "aggregate_7", "columns": ["count_1", "sum_1 AS sum_2"]},
+  {"id": "project_9", "op": "project", "input": "project_8", "columns": ["count_1 AS `count()`", "sum_2 AS `sum(id)`"]}]}
+220	11050
+220	11050
+200	10100

@@ -1,0 +1,18 @@
+-- the query in SQL
+4000	4
+-- random values, made one time
+4000	4
+-- random values, made in each task
+-- random values, below a filter
+-- random values, in the filter of the read
+-- a limit takes some rows
+-- a value that depends on the order of the rows
+-- the rows of a gather are in one task
+-- a read that is not replicated: each task can see other parts of the table
+-- a read with a filter and an expression gives the same rows in each task
+3000	3
+-- also a join of two such reads
+4000	4
+-- an `any` join takes one of the rows that match
+-- a `semi` join, when the result uses its other input, and when it does not
+4000	4

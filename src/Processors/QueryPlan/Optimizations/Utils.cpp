@@ -21,9 +21,11 @@
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -205,6 +207,71 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
         if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); }))
             return true;
     return false;
+}
+
+bool hasExchange(const QueryPlan::Node & root)
+{
+    checkStackSize();
+    return dynamic_cast<const LogicalExchangeStep *>(root.step.get())
+        || std::ranges::any_of(root.children, [](const auto * child) { return hasExchange(*child); });
+}
+
+bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
+{
+    const auto prewhere = read.getPrewhereInfo();
+    if (prewhere && dagContainsNonDeterministicFunction(prewhere->prewhere_actions))
+        return false;
+    const auto row_level_filter = read.getRowLevelFilter();
+    return !row_level_filter || !dagContainsNonDeterministicFunction(row_level_filter->actions);
+}
+
+bool givesSameRowsInEachRun(const JoinStepLogical & join)
+{
+    const auto & join_operator = join.getJoinOperator();
+    switch (join_operator.strictness)
+    {
+        case JoinStrictness::Any:
+        case JoinStrictness::RightAny:
+        case JoinStrictness::Asof:
+            return false;
+        case JoinStrictness::Semi:
+        {
+            /// The columns of the other input have the values of any one of the rows that match.
+            const auto & other_input = join.getInputHeaders().at(isLeft(join_operator.kind) ? 1 : 0);
+            ActionsDAG::NodeRawConstPtrs outputs;
+            for (const auto * output : join.getActionsDAG().getOutputs())
+                if (join.getOutputHeader()->has(output->result_name))
+                    outputs.push_back(output);
+            const auto used_columns = ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/ false).getRequiredColumnsNames();
+            if (std::ranges::any_of(used_columns, [&](const auto & name) { return other_input->has(name); }))
+                return false;
+            break;
+        }
+        default:
+            break;
+    }
+    return !dagContainsNonDeterministicFunction(join.getActionsDAG());
+}
+
+bool hashBringsMatchingRowsTogether(const JoinStepLogical & join, const DataTypePtr & left_key, const DataTypePtr & right_key)
+{
+    /// Values that the join does not compare exactly can match with different hashes, such as a `FixedString` and a
+    /// `String` (`'a\0\0'` and `'a'`).
+    if (!JoinCommon::isExactJoinKeyEquality(left_key, right_key))
+        return false;
+
+    /// A merge join compares the values, so it finds a match for two `NaN` with different bits, or for `-0.` and `0.`.
+    /// A hash join compares the bits, as the hash of the exchange does.
+    const auto is_merge = [](JoinAlgorithm algorithm)
+    {
+        return algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE
+            || algorithm == JoinAlgorithm::PARTIAL_MERGE || algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE
+            || algorithm == JoinAlgorithm::AUTO;
+    };
+    const auto planned_algorithm = join.getPlannedAlgorithm();
+    const bool can_be_merge = std::ranges::any_of(join.getJoinSettings().join_algorithms, is_merge)
+        || (planned_algorithm && is_merge(*planned_algorithm));
+    return !can_be_merge || (!keyTypeBreaksHashSharding(*left_key) && !keyTypeBreaksHashSharding(*right_key));
 }
 
 namespace

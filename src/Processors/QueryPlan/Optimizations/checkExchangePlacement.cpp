@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Storages/System/StorageSystemOne.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
@@ -62,6 +63,8 @@ struct Placement
     size_t tasks = 1;
     /// Each task has all rows.
     bool are_copies = false;
+    /// The steps below give the same rows in each run, so more than one task can run them, each for itself.
+    bool gives_same_rows_in_each_run = false;
     /// Not empty: rows with equal keys are in one task. The task is chosen by the hash of all keys in this order.
     VectorWithMemoryTracking<SplitKey> split_by;
     std::optional<FirstRowsOfTasks> first_rows_of_tasks;
@@ -136,9 +139,12 @@ public:
                 continue;
             }
 
+            const bool inputs_give_same_rows
+                = std::ranges::all_of(frame.inputs, [](const auto & input) { return input.gives_same_rows_in_each_run; });
             auto placement = placementOf(*frame.node, frame.inputs);
             if (problem)
                 return problem;
+            placement.gives_same_rows_in_each_run = givesSameRows(*frame.node->step, frame.inputs.size(), inputs_give_same_rows);
             if (!keepsKnownOrder(*frame.node->step))
                 placement.sorted_by.clear();
             /// A sink at the root of a plan has no output.
@@ -165,6 +171,33 @@ private:
     {
         return typeid_cast<const SortingStep *>(&step) || typeid_cast<const LimitStep *>(&step)
             || typeid_cast<const ExpressionStep *>(&step) || dynamic_cast<const LogicalExchangeStep *>(&step);
+    }
+
+    /// Whether each run of the plan with the root `step` gives the same rows. `inputs_give_same_rows` says it for the
+    /// inputs. A step that is not named here can depend on the order of the rows, as a limit or `any` does.
+    static bool givesSameRows(const IQueryPlanStep & step, size_t input_count, bool inputs_give_same_rows)
+    {
+        if (input_count == 0)
+        {
+            /// Such a read has the list of parts that this server has chosen. Another read could see new parts.
+            if (const auto * read = typeid_cast<const ReadFromMergeTree *>(&step))
+                return read->getDistributedReadBucketCount() == 1 && givesSameRowsInEachRun(*read);
+#if CLICKHOUSE_CLOUD
+            if (const auto * read = typeid_cast<const ReadFromObjectStorageStep *>(&step))
+                return read->getDistributedReadBucketCount() == 1 && givesSameRowsInEachRun(*read);
+#endif
+            return typeid_cast<const ReadFromSystemOneStep *>(&step);
+        }
+
+        if (!inputs_give_same_rows)
+            return false;
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+            return !dagContainsNonDeterministicFunction(expression->getExpression());
+        if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+            return !dagContainsNonDeterministicFunction(filter->getExpression());
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+            return givesSameRowsInEachRun(*join);
+        return typeid_cast<const BuildRuntimeFilterStep *>(&step) || typeid_cast<const ArrayJoinStep *>(&step);
     }
 
     template <typename... Args>
@@ -515,7 +548,7 @@ private:
                 std::swap(left, right);
             else if (!left.fromLeft() || !right.fromRight())
                 continue;
-            if (JoinCommon::isExactJoinKeyEquality(left.getType(), right.getType()))
+            if (hashBringsMatchingRowsTogether(join, left.getType(), right.getType()))
                 result.emplace_back(left.getColumnName(), right.getColumnName());
         }
         return result;
@@ -573,6 +606,13 @@ private:
         {
             if (input->isOneTask())
             {
+                if (!input->gives_same_rows_in_each_run)
+                {
+                    fail(join, "would run its {} input again in each of {} tasks, and it is not known that the input gives the same "
+                        "rows each time. A read of a table does when it is a replicated read. A broadcast exchange above the input "
+                        "makes its rows one time", input == &left ? "left" : "right", std::max(left.tasks, right.tasks));
+                    return {};
+                }
                 input->tasks = std::max(left.tasks, right.tasks);
                 input->are_copies = true;
             }
@@ -590,10 +630,7 @@ private:
 
         if (left.are_copies && right.are_copies)
         {
-            /// Which row such a join takes depends on the order of the rows, so the tasks could have different rows.
-            const bool takes_some_row = strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny
-                || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Asof;
-            if (takes_some_row || dagContainsNonDeterministicFunction(join.getActionsDAG()))
+            if (!givesSameRowsInEachRun(join))
             {
                 fail(join, "can return different rows in each of {} tasks, and the plan uses them as copies", left.tasks);
                 return {};

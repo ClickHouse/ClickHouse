@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherExchangeStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -289,6 +290,15 @@ static SortingProperty applyOrder(
             return {};
 
         return std::move(*properties);
+    }
+
+    /// A gather that merges the sorted streams of the tasks gives one sorted stream.
+    if (const auto * gather = typeid_cast<const GatherExchangeStep *>(parent->step.get()))
+    {
+        const auto & merged_order = gather->getMaintainSortDescription();
+        if (merged_order && properties->sort_description.hasPrefix(*merged_order))
+            return {*merged_order, SortingProperty::SortScope::Global};
+        return {};
     }
 
     if (auto * transforming = dynamic_cast<ITransformingStep *>(parent->step.get()))

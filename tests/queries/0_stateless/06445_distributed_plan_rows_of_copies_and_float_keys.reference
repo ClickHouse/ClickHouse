@@ -1,0 +1,21 @@
+-- merge joins with a float key
+2550
+2550
+100
+2550
+-- an integer key is still split
+100
+Expression ((Project names + Projection))
+  MergingAggregated (merge)
+    GatherExchange
+      Aggregating (partial)
+        Expression (Before GROUP BY)
+          JoinLogical
+            ShuffleExchange (by hash([__table1.i]))
+              Expression (Change column names to column identifiers)
+                ReadFromMergeTree (default.float_left)
+            ShuffleExchange (by hash([__table2.k]))
+              Expression (Change column names to column identifiers)
+                ReadFromMergeTree (default.float_right)
+-- each row of the large table gets the same rows of the small table
+1

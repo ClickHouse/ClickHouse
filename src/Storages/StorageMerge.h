@@ -288,6 +288,8 @@ public:
     bool mayBeExpandedForParallelReplicas(const std::function<bool(const ReadFromMergeTree &)> & can_ship_read);
 
     void addFilter(FilterDAGInfo filter);
+    /// Whether this step filters the rows itself, because a filter step above it was moved into it.
+    [[nodiscard]] bool hasPushedDownFilters() const { return !pushed_down_filters.empty(); }
 
 private:
     const size_t required_max_block_size;

@@ -19,6 +19,7 @@
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -104,20 +105,6 @@ void forEachPlan(QueryPlan & plan, const Action & action)
     action(plan);
 }
 
-/// The exchanges of the document are in the plan already, so the plan goes to the step that cuts it into the parts for
-/// the nodes of a cluster, and no optimization pass sees it. Each node of the cluster then optimizes its part, as it
-/// does with a part of the plan of a query in SQL. The server leaves the plan of a set as it is when it is cut already.
-void cutPlanIntoParts(QueryPlan & plan, const QueryPlanOptimizationSettings & optimization_settings)
-{
-    forEachPlan(plan, [&](QueryPlan & current_plan)
-    {
-        auto settings = optimization_settings;
-        current_plan.applyDistributedPlanFallbackToLocal(settings);
-        current_plan.materializeConstantsOfSetOperations();
-        current_plan.convertToDistributed(settings);
-    });
-}
-
 QueryPipeline buildPipeline(PlanDocumentQueryPlan & document_plan, const ContextPtr & context)
 {
     auto & plan = document_plan.plan;
@@ -125,7 +112,9 @@ QueryPipeline buildPipeline(PlanDocumentQueryPlan & document_plan, const Context
     plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
     if (document_plan.is_distributed)
-        cutPlanIntoParts(plan, optimization_settings);
+        /// The exchanges of the document are in the plan already, so no optimization pass sees the plan. Each node of the
+        /// cluster optimizes its part, as it does with a part of the plan of a query in SQL.
+        forEachPlan(plan, [&](QueryPlan & current_plan) { cutPlanWithExchanges(current_plan, optimization_settings); });
     else
         plan.optimize(optimization_settings);
 
@@ -240,10 +229,6 @@ PlanDocumentQueryPlan buildPlanOf(
         .is_distributed = is_distributed};
     /// A run on one node would not be the plan of the document.
     result.optimization_settings.distributed_plan_fallback_to_local_execution = false;
-    /// The document says where the joins are, and the server adds the filters that the joins give to the reads below the
-    /// exchanges. After the plan is cut, no server sees both.
-    if (is_distributed)
-        forEachPlan(result.plan, [&](QueryPlan & plan) { plan.addJoinRuntimeFiltersBelowExchanges(result.optimization_settings); });
     return result;
 }
 

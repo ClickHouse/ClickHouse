@@ -1,0 +1,12 @@
+-- the queries in SQL: a merge join and a hash join
+256
+16
+-- a merge join in one task
+256
+-- `full_sorting_merge` above `scatter`
+-- `full_sorting_merge` above `shuffle`
+-- `partial_merge` above `scatter`
+-- `hash` above `shuffle`
+16
+-- `full_sorting_merge` with an integer key
+16

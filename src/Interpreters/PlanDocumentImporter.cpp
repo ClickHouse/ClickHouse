@@ -303,7 +303,7 @@ public:
         checkPlacementOfExchanges(plan, document.nodes[document.result]);
         if (!result_filter.empty())
             plan = addResultFilter(std::move(plan), result_filter);
-        addSetsStep(plan, std::move(sets_of_current_plan));
+        completePlan(plan, std::move(sets_of_current_plan));
         return plan;
     }
 
@@ -908,17 +908,19 @@ private:
         return plan;
     }
 
-    /// The exchange that splits the rows of `plan` by keys, below steps with one input. Null when there is none.
-    static QueryPlan::Node * findExchangeWithKeys(QueryPlan & plan)
+    /// The exchanges that split the rows of the tasks of `plan_node` by keys. When another join is below, both of its
+    /// inputs can have such an exchange, and the rows of the join are split by both.
+    static void collectExchangesWithKeys(QueryPlan::Node & plan_node, VectorWithMemoryTracking<QueryPlan::Node *> & exchanges)
     {
-        auto * plan_node = plan.getRootNode();
-        while (!dynamic_cast<const LogicalExchangeStep *>(plan_node->step.get()))
+        checkStackSize();
+        if (dynamic_cast<const LogicalExchangeStep *>(plan_node.step.get()))
         {
-            if (plan_node->children.size() != 1)
-                return nullptr;
-            plan_node = plan_node->children.front();
+            if (!keysOfExchange(*plan_node.step).empty())
+                exchanges.push_back(&plan_node);
+            return;
         }
-        return keysOfExchange(*plan_node->step).empty() ? nullptr : plan_node;
+        for (auto * child : plan_node.children)
+            collectExchangesWithKeys(*child, exchanges);
     }
 
     static Names keysOfExchange(const IQueryPlanStep & step)
@@ -928,6 +930,20 @@ private:
         if (const auto * scatter = typeid_cast<const ScatterExchangeStep *>(&step))
             return scatter->getKeys();
         return {};
+    }
+
+    /// The types of the values that the exchange hashes.
+    static DataTypes hashTypesOfExchange(const IQueryPlanStep & step)
+    {
+        const auto * shuffle = typeid_cast<const ShuffleExchangeStep *>(&step);
+        const auto & cast_types = shuffle ? shuffle->getHashCastTypes() : typeid_cast<const ScatterExchangeStep &>(step).getHashCastTypes();
+        if (!cast_types.empty())
+            return cast_types;
+
+        DataTypes types;
+        for (const auto & key : keysOfExchange(step))
+            types.push_back(step.getInputHeaders().front()->getByName(key).type);
+        return types;
     }
 
     static void setHashTypes(QueryPlan::Node & exchange, const DataTypes & types)
@@ -944,36 +960,40 @@ private:
         exchange.step->setStepDescription(description, 200);
     }
 
-    /// Equal values of two types, such as `UInt32` and `UInt64`, can have different hashes. When the keys of the two
-    /// exchanges below a join have different types, both exchanges hash the values of the common type. This only takes
-    /// the keys by their position: `findWrongExchangePlacement` checks that they are the keys of the join.
+    /// Equal values of two types, such as `UInt32` and `UInt64`, can have different hashes. When the exchanges that split
+    /// the rows of a join hash the values of different types, all of them get the common type. This only takes the keys by
+    /// their position: `findWrongExchangePlacement` checks that they are the keys of the join.
     static void useOneHashTypeForJoinKeys(QueryPlan & left, QueryPlan & right)
     {
-        auto * left_exchange = findExchangeWithKeys(left);
-        auto * right_exchange = findExchangeWithKeys(right);
-        if (!left_exchange || !right_exchange)
+        VectorWithMemoryTracking<QueryPlan::Node *> exchanges;
+        collectExchangesWithKeys(*left.getRootNode(), exchanges);
+        collectExchangesWithKeys(*right.getRootNode(), exchanges);
+        if (exchanges.size() < 2)
             return;
 
-        const auto left_keys = keysOfExchange(*left_exchange->step);
-        const auto right_keys = keysOfExchange(*right_exchange->step);
-        if (left_keys.size() != right_keys.size())
-            return;
+        VectorWithMemoryTracking<DataTypes> types_of_keys(keysOfExchange(*exchanges.front()->step).size());
+        for (const auto * exchange : exchanges)
+        {
+            const auto types = hashTypesOfExchange(*exchange->step);
+            if (types.size() != types_of_keys.size())
+                return;
+            for (size_t position = 0; position < types.size(); ++position)
+                types_of_keys[position].push_back(types[position]);
+        }
 
         bool has_different_types = false;
         DataTypes common_types;
-        for (size_t position = 0; position < left_keys.size(); ++position)
+        for (const auto & types : types_of_keys)
         {
-            const auto & left_type = left_exchange->step->getOutputHeader()->getByName(left_keys[position]).type;
-            const auto & right_type = right_exchange->step->getOutputHeader()->getByName(right_keys[position]).type;
-            has_different_types |= !left_type->equals(*right_type);
-            common_types.push_back(tryGetLeastSupertype(DataTypes{left_type, right_type}));
+            has_different_types |= !std::ranges::all_of(types, [&](const auto & type) { return type->equals(*types.front()); });
+            common_types.push_back(tryGetLeastSupertype(types));
             if (!common_types.back())
                 return;
         }
         if (!has_different_types)
             return;
-        setHashTypes(*left_exchange, common_types);
-        setHashTypes(*right_exchange, common_types);
+        for (auto * exchange : exchanges)
+            setHashTypes(*exchange, common_types);
     }
 
     /// The `partial` node of the `final` node at `final_index`. Only exchanges can be between them.
@@ -1043,6 +1063,15 @@ private:
         return plan;
     }
 
+    /// Whether an exchange between the `partial` node and its `final` node splits the rows by keys.
+    [[nodiscard]] bool splitsRowsBetweenPhases(size_t partial_index) const
+    {
+        for (size_t index = *consumer_of_node[partial_index]; document.nodes[index].kind == NodeKind::Exchange; index = *consumer_of_node[index])
+            if (!document.nodes[index].keys.empty())
+                return true;
+        return false;
+    }
+
     /// Leaves the steps of `plan` up to the aggregation, which then returns its states. The steps above it are for the
     /// `final` node, with a step that merges the states.
     void takeRestOfAggregation(QueryPlan & plan, size_t index, const Names & checked_keys)
@@ -1066,8 +1095,11 @@ private:
         const bool has_step_of_subtotals = !node.grouping.empty();
         if (!has_step_of_subtotals)
         {
-            auto [partial, merge] = QueryPlanOptimizations::splitAggregation(
-                aggregating, QueryPlanOptimizationSettings(context).distributed_aggregation_memory_efficient);
+            /// A merge by one bucket at a time needs the buckets of each input in their order. A task that gets a part of the
+            /// groups from each of the other tasks does not get them so.
+            const bool can_merge_by_bucket = !splitsRowsBetweenPhases(index)
+                && QueryPlanOptimizationSettings(context).distributed_aggregation_memory_efficient;
+            auto [partial, merge] = QueryPlanOptimizations::splitAggregation(aggregating, can_merge_by_bucket);
             plan_node->step = std::move(partial);
             rest.steps.push_back(std::move(merge));
         }
@@ -1797,7 +1829,7 @@ private:
 
     /// For each set of the node, the planner made the plan that reads the table of the set, and put all sets in a step
     /// at the root of the plan of the node. Puts the plan of each set in the place of the read from its table. The
-    /// step at the root goes away: the sets go to one step at the root of the plan that has the node, see `addSetsStep`.
+    /// step at the root goes away: the sets go to one step at the root of the plan that has the node, see `completePlan`.
     /// A set whose plan another node got before only takes the set of that node.
     void putSetPlans(QueryPlan & plan, const Node & node, VectorWithMemoryTracking<SetOfNode> sets)
     {
@@ -1855,21 +1887,25 @@ private:
             source.replaceNodeWithPlan(read_of_table, std::move(*set.plan));
 
             checkPlacementOfExchanges(source, document.nodes[set.root]);
-            addSetsStep(source, std::move(set.sets_of_plan));
+            completePlan(source, std::move(set.sets_of_plan));
 
             imported.set = set_of_planner;
             sets_of_current_plan.push_back(std::move(set_of_planner));
         }
     }
 
-    /// Adds the step that fills the sets to the root of the plan that uses them. In a distributed plan the sets are
-    /// filled before the plan runs, so the step cannot be in the middle of the plan, where the planner puts it.
-    void addSetsStep(QueryPlan & plan, PreparedSets::Subqueries sets) const
+    /// Completes the plan of the result or the plan of a set. After this the plan can run: the analysis of the index of a
+    /// read can fill a set while the rest of the document is imported.
+    void completePlan(QueryPlan & plan, PreparedSets::Subqueries sets) const
     {
-        if (sets.empty())
-            return;
-
-        addDelayedCreatingSetsStep(plan, std::move(sets), context);
+        /// In a distributed plan the sets are filled before the plan runs, so the step that fills them cannot be in the
+        /// middle of the plan, where the planner puts it.
+        if (!sets.empty())
+            addDelayedCreatingSetsStep(plan, std::move(sets), context);
+        /// The document says where the joins are, and the server adds the filters that the joins give to the reads below
+        /// the exchanges. After the plan is cut, no server sees both.
+        if (is_distributed)
+            plan.addJoinRuntimeFiltersBelowExchanges(QueryPlanOptimizationSettings(context));
     }
 
     static void collectPlanNodes(QueryPlan::Node * plan_node, VectorWithMemoryTracking<QueryPlan::Node *> & plan_nodes)

@@ -1,0 +1,8 @@
+-- the query in SQL
+1000	496000
+-- the column of the order has the same name above the sort
+1000	496000
+-- the column has a new name
+1000	496000
+-- the exchange does not merge the sorted rows
+-- the rows have another order
