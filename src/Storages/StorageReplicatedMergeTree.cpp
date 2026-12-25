@@ -275,6 +275,7 @@ namespace FailPoints
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
+    extern const char rmt_mutations_finalizing_task_skip[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char replicated_table_remove_zk_before_get_children[];
@@ -4892,7 +4893,12 @@ void StorageReplicatedMergeTree::mutationsFinalizingTask()
             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {}), cannot finalize mutations", replica_path);
         }
 
-        needs_reschedule = queue.tryFinalizeMutations(zookeeper);
+        bool skip = false;
+        fiu_do_on(FailPoints::rmt_mutations_finalizing_task_skip, { skip = true; });
+        if (skip)
+            needs_reschedule = true;
+        else
+            needs_reschedule = queue.tryFinalizeMutations(zookeeper);
     }
     catch (...)
     {

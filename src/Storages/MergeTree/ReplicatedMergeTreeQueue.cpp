@@ -1304,16 +1304,10 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                 const bool is_already_done = entry->znode_name <= mutation_pointer;
                 if (is_already_done)
                 {
-                    LOG_TRACE(log, "Adding mutation {} as done because it is <= mutation_pointer ({})", entry->znode_name, mutation_pointer);
-                    mutation.is_done = true;
-                    /// The pointer mtime is the finish time of the mutation it points at, see `tryFinalizeMutations`.
-                    if (entry->znode_name == mutation_pointer)
-                        mutation.finish_time = mutation_pointer_mtime;
-                    /// `tryFinalizeMutations` skips done mutations, so finish the data stage of the alter here, as it did.
+                    /// `tryFinalizeMutations` skips done mutations, so this also finishes the data stage of the alter.
                     /// `alter_sequence` is not reset by `clear`, so after a replica restart (e.g. a lost Keeper session
                     /// right after the pointer was written) it may still wait for this alter, postponing later ones.
-                    if (entry->isAlterMutation())
-                        alter_sequence.finishDataAlter(entry->alter_version, state_lock);
+                    markMutationDoneByPointer(entry->znode_name, mutation, state_lock);
                 }
                 else
                 {
@@ -2716,6 +2710,27 @@ void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMu
 }
 
 
+void ReplicatedMergeTreeQueue::markMutationDoneByPointer(const String & znode, MutationStatus & mutation, std::lock_guard<SharedMutex> & state_lock)
+{
+    LOG_TRACE(log, "Marking mutation {} done because it is <= mutation_pointer ({})", znode, mutation_pointer);
+    mutation.is_done = true;
+    /// The pointer mtime is the time the mutation it points at was finalized.
+    /// For older mutations the pointer has already been overwritten, so their
+    /// completion time is unknown and `finish_time` is left zero.
+    if (znode == mutation_pointer)
+        mutation.finish_time = mutation_pointer_mtime;
+    mutation.latest_fail_reason.clear();
+    mutation.latest_fail_error_code_name.clear();
+    alter_sequence.finishDataAlter(mutation.entry->alter_version, state_lock);
+    if (!mutation.parts_to_do.empty())
+    {
+        LOG_INFO(log, "Seems like we jumped over mutation {} when downloaded part with bigger mutation number. "
+                      "It's OK, tasks for rest parts will be skipped, but probably a lot of mutations "
+                      "were executed concurrently on different replicas.", znode);
+        mutation.parts_to_do.clear();
+    }
+}
+
 bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeeper)
 {
     std::vector<ReplicatedMergeTreeMutationEntryPtr> candidates;
@@ -2732,24 +2747,7 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
 
             if (znode <= mutation_pointer)
             {
-                LOG_TRACE(log, "Marking mutation {} done because it is <= mutation_pointer ({})", znode, mutation_pointer);
-                mutation.is_done = true;
-                /// The pointer mtime is the time the mutation it points at was finalized.
-                /// For older mutations the pointer has already been overwritten, so their
-                /// completion time is unknown and `finish_time` is left zero.
-                if (znode == mutation_pointer)
-                    mutation.finish_time = mutation_pointer_mtime;
-                mutation.latest_fail_reason.clear();
-                mutation.latest_fail_error_code_name.clear();
-                alter_sequence.finishDataAlter(mutation.entry->alter_version, lock);
-                if (mutation.parts_to_do.size() != 0)
-                {
-                    LOG_INFO(log, "Seems like we jumped over mutation {} when downloaded part with bigger mutation number. "
-                                  "It's OK, tasks for rest parts will be skipped, but probably a lot of mutations "
-                                  "were executed concurrently on different replicas.", znode);
-                    mutation.parts_to_do.clear();
-                }
-
+                markMutationDoneByPointer(znode, mutation, lock);
                 decrementMutationsCounters(mutation_counters, mutation.entry->commands);
             }
             else if (mutation.parts_to_do.size() == 0)

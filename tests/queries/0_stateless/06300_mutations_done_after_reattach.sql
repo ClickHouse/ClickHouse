@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel
+-- no-parallel: the failpoint holds the mutations finalizing task of every table.
 -- `Replicated` databases do not support a non-permanent `DETACH TABLE`.
 
 -- A finished mutation of a `ReplicatedMergeTree` table must be shown as done in `system.mutations`
@@ -16,12 +17,17 @@ ALTER TABLE t_mutations_done_after_reattach DELETE WHERE id = 1 SETTINGS mutatio
 
 SELECT command, is_done FROM system.mutations WHERE database = currentDatabase() AND table = 't_mutations_done_after_reattach';
 
+-- Hold the mutations finalizing task, so the status after the attach comes only from loading the mutations.
+SYSTEM ENABLE FAILPOINT rmt_mutations_finalizing_task_skip;
+
 DETACH TABLE t_mutations_done_after_reattach;
 ATTACH TABLE t_mutations_done_after_reattach;
 -- Loads the mutations from ZooKeeper if the table has not done it yet.
 SYSTEM SYNC REPLICA t_mutations_done_after_reattach PULL;
 
 SELECT command, is_done FROM system.mutations WHERE database = currentDatabase() AND table = 't_mutations_done_after_reattach';
+
+SYSTEM DISABLE FAILPOINT rmt_mutations_finalizing_task_skip;
 
 SELECT * FROM t_mutations_done_after_reattach ORDER BY id;
 
