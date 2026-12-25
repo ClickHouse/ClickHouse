@@ -78,7 +78,7 @@ TEST(ColumnDynamic, InsertFieldsIntegerWidening)
     ASSERT_EQ((*column)[1], Field(Int64(1944)));
 }
 
-static ColumnDynamic::MutablePtr getDynamicWithManyVariants(size_t num_variants, Field tuple_element = Field(42))
+static ColumnDynamic::MutablePtr getDynamicWithManyVariants(size_t num_variants, const Field & tuple_element = Field(42))
 {
     auto column = ColumnDynamic::create(254);
     for (size_t i = 0; i != num_variants; ++i)
@@ -1165,7 +1165,8 @@ TEST(ColumnDynamic, rollback)
 
     for (size_t i = 0; i != variant_checkpoints_sizes.size(); ++i)
     {
-        auto column_copy = column->clone();
+        /// Not `clone`: its copy shares the variants with the original column, which the rollback would change.
+        auto column_copy = column->cloneResized(column->size());
         column_copy->rollback(*dynamic_checkpoints[i].first);
 
         check_checkpoint(*dynamic_checkpoints[i].first, dynamic_checkpoints[i].second);

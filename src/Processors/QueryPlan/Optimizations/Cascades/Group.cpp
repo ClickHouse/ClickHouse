@@ -138,7 +138,7 @@ ExpressionWithCost Group::getBestImplementation(
     return {found_best, *found_best->cost};
 }
 
-void Group::dump(WriteBuffer & out, const CostConfig & cost_config, String indent) const
+void Group::dump(WriteBuffer & out, const CostConfig & cost_config, const String & indent) const
 {
     if (statistics.has_value())
     {

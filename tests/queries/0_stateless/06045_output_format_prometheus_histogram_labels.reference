@@ -1,0 +1,14 @@
+# TYPE requests histogram
+requests_bucket{le="+Inf",method="DELETE",region=""} 13
+requests_bucket{le="+Inf",method="GET",region="eu"} 4 1235
+requests_bucket{le="+Inf",method="GET",region="us"} 5
+requests_bucket{le="+Inf",method="HEAD"} 11
+requests_bucket{le="+Inf",method="POST",region="us"} 7 1234
+requests_bucket{le="+Inf",method="PUT",region="us"} 9
+requests_bucket{le="1",method="GET",region="us"} 1
+requests_count{method="DELETE",region=""} 13
+requests_count{method="GET",region="eu"} 4 1235
+requests_count{method="GET",region="us"} 5
+requests_count{method="HEAD",region=""} 11
+requests_count{method="POST",region="us"} 7 1234
+requests_count{method="PUT",region="us"} 9
