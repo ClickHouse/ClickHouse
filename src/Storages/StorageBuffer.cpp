@@ -1568,6 +1568,10 @@ void StorageBuffer::writeBlockToDestination(
     /// Receivers must not queue a flush: it holds a buffer lock or an async insert worker while it waits for them.
     insert_context->setSetting("async_insert", false);
 
+    /// `Distributed` selects the columns to forward from the context, so it must see the same
+    /// setting as `InterpreterInsertQuery` even when the buffer profile differs.
+    insert_context->setSetting("insert_allow_materialized_columns", allow_materialized);
+
     /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
     /// absent ones.
     insert_context->checkAccess(AccessType::INSERT, destination_id);
