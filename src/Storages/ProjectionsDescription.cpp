@@ -1,4 +1,5 @@
 #include <Storages/ProjectionsDescription.h>
+#include <Storages/ProjectionResultTypeSettings.h>
 #include <DataTypes/DataTypeString.h>
 
 #include <base/sort.h>
@@ -84,6 +85,26 @@ extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_number_column;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_offset_column;
 
+}
+
+namespace
+{
+
+/// the settings that change the result type of a function: a projection has the types of the server settings, as on a table reload
+constexpr std::array server_settings{
+    "function_date_trunc_return_type_behavior", "enable_extended_results_for_datetime_functions",
+    "array_count_legacy_uint32_result", "geo_distance_returns_float64_on_float64_arguments",
+    "function_json_value_return_type_allow_nullable", "allow_lossy_numeric_supertype", "use_variant_as_common_type",
+    "optimize_if_transform_strings_to_enum", "enable_named_columns_in_function_tuple",
+    "least_greatest_legacy_null_behavior"};
+
+}
+
+void setServerSettingsOfResultTypes(const ContextMutablePtr & context)
+{
+    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
+    for (const auto * setting : server_settings)
+        context->setSetting(setting, settings_of_server.get(setting));
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
@@ -616,6 +637,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     mut_context->setSetting("enable_positional_arguments", positional_arguments_for_projections);
     /// Projection required-columns must always expand ALIAS columns, regardless of session settings.
     mut_context->setSetting("optimize_respect_aliases", true);
+    /// Resolve result types as a reload of the stored definition does, which analyzes it with the server settings.
+    setServerSettingsOfResultTypes(mut_context);
     mut_context->setQueryKindInitial();
 
     bool is_aggregate = false;
@@ -831,9 +854,12 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.query_ast = select_query->cloneToASTSelect();
 
     StoragePtr storage = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+    /// The result types are those of the server settings, as for the query that reads the projection.
+    auto projection_context = Context::createCopy(query_context);
+    setServerSettingsOfResultTypes(projection_context);
     InterpreterSelectQuery select(
         result.query_ast,
-        query_context,
+        projection_context,
         storage,
         {},
         /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
@@ -924,6 +950,8 @@ Block ProjectionDescription::calculateByQuery(
     /// Now, projections do not support in on SELECT, and (with this change) should ignore on INSERT as well.
     mut_context->setSetting("aggregate_functions_null_for_empty", Field(0));
     mut_context->setSetting("transform_null_in", Field(0));
+    /// The result types are those of the projection metadata, which is analyzed with the server settings.
+    setServerSettingsOfResultTypes(mut_context);
     const bool positional_arguments_for_projections = context->getSettingsRef()[Setting::enable_positional_arguments_for_projections];
 
     /// Disable positional arguments. Positional references are unsafe/unsupported in this context (e.g., within
