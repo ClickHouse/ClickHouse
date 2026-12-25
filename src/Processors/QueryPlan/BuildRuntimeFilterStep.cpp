@@ -45,7 +45,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -96,7 +95,8 @@ public:
         const RuntimeFilterGeometry & geometry_,
         String filter_key_,
         String filter_name_,
-        ContextPtr query_context_)
+        ContextPtr query_context_,
+        UInt64 native_revision_)
         : IProcessor({header}, {header, std::move(partials_header)})
         , task_filter(std::move(task_filter_))
         , filter_column_position(header->getPositionByName(filter_column_name_))
@@ -106,6 +106,7 @@ public:
         , filter_name(std::move(filter_name_))
         , geometry(geometry_)
         , query_context(std::move(query_context_))
+        , native_revision(native_revision_)
         , partial(
               std::make_unique<AdaptiveSetRuntimeFilter>(
                   filter_column_target_type,
@@ -211,7 +212,7 @@ public:
 
         /// Serialize first: the filter is moved into the lookup below, where `add` calls `finishInsert`.
         WriteBufferFromOwnString out;
-        task_filter->filter->serialize(out);
+        task_filter->filter->serialize(out, native_revision);
         /// Register the finished filter in this task's lookup for the `__applyFilter` sites of the
         /// same stage. All streams have merged in, so it expects no more merges.
         if (!query_context)
@@ -239,6 +240,8 @@ private:
     const String filter_name;
     const RuntimeFilterGeometry geometry;
     ContextPtr query_context;
+    /// The revision of the exact set in the serialized partial (see `DistributedExecutionFormatsVersion`).
+    const UInt64 native_revision;
     std::unique_ptr<AdaptiveSetRuntimeFilter> partial;
     Chunk data_chunk;
     Chunk partial_chunk;
@@ -259,7 +262,7 @@ BuildRuntimeFilterStep::BuildRuntimeFilterStep(
     : ITransformingStep(input_header_, input_header_, getTraits())
     , filter_column_name(std::move(filter_column_name_))
     , filter_column_type(filter_column_type_)
-    , filter_name(filter_name_)
+    , filter_name(std::move(filter_name_))
     , filter_key(std::move(filter_key_))
     , build_options(std::move(build_options_))
 {
@@ -346,7 +349,8 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     build_options.geometry,
                     filter_key,
                     filter_name,
-                    CurrentThread::get().tryGetQueryContext());
+                    CurrentThread::get().tryGetQueryContext(),
+                    settings.distributed_execution_formats.nativeRevision());
                 connect(*port, builder->getInputs().front());
                 connect(builder->getOutputs().back(), *resize_input++);
                 result.emplace_back(std::move(builder));
@@ -357,7 +361,7 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
 
             /// A persisted exchange has no serializer.
             SharedHeader stream_header = partials_header;
-            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id))
+            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id, /*advisory=*/ true))
             {
                 connect(*partial_output, serializer->getInputs().front());
                 partial_output = &serializer->getOutputs().front();
@@ -429,7 +433,7 @@ void BuildRuntimeFilterStep::serializeSettings(QueryPlanSerializationSettings & 
 void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
 {
     ctx.writeColumnName(filter_column_name);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.data_type_encoding_version);
     /// `filter_name` is `_runtime_filter_<fingerprint>` and `calculateJoinFingerprint` folds the join
     /// keys' composed names, so the id reads differently in the two plan builds exactly when the keys do
     /// (`__table1.k` here, `__table2.k` there). It is a per-build rendezvous id between the build and the
@@ -443,18 +447,7 @@ void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
     writeStringBinary(ctx.for_cache_key ? String{} : filter_name, ctx.out);
     writeBinary(build_options.polarity == RuntimeFilterPolarity::Contains, ctx.out);
 
-    /// Version 1 adds filter exchanges and their key; version 2 also carries local build keys.
-    /// Refuse to drop exchanges for an older peer, which could not receive the filter.
-    if (ctx.step_version < 1)
-    {
-        if (hasFilterExchanges())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "make_distributed_plan: cannot serialize a BuildRuntimeFilterStep with filter exchanges "
-                "at step version {}; all nodes must run the same version",
-                ctx.step_version);
-        return;
-    }
-
+    /// Step version 1 carries the filter exchange topology and its key; version 2 also carries local build keys.
     writeBinary(UInt8(tree_exchange ? 1 : 0), ctx.out);
     if (tree_exchange)
     {
@@ -488,29 +481,26 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
     Strings tree_source_buckets;
     size_t tree_fan_in = 0;
     String filter_key;
-    if (ctx.step_version >= 1)
+    readBinary(has_tree_exchange, ctx.in);
+    if (has_tree_exchange > 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
+    if (has_tree_exchange)
     {
-        readBinary(has_tree_exchange, ctx.in);
-        if (has_tree_exchange > 1)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
-        if (has_tree_exchange)
-        {
-            readStringBinary(tree_exchange_id, ctx.in);
-            readVectorBinary(tree_source_buckets, ctx.in);
-            readVarUInt(tree_fan_in, ctx.in);
-            if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
-        }
-
-        readStringBinary(filter_key, ctx.in);
-        /// Version 1 requires a key exactly for filter exchanges; version 2 also permits local keys.
-        if (ctx.step_version < 2 && filter_key.empty() == static_cast<bool>(has_tree_exchange))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
-        if (has_tree_exchange && filter_key.empty())
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep with filter exchanges must carry a rendezvous key");
+        readStringBinary(tree_exchange_id, ctx.in);
+        readVectorBinary(tree_source_buckets, ctx.in);
+        readVarUInt(tree_fan_in, ctx.in);
+        if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
     }
+
+    readStringBinary(filter_key, ctx.in);
+    /// Version 1 requires a key exactly for filter exchanges; version 2 also permits local keys.
+    if (ctx.step_version < 2 && filter_key.empty() == static_cast<bool>(has_tree_exchange))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
+    if (has_tree_exchange && filter_key.empty())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep with filter exchanges must carry a rendezvous key");
 
     auto geometry = RuntimeFilterGeometry::fromSettings(ctx.settings);
     if (has_tree_exchange)
@@ -637,14 +627,12 @@ StepAnalyzer BuildRuntimeFilterStep::makeAnalyzer() const
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the filter exchange topology and the rendezvous key of a build with filter exchanges.
+    /// Version 1 adds the filter exchange topology.
     /// Version 2 adds the rendezvous key of a local build.
     registry.registerStep(
         "BuildRuntimeFilter",
         BuildRuntimeFilterStep::deserialize,
-        {{0, 0},
-         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES},
-         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LOCAL_RUNTIME_FILTER_KEY}});
+        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LOCAL_RUNTIME_FILTER_KEY}});
 }
 
 }

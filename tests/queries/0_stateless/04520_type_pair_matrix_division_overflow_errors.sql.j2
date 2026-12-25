@@ -65,13 +65,16 @@ SELECT '-- division of the minimal signed number by minus one, wide and narrow d
 {{ fn_throws('modulo', 'toInt8(-128)', 'toInt128(-1)', 'ILLEGAL_DIVISION') }}
 {{ fn_throws('modulo', 'toInt8(-128)', 'toInt256(-1)', 'ILLEGAL_DIVISION') }}
 
-SELECT '-- positiveModulo by the most negative divisor value';
-{{ fn_throws('positiveModulo', 'toInt256(-100)', 'toInt8(-128)', 'ILLEGAL_DIVISION') }}
-
--- Unlike intDiv/modulo below, the OrNull wrapper of positiveModulo does not suppress the most
--- negative divisor error (and positiveModuloOrZero does not exist), so it still throws.
-SELECT '-- positiveModuloOrNull does not suppress the most negative divisor error';
-{{ fn_throws('positiveModuloOrNull', 'toInt256(-100)', 'toInt8(-128)', 'ILLEGAL_DIVISION') }}
+SELECT '-- positiveModulo and positiveModuloOrNull by the most negative divisor value return the remainder';
+SELECT
+    positiveModulo(materialize(toInt256(-100)), materialize(toInt8(-128))),
+    positiveModulo(toInt256(-100), materialize(toInt8(-128))),
+    positiveModulo(materialize(toInt256(-100)), toInt8(-128)),
+    positiveModulo(identity(toInt256(-100)), identity(toInt8(-128))),
+    positiveModuloOrNull(materialize(toInt256(-100)), materialize(toInt8(-128))),
+    positiveModuloOrNull(toInt256(-100), materialize(toInt8(-128))),
+    positiveModuloOrNull(materialize(toInt256(-100)), toInt8(-128)),
+    positiveModuloOrNull(identity(toInt256(-100)), identity(toInt8(-128)));
 
 -- Both the OrZero and the OrNull wrapper suppress the division overflow (and the plain division by
 -- zero) for every intDiv / modulo case, in either width order and in every constness shape. A

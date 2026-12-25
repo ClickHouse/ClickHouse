@@ -13,6 +13,8 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -32,12 +34,33 @@ inline bool isAreal(GeometryKind kind)
 /// The kind of geometry of a data type.
 /// `MultiPoint`, `LineString` and `Ring` are all arrays of points, and `MultiLineString` and `Polygon` are arrays of them,
 /// so these are told apart by the name of the type; an array without a geometry type name is a `Ring` or a `Polygon`.
+///
+/// A type that is no geometry at all raises `ILLEGAL_TYPE_OF_ARGUMENT`, the code
+/// `FunctionBaseVariantAdaptor` reads as "this alternative does not fit", so a `Variant`
+/// alternative a geometry function refuses is skipped instead of failing the whole query.
 GeometryKind getGeometryKind(const DataTypePtr & type);
 
+/// The checks below state a function's accepted argument domain. Call them from
+/// `getReturnTypeImpl`, so a refusal happens during analysis, uniformly with every other
+/// function. One raised from `executeImpl` instead is bound to the data path rather than to the
+/// query plan, so anything that removes every row -- an empty part, a constant-false filter,
+/// primary-key or skip-index pruning, or the `input_rows_count == 0` early return that
+/// `useDefaultImplementationForNulls` takes for a `Nullable` argument -- silently suppresses it
+/// and the function answers as if the argument had been valid.
+
+/// Throws unless the type is one of the geometry types `getGeometryKind` recognises.
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type);
+
 /// The functions of polygons do not take points and lines: throws if a kind is not a ring, a polygon or a multi-polygon.
+void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name);
+
+/// Throws if one of the two arguments is not a ring, a polygon or a multi-polygon.
 void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name);
 
-/// Throws if one of the kinds is `Point`.
+/// Throws if the argument is `Point`.
+void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name);
+
+/// Throws if one of the two arguments is `Point`.
 void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name);
 
 /// How the rings of areal geometries are brought to the form the algorithms expect: closed, the exterior rings clockwise
@@ -96,9 +119,9 @@ private:
     bool is_const = false;
 
     /// The nesting of arrays above the points: the offsets from the outermost to the innermost.
-    const IColumn::Offsets * polygon_offsets = nullptr; /// rows of a multi-polygon -> polygons
-    const IColumn::Offsets * ring_offsets = nullptr;    /// polygons -> rings, or rows of a multi-line -> lines
-    const IColumn::Offsets * point_offsets = nullptr;   /// rings / lines / point sets -> points
+    std::optional<IColumn::OffsetsView> polygon_offsets; /// rows of a multi-polygon -> polygons
+    std::optional<IColumn::OffsetsView> ring_offsets;    /// polygons -> rings, or rows of a multi-line -> lines
+    std::optional<IColumn::OffsetsView> point_offsets;   /// rings / lines / point sets -> points
     const Float64 * x = nullptr;
     const Float64 * y = nullptr;
 

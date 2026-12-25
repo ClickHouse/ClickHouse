@@ -214,7 +214,7 @@ SELECT * FROM oracle('oracle-host:2484', 'FREEPDB1', 'employees', 'clickhouse', 
 ## Related {#related}
 
 - [The Oracle table engine](/reference/engines/table-engines/integrations/oracle)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
 }
 
 }
