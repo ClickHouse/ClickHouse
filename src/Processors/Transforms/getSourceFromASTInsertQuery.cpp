@@ -36,7 +36,7 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
