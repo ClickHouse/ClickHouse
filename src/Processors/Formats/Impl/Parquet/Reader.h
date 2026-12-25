@@ -733,8 +733,8 @@ struct Reader
     std::optional<size_t> top_k_primitive_idx;
     bool top_k_page_skip = false;
     bool top_k_dictionary_bound = false;
-    /// The sort column is a `String` read without conversion, and the filter rejects every row whose value is empty.
-    bool top_k_column_rejects_empty = false;
+    /// The sort column is a `String` read without conversion, and PREWHERE reads it only to reject rows, empty values included.
+    bool top_k_string_bound_possible = false;
     bool top_k_string_bound_active = false;
     /// TopN dynamic filtering: whether this file physically stores the sort column. If it doesn't,
     /// the reader only produces type defaults for it while the threshold comes from the values the

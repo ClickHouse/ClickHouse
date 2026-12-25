@@ -1251,7 +1251,7 @@ void Reader::prepareFilterPassCondition()
         return;
 
     /// PREWHERE drops the rows whose values the `TopKStringBound` decodes as empty strings.
-    if (top_k_column_rejects_empty)
+    if (top_k_string_bound_possible)
         return;
 
     if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
@@ -1675,11 +1675,14 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                         const auto & prewhere = format_filter_info->prewhere_info;
                         /// The filter pushed down to the source is applied to every row it returns, like PREWHERE.
                         const auto & filter_dag = format_filter_info->filter_actions_dag;
-                        top_k_column_rejects_empty = (prewhere && prewhere->need_filter
+                        const bool filter_rejects_empty = (prewhere && prewhere->need_filter
                                 && filterRejectsEmptyString(prewhere->prewhere_actions, prewhere->prewhere_column_name, column_name))
                             || (filter_dag && filterRejectsEmptyString(*filter_dag, column_name));
                         /// Elsewhere the dictionary page is read with the data pages, held from the bound until the row group is read.
-                        top_k_dictionary_bound = top_k_column_rejects_empty && (prefetcher.isLocalFile() || prefetcher.isEntireFileInMemory());
+                        top_k_dictionary_bound = filter_rejects_empty && (prefetcher.isLocalFile() || prefetcher.isEntireFileInMemory());
+                        top_k_string_bound_possible = prewhere && prewhere->need_filter && !format_filter_info->row_level_filter
+                            && filterReadsColumnOnlyInConjunctsRejectingEmptyString(
+                                prewhere->prewhere_actions, prewhere->prewhere_column_name, column_name);
                     }
                 }
 
@@ -2789,14 +2792,11 @@ void Reader::preparePrewhere()
     }
 
     /// See `TopKStringBound`: PREWHERE drops the replaced values before anything else can observe them.
-    if (top_k_column_rejects_empty && !row_level_filter && prewhere_info && prewhere_info->need_filter)
+    if (top_k_string_bound_possible)
     {
         PrimitiveColumnInfo & pc = primitive_columns[*top_k_primitive_idx];
-        const String & column_name = format_filter_info->top_k_filter->column_name;
         /// Not in later steps: there the column is decoded in short runs, where the checks cost more than they save.
-        if (pc.first_step_to_calculate == 1 && !pc.string_value_filter
-            && filterReadsColumnOnlyInConjunctsRejectingEmptyString(
-                prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, column_name))
+        if (pc.first_step_to_calculate == 1 && !pc.string_value_filter)
         {
             /// Like the string filter above, the column written to the columns cache must keep its values.
             const VectorWithMemoryTracking<bool> columns_written_to_cache = get_columns_written_to_cache();

@@ -4,6 +4,7 @@ OK
 -- the values beyond the threshold are not copied
 PLAIN: replaced > 0: True
 PLAIN, PREWHERE: replaced > 0: True
+PLAIN, '' in the file: replaced > 0: True
 PLAIN, ties: replaced > 0: True
 dictionary: replaced > 0: True
 dictionary, PREWHERE: replaced > 0: True
@@ -15,6 +16,8 @@ length in PREWHERE: replaced == 0: True
 length in the same PREWHERE: replaced == 0: True
 throwIf: replaced == 0: True
 shared conjunct: replaced == 0: True
+-- PREWHERE is skipped for matching row groups when nothing can be replaced
+ParquetRowGroupsFullyMatchingPrewhere	1
 -- a single-column filter is moved to PREWHERE
 1
 0

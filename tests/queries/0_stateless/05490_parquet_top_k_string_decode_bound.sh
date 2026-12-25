@@ -118,6 +118,7 @@ queries+=(
     "SELECT s FROM ${P} PREWHERE s != '' ORDER BY s DESC LIMIT 5"
     "SELECT s FROM ${D} PREWHERE s != '' ORDER BY s DESC LIMIT 5"
     "SELECT s FROM ${P} WHERE notEmpty(s) ORDER BY s LIMIT 5 OFFSET 7"
+    "SELECT s FROM ${P} PREWHERE s != '' AND s < '999999' ORDER BY s LIMIT 5"
     "SELECT e FROM ${P} WHERE e > '' ORDER BY e DESC LIMIT 5"
     "SELECT s, k FROM ${P} WHERE s != '' ORDER BY s LIMIT 5"
     "SELECT e FROM file('${DIR}/p.parquet', Parquet, 'e Nullable(String), k UInt64') WHERE e != '' ORDER BY e LIMIT 5"
@@ -145,6 +146,7 @@ check() {
 }
 check "PLAIN" "SELECT s FROM ${P} WHERE s != '' ORDER BY s LIMIT 5" "replaced > 0"
 check "PLAIN, PREWHERE" "SELECT s FROM ${P} PREWHERE s != '' ORDER BY s DESC LIMIT 5" "replaced > 0"
+check "PLAIN, '' in the file" "SELECT e FROM ${P} WHERE e != '' ORDER BY e DESC LIMIT 5" "replaced > 0"
 check "PLAIN, ties" "SELECT t, k FROM ${P} WHERE t != '' ORDER BY t, k LIMIT 6" "replaced > 0"
 check "dictionary" "SELECT s FROM ${D} WHERE s != '' AND k % 3 != 0 ORDER BY s LIMIT 5" "replaced > 0"
 check "dictionary, PREWHERE" "SELECT s FROM ${D} PREWHERE s != '' AND k % 3 != 0 ORDER BY s DESC LIMIT 5" "replaced > 0"
@@ -164,6 +166,13 @@ for (name, condition), line in zip(zip(sys.argv[1::2], sys.argv[2::2]), sys.stdi
     replaced, before = int(line) - before, int(line)
     print(name + ':', condition + ':', eval(condition))
 " "${checks[@]}"
+
+# `s < '999999'` accepts '', so no value is replaced, and the row groups whose rows all match are read without PREWHERE.
+echo "-- PREWHERE is skipped for matching row groups when nothing can be replaced"
+"${LOCAL[@]}" --query "
+    SET ${ST}, ${ON};
+    SELECT s FROM ${P} PREWHERE s != '' AND s < '999999' ORDER BY s LIMIT 5 FORMAT Null;
+    SELECT event, value > 0 FROM system.events WHERE event IN ('ParquetRowGroupsFullyMatchingPrewhere', 'ParquetTopKStringValuesReplaced');"
 
 echo "-- a single-column filter is moved to PREWHERE"
 "${LOCAL[@]}" --query "
