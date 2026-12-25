@@ -400,7 +400,7 @@ largestTriangleThreeBuckets(n)(x, y)
     FunctionDocumentation::Parameters parameters = {
         {"n", "Number of points in the resulting series.", {"UInt64"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements..", {"Array(Tuple(Float64, Float64))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements. `Date`, `Date32`, `DateTime` and `DateTime64` coordinates keep the type of the argument, including the time zone; other coordinates are returned as `Float64`.", {"Array(Tuple(Float64, Float64))"}};
     FunctionDocumentation::Examples examples = {
     {
         "Downsampling time series data",
