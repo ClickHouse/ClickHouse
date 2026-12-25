@@ -411,7 +411,7 @@ On `EndOfStream` or a handled `Exception` the connection returns to `READY`. A p
 The `num_rows == 0` case trips up new implementations. A zero-row block is a boundary marker or schema header, not an end-of-stream signal. Only `EndOfStream` or `Exception` ends the response.
 </Note>
 
-### Formatted data (v54510+) {#formatted-data}
+### Formatted data (v54520+) {#formatted-data}
 
 By default the server sends the result of a query as `Native` blocks and reads the data of an `INSERT` as `Native` blocks, so a client that has the data in another format (CSV, JSON, Parquet, ...) encodes and parses it itself. With `data_encoding = 1` (`Formatted`) in the [Query](#query) packet, the server does it, exactly as the HTTP interface does: it encodes the result in an output format and parses the data of an `INSERT` in its input format, and the client passes the bytes as they are. It does not need to implement any format or to decode `Native` blocks.
 
@@ -680,8 +680,8 @@ Client → Server.
 | 4 | auth_hash      | String      | inter-server | INTERSERVER_SECRET (v54441)              | Inter-server authentication hash, **not** the raw cluster secret. See [Inter-server authentication](#inter-server-authentication) below. External clients send an empty string. |
 | 5 | stage          | VarUInt     | universal    | always                                   | Query processing stage. `0` = FetchColumns, `1` = WithMergeableState, `2` = Complete, `3` = WithMergeableStateAfterAggregation, `4` = WithMergeableStateAfterAggregationAndLimit, `7` = QueryPlan. Values `3`/`4` appear in distributed queries; `7` accompanies a serialized query plan. External clients normally send `2`. |
 | 6 | compression    | VarUInt     | universal    | always                                   | 0 = disabled, 1 = enabled |
-| 6a | data_encoding | VarUInt     | client       | FORMATTED_DATA (v54510)                  | How the data of the query is encoded: `0` = `Native` (`Data` packets with `Native` blocks), `1` = `Formatted` (see [Formatted data](#formatted-data)). Any other value is rejected with an `Exception` (`INCORRECT_DATA`) and the connection is closed. `1` is accepted only for an `InitialQuery` with `stage = 2` (Complete), otherwise the query fails with `BAD_ARGUMENTS`. |
-| 6b | terminal_output_settings | Setting[] | client | FORMATTED_DATA (v54510), only with `data_encoding = 1` | The values that the client resolved for the settings that depend on its terminal, and optionally the format of the result (`output_format`), in the same encoding as `settings` (field 3) and terminated by an empty key. See [Formatted data](#formatted-data). Absent with `data_encoding = 0`; a client that has nothing to send writes an empty list (a single `VarUInt 0`). |
+| 6a | data_encoding | VarUInt     | client       | FORMATTED_DATA (v54520)                  | How the data of the query is encoded: `0` = `Native` (`Data` packets with `Native` blocks), `1` = `Formatted` (see [Formatted data](#formatted-data)). Any other value is rejected with an `Exception` (`INCORRECT_DATA`) and the connection is closed. `1` is accepted only for an `InitialQuery` with `stage = 2` (Complete), otherwise the query fails with `BAD_ARGUMENTS`. |
+| 6b | terminal_output_settings | Setting[] | client | FORMATTED_DATA (v54520), only with `data_encoding = 1` | The values that the client resolved for the settings that depend on its terminal, and optionally the format of the result (`output_format`), in the same encoding as `settings` (field 3) and terminated by an empty key. See [Formatted data](#formatted-data). Absent with `data_encoding = 0`; a client that has nothing to send writes an empty list (a single `VarUInt 0`). |
 | 7 | query_body     | String      | universal    | always                                   | SQL text |
 | 8 | parameters     | Parameter[] | client       | PARAMETERS (v54459)                      | See [Parameter](#parameter). Terminated by empty key. |
 
@@ -835,8 +835,8 @@ Server → Client. Only for a query with `data_encoding = 1` (`Formatted`) — s
 
 | # | Field        | Type   | Role   | Condition               | Description |
 |---|--------------|--------|--------|-------------------------|-------------|
-| 1 | format_name  | String | client | FORMATTED_DATA (v54510) | The name of the output format the result is encoded in, e.g. `CSV`, `JSONEachRow`, `Parquet`. |
-| 2 | content_type | String | client | FORMATTED_DATA (v54510) | The MIME type of the encoded result, the same as the `Content-Type` of the HTTP interface, e.g. `text/csv; charset=UTF-8; header=absent`. |
+| 1 | format_name  | String | client | FORMATTED_DATA (v54520) | The name of the output format the result is encoded in, e.g. `CSV`, `JSONEachRow`, `Parquet`. |
+| 2 | content_type | String | client | FORMATTED_DATA (v54520) | The MIME type of the encoded result, the same as the `Content-Type` of the HTTP interface, e.g. `text/csv; charset=UTF-8; header=absent`. |
 
 ### FormattedData (packet type 20 server→client, packet type 15 client→server) {#formatteddata}
 
@@ -849,7 +849,7 @@ Both directions. Only for a query with `data_encoding = 1` (`Formatted`) — see
 
 | # | Field | Type   | Role   | Condition               | Description |
 |---|-------|--------|--------|-------------------------|-------------|
-| 1 | data  | String | client | FORMATTED_DATA (v54510) | At most 64 MiB. From the server it is never empty, and the parts are about 1 MiB. From the client, an empty `data` ends the data of the query; `clickhouse-client` sends the parts as they arrive on its stdin. |
+| 1 | data  | String | client | FORMATTED_DATA (v54520) | At most 64 MiB. From the server it is never empty, and the parts are about 1 MiB. From the client, an empty `data` ends the data of the query; `clickhouse-client` sends the parts as they arrive on its stdin. |
 
 When the `compression` flag of the [Query](#query) packet is set, the whole `String` (its length and its bytes) is written in [compression frames](/resources/develop-contribute/native-protocol/format#compression-frame), like the `Block` of a [Data](#data) packet, and the last frame ends with the packet. The packet type code is not compressed.
 
