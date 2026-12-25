@@ -234,7 +234,7 @@ public:
 
     explicit WasmMemoryManagerV01(WasmCompartment * compartment_, StopToken stop_token_)
         : compartment(compartment_)
-        , stop_token(stop_token_)
+        , stop_token(std::move(stop_token_))
     {
     }
 
@@ -520,6 +520,13 @@ public:
     /// as query-deterministic. `IFunction` answers `true` by default, which would let query plan
     /// optimizations duplicate or reorder such a call. `Executable` UDFs answer `false` here as well.
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
+    /// An argument without a declared name is passed with the name of its column (see `getArgumentsBlock`),
+    /// and a format such as `JSONEachRow` writes it.
+    bool dependsOnArgumentNames() const override
+    {
+        return argument_names.size() < user_defined_function->getArguments().size()
+            || std::ranges::any_of(argument_names, [](const String & argument_name) { return argument_name.empty(); });
+    }
     bool isSpatialPredicate() const override
     {
         auto val = user_defined_function->getSettings().getValue("is_spatial_predicate");
@@ -1164,7 +1171,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingStringFromSet
     {
-        [[nodiscard]] SettingDefinition withDefault(String default_value) const
+        [[nodiscard]] SettingDefinition withDefault(const String & default_value) const
         {
             return SettingDefinition(
                 [values_ = this->values](std::string_view name, Field & value) // NOLINT
