@@ -55,6 +55,7 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/S3Common.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/S3Capabilities.h>
@@ -559,6 +560,30 @@ void deleteTwoKeys(
     DB::deleteFilesFromS3(client, uri.bucket, {"key1", "key2"}, /*if_exists=*/ false, capabilities, request_settings);
 }
 
+}
+
+/// `BlobKillerThread` schedules its own retry when the storage asks it to slow down.
+TEST(IOTestAwsS3Client, DeleteObjectsThrottlingRetryScope)
+{
+    DeleteObjectsStubServer stub(/*accept_sha256=*/ false, "Throttling");
+    DB::S3::URI uri(stub.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [](auto & config)
+    {
+        config.retry_strategy = {.max_retries = 1, .initial_delay_ms = 1, .max_delay_ms = 1};
+        config.s3_slow_all_threads_after_retryable_error = false;
+    });
+
+    DB::S3Capabilities capabilities;
+    DB::S3::S3RequestSettings settings;
+    {
+        DB::S3NoSlowDownRetryScope scope;
+        EXPECT_THROW(deleteTwoKeys(client, uri, capabilities, settings), DB::S3Exception);
+        EXPECT_EQ(stub.getDigests().size(), 1u);
+    }
+
+    /// The same client retries the next batch normally.
+    EXPECT_THROW(deleteTwoKeys(client, uri, capabilities, settings), DB::S3Exception);
+    EXPECT_EQ(stub.getDigests().size(), 3u);
 }
 
 TEST(IOTestAwsS3Client, DeleteObjectsRetriesWithSHA256AndRemembers)
