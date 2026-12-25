@@ -26,17 +26,14 @@
 #include <Dictionaries/IDictionary.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IKeyValueEntity.h>
-#include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/PasteJoin.h>
-#include <Interpreters/SpillingHashJoin.h>
+#include <Interpreters/RowDataStore.h>
 
 #include <Planner/Utils.h>
 
@@ -296,25 +293,29 @@ static bool shouldPackStringJoinKeys(const JoinAlgorithmParams & params, Float64
         && (!keys_are_hashed || *rows >= params.min_rows_for_packed_string_keys_in_hash_join);
 }
 
-static std::shared_ptr<IJoin> tryCreateJoin(
-    JoinAlgorithm algorithm,
-    std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
-    SharedHeader & left_table_expression_header,
-    SharedHeader & right_table_expression_header,
-    const JoinAlgorithmParams & params)
+/// The part of the choice that does not depend on the position in the list of the enabled algorithms.
+static SelectedJoinAlgorithm makeSelectedJoinAlgorithm(
+    const TableJoin & table_join, const Block & right_table_expression_header, const JoinAlgorithmParams & params)
 {
-    const HashJoinStatsCollectingParams stats_collecting_params{
-        .build = {
-            params.hash_table_key_hash,
-            params.collect_hash_table_stats_during_joins,
-            params.max_entries_for_hash_table_stats,
-            params.max_size_to_preallocate_for_joins},
-        .match = {
-            params.join_output_key_hash,
-            params.collect_hash_table_stats_during_joins,
-            params.max_entries_for_hash_table_stats,
-            params.max_size_to_preallocate_for_joins}};
+    SelectedJoinAlgorithm selected
+    {
+        .any_take_last_row = params.join_any_take_last_row,
+        .max_threads = params.max_threads,
+        .stats_collecting_params = {
+            .build = {
+                params.hash_table_key_hash,
+                params.collect_hash_table_stats_during_joins,
+                params.max_entries_for_hash_table_stats,
+                params.max_size_to_preallocate_for_joins},
+            .match = {
+                params.join_output_key_hash,
+                params.collect_hash_table_stats_during_joins,
+                params.max_entries_for_hash_table_stats,
+                params.max_size_to_preallocate_for_joins}},
+        .grace_hash_join_initial_buckets = params.grace_hash_join_initial_buckets,
+        .grace_hash_join_max_buckets = params.grace_hash_join_max_buckets,
+        .max_bytes_before_external_join = params.max_bytes_before_external_join,
+    };
 
     /// Only enable hash table payload row-major transformation if the join produces more rows than row_store_ratio * build_size.
     /// Prefer the number of hash table matches observed on a previous run over the optimizer's output estimate.
@@ -329,61 +330,42 @@ static std::shared_ptr<IJoin> tryCreateJoin(
             || (params.rhs_size_estimation && row_store_output
                 && static_cast<double>(*row_store_output) >= static_cast<double>(*params.rhs_size_estimation) * row_store_ratio));
     if (enable_row_store)
-        table_join->setRowStoreCandidateColumns(
-            computeRowStoreCandidateColumns(
-                *table_join, *right_table_expression_header, params.rhs_size_estimation.value_or(0),
-                params.min_string_column_bytes_for_hash_join_row_store));
+        selected.row_store_candidate_columns = computeRowStoreCandidateColumns(
+            table_join, right_table_expression_header, params.rhs_size_estimation.value_or(0),
+            params.min_string_column_bytes_for_hash_join_row_store);
 
-    if (!shouldPackStringJoinKeys(params, table_join->getRightHashKeyAvgBytes()))
-        table_join->setPackedStringKeysInHashJoinEnabled(false);
+    selected.allow_packed_string_keys = shouldPackStringJoinKeys(params, table_join.getRightHashKeyAvgBytes());
 
-    const bool parallel_layout
-        = table_join->preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold);
-    auto build_layout = parallel_layout ? HashJoinBuildLayout::twoLevel(params.max_threads) : HashJoinBuildLayout::oneBucket(1);
+    selected.parallel_hash_layout
+        = table_join.preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold);
 
     /// `PARALLEL` tells the kinds that can have a parallel layout from the ones that always build one part.
-    if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO
-        && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
-        build_layout = build_layout.withProbeStreamsCutoff(params.probe_streams_cutoff);
+    if (!selected.parallel_hash_layout && params.hash_join_layout == HashJoinLayout::AUTO
+        && table_join.preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
+        selected.probe_streams_cutoff = params.probe_streams_cutoff;
 
-    if (table_join->kind() == JoinKind::Paste)
-        return std::make_shared<PasteJoin>(table_join, right_table_expression_header);
-    /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
-    if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
-    {
-        JoinPtr direct_join = tryDirectJoin(table_join, right_table_expression, right_table_expression_header);
-        if (direct_join)
-            return direct_join;
-    }
+    return selected;
+}
 
+/// Whether `algorithm` can execute the join, and by which physical algorithm it does.
+static std::optional<PhysicalJoinAlgorithm> trySelectJoinAlgorithm(
+    JoinAlgorithm algorithm, const std::shared_ptr<TableJoin> & table_join, const JoinAlgorithmParams & params)
+{
     if (algorithm == JoinAlgorithm::PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE)
     {
         if (MergeJoin::isSupported(table_join))
-            return std::make_shared<MergeJoin>(table_join, right_table_expression_header);
+            return PhysicalJoinAlgorithm::PartialMerge;
     }
+
+    const bool can_spill = params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk();
 
     if (algorithm == JoinAlgorithm::HASH ||
         /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::DEFAULT)
     {
-        if (params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk() && GraceHashJoin::isSupported(table_join))
-        {
-            return std::make_shared<SpillingHashJoin>(
-                table_join,
-                left_table_expression_header,
-                right_table_expression_header,
-                table_join->getTempDataOnDisk(),
-                params.grace_hash_join_initial_buckets,
-                params.grace_hash_join_max_buckets,
-                build_layout,
-                stats_collecting_params,
-                params.join_any_take_last_row);
-        }
-
-        return HashJoin::create(
-            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
+        return can_spill && GraceHashJoin::isSupported(table_join) ? PhysicalJoinAlgorithm::SpillingHash : PhysicalJoinAlgorithm::Hash;
     }
 
     /// `parallel_full_sorting_merge` uses the same `FullSortingMergeJoin`; the optimizer turns it into a
@@ -391,9 +373,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
     {
         if (FullSortingMergeJoin::isSupported(table_join))
-            return std::make_shared<FullSortingMergeJoin>(
-                table_join, right_table_expression_header, /*null_direction_=*/1,
-                /*is_parallel_=*/algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
+            return PhysicalJoinAlgorithm::FullSortingMerge;
     }
 
     if (algorithm == JoinAlgorithm::GRACE_HASH)
@@ -410,47 +390,17 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 "Grace hash join requires temporary storage. Set `tmp_path` or `tmp_policy` in server configuration");
 
         if (GraceHashJoin::isSupported(table_join))
-        {
-            /// Same spill threshold as `hash` uses, `grace_hash` just starts partitioned right away.
-            /// Legacy mode gets 0, which is what standalone `grace_hash` was built with before the
-            /// threshold applied to it, so the size limits stay its only spill trigger.
-            return std::make_shared<GraceHashJoin>(
-                params.grace_hash_join_initial_buckets,
-                params.grace_hash_join_max_buckets,
-                table_join,
-                left_table_expression_header,
-                right_table_expression_header,
-                table_join->getTempDataOnDisk(),
-                params.join_any_take_last_row,
-                table_join->legacyJoinSizeLimitsTriggerSpilling() ? 0 : params.max_bytes_before_external_join,
-                params.max_threads);
-        }
+            return PhysicalJoinAlgorithm::GraceHash;
     }
 
     if (algorithm == JoinAlgorithm::AUTO)
     {
-        if (params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk() && GraceHashJoin::isSupported(table_join))
-        {
-            return std::make_shared<SpillingHashJoin>(
-                table_join,
-                left_table_expression_header,
-                right_table_expression_header,
-                table_join->getTempDataOnDisk(),
-                params.grace_hash_join_initial_buckets,
-                params.grace_hash_join_max_buckets,
-                build_layout,
-                stats_collecting_params,
-                params.join_any_take_last_row);
-        }
-
-        if (MergeJoin::isSupported(table_join))
-            return std::make_shared<JoinSwitcher>(
-                table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params);
-        return HashJoin::create(
-            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
+        if (can_spill && GraceHashJoin::isSupported(table_join))
+            return PhysicalJoinAlgorithm::SpillingHash;
+        return MergeJoin::isSupported(table_join) ? PhysicalJoinAlgorithm::Switching : PhysicalJoinAlgorithm::Hash;
     }
 
-    return nullptr;
+    return {};
 }
 
 JoinAlgorithmParams::JoinAlgorithmParams(const Context & context)
@@ -518,10 +468,9 @@ JoinAlgorithmParams::JoinAlgorithmParams(
     lock_acquire_timeout = lock_acquire_timeout_;
 }
 
-std::shared_ptr<IJoin> chooseJoinAlgorithm(
+FilledJoinOrAlgorithm chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
     const PreparedJoinStorage & right_table_expression,
-    SharedHeader left_table_expression_header,
     SharedHeader right_table_expression_header,
     const JoinAlgorithmParams & params)
 {
@@ -561,22 +510,31 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
       * of the `join_algorithm` setting.
       */
     if (isCrossOrComma(table_join->kind()) || table_join->isJoinWithConstant())
-        return std::make_shared<ConstantJoin>(table_join, right_table_expression_header, params.join_any_take_last_row);
+        return SelectedJoinAlgorithm{.type = PhysicalJoinAlgorithm::Constant, .any_take_last_row = params.join_any_take_last_row};
 
     if (!table_join->oneDisjunct() && !table_join->isEnabledAlgorithm(JoinAlgorithm::HASH) && !table_join->isEnabledAlgorithm(JoinAlgorithm::AUTO))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `hash` join supports multiple ORs for keys in JOIN ON section");
 
+    if (table_join->kind() == JoinKind::Paste)
+        return SelectedJoinAlgorithm{.type = PhysicalJoinAlgorithm::Paste};
+
+    auto selected = makeSelectedJoinAlgorithm(*table_join, *right_table_expression_header, params);
+
     for (auto algorithm : table_join->getEnabledJoinAlgorithms())
     {
-        auto join = tryCreateJoin(
-            algorithm,
-            table_join,
-            right_table_expression,
-            left_table_expression_header,
-            right_table_expression_header,
-            params);
-        if (join)
-            return join;
+        /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
+        if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
+        {
+            if (JoinPtr direct_join = tryDirectJoin(table_join, right_table_expression, right_table_expression_header))
+                return direct_join;
+        }
+
+        if (auto type = trySelectJoinAlgorithm(algorithm, table_join, params))
+        {
+            selected.type = *type;
+            selected.parallel_full_sorting_merge = algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE;
+            return selected;
+        }
     }
 
     /// Print the names the way they are spelled in the `join_algorithm` setting, so that they can be

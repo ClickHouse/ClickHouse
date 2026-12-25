@@ -6,8 +6,6 @@
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -21,34 +19,31 @@ namespace
 {
 
 /// A join of the group, see `optimizeMultiwayMergeJoin`.
-const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
+const JoinStep * getMemberJoin(const QueryPlan::Node & node)
 {
     const auto * join_step = typeid_cast<const JoinStep *>(node.step.get());
     if (!join_step || node.children.size() != 2)
         return nullptr;
 
-    const auto & join = join_step->getJoin();
-    const auto * merge_join = typeid_cast<const FullSortingMergeJoin *>(join.get());
-    if (!merge_join || merge_join->isParallel())
+    const auto & algorithm = join_step->getAlgorithm();
+    if (algorithm.type != PhysicalJoinAlgorithm::FullSortingMerge || algorithm.parallel_full_sorting_merge)
         return nullptr;
 
-    const auto & table_join = join->getTableJoin();
-    if (table_join.kind() != JoinKind::Inner || table_join.strictness() != JoinStrictness::All
-        || !table_join.oneDisjunct() || table_join.getMixedJoinExpression())
+    const auto & join = join_step->getDescription();
+    if (join.getKind() != JoinKind::Inner || join.getStrictness() != JoinStrictness::All
+        || join.clauses.size() != 1 || join.mixed_condition)
         return nullptr;
 
-    const auto & clause = table_join.getOnlyClause();
-    if (clause.on_filter_condition_left || clause.on_filter_condition_right
-        || !clause.analyzer_left_filter_condition_column_name.empty() || !clause.analyzer_right_filter_condition_column_name.empty()
-        || clause.key_names_left.empty() || clause.key_names_left.size() != clause.key_names_right.size())
+    const auto & clause = join.clauses.front();
+    if (!clause.left_filter_column.empty() || !clause.right_filter_column.empty() || clause.keys.empty())
         return nullptr;
 
-    if (join_step->swap_streams || !join_step->primary_key_sharding.empty() || !join->getTotals().empty())
+    if (!join_step->primary_key_sharding.empty())
         return nullptr;
 
     for (size_t side = 0; side < 2; ++side)
     {
-        const auto & keys = side == 0 ? clause.key_names_left : clause.key_names_right;
+        const Names keys = clause.getKeyNames(side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
         const auto & sort_node = *node.children[side];
         const auto * sorting = typeid_cast<const SortingStep *>(sort_node.step.get());
         if (!sorting || !sorting->isSortingForMergeJoin() || sorting->hasPartitions() || sorting->getScatterPartitions() != 0)
@@ -60,7 +55,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
         for (size_t i = 0; i < keys.size(); ++i)
         {
             if (description[i].column_name != keys[i] || description[i].direction != 1
-                || description[i].nulls_direction != merge_join->getNullDirection() || description[i].collator)
+                || description[i].nulls_direction != algorithm.null_direction || description[i].collator)
                 return nullptr;
         }
 
@@ -69,7 +64,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
             return nullptr;
     }
 
-    return merge_join;
+    return join_step;
 }
 
 bool isProjection(const QueryPlan::Node & node)
@@ -113,10 +108,12 @@ Group collectGroup(QueryPlan::Node & root, int null_direction)
 
     auto push_join = [&](QueryPlan::Node & node)
     {
-        const auto & clause = typeid_cast<const JoinStep &>(*node.step).getJoin()->getTableJoin().getOnlyClause();
-        group.equalities.emplace_back(clause.key_names_left, clause.key_names_right);
-        stack.push({node.children[1], clause.key_names_right});
-        stack.push({node.children[0], clause.key_names_left});
+        const auto & clause = typeid_cast<const JoinStep &>(*node.step).getDescription().clauses.front();
+        const Names left_keys = clause.getKeyNames(JoinTableSide::Left);
+        const Names right_keys = clause.getKeyNames(JoinTableSide::Right);
+        group.equalities.emplace_back(left_keys, right_keys);
+        stack.push({node.children[1], right_keys});
+        stack.push({node.children[0], left_keys});
     };
 
     push_join(root);
@@ -130,7 +127,7 @@ Group collectGroup(QueryPlan::Node & root, int null_direction)
             node = node->children.front();
 
         const auto * member = getMemberJoin(*node);
-        bool has_keys = member && member->getNullDirection() == null_direction;
+        bool has_keys = member && member->getAlgorithm().null_direction == null_direction;
         for (size_t i = 0; has_keys && i < side.keys.size(); ++i)
             has_keys = node->step->getOutputHeader()->has(side.keys[i]);
 
@@ -217,12 +214,11 @@ void optimizeMultiwayMergeJoin(QueryPlan::Node & root)
         auto * node = stack.top();
         stack.pop();
 
-        if (const auto * merge_join = getMemberJoin(*node))
+        if (const auto * join_step = getMemberJoin(*node))
         {
-            const int null_direction = merge_join->getNullDirection();
+            const int null_direction = join_step->getAlgorithm().null_direction;
             auto group = collectGroup(*node, null_direction);
-            const auto & join_step = typeid_cast<const JoinStep &>(*node->step);
-            if (isValidGroup(group, *join_step.getOutputHeader()))
+            if (isValidGroup(group, *join_step->getOutputHeader()))
             {
                 SharedHeaders input_headers;
                 VectorWithMemoryTracking<Names> key_names;
@@ -237,9 +233,9 @@ void optimizeMultiwayMergeJoin(QueryPlan::Node & root)
                 auto multiway_join = std::make_unique<MultiwayMergeJoinStep>(
                     std::move(input_headers),
                     std::move(key_names),
-                    join_step.getOutputHeader(),
-                    join_step.getMaxBlockSize(),
-                    join_step.getMaxStreams(),
+                    join_step->getOutputHeader(),
+                    join_step->getMaxBlockSize(),
+                    join_step->getMaxStreams(),
                     null_direction);
                 node->step = std::move(multiway_join);
                 node->children = std::move(children);

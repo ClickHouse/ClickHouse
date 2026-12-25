@@ -19,7 +19,6 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -532,7 +531,6 @@ static const QueryNode * findQueryForParallelReplicas(
             }
             else
             {
-                const auto * join = typeid_cast<JoinStep *>(step);
                 const auto * join_logical = typeid_cast<JoinStepLogical *>(step);
                 if (join_logical && typeid_cast<JoinStepLogicalLookup *>(children.back()->step.get()))
                     /// JoinStepLogical with prepared storage is converted to FilledJoinStep, not regular JoinStep.
@@ -540,7 +538,7 @@ static const QueryNode * findQueryForParallelReplicas(
 
                 /// We've checked that JOIN is INNER/LEFT/RIGHT on query tree level before.
                 /// Don't distribute UNION node.
-                if (!join && !join_logical)
+                if (!join_logical)
                     return res;
 
                 /// Don't distribute a join that executes `INTERSECT` or `EXCEPT`: it removes duplicates only among the rows it sees.

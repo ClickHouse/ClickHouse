@@ -1,6 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -260,11 +259,11 @@ private:
 
             if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step)
             {
-                if (typeid_cast<const FullSortingMergeJoin *>(join_step->getJoin().get()))
+                if (join_step->getAlgorithm().type == PhysicalJoinAlgorithm::FullSortingMerge)
                     return false;
 
                 /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
-                if (join_step->getJoin()->getTableJoin().kind() == JoinKind::Paste)
+                if (join_step->getDescription().getKind() == JoinKind::Paste)
                     return false;
             }
 

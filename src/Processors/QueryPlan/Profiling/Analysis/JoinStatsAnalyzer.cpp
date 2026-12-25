@@ -5,8 +5,6 @@
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Core/Joins.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -21,27 +19,6 @@ namespace DB
 
 namespace
 {
-
-void swapReportSides(StepAnalysisReport & report)
-{
-    for (auto & group : report)
-    {
-        if (group.key == MetricGroupKey::Left)
-            group.key = MetricGroupKey::Right;
-        else if (group.key == MetricGroupKey::Right)
-            group.key = MetricGroupKey::Left;
-        else if (group.key == MetricGroupKey::Spill)
-        {
-            for (auto & metric : group.metrics)
-            {
-                if (metric.key == MetricKey::LeftSpilled)
-                    metric.key = MetricKey::RightSpilled;
-                else if (metric.key == MetricKey::RightSpilled)
-                    metric.key = MetricKey::LeftSpilled;
-            }
-        }
-    }
-}
 
 struct JoinSideRows
 {
@@ -286,33 +263,17 @@ void inlineGroupIntoStage(AnalyzedStepData & step_data, MetricGroupKey group_key
 
 AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisReport report, const JoinAnalysisInputs & join_inputs)
 {
-    /// The block nested loop join is a plan step of its own rather than an `IJoin`. It never swaps its
-    /// inputs and reports no per-stage metrics, so the derived per-side numbers and the spill group
-    /// are all there is to shape.
+    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, join_inputs.kind, join_inputs.strictness);
+
+    /// The block nested loop join is a plan step of its own rather than an `IJoin`. It reports no per-stage
+    /// metrics, so the derived per-side numbers and the spill group are all there is to shape.
     if (join_inputs.is_block_nested_loop)
     {
-        enrichJoinSides(
-            report, context.io.output_rows, join_inputs.block_nested_loop_kind, join_inputs.block_nested_loop_strictness);
-
         if (auto * spill_group = findGroup(report, MetricGroupKey::Spill))
             reshapeSpillGroup(*spill_group);
 
         return buildAnalyzedStepData(context, std::move(report));
     }
-
-    if (!join_inputs.join)
-        return buildAnalyzedStepData(context, std::move(report));
-
-    /// Only JoinStep can swap its inputs; a filled join always keeps the storage on the right.
-    const bool swapped = join_inputs.swapped;
-    const auto & table_join = join_inputs.join->getTableJoin();
-
-    const JoinKind logical_kind = swapped ? reverseJoinKind(table_join.kind()) : table_join.kind();
-
-    if (swapped)
-        swapReportSides(report);
-
-    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, logical_kind, table_join.strictness());
 
     appendSortShare(report, context, MetricGroupKey::Build, JoinStep::JoinStage::Build);
     appendSortShare(report, context, MetricGroupKey::Probe, JoinStep::JoinStage::Probe);

@@ -9,7 +9,10 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/PhysicalJoinDescription.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+
+#include <variant>
 
 namespace DB
 {
@@ -77,11 +80,14 @@ struct JoinAlgorithmParams
 /** Choose JOIN algorithm for table join, right table expression, right table expression header and planner context.
   * Table join structure can be modified during JOIN algorithm choosing for special JOIN algorithms.
   * For example JOIN with Dictionary engine, or JOIN with JOIN engine.
+  *
+  * A join with a prepared storage on the right is returned ready to execute (`IJoin::isFilled`). For any other join only the
+  * algorithm is selected, see `createJoin`.
   */
-std::shared_ptr<IJoin> chooseJoinAlgorithm(
+using FilledJoinOrAlgorithm = std::variant<JoinPtr, SelectedJoinAlgorithm>;
+FilledJoinOrAlgorithm chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
     const PreparedJoinStorage & right_table_expression,
-    SharedHeader left_table_expression_header,
     SharedHeader right_table_expression_header,
     const JoinAlgorithmParams & params);
 

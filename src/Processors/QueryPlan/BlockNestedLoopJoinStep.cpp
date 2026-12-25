@@ -375,8 +375,8 @@ StepAnalyzer BlockNestedLoopJoinStep::makeAnalyzer() const
 
     JoinAnalysisInputs join_inputs;
     join_inputs.is_block_nested_loop = true;
-    join_inputs.block_nested_loop_kind = getKind();
-    join_inputs.block_nested_loop_strictness = getStrictness();
+    join_inputs.kind = getKind();
+    join_inputs.strictness = getStrictness();
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {

@@ -308,13 +308,6 @@ JoinKind TableJoin::kind() const
     return table_join.kind;
 }
 
-void TableJoin::setKind(JoinKind kind)
-{
-    if (join_operator)
-        join_operator->kind = kind;
-    table_join.kind = kind;
-}
-
 JoinStrictness TableJoin::strictness() const
 {
     if (join_operator)
@@ -1280,34 +1273,22 @@ bool TableJoin::isEnabledAlgorithm(const std::vector<JoinAlgorithm> & join_algor
     return std::ranges::find(join_algorithms, val) != join_algorithms.end();
 }
 
-void TableJoin::swapSides()
-{
-    std::swap(key_asts_left, key_asts_right);
-    std::swap(left_type_map, right_type_map);
-    for (auto & clause : clauses)
-    {
-        std::swap(clause.key_names_left, clause.key_names_right);
-        std::swap(clause.on_filter_condition_left, clause.on_filter_condition_right);
-        std::swap(clause.analyzer_left_filter_condition_column_name, clause.analyzer_right_filter_condition_column_name);
-    }
-
-    std::swap(columns_from_left_table, columns_from_joined_table);
-    std::swap(result_columns_from_left_table, columns_added_by_join);
-
-    JoinKind updated_kind = reverseJoinKind(kind());
-    setKind(updated_kind);
-}
-
 TemporaryDataOnDiskScopePtr TableJoin::getTempDataOnDisk()
 {
-    if (!tmp_data)
+    return makeTempDataScopeForJoin(tmp_data, temporary_files_buffer_size, temporary_files_codec);
+}
+
+TemporaryDataOnDiskScopePtr TableJoin::makeTempDataScopeForJoin(
+    const TemporaryDataOnDiskScopePtr & parent_scope, UInt64 buffer_size, const String & codec)
+{
+    if (!parent_scope)
         return nullptr;
-    return tmp_data->childScope({
+    return parent_scope->childScope({
         .current_metric = CurrentMetrics::TemporaryFilesForJoin,
         .bytes_compressed = ProfileEvents::ExternalJoinCompressedBytes,
         .bytes_uncompressed = ProfileEvents::ExternalJoinUncompressedBytes,
         .num_files = ProfileEvents::ExternalJoinWritePart,
-        .spilled_to_disk_operator = "join"}, temporary_files_buffer_size, temporary_files_codec);
+        .spilled_to_disk_operator = "join"}, buffer_size, codec);
 }
 
 bool allowHashJoinCacheKeys(

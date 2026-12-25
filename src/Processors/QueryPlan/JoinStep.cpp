@@ -7,11 +7,9 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Processors/QueryPlan/JoinStep.h>
-#include <Interpreters/PasteJoin.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -40,22 +38,62 @@ namespace
 {
 
 /// The algorithm to report in `system.query_log.used_join_algorithms`.
-std::string getExecutedJoinAlgorithm(const IJoin & join, bool use_sharding)
+std::string getExecutedJoinAlgorithm(const IJoin & join, const SelectedJoinAlgorithm & algorithm, bool use_sharding)
 {
-    if (!use_sharding)
-        return join.getAlgorithm();
-
-    const auto * full_sorting_merge_join = typeid_cast<const FullSortingMergeJoin *>(&join);
-    if (full_sorting_merge_join && full_sorting_merge_join->isParallel())
+    if (use_sharding && algorithm.type == PhysicalJoinAlgorithm::FullSortingMerge && algorithm.parallel_full_sorting_merge)
         return toString(JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
 
     return join.getAlgorithm();
 }
 
-VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const JoinPtr & join, const ExplainFormatSettings & settings)
+/// What `EXPLAIN` prints about a join.
+struct JoinActionsDescription
+{
+    JoinKind kind;
+    JoinStrictness strictness;
+    String algorithm;
+    std::optional<bool> constant_condition;
+    ASOFJoinInequality asof_inequality;
+    /// Empty if the join has no clauses.
+    String clauses;
+    ExpressionActionsPtr mixed_condition;
+};
+
+JoinActionsDescription getJoinActionsDescription(const JoinStep & step, const ExplainFormatSettings & settings)
+{
+    const auto & description = step.getDescription();
+    return
+    {
+        .kind = description.getKind(),
+        .strictness = description.getStrictness(),
+        .algorithm = step.getAlgorithmTraits().name,
+        .constant_condition = description.constant_condition,
+        .asof_inequality = description.asof_inequality,
+        .clauses = settings.pretty ? description.formatClausesPretty(settings) : description.formatClauses(),
+        .mixed_condition = description.mixed_condition,
+    };
+}
+
+JoinActionsDescription getJoinActionsDescription(const FilledJoinStep & step, const ExplainFormatSettings & settings)
+{
+    const auto & join = *step.getJoin();
+    const auto & table_join = join.getTableJoin();
+    const auto & clauses = table_join.getClauses();
+    return
+    {
+        .kind = table_join.kind(),
+        .strictness = table_join.strictness(),
+        .algorithm = join.getName(),
+        .constant_condition = table_join.getJoinExpressionValue(),
+        .asof_inequality = table_join.getAsofInequality(),
+        .clauses = settings.pretty ? TableJoin::formatClausesPretty(clauses, settings) : TableJoin::formatClauses(clauses, /*short_format=*/ true),
+        .mixed_condition = table_join.getMixedJoinExpression(),
+    };
+}
+
+VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const JoinActionsDescription & actions, const ExplainFormatSettings & settings)
 {
     VectorWithMemoryTracking<std::pair<String, String>> description;
-    const auto & table_join = join->getTableJoin();
 
     auto to_lower = [](String & s)
     {
@@ -63,8 +101,8 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
             [](unsigned char c) { return std::tolower(c); });
     };
 
-    String kind = toString(table_join.kind());
-    String strictness = toString(table_join.strictness());
+    String kind = toString(actions.kind);
+    String strictness = toString(actions.strictness);
 
     if (settings.pretty)
     {
@@ -74,24 +112,19 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
 
     description.emplace_back("Type", kind);
     description.emplace_back("Strictness", strictness);
-    description.emplace_back("Algorithm", join->getName());
+    description.emplace_back("Algorithm", actions.algorithm);
 
-    if (const auto join_expression_value = table_join.getJoinExpressionValue())
-        description.emplace_back("Constant expression value", *join_expression_value ? "true" : "false");
+    if (actions.constant_condition)
+        description.emplace_back("Constant expression value", *actions.constant_condition ? "true" : "false");
 
-    if (table_join.strictness() == JoinStrictness::Asof)
-        description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));
+    if (actions.strictness == JoinStrictness::Asof)
+        description.emplace_back("ASOF inequality", toString(actions.asof_inequality));
 
-    if (!table_join.getClauses().empty())
-    {
-        if (settings.pretty)
-            description.emplace_back("Join conditions", TableJoin::formatClausesPretty(table_join.getClauses(), settings));
-        else
-            description.emplace_back("Clauses", TableJoin::formatClauses(table_join.getClauses(), true /*short_format*/));
-    }
+    if (!actions.clauses.empty())
+        description.emplace_back(settings.pretty ? "Join conditions" : "Clauses", actions.clauses);
 
-    if (const auto & mixed_expression = table_join.getMixedJoinExpression())
-        description.emplace_back("Residual filter", mixed_expression->getSampleBlock().dumpNames());
+    if (actions.mixed_condition)
+        description.emplace_back("Residual filter", actions.mixed_condition->getSampleBlock().dumpNames());
 
     return description;
 }
@@ -132,23 +165,20 @@ VectorWithMemoryTracking<size_t> getPermutationForBlock(
 JoinStep::JoinStep(
     const SharedHeader & left_header_,
     const SharedHeader & right_header_,
-    JoinPtr join_,
+    PhysicalJoinDescription description_,
+    SelectedJoinAlgorithm algorithm_,
     size_t max_block_size_,
     size_t min_block_size_rows_,
     size_t min_block_size_bytes_,
     size_t max_streams_,
-    NameSet required_output_,
-    bool use_new_analyzer_,
-    bool use_join_disjunctions_push_down_)
-    : join(std::move(join_))
+    NameSet required_output_)
+    : description(std::move(description_))
+    , algorithm(std::move(algorithm_))
     , max_block_size(max_block_size_)
     , min_block_size_rows(min_block_size_rows_)
     , min_block_size_bytes(min_block_size_bytes_)
     , max_streams(max_streams_)
     , required_output(std::move(required_output_))
-    , use_new_analyzer(use_new_analyzer_)
-    , use_join_disjunctions_push_down(use_join_disjunctions_push_down_)
-    , disjunctions_optimization_applied(false)
 {
     updateInputHeaders({left_header_, right_header_});
 }
@@ -160,9 +190,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     Block lhs_header = pipelines[0]->getHeader();
     Block rhs_header = pipelines[1]->getHeader();
-
-    if (swap_streams)
-        std::swap(pipelines[0], pipelines[1]);
 
     std::unique_ptr<QueryPipelineBuilder> joined_pipeline;
     /// Sharding requires both pipelines to have the same number of streams, because the shards of the two
@@ -180,10 +207,19 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         use_sharding = num_streams == pipelines[0]->getNumStreams();
     }
 
+    auto join = createJoin(description, algorithm);
+    applyPlanRequirements(*join);
+    /// The plan was optimized for a join with these traits.
+    chassert(JoinAlgorithmTraits::of(*join) == algorithm_traits);
+    executed_join = join;
+
+    /// Besides making the header, it checks the types of the keys and initializes the join.
+    JoiningTransform::transformHeader(*input_headers[0], join);
+
     if (left_pipeline_order != LeftPipelineOrder::KeepOrder)
         join->allowLeftRowsReordering();
 
-    QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
+    QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, algorithm, use_sharding));
 
     if (!use_sharding)
     {
@@ -234,9 +270,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 &processors);
         }
     }
-
-    if (!use_new_analyzer)
-        return joined_pipeline;
 
     const auto tail_stage = join->pipelineType() == JoinPipelineType::YShaped ? JoinStage::Default : JoinStage::Probe;
     auto tag_tail = [this, tail_stage](ProcessorPtr processor)
@@ -385,8 +418,8 @@ StepAnalyzer JoinStep::makeAnalyzer() const
     analyzer.cluster_id = getClusterId();
 
     JoinAnalysisInputs join_inputs;
-    join_inputs.join = join;
-    join_inputs.swapped = swap_streams;
+    join_inputs.kind = description.getKind();
+    join_inputs.strictness = description.getStrictness();
     join_inputs.has_estimation = true;
     join_inputs.estimation = getEstimation();
     join_inputs.input_columns = QueryPlanFormat::collectJoinInputColumns(*this);
@@ -396,27 +429,30 @@ StepAnalyzer JoinStep::makeAnalyzer() const
         return analyzeJoinStep(context, std::move(report), inputs);
     };
 
-    analyzer.join_cardinality = [join_ptr = join](const StepAnalysisReport & report, UInt64 output_rows)
+    analyzer.join_cardinality = [kind = description.getKind(), strictness = description.getStrictness()](
+        const StepAnalysisReport & report, UInt64 output_rows)
     {
-        const auto & table_join = join_ptr->getTableJoin();
-        return joinMatchedOutputRows(report, output_rows, table_join.kind(), table_join.strictness());
+        return joinMatchedOutputRows(report, output_rows, kind, strictness);
     };
 
     /// A join counts nothing unless the query runs with the analyze mode on, so with it off there
     /// is no report to build -- zeros here would be indistinguishable from measured ones. The
     /// estimation and input columns that `finish` adds do not depend on the mode.
-    if (!join->getTableJoin().collectAnalyzeStats())
+    if (description.join_settings.join_analyze_mode == JoinAnalyzeMode::None)
         return analyzer;
+
+    if (!executed_join)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStep is analyzed before its pipeline is built");
 
     /// The `IJoin` is shared with the processors that run it, so holding it keeps the report
     /// available after the step is gone. Nothing else of the step is captured.
-    analyzer.reporter = [join_ptr = join](StepProcessors step_processors) -> StepAnalysisReport
+    analyzer.reporter = [join_ptr = executed_join, type = algorithm.type](StepProcessors step_processors) -> StepAnalysisReport
     {
         /// Case of Y-shaped join
-        if (typeid_cast<const FullSortingMergeJoin *>(join_ptr.get()))
+        if (type == PhysicalJoinAlgorithm::FullSortingMerge)
             return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
 
-        if (typeid_cast<const PasteJoin *>(join_ptr.get()))
+        if (type == PhysicalJoinAlgorithm::Paste)
             return join_ptr->getAnalysisReport();
 
         /// Case for sharded join
@@ -427,38 +463,47 @@ StepAnalyzer JoinStep::makeAnalyzer() const
 
         chassert(executed_joins.size() == 1);
 
-        /// Case for one join, stored in the JoinStep directly
+        /// Case for one join, the one the step has made
         return join_ptr->getAnalysisReport();
     };
 
     return analyzer;
 }
 
-bool JoinStep::allowPushDownToRight() const
+void JoinStep::applyPlanRequirements(IJoin & join) const
 {
-    return join->pipelineType() == JoinPipelineType::YShaped || join->pipelineType() == JoinPipelineType::FillRightFirst;
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+        join.keepLeftPipelineInOrder();
+    if (lazy_columns_indexing)
+        join.setEnableLazyColumnsIndexing(true);
 }
 
 void JoinStep::keepLeftPipelineInOrder(bool disable_squashing)
 {
     /// The order requirement must not be ignored silently: a join that cannot honor it would
     /// produce a misordered stream the plan believes is sorted. The read-in-order-through-join
-    /// optimization checks `canPreserveLeftBlockOrder` before it commits, so reaching this throw
+    /// optimization checks `can_preserve_left_block_order` before it commits, so reaching this throw
     /// means a bug in the caller.
-    if (!join->canPreserveLeftBlockOrder())
+    if (!algorithm_traits.can_preserve_left_block_order)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "The query plan requires the left block order from a join that cannot preserve it ({})",
-            join->getName());
-
-    join->keepLeftPipelineInOrder();
+            algorithm_traits.name);
 
     if (disable_squashing)
     {
         min_block_size_rows = 0;
         min_block_size_bytes = 0;
     }
+
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+        return;
     left_pipeline_order = LeftPipelineOrder::KeepOrder;
+
+    /// The requirement can change the traits: `SpillingHashJoin` has no delayed blocks with it.
+    auto prototype = createJoinPrototype(description, algorithm);
+    applyPlanRequirements(*prototype);
+    algorithm_traits = JoinAlgorithmTraits::of(*prototype);
 }
 
 void JoinStep::keepLeftPipelineLayout()
@@ -496,7 +541,7 @@ void JoinStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    auto description = describeJoinActions(join, settings);
+    const auto actions = describeJoinActions(getJoinActionsDescription(*this, settings), settings);
     const size_t inline_count = settings.pretty ? 3 : 0;
 
     if (settings.pretty)
@@ -509,7 +554,7 @@ void JoinStep::describeActions(FormatSettings & settings) const
         {
             if (i > 0)
                 settings.out << " | ";
-            auto [name, value] = description[i];
+            const auto & [name, value] = actions[i];
             settings.out << name << ": " << value;
         }
         settings.out << '\n';
@@ -521,13 +566,11 @@ void JoinStep::describeActions(FormatSettings & settings) const
             settings.out << prefix << "Locality: " << toString(locality) << '\n';
     }
 
-    for (size_t i = inline_count; i < description.size(); ++i)
+    for (size_t i = inline_count; i < actions.size(); ++i)
     {
-        const auto & [name, value] = description[i];
+        const auto & [name, value] = actions[i];
         settings.out << prefix << name << ": " << value << '\n';
     }
-    if (swap_streams)
-        settings.out << prefix << "Swapped: true\n";
     if (!primary_key_sharding.empty())
     {
         settings.out << prefix << "Sharding: [";
@@ -569,10 +612,8 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
     WriteBufferFromOwnString dummy;
     ExplainFormatSettings dummy_settings{.out = dummy, .header_prefix = "", .detail_prefix = "", .pretty_names = {}, .runtime_filter_names = {}};
 
-    for (const auto & [name, value] : describeJoinActions(join, dummy_settings))
+    for (const auto & [name, value] : describeJoinActions(getJoinActionsDescription(*this, dummy_settings), dummy_settings))
         map.add(name, value);
-    if (swap_streams)
-        map.add("Swapped", true);
     if (!primary_key_sharding.empty())
     {
         auto array = std::make_unique<JSONBuilder::JSONArray>();
@@ -595,50 +636,18 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
     }
 }
 
-void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
-{
-    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
-    {
-        if (!join_->canPreserveLeftBlockOrder())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "The query plan requires the left block order from a join that cannot preserve it ({})",
-                join_->getName());
-
-        join_->keepLeftPipelineInOrder();
-    }
-
-    join_algorithm_header.reset();
-    swap_streams = swap_streams_;
-    join = std::move(join_);
-    updateOutputHeader();
-}
-
 QueryPlanStepPtr JoinStep::clone() const
 {
-    /// Deep-clone the underlying `IJoin`. A shallow copy of `JoinPtr` would let the
-    /// cloned plan and the original share one `IJoin` instance, so executing both
-    /// (e.g. an in-place build followed by a deferred build on silent failure)
-    /// would accumulate join state across runs. For join algorithms that do not
-    /// support clone, throw `NOT_IMPLEMENTED` so callers like
-    /// `FutureSetFromSubquery::buildOrderedSetInplace` take their non-clonable
-    /// fallback (consume `source` directly) instead of running on shared state.
+    /// The step has no execution state: every pipeline gets its own `IJoin`, so executing both the
+    /// original and the clone (e.g. an in-place build followed by a deferred build on silent failure)
+    /// does not accumulate the state of a join across runs.
     ///
-    /// The contract is deliberately limited to the algorithms that already implement
-    /// `IJoin::clone`: `HashJoin`, `ConcurrentHashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
-    /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
-    /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
-    /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
-    /// the behavior of every join shape before this change, not a regression introduced here.
-    /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
-    /// also gates plan optimizations (`optimizeJoin`, `convertOuterJoinToInnerJoin`) and
-    /// `QueryPipelineBuilder`, so flipping it would silently enable join swapping and outer-to-inner
-    /// conversion for algorithms that were never validated for them. Those algorithms are also the
-    /// stateful, spilling ones, for which a "fresh instance from the same `TableJoin`" clone is not
-    /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
-    /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
-    if (!join->isCloneSupported())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for {}", join->getName());
+    /// The contract is nevertheless limited to the algorithms that implement `IJoin::clone`: `HashJoin`,
+    /// `ConstantJoin` and `FullSortingMergeJoin`. For the other ones, `NOT_IMPLEMENTED` makes callers like
+    /// `FutureSetFromSubquery::buildOrderedSetInplace` take their non-clonable fallback (consume `source`
+    /// directly), and cloning a plan with these algorithms was never tested.
+    if (!algorithm_traits.supports_clone)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for {}", algorithm_traits.name);
 
     /// A physical plan is already optimized, so its runtime filters already have their identities: the
     /// `BuildRuntimeFilterStep` under this join, the `__applyFilter` conditions on the probe side, the
@@ -651,22 +660,7 @@ QueryPlanStepPtr JoinStep::clone() const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for a JOIN with runtime filters");
 
     auto cloned = std::make_unique<JoinStep>(*this);
-
-    /// When `swap_streams` is set (e.g. after `optimizeJoinLegacy`), the underlying `IJoin` was
-    /// built with reversed sample blocks: the optimizer calls `join->clone(table_join, right_header,
-    /// left_header)` and `updatePipeline` swaps the child pipelines before execution. Reproduce the
-    /// same post-swap header order here, otherwise the cloned join would be rebuilt with the original
-    /// (unswapped) header order and execute against metadata for the wrong build side.
-    const auto & left_sample_header = swap_streams ? input_headers[1] : input_headers[0];
-    const auto & right_sample_header = swap_streams ? input_headers[0] : input_headers[1];
-    cloned->join = join->clone(
-        std::make_shared<TableJoin>(join->getTableJoin()),
-        left_sample_header,
-        right_sample_header);
-    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
-        cloned->join->keepLeftPipelineInOrder();
-    cloned->join_algorithm_header.reset();
-    cloned->updateOutputHeader();
+    cloned->executed_join.reset();
     return cloned;
 }
 
@@ -684,17 +678,11 @@ void JoinStep::updateOutputHeader()
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 
-    const auto & header = swap_streams ? input_headers[1] : input_headers[0];
-
-    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*header, join));
-
-    if (!use_new_analyzer)
-    {
-        if (swap_streams)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot swap streams without the analyzer");
-        output_header = join_algorithm_header;
-        return;
-    }
+    /// The traits first: the header is made by joining an empty block.
+    auto prototype = createJoinPrototype(description, algorithm);
+    applyPlanRequirements(*prototype);
+    algorithm_traits = JoinAlgorithmTraits::of(*prototype);
+    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers[0], prototype));
 
     auto column_permutation = getPermutationForBlock(*join_algorithm_header, *input_headers[0], *input_headers[1], required_output);
     if (!column_permutation.empty())
@@ -763,7 +751,8 @@ StepAnalyzer FilledJoinStep::makeAnalyzer() const
 
     /// A filled join always keeps the storage on the right and never carries an estimation.
     JoinAnalysisInputs join_inputs;
-    join_inputs.join = join;
+    join_inputs.kind = join->getTableJoin().kind();
+    join_inputs.strictness = join->getTableJoin().strictness();
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {
@@ -782,7 +771,7 @@ void FilledJoinStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    for (const auto & [name, value] : describeJoinActions(join, settings))
+    for (const auto & [name, value] : describeJoinActions(getJoinActionsDescription(*this, settings), settings))
         settings.out << prefix << name << ": " << value << '\n';
 }
 
@@ -791,7 +780,7 @@ void FilledJoinStep::describeActions(JSONBuilder::JSONMap & map) const
     WriteBufferFromOwnString dummy;
     ExplainFormatSettings dummy_settings{.out = dummy, .header_prefix = "", .detail_prefix = "", .pretty_names = {}, .runtime_filter_names = {}};
 
-    for (const auto & [name, value] : describeJoinActions(join, dummy_settings))
+    for (const auto & [name, value] : describeJoinActions(getJoinActionsDescription(*this, dummy_settings), dummy_settings))
         map.add(name, value);
 }
 

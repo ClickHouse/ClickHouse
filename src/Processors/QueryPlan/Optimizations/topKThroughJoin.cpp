@@ -1,12 +1,8 @@
 #include <Core/Joins.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -29,8 +25,7 @@ namespace DB::QueryPlanOptimizations
 
 namespace
 {
-/// Extract `(kind, strictness)` from either JoinStep (physical) or JoinStepLogical
-/// (analyzer's logical plan, which is what we typically see in the first pass).
+/// `(kind, strictness)` of a join. The joins are logical here: they become physical in the second pass.
 struct JoinSemantics
 {
     JoinKind kind;
@@ -39,15 +34,6 @@ struct JoinSemantics
 
 std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
 {
-    if (auto * physical = typeid_cast<JoinStep *>(step))
-    {
-        if (auto join_ptr = physical->getJoin())
-        {
-            const auto & table_join = join_ptr->getTableJoin();
-            return JoinSemantics{table_join.kind(), table_join.strictness()};
-        }
-        return {};
-    }
     if (auto * logical = typeid_cast<JoinStepLogical *>(step))
     {
         const auto & op = logical->getJoinOperator();
@@ -63,24 +49,16 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
 /// the deferral would silently disable both `topKThroughJoin` and the second-pass through-join
 /// pass.
 ///
-/// For a physical `JoinStep`, a join that `canPreserveLeftBlockOrder` loses its delayed blocks
-/// when the second pass pins it with `keepLeftPipelineInOrder` (`SpillingHashJoin` then spills
-/// through `MergeJoin` instead of `GraceHashJoin`), so only joins without that ability count.
-/// For `JoinStepLogical` the algorithm is picked later from `JoinSettings::join_algorithms`,
+/// The algorithm is picked later from `JoinSettings::join_algorithms`,
 /// so we conservatively assume delayed blocks are possible when the configured settings
 /// allow `JoinAlgorithm::GRACE_HASH` / `JoinAlgorithm::AUTO` (`JoinSwitcher`), or when
 /// automatic spilling is configured via `max_bytes_*_before_external_join` (which can
 /// wrap the chosen hash join in `SpillingHashJoin`). Whether the eventual `SpillingHashJoin`
-/// can be pinned depends on physical-level details (one disjunct, no mixed `ON` condition,
-/// the in-memory join's own order guarantee), so the logical branch stays fail-closed:
+/// can be pinned to the order of the left side depends on physical-level details (one disjunct,
+/// no mixed `ON` condition, the in-memory join's own order guarantee), so this stays fail-closed:
 /// `topKThroughJoin` then injects its own `Sort + Limit` instead of deferring.
 bool joinMayHaveDelayedBlocks(const IQueryPlanStep & step)
 {
-    if (const auto * physical = typeid_cast<const JoinStep *>(&step))
-    {
-        const auto & join_ptr = physical->getJoin();
-        return !join_ptr || (join_ptr->hasDelayedBlocks() && !join_ptr->canPreserveLeftBlockOrder());
-    }
     if (const auto * logical = typeid_cast<const JoinStepLogical *>(&step))
     {
         const auto & js = logical->getJoinSettings();
@@ -114,15 +92,13 @@ bool joinMayHaveDelayedBlocks(const IQueryPlanStep & step)
 /// pass, so we must NOT defer and instead let `topKThroughJoin` inject its own
 /// `Sort + Limit`.
 ///
-/// For a physical `JoinStep` we read `canPreserveLeftBlockOrder()` directly and also flag
-/// `FullSortingMergeJoin` explicitly (mode 2). For
-/// `JoinStepLogical` the algorithm is chosen later from `JoinSettings::join_algorithms`,
+/// The algorithm is chosen later from `JoinSettings::join_algorithms`,
 /// so we conservatively flag any configured `PARTIAL_MERGE` / `PREFER_PARTIAL_MERGE` /
 /// `FULL_SORTING_MERGE` / `PARALLEL_FULL_SORTING_MERGE` (the parallel variant
 /// physicalizes to the same `FullSortingMergeJoin` with the same pre-JOIN sort).
 /// A physical `PartialMergeJoin` can be pinned to the order-preserving probe for
 /// INNER/LEFT ANY/ALL joins, but whether the pin applies depends on physical-level
-/// details, so the logical branch stays fail-closed.
+/// details, so this stays fail-closed.
 /// `GRACE_HASH` / `AUTO` are already covered by `joinMayHaveDelayedBlocks`.
 ///
 /// The `JoinStepLogical` check is by *list membership*, so listing a merge join as a
@@ -137,13 +113,6 @@ bool joinMayHaveDelayedBlocks(const IQueryPlanStep & step)
 /// `04602_parallel_full_sorting_merge_join_fallback_strict_keys`.
 bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 {
-    if (const auto * physical = typeid_cast<const JoinStep *>(&step))
-    {
-        const auto & join_ptr = physical->getJoin();
-        if (!join_ptr || !(join_ptr->preservesLeftBlockOrder() || join_ptr->canPreserveLeftBlockOrder()))
-            return true;
-        return typeid_cast<const FullSortingMergeJoin *>(join_ptr.get()) != nullptr;
-    }
     if (const auto * logical = typeid_cast<const JoinStepLogical *>(&step))
     {
         if (logical->getPlannedAlgorithm() == JoinAlgorithm::FULL_SORTING_MERGE)
@@ -337,8 +306,8 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// `read_in_order_through_join` must be enabled for the second pass to apply at all.
     ///
     /// We also require `join_swap_table` to be explicitly `false`. The kind and strictness
-    /// we see now are from the logical (or not-yet-optimized physical) join; `optimizeJoinLegacy`
-    /// runs later and can swap `LEFT` to `RIGHT` (via `TableJoin::swapSides`) when the swap is
+    /// we see now are from the logical join before reordering; `optimizeJoinLogical`
+    /// runs later and can swap `LEFT` to `RIGHT` when the swap is
     /// allowed by setting and the left side is smaller. After the swap, `optimizeReadInOrder`
     /// rejects the join (`isInnerOrLeft(JoinKind::Right)` is false), so deferring would silently
     /// disable both optimizations. Only when the user (or test harness) has pinned the setting

@@ -292,7 +292,6 @@ public:
     TableJoin(const TableJoin & rhs) = default;
 
     JoinKind kind() const;
-    void setKind(JoinKind kind);
     JoinStrictness strictness() const;
     bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
     const SizeLimits & sizeLimits() const { return size_limits; }
@@ -306,6 +305,8 @@ public:
     bool collectExactMatches() const { return analyze_mode == JoinAnalyzeMode::Exact; }
 
     TemporaryDataOnDiskScopePtr getTempDataOnDisk();
+    static TemporaryDataOnDiskScopePtr makeTempDataScopeForJoin(
+        const TemporaryDataOnDiskScopePtr & parent_scope, UInt64 buffer_size, const String & codec);
 
     ActionsDAG createJoinedBlockActions(ContextPtr context, PreparedSetsPtr prepared_sets) const;
 
@@ -317,8 +318,6 @@ public:
     {
         return isEnabledAlgorithm(join_algorithms, val);
     }
-
-    void swapSides();
 
     bool joinUseNulls() const { return join_use_nulls; }
 

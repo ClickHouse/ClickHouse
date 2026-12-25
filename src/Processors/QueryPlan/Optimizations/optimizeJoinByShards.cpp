@@ -14,10 +14,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/SpillingHashJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -38,6 +34,8 @@
 #include <Common/StackWithMemoryTracking.h>
 
 #include <queue>
+
+#include <ranges>
 
 namespace DB
 {
@@ -140,7 +138,7 @@ static bool updateDAG(const QueryPlan::Node & node, ActionsDAG & dag)
 static JoinStep::PrimaryKeySharding findCommonPrimaryKeyPrefixByJoinKey(
     ReadFromMergeTree * lhs_reading, const ActionsDAG & lhs_dag,
     ReadFromMergeTree * rhs_reading, const ActionsDAG & rhs_dag,
-    const TableJoin::JoinOnClause & clause,
+    const VectorWithMemoryTracking<PhysicalJoinClause::Key> & keys,
     VectorWithMemoryTracking<size_t> & matched_clause_keys)
 {
     const auto & lhs_pk = lhs_reading->getStorageMetadata()->getPrimaryKey();
@@ -205,13 +203,13 @@ static JoinStep::PrimaryKeySharding findCommonPrimaryKeyPrefixByJoinKey(
         if (!lhs_pk_output || !rhs_pk_output)
             break;
 
-        size_t keys_size = clause.key_names_left.size();
+        size_t keys_size = keys.size();
 
         /// Check all the equality conditions
         for (size_t i = 0; i < keys_size && sharding.size() <= pos; ++i)
         {
-            const auto & left_name = clause.key_names_left[i];
-            const auto & right_name = clause.key_names_right[i];
+            const auto & left_name = keys[i].left;
+            const auto & right_name = keys[i].right;
 
             // std::cerr << left_name << ' ' << right_name << std::endl;
 
@@ -365,7 +363,7 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
     /// multi-stream read of each side. An `ASOF` join is then left unsharded.
     if (all_split.layers.size() < 2
         && std::ranges::any_of(data.joins, [](const auto & join_and_sharding)
-            { return join_and_sharding.join->getJoin()->getTableJoin().strictness() == JoinStrictness::Asof; }))
+            { return join_and_sharding.join->getDescription().getStrictness() == JoinStrictness::Asof; }))
         return;
 
     VectorWithMemoryTracking<SplitPartsByRanges> splits(analysis_results.size());
@@ -481,24 +479,24 @@ void optimizeJoinByShards(QueryPlan::Node & root)
 
         if (auto * join_step = typeid_cast<JoinStep *>(frame.node->step.get()))
         {
-            const auto & join = join_step->getJoin();
+            const auto & join = join_step->getDescription();
+            const auto & traits = join_step->getAlgorithmTraits();
 
-            auto * hash_join = typeid_cast<HashJoin *>(join.get());
-            auto * full_sorting_merge_join = typeid_cast<FullSortingMergeJoin *>(join.get());
-            bool is_algo_supported = hash_join || full_sorting_merge_join;
+            const auto algorithm = join_step->getAlgorithm().type;
+            const bool is_full_sorting_merge_join = algorithm == PhysicalJoinAlgorithm::FullSortingMerge;
+            const bool is_algo_supported = algorithm == PhysicalJoinAlgorithm::Hash || is_full_sorting_merge_join;
 
-            bool can_split_left_table = frame.results.front() != std::nullopt && is_algo_supported && !join->hasDelayedBlocks();
+            bool can_split_left_table = frame.results.front() != std::nullopt && is_algo_supported && !traits.has_delayed_blocks;
             // std::cerr << "can_split_left_table " << can_split_left_table << std::endl;
 
-            const auto & table_join = join->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
-            const auto & clauses = table_join.getClauses();
+            const auto kind = join.getKind();
+            const auto strictness = join.getStrictness();
+            const auto & clauses = join.clauses;
             const bool is_asof = strictness == JoinStrictness::Asof;
 
             bool can_split_join = frame.results.back() != std::nullopt && can_split_left_table
                 && (isLeft(kind) || isRight(kind) || isInner(kind) || isFull(kind))
-                && (!is_asof || full_sorting_merge_join)
+                && (!is_asof || is_full_sorting_merge_join)
                 && clauses.size() == 1;
 
             // std::cerr << "can_split_join " << can_split_join << std::endl;
@@ -509,12 +507,9 @@ void optimizeJoinByShards(QueryPlan::Node & root)
             {
                 /// The closest match of an `ASOF` row is among the rows with the same equality keys,
                 /// so the join is split by those keys only, without the trailing `ASOF` key.
-                auto clause = clauses[0];
+                auto keys = clauses[0].keys;
                 if (is_asof)
-                {
-                    clause.key_names_left.pop_back();
-                    clause.key_names_right.pop_back();
-                }
+                    keys.pop_back();
 
                 // std::cerr << frame.results.front()->dag.dumpDAG() << std::endl;
                 // std::cerr << frame.results.back()->dag.dumpDAG() << std::endl;
@@ -526,7 +521,7 @@ void optimizeJoinByShards(QueryPlan::Node & root)
                 sharding = findCommonPrimaryKeyPrefixByJoinKey(
                     frame.results.front()->joins.sources.front(), frame.results.front()->dag,
                     frame.results.back()->joins.sources.front(), frame.results.back()->dag,
-                    clause, matched_clause_keys);
+                    keys, matched_clause_keys);
 
                 /// An `ASOF` join does not join a group below it that is split by more keys: it would cut that split
                 /// to the `ASOF` equality keys, which often have few values.
@@ -548,7 +543,7 @@ void optimizeJoinByShards(QueryPlan::Node & root)
                 {
                     VectorWithMemoryTracking<const ActionsDAG::Node *> lhs_key_nodes;
                     for (size_t key : matched_clause_keys)
-                        lhs_key_nodes.push_back(result->dag.tryFindInOutputs(clauses[0].key_names_left[key]));
+                        lhs_key_nodes.push_back(result->dag.tryFindInOutputs(clauses[0].keys[key].left));
                     if (std::ranges::all_of(lhs_key_nodes, [](const auto * node) { return node != nullptr; }))
                         addRightShardKeysToLeftDAG(
                             result->dag, lhs_key_nodes, frame.results.back()->dag, *frame.results.back()->joins.sources.front(),
@@ -582,7 +577,7 @@ void optimizeJoinByShards(QueryPlan::Node & root)
                     result.reset();
                 }
             }
-            else if (can_split_left_table && join->pipelineType() != JoinPipelineType::YShaped && !isRightOrFull(kind))
+            else if (can_split_left_table && traits.pipeline_type != JoinPipelineType::YShaped && !isRightOrFull(kind))
             {
                 /// A hash join probes each left stream independently, so the shards of the left table
                 /// survive it and a join above can still be sharded. A `full_sorting_merge` join that is
@@ -602,14 +597,14 @@ void optimizeJoinByShards(QueryPlan::Node & root)
             VectorWithMemoryTracking<JoinStep::PrimaryKeySharding> shardings;
             for (size_t i = 1; can_split && i < frame.results.size(); ++i)
             {
-                TableJoin::JoinOnClause clause;
-                clause.key_names_left = multiway_join->getKeyNames(0);
-                clause.key_names_right = multiway_join->getKeyNames(i);
+                VectorWithMemoryTracking<PhysicalJoinClause::Key> keys;
+                for (const auto [left, right] : std::views::zip(multiway_join->getKeyNames(0), multiway_join->getKeyNames(i)))
+                    keys.push_back({left, right});
                 VectorWithMemoryTracking<size_t> matched_clause_keys;
                 auto sharding = findCommonPrimaryKeyPrefixByJoinKey(
                     frame.results.front()->joins.sources.front(), frame.results.front()->dag,
                     frame.results[i]->joins.sources.front(), frame.results[i]->dag,
-                    clause, matched_clause_keys);
+                    keys, matched_clause_keys);
 
                 can_split = !sharding.empty() && (shardings.empty() || sharding.is_reverse_order == shardings.front().is_reverse_order);
                 shardings.push_back(std::move(sharding));
@@ -702,25 +697,24 @@ void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_sha
         if (auto * join_step = typeid_cast<JoinStep *>(node->step.get());
             join_step && node->children.size() == 2)
         {
-            const auto & join = join_step->getJoin();
-            const auto & table_join = join->getTableJoin();
+            const auto & join = join_step->getDescription();
+            const auto & algorithm = join_step->getAlgorithm();
 
             /// Only shard when `parallel_full_sorting_merge` was the algorithm actually selected. Both
             /// algorithms build the same `FullSortingMergeJoin`, so `join_algorithm` membership is not
             /// enough: with `full_sorting_merge,parallel_full_sorting_merge` the priority list selects plain
             /// `full_sorting_merge` and the parallel variant is an unreached fallback, so the sharded
-            /// (unordered) rewrite must not fire. `FullSortingMergeJoin::isParallel` carries the selected
-            /// algorithm over from `chooseJoinAlgorithm`.
+            /// (unordered) rewrite must not fire. `SelectedJoinAlgorithm::parallel_full_sorting_merge` tells which
+            /// one `chooseJoinAlgorithm` selected.
             ///
             /// `ASOF` joins also use `FullSortingMergeJoin` but cannot be sharded by the hash of the whole
             /// key list: its trailing key is the inequality key, so rows with equal equality keys but
             /// different `ASOF` values would land in different shards and the closest match could be missed.
             /// Hashing by the equality keys only would sort all rows of one key value in one shard, without the parallel sort.
-            const auto * full_sorting_merge_join = typeid_cast<const FullSortingMergeJoin *>(join.get());
-            if (full_sorting_merge_join
-                && full_sorting_merge_join->isParallel()
-                && table_join.strictness() != JoinStrictness::Asof
-                && table_join.getClauses().size() == 1)
+            if (algorithm.type == PhysicalJoinAlgorithm::FullSortingMerge
+                && algorithm.parallel_full_sorting_merge
+                && join.getStrictness() != JoinStrictness::Asof
+                && join.clauses.size() == 1)
             {
                 auto * left_sort = typeid_cast<SortingStep *>(node->children[0]->step.get());
                 auto * right_sort = typeid_cast<SortingStep *>(node->children[1]->step.get());
@@ -752,7 +746,7 @@ void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_sha
                     && is_scatterable_merge_join_sort(*left_sort)
                     && is_scatterable_merge_join_sort(*right_sort))
                 {
-                    const auto & clause = table_join.getClauses().front();
+                    const auto & keys = join.clauses.front().keys;
                     const auto & left_header = left_sort->getOutputHeader();
                     const auto & right_header = right_sort->getOutputHeader();
 
@@ -763,10 +757,10 @@ void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_sha
                     /// column cannot be found to check its type, be conservative and skip sharding as well.
                     /// The join then runs as a single merge join, exactly like `full_sorting_merge`.
                     bool can_shard = left_header && right_header;
-                    for (size_t i = 0; can_shard && i < clause.key_names_left.size(); ++i)
+                    for (size_t i = 0; can_shard && i < keys.size(); ++i)
                     {
-                        const auto * left_key = left_header->findByName(clause.key_names_left[i]);
-                        const auto * right_key = right_header->findByName(clause.key_names_right[i]);
+                        const auto * left_key = left_header->findByName(keys[i].left);
+                        const auto * right_key = right_header->findByName(keys[i].right);
                         if (!left_key || !right_key
                             || keyTypeBreaksHashSharding(*left_key->type)
                             || keyTypeBreaksHashSharding(*right_key->type))
@@ -779,8 +773,8 @@ void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_sha
                         right_sort->convertToScatteredFullSort(num_shards);
 
                         JoinStep::PrimaryKeySharding sharding;
-                        for (size_t i = 0; i < clause.key_names_left.size(); ++i)
-                            sharding.emplace_back(clause.key_names_left[i], clause.key_names_right[i]);
+                        for (const auto & key : keys)
+                            sharding.emplace_back(key.left, key.right);
                         join_step->enableJoinByLayers(std::move(sharding));
                     }
                 }
@@ -1032,37 +1026,35 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 {
     /// A hash join, or a hash join which can spill to disk: every group of partitions gets its own
     /// (see `IJoin::cloneForShard`).
-    const auto & join = join_step.getJoin();
-    if (!typeid_cast<const HashJoin *>(join.get()) && !typeid_cast<const SpillingHashJoin *>(join.get()))
+    const auto algorithm = join_step.getAlgorithm().type;
+    if (algorithm != PhysicalJoinAlgorithm::Hash && algorithm != PhysicalJoinAlgorithm::SpillingHash)
         return;
 
-    if (!join->isCloneForShardSupported())
+    if (!join_step.getAlgorithmTraits().supports_clone_for_shard)
         return;
 
-    const auto & table_join = join->getTableJoin();
-    auto kind = table_join.kind();
+    const auto & join = join_step.getDescription();
+    const auto kind = join.getKind();
     if (!(isInner(kind) || isLeft(kind) || isRight(kind) || isFull(kind))
-        || table_join.strictness() == JoinStrictness::Asof
-        || table_join.getClauses().size() != 1)
+        || join.getStrictness() == JoinStrictness::Asof
+        || join.clauses.size() != 1)
         return;
 
-    const auto & clause = table_join.getClauses().front();
+    const auto & clause = join.clauses.front();
 
-    /// The inputs in the order of the sides of `table_join`.
-    size_t left_input = join_step.areInputsSwapped() ? 1 : 0;
     std::optional<ActionsDAG> left_dag;
     std::optional<ActionsDAG> right_dag;
-    auto * left_reading = findReadingForJoinByPartitions(*node.children[left_input], left_dag);
-    auto * right_reading = findReadingForJoinByPartitions(*node.children[1 - left_input], right_dag);
+    auto * left_reading = findReadingForJoinByPartitions(*node.children[0], left_dag);
+    auto * right_reading = findReadingForJoinByPartitions(*node.children[1], right_dag);
     if (!left_reading || !right_reading)
         return;
 
     VectorWithMemoryTracking<size_t> used_keys;
     VectorWithMemoryTracking<size_t> right_used_keys;
     auto left_partition_key = canonicalizePartitionKey(
-        left_reading->getStorageMetadata()->getPartitionKey(), *left_dag, clause.key_names_left, used_keys);
+        left_reading->getStorageMetadata()->getPartitionKey(), *left_dag, clause.getKeyNames(JoinTableSide::Left), used_keys);
     auto right_partition_key = canonicalizePartitionKey(
-        right_reading->getStorageMetadata()->getPartitionKey(), *right_dag, clause.key_names_right, right_used_keys);
+        right_reading->getStorageMetadata()->getPartitionKey(), *right_dag, clause.getKeyNames(JoinTableSide::Right), right_used_keys);
     if (!left_partition_key || !right_partition_key || used_keys.empty()
         || left_partition_key->getTreeHash(/*ignore_aliases=*/ true) != right_partition_key->getTreeHash(/*ignore_aliases=*/ true))
         return;
@@ -1214,7 +1206,7 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
     used_keys.erase(std::ranges::unique(used_keys).begin(), used_keys.end());
     JoinStep::PrimaryKeySharding sharding;
     for (size_t key : used_keys)
-        sharding.emplace_back(clause.key_names_left[key], clause.key_names_right[key]);
+        sharding.emplace_back(clause.keys[key].left, clause.keys[key].right);
     sharding.shard_streams = std::move(layer_streams);
     join_step.enableJoinByLayers(std::move(sharding));
 }

@@ -149,7 +149,13 @@ struct FindReadingStepContext
     /// parallel-replica bailouts and the no-virtual-row INNER check) must see all of them: a
     /// filled INNER join filters rows exactly like a plain one, so judging "went through a join"
     /// by `joins_to_keep_in_order` alone would let filled joins bypass the guards.
-    VectorWithMemoryTracking<const IJoin *> traversed_joins = {};
+    struct TraversedJoin
+    {
+        JoinKind kind;
+        JoinStrictness strictness;
+        bool can_preserve_left_block_order;
+    };
+    VectorWithMemoryTracking<TraversedJoin> traversed_joins = {};
 
     /// Set when the traversal descends through a step that does per-row CPU work above the reading step:
     /// a `FilterStep`, an `ArrayJoinStep`, a non-trivial `ExpressionStep`, or a preliminary `DistinctStep`.
@@ -236,34 +242,36 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
     if (data.read_in_order_through_join)
     {
-        const IJoin * join_ptr = nullptr;
+        std::optional<FindReadingStepContext::TraversedJoin> join;
         if (const auto * join_step = typeid_cast<const JoinStep *>(step))
-            join_ptr = join_step->getJoin().get();
+        {
+            const auto & description = join_step->getDescription();
+            join = {description.getKind(), description.getStrictness(), join_step->getAlgorithmTraits().can_preserve_left_block_order};
+        }
         if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
         {
-            join_ptr = join_step->getJoin().get();
+            const auto & filled_join = *join_step->getJoin();
+            const auto & table_join = filled_join.getTableJoin();
+            join = {table_join.kind(), table_join.strictness(), filled_join.canPreserveLeftBlockOrder()};
             /// FilledJoinStep is expected to preserve left block order, thus no need to call
             /// keepLeftPipelineInOrder. It also doesn't resize or modify the pipeline.
-            chassert(join_ptr->preservesLeftBlockOrder());
+            chassert(filled_join.preservesLeftBlockOrder());
         }
 
-        if (join_ptr)
+        if (join)
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
             /// Grace hash join scatters rows into buckets by hash, destroying the input order, so
             /// it never preserves the left stream's order. `MergeJoin` and `SpillingHashJoin`
             /// preserve it only on request: `canPreserveLeftBlockOrder` reports whether the later
             /// `keepLeftPipelineInOrder` call can pin them to an order-preserving mode.
             /// We must not propagate read-in-order through joins that reorder rows.
-            if ((strictness == JoinStrictness::Any || strictness == JoinStrictness::All) && isInnerOrLeft(kind)
-                && join_ptr->canPreserveLeftBlockOrder())
+            if ((join->strictness == JoinStrictness::Any || join->strictness == JoinStrictness::All) && isInnerOrLeft(join->kind)
+                && join->can_preserve_left_block_order)
             {
                 auto * reading_step = findReadingStep(*node.children.front(), data);
                 if (reading_step)
                 {
-                    data.traversed_joins.push_back(join_ptr);
+                    data.traversed_joins.push_back(*join);
                     if (auto * plain_join_step = typeid_cast<JoinStep *>(step))
                         data.joins_to_keep_in_order.push_back(plain_join_step);
                 }
@@ -1549,12 +1557,10 @@ InputOrderInfoPtr buildInputOrderInfo(
             /// runs over every traversed join, not only the ones that need the in-order pin.
             const bool join_requires_virtual_rows = std::ranges::any_of(
                 find_reading_ctx.traversed_joins,
-                [](const IJoin * join)
+                [](const auto & join)
                 {
-                    const auto & table_join = join->getTableJoin();
-                    const auto strictness = table_join.strictness();
-                    return table_join.kind() != JoinKind::Left
-                        || (strictness != JoinStrictness::All && strictness != JoinStrictness::Any);
+                    return join.kind != JoinKind::Left
+                        || (join.strictness != JoinStrictness::All && join.strictness != JoinStrictness::Any);
                 });
             if (join_requires_virtual_rows && optimization_settings.read_in_order_through_join != 2
                 && (!uses_virtual_row || !reading->everyPartHasVirtualRowBound(order_info.input_order->direction < 0)))
@@ -1802,8 +1808,8 @@ bool canStopReadingEarly(const Stack & stack)
         if (typeid_cast<const JoinStepLogical *>(step))
             return false;
         const auto * join = typeid_cast<const JoinStep *>(step);
-        if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+        if (join && join->getAlgorithmTraits().pipeline_type == JoinPipelineType::FillRightFirst
+            && stack[i + 1].node != node.children[0])
             return false;
     }
     return false;
@@ -2301,9 +2307,9 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
         else if (const auto * join_step = typeid_cast<const JoinStep *>(step))
         {
             /// A parallel join resizes its probe side to `max_streams`.
-            const auto & join = join_step->getJoin();
-            if (child->children.size() == 2 && join->pipelineType() == JoinPipelineType::FillRightFirst && !join->supportParallelJoin())
-                stack.push_back(child->children[join_step->swap_streams ? 1 : 0]);
+            const auto & traits = join_step->getAlgorithmTraits();
+            if (child->children.size() == 2 && traits.pipeline_type == JoinPipelineType::FillRightFirst && !traits.supports_parallel_join)
+                stack.push_back(child->children[0]);
         }
         else if (!child->children.empty()
                  && (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step)

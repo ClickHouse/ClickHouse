@@ -12,22 +12,16 @@
 namespace DB
 {
 
-class IJoin;
-using JoinPtr = std::shared_ptr<IJoin>;
-
 /// What shaping a join's report needs from the step, read out while the step is alive.
 struct JoinAnalysisInputs
 {
-    /// `BlockNestedLoopJoinStep` is a step of its own rather than an `IJoin`, so it states its kind
-    /// here; `JoinStep` and `FilledJoinStep` carry the join and read the kind from its `TableJoin`.
+    /// The block nested loop join reports no per-stage metrics.
     bool is_block_nested_loop = false;
 
-    JoinPtr join;
-    JoinKind block_nested_loop_kind = JoinKind::Inner;
-    JoinStrictness block_nested_loop_strictness = JoinStrictness::Unspecified;
+    JoinKind kind = JoinKind::Inner;
+    JoinStrictness strictness = JoinStrictness::Unspecified;
 
-    /// Set by `JoinStep` only: it is the only join step that swaps its inputs or has an estimation.
-    bool swapped = false;
+    /// Set by `JoinStep` only: it is the only join step that has an estimation.
     bool has_estimation = false;
     JoinEstimation estimation;
 

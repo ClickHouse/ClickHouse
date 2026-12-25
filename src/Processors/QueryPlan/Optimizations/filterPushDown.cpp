@@ -826,24 +826,34 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
       */
 
     const auto & join_header = child->getOutputHeader();
-    const TableJoin * table_join_ptr = nullptr;
-    if (join)
-        table_join_ptr = &join->getJoin()->getTableJoin();
-    else if (filled_join)
-        table_join_ptr = &filled_join->getJoin()->getTableJoin();
+    JoinKind join_kind;
+    JoinStrictness join_strictness;
+    if (logical_join)
+    {
+        join_kind = logical_join->getJoinOperator().kind;
+        join_strictness = logical_join->getJoinOperator().strictness;
+    }
+    else if (join)
+    {
+        /// The joins are logical in this pass, unless the plan was already optimized, like the one of a sealed view.
+        join_kind = join->getDescription().getKind();
+        join_strictness = join->getDescription().getStrictness();
+    }
+    else
+    {
+        join_kind = filled_join->getJoin()->getTableJoin().kind();
+        join_strictness = filled_join->getJoin()->getTableJoin().strictness();
+    }
 
     const auto & left_stream_input_header = child->getInputHeaders().front();
     const auto & right_stream_input_header = child->getInputHeaders().back();
 
-    if (table_join_ptr && table_join_ptr->kind() == JoinKind::Full)
-        return 0;
-    if (logical_join && logical_join->getJoinOperator().kind == JoinKind::Full)
+    if (join_kind == JoinKind::Full)
         return 0;
 
     /// PASTE JOIN aligns rows from both sides by position, and pushing filters
     /// to either side may change relative alignment
-    if ((table_join_ptr && table_join_ptr->kind() == JoinKind::Paste)
-        || (logical_join && logical_join->getJoinOperator().kind == JoinKind::Paste))
+    if (join_kind == JoinKind::Paste)
         return 0;
 
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
@@ -852,16 +862,10 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     /// a null key of a plain equality matches nothing, same for a key equivalent to it
     NameSet null_rejecting_equivalent_columns;
 
-    bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
-    if (has_single_clause && !filled_join)
+    if (join && join->getDescription().clauses.size() == 1)
     {
-        const auto & join_clause = table_join_ptr->getClauses()[0];
-        size_t key_names_size = join_clause.key_names_left.size();
-
-        for (size_t i = 0; i < key_names_size; ++i)
+        for (const auto & [left_table_key_name, right_table_key_name, null_safe] : join->getDescription().clauses.front().keys)
         {
-            const auto & left_table_key_name = join_clause.key_names_left[i];
-            const auto & right_table_key_name = join_clause.key_names_right[i];
             const auto & left_table_column = left_stream_input_header->getByName(left_table_key_name);
             const auto & right_table_column = right_stream_input_header->getByName(right_table_key_name);
 
@@ -951,26 +955,18 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     bool left_stream_filter_push_down_input_columns_available = true;
     bool right_stream_filter_push_down_input_columns_available = true;
 
-    if (table_join_ptr && table_join_ptr->kind() == JoinKind::Left)
+    if (join_kind == JoinKind::Left)
         right_stream_filter_push_down_input_columns_available = false;
-    else if (table_join_ptr && table_join_ptr->kind() == JoinKind::Right)
-        left_stream_filter_push_down_input_columns_available = false;
-
-    if (logical_join && logical_join->getJoinOperator().kind == JoinKind::Left)
-        right_stream_filter_push_down_input_columns_available = false;
-    else if (logical_join && logical_join->getJoinOperator().kind == JoinKind::Right)
+    else if (join_kind == JoinKind::Right)
         left_stream_filter_push_down_input_columns_available = false;
 
     /** We disable push down to right table in cases:
       * 1. Right side is already filled. Example: JOIN with Dictionary.
       * 2. ASOF Right join is not supported.
       */
-    bool allow_push_down_to_right = join && join->allowPushDownToRight() && table_join_ptr && table_join_ptr->strictness() != JoinStrictness::Asof;
-    if (logical_join)
-    {
-        bool has_logical_lookup = typeid_cast<JoinStepLogicalLookup *>(child_node->children.back()->step.get());
-        allow_push_down_to_right = !has_logical_lookup && logical_join->getJoinOperator().strictness != JoinStrictness::Asof;
-    }
+    const bool is_right_side_filled
+        = filled_join || typeid_cast<const JoinStepLogicalLookup *>(child_node->children.back()->step.get());
+    const bool allow_push_down_to_right = !is_right_side_filled && join_strictness != JoinStrictness::Asof;
 
     if (!allow_push_down_to_right)
         right_stream_filter_push_down_input_columns_available = false;
@@ -1233,8 +1229,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         && !isSensitiveToEvaluationCount(filter->getExpression())
         && filterResultForNotMatchedRows(filter->getExpression(), filter->getFilterColumnName(), Block{}) == FilterResult::FALSE;
 
-    const JoinKind join_kind = logical_join ? logical_join->getJoinOperator().kind : table_join_ptr->kind();
-    const JoinStrictness join_strictness = logical_join ? logical_join->getJoinOperator().strictness : table_join_ptr->strictness();
     const bool left_stream_only_matched = join_kind == JoinKind::Right && join_strictness != JoinStrictness::Semi;
     const bool right_stream_only_matched = join_kind == JoinKind::Left && join_strictness != JoinStrictness::Semi;
 
@@ -1495,13 +1489,11 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         }
     }
 
-    const bool disj_pushdown_enabled = (join && join->useJoinDisjunctionsPushDown()) || (logical_join && logical_join->getSettings().use_join_disjunctions_push_down);
+    const bool disj_pushdown_enabled = logical_join && logical_join->getSettings().use_join_disjunctions_push_down;
     size_t pushed_partial_filters = 0;
     if (filter && disj_pushdown_enabled)
     {
-        if ((join && join->isDisjunctionsOptimizationApplied()) ||
-            (logical_join && logical_join->isDisjunctionsOptimizationApplied()) ||
-            (filled_join && filled_join->isDisjunctionsOptimizationApplied()))
+        if (logical_join->isDisjunctionsOptimizationApplied())
         {
             return updated_steps;
         }
@@ -1554,12 +1546,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             }
         }
 
-        if (join)
-            join->setDisjunctionsOptimizationApplied(true);
-        if (logical_join)
-            logical_join->setDisjunctionsOptimizationApplied(true);
-        if (filled_join)
-            filled_join->setDisjunctionsOptimizationApplied(true);
+        logical_join->setDisjunctionsOptimizationApplied(true);
 
         /// A partial filter is inserted two levels below this node, as a new child of the join, with the
         /// expression that renames the read's columns under it. The return value is how many layers the

@@ -45,7 +45,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
@@ -61,6 +60,7 @@
 #include <Planner/PlannerJoins.h>
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/PhysicalJoinDescription.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -1144,7 +1144,7 @@ static std::pair<JoinActionRef, JoinActionRef> splitNullSafeKey(const JoinAction
     return {std::move(is_null), std::move(value)};
 }
 
-/// An equality key of a join clause before it is added to `TableJoin`.
+/// An equality key of a join clause before it is added to `PhysicalJoinClause`.
 struct JoinKey
 {
     JoinActionRef lhs;
@@ -1198,7 +1198,7 @@ static bool shouldSplitNullSafeKeys(const VectorWithMemoryTracking<JoinKey> & ke
     return has_null_safe_nullable_key && keys_bytes <= HashJoin::max_packed_keys_bytes;
 }
 
-static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef> & predicates, TableJoin::JoinOnClause & table_join_clause,
+static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & predicates, PhysicalJoinClause & clause,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions, const JoinSettings & join_settings, const JoinPlanningContext & planning_context,
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors)
 {
@@ -1245,7 +1245,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             auto [lhs_null, lhs_value] = splitNullSafeKey(lhs);
             auto [rhs_null, rhs_value] = splitNullSafeKey(rhs);
             /// The value key goes first: merge joins skip runs of rows only by the first key, and `isNull` is constant on non-NULL rows.
-            table_join_clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe_comparison=*/ false);
+            clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe_comparison=*/ false);
             used_expressions.insert(used_expressions.end(), {lhs_value, rhs_value});
             lhs = std::move(lhs_null);
             rhs = std::move(rhs_null);
@@ -1270,7 +1270,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             rhs = JoinActionRef::transform({rhs}, wrap_nullsafe_function);
         }
 
-        table_join_clause.addKey(lhs.getColumnName(), rhs.getColumnName(), null_safe_comparison);
+        clause.addKey(lhs.getColumnName(), rhs.getColumnName(), null_safe_comparison);
         used_expressions.push_back(lhs);
         used_expressions.push_back(rhs);
     }
@@ -1718,7 +1718,7 @@ static JoinActionRef concatConditions(
 
 static bool tryAddDisjunctiveConditions(
     VectorWithMemoryTracking<JoinActionRef> & join_expressions,
-    TableJoin::Clauses & table_join_clauses,
+    VectorWithMemoryTracking<PhysicalJoinClause> & clauses,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions,
     const JoinSettings & join_settings,
     const JoinPlanningContext & planning_context,
@@ -1733,7 +1733,7 @@ static bool tryAddDisjunctiveConditions(
     if (!join_expression.isFunction(JoinConditionOperator::Or))
         return false;
 
-    size_t initial_clauses_num = table_join_clauses.size();
+    size_t initial_clauses_num = clauses.size();
     /// Rolled back together with the clauses: the casts and pre-filters of the disjuncts processed
     /// before the attempt was abandoned would otherwise stay in the pre-join actions, and the
     /// operator that takes the join over would materialize columns nothing reads.
@@ -1746,12 +1746,12 @@ static bool tryAddDisjunctiveConditions(
         if (expr.isFunction(JoinConditionOperator::And))
             join_condition = expr.getArguments();
 
-        auto & table_join_clause = table_join_clauses.emplace_back();
-        bool has_keys = addJoinPredicatesToTableJoin(
-            join_condition, table_join_clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
+        auto & clause = clauses.emplace_back();
+        bool has_keys = addJoinPredicatesToClause(
+            join_condition, clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
         if (!has_keys)
         {
-            table_join_clauses.resize(initial_clauses_num);
+            clauses.resize(initial_clauses_num);
             used_expressions.erase(used_expressions.begin() + initial_used_expressions_num, used_expressions.end());
             if (!throw_on_error)
                 return false;
@@ -1762,13 +1762,13 @@ static bool tryAddDisjunctiveConditions(
 
         if (auto left_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Left))
         {
-            table_join_clause.analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            clause.left_filter_column = left_pre_filter_condition.getColumnName();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
         if (auto right_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Right))
         {
-            table_join_clause.analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+            clause.right_filter_column = right_pre_filter_condition.getColumnName();
             used_expressions.push_back(right_pre_filter_condition);
         }
 
@@ -1784,17 +1784,16 @@ static bool tryAddDisjunctiveConditions(
 }
 
 static void addSortingForMergeJoin(
-    const FullSortingMergeJoin * join_ptr,
+    const PhysicalJoinDescription & description,
     QueryPlan::Node *& left_node,
     QueryPlan::Node *& right_node,
     QueryPlan::Nodes & nodes,
     const SortingStep::Settings & sort_settings,
-    const JoinSettings & join_settings,
-    const TableJoin & table_join,
     size_t max_step_description_length)
 {
-    auto join_kind = table_join.kind();
-    auto join_strictness = table_join.strictness();
+    const auto & join_settings = description.join_settings;
+    const auto join_kind = description.getKind();
+    const auto join_strictness = description.getStrictness();
     auto add_sorting = [&] (QueryPlan::Node *& node, const Names & key_names, JoinTableSide join_table_side)
     {
         SortDescription sort_description;
@@ -1819,7 +1818,9 @@ static void addSortingForMergeJoin(
         return static_cast<CreateSetAndFilterOnTheFlyStep *>(node->step.get());
     };
 
-    const auto & join_clause = join_ptr->getTableJoin().getOnlyClause();
+    chassert(description.clauses.size() == 1);
+    const Names key_names_left = description.clauses.front().getKeyNames(JoinTableSide::Left);
+    const Names key_names_right = description.clauses.front().getKeyNames(JoinTableSide::Right);
 
     bool join_type_allows_filtering = (join_strictness == JoinStrictness::All || join_strictness == JoinStrictness::Any)
                                     && (isInner(join_kind) || isLeft(join_kind) || isRight(join_kind));
@@ -1839,12 +1840,12 @@ static void addSortingForMergeJoin(
     /// Sorting on a stream with const keys can start returning rows immediately and pipeline may stuck.
     /// Note: it's also doesn't work with the read-in-order optimization.
     /// No checks here because read in order is not applied if we have `CreateSetAndFilterOnTheFlyStep` in the pipeline between the reading and sorting steps.
-    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), join_clause.key_names_left)
-        && has_non_const(*right_node->step->getOutputHeader() , join_clause.key_names_right);
+    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), key_names_left)
+        && has_non_const(*right_node->step->getOutputHeader() , key_names_right);
     if (join_settings.max_rows_in_set_to_optimize_join > 0 && join_type_allows_filtering && has_non_const_keys)
     {
-        auto * left_set = add_create_set(left_node, join_clause.key_names_left, JoinTableSide::Left);
-        auto * right_set = add_create_set(right_node, join_clause.key_names_right, JoinTableSide::Right);
+        auto * left_set = add_create_set(left_node, key_names_left, JoinTableSide::Left);
+        auto * right_set = add_create_set(right_node, key_names_right, JoinTableSide::Right);
 
         if (isInnerOrLeft(join_kind))
             right_set->setFiltering(left_set->getSet());
@@ -1853,8 +1854,8 @@ static void addSortingForMergeJoin(
             left_set->setFiltering(right_set->getSet());
     }
 
-    add_sorting(left_node, join_clause.key_names_left, JoinTableSide::Left);
-    add_sorting(right_node, join_clause.key_names_right, JoinTableSide::Right);
+    add_sorting(left_node, key_names_left, JoinTableSide::Left);
+    add_sorting(right_node, key_names_right, JoinTableSide::Right);
 }
 
 static void constructPhysicalStep(
@@ -1865,8 +1866,7 @@ static void constructPhysicalStep(
     const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
     const JoinSettings & join_settings,
-    QueryPlan::Nodes & nodes,
-    bool disjunctions_optimization_applied)
+    QueryPlan::Nodes & nodes)
 {
     if (!join_ptr->isFilled())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join is not filled");
@@ -1877,7 +1877,6 @@ static void constructPhysicalStep(
     makeExpressionNodeOnTopOf(*join_left_node, std::move(left_pre_join_actions), nodes, makeDescription("Left Join Actions"));
 
     auto filled_join_step = std::make_unique<FilledJoinStep>(join_left_node->step->getOutputHeader(), join_ptr, join_settings.max_block_size);
-    filled_join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
     node.step = std::move(filled_join_step);
     node.step->setStepDescription("Filled JOIN");
 
@@ -1897,19 +1896,15 @@ static void constructPhysicalStep(
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
-    JoinPtr join_ptr,
+    PhysicalJoinDescription description,
+    SelectedJoinAlgorithm algorithm,
     const QueryPlanOptimizationSettings & optimization_settings,
-    const JoinSettings & join_settings,
     const SortingStep::Settings & sorting_settings,
     QueryPlan::Nodes & nodes,
-    LogicalJoinInfo && logical_join_info,
-    bool disjunctions_optimization_applied)
+    LogicalJoinInfo && logical_join_info)
 {
     if (node.children.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected 2 children, got {}", node.children.size());
-
-    if (join_ptr->isFilled())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Join is already filled");
 
     auto * join_left_node = node.children[0];
     auto * join_right_node = node.children[1];
@@ -1918,25 +1913,28 @@ static void constructPhysicalStep(
 
     makeExpressionNodeOnTopOf(*join_right_node, std::move(right_pre_join_actions), nodes, makeDescription("Right Pre Join Actions"));
 
-    if (const auto * fsmjoin = dynamic_cast<const FullSortingMergeJoin *>(join_ptr.get()))
-        addSortingForMergeJoin(fsmjoin, join_left_node, join_right_node, nodes,
-            sorting_settings, join_settings, fsmjoin->getTableJoin(), optimization_settings.max_step_description_length);
+    if (algorithm.type == PhysicalJoinAlgorithm::FullSortingMerge)
+        addSortingForMergeJoin(
+            description, join_left_node, join_right_node, nodes, sorting_settings, optimization_settings.max_step_description_length);
 
     auto required_output_from_join = post_join_actions.getRequiredColumnsNames();
+    const auto & join_settings = description.join_settings;
+    const size_t max_block_size = join_settings.max_block_size;
+    const size_t min_block_size_rows = join_settings.min_joined_block_size_rows;
+    const size_t min_block_size_bytes = join_settings.min_joined_block_size_bytes;
     auto join_step = std::make_unique<JoinStep>(
         join_left_node->step->getOutputHeader(),
         join_right_node->step->getOutputHeader(),
-        join_ptr,
-        join_settings.max_block_size,
-        join_settings.min_joined_block_size_rows,
-        join_settings.min_joined_block_size_bytes,
+        std::move(description),
+        std::move(algorithm),
+        max_block_size,
+        min_block_size_rows,
+        min_block_size_bytes,
         optimization_settings.max_threads,
-        NameSet(required_output_from_join.begin(), required_output_from_join.end()),
-        true /*use_new_analyzer*/);
+        NameSet(required_output_from_join.begin(), required_output_from_join.end()));
     join_step->setLogicalJoinInfo(std::move(logical_join_info));
-    join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
-    join_step->setStepDescription(fmt::format("JOIN {}", join_ptr->pipelineType()), optimization_settings.max_step_description_length);
-    join_step->setOptimized();
+    join_step->setStepDescription(
+        fmt::format("JOIN {}", join_step->getAlgorithmTraits().pipeline_type), optimization_settings.max_step_description_length);
     node.step = std::move(join_step);
 
     node.children = {join_left_node, join_right_node};
@@ -2133,7 +2131,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Nodes & nodes,
     LogicalJoinInfo && logical_join_info,
-    bool disjunctions_optimization_applied,
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & right_relation_column_stats)
 {
     auto * logical_lookup = typeid_cast<JoinStepLogicalLookup *>(children.back()->step.get());
@@ -2148,18 +2145,16 @@ static QueryPlanNode buildPhysicalJoinImpl(
         join_settings.max_bytes_in_join = 0;
     }
 
-    auto table_join = std::make_shared<TableJoin>(join_settings, logical_lookup && logical_lookup->useNulls(),
-        Context::getGlobalContextInstance()->getGlobalTemporaryVolume(),
-        Context::getGlobalContextInstance()->getTempDataOnDisk());
+    PhysicalJoinDescription description(join_settings);
+    description.join_use_nulls = logical_lookup && logical_lookup->useNulls();
+    description.tmp_volume = Context::getGlobalContextInstance()->getGlobalTemporaryVolume();
+    description.tmp_data = Context::getGlobalContextInstance()->getTempDataOnDisk();
 
     PreparedJoinStorage prepared_join_storage;
     if (logical_lookup)
     {
         prepared_join_storage = std::move(logical_lookup->getPreparedJoinStorage());
-        prepared_join_storage.visit([&table_join](const auto & storage_)
-        {
-            table_join->setStorageJoin(storage_);
-        });
+        description.right_key_value_storage = prepared_join_storage.storage_key_value;
     }
 
     auto & join_expression = join_operator.expression;
@@ -2180,13 +2175,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// When we do JOIN ON NULL or JOIN ON 1 we create dummy columns and in fact joining on 1 = 0 or 1 = 1.
     /// For INNER JOIN we could just do CROSS, but for OUTER result depends on whether any table is empty or not.
     /// ASOF JOIN is excluded: a constant expression cannot contain the required inequality predicate,
-    /// and marking the join as a join with constant would leave `table_join_clauses` empty.
+    /// and marking the join as a join with constant would leave `clauses` empty.
     /// Instead, it is rejected below with INVALID_JOIN_ON_EXPRESSION.
     if (join_operator.strictness != JoinStrictness::Asof && (is_always_true_predicate || is_always_false_predicate))
     {
         bool join_expression_value = join_expression.empty();
         join_expression.clear();
-        table_join->setJoinExpressionValue(join_expression_value);
+        description.constant_condition = join_expression_value;
     }
 
     VectorWithMemoryTracking<JoinActionRef> used_expressions;
@@ -2235,8 +2230,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     bool is_disjunctive_condition = false;
     bool use_block_nested_loop = false;
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
-    auto & table_join_clauses = table_join->getClauses();
-    if (!is_join_without_expression && !table_join->isJoinWithConstant())
+    auto & clauses = description.clauses;
+    if (!is_join_without_expression && !description.constant_condition)
     {
         /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
         /// it claims the join before the equality conditions are claimed as hash join keys
@@ -2248,15 +2243,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 join_expression, join_operator, used_expressions, join_settings, planning_context);
 
         bool has_keys = !inequality_join_description
-            && addJoinPredicatesToTableJoin(
-                join_expression, table_join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
+            && addJoinPredicatesToClause(
+                join_expression, clauses.emplace_back(), used_expressions, join_settings, planning_context,
                 join_operator.shared_runtime_filter_descriptors);
 
         if (!inequality_join_description && !has_keys && join_operator.strictness != JoinStrictness::Asof)
         {
             /// No equality keys were found: drop the empty clause added above; the disjunctive
             /// path below builds its own clauses, InequalityJoin does not use them at all.
-            table_join_clauses.pop_back();
+            clauses.pop_back();
 
             if (TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY))
                 inequality_join_description = tryExtractInequalityJoinDescription(
@@ -2286,7 +2281,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     : "";
 
                 is_disjunctive_condition = tryAddDisjunctiveConditions(
-                    join_expression, table_join_clauses, used_expressions, join_settings, planning_context,
+                    join_expression, clauses, used_expressions, join_settings, planning_context,
                     join_operator.shared_runtime_filter_descriptors, !can_convert_to_cross && !can_use_block_nested_loop,
                     error_hint);
 
@@ -2319,7 +2314,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "ASOF join does not support multiple disjuncts in JOIN ON expression");
 
         /// Find strictly only one inequality in predicate list for ASOF join
-        chassert(table_join_clauses.size() == 1);
+        chassert(clauses.size() == 1);
         auto found_asof_predicate_it = join_expression.end();
         for (auto it = join_expression.begin(); it != join_expression.end(); ++it)
         {
@@ -2347,8 +2342,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(lhs);
             used_expressions.push_back(rhs);
 
-            table_join->setAsofInequality(*asof_inequality_op);
-            table_join_clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
+            description.asof_inequality = *asof_inequality_op;
+            clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
         }
         if (found_asof_predicate_it == join_expression.end())
         {
@@ -2357,7 +2352,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             /// left to print is nothing, and the message used to end in ", in .".
             const auto remaining_condition = formatJoinCondition(join_expression);
             /// Equality predicates are optional for an ASOF join, so mention them only when there are some.
-            const bool has_equality_keys = table_join_clauses.front().keysCount() != 0;
+            const bool has_equality_keys = !clauses.front().keys.empty();
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "ASOF join requires one inequality predicate (<, <=, > or >=) in the JOIN ON expression{}{}",
                 has_equality_keys ? ", in addition to the equality predicates" : "",
@@ -2375,7 +2370,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         if (auto left_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Left))
         {
-            table_join_clauses.at(table_join_clauses.size() - 1).analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            clauses.back().left_filter_column = left_pre_filter_condition.getColumnName();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
@@ -2389,7 +2384,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             if (auto right_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Right))
             {
-                table_join_clauses.at(table_join_clauses.size() - 1).analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+                clauses.back().right_filter_column = right_pre_filter_condition.getColumnName();
                 used_expressions.push_back(right_pre_filter_condition);
             }
         }
@@ -2485,8 +2480,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         auto on_clause_dag = JoinExpressionActions::getSubDAG(std::views::single(on_clause_condition));
         auto on_clause_expression = std::make_shared<ExpressionActions>(std::move(on_clause_dag), optimization_settings.actions_settings);
-        /// For InequalityJoin the condition gates candidate pairs inside the operator; TableJoin's
-        /// mixed join expression is consumed only by the hash-family algorithms.
+        /// For InequalityJoin the condition gates candidate pairs inside the operator; the mixed
+        /// condition of the description is consumed only by the hash-family algorithms.
         if (inequality_join_description)
         {
             /// InequalityJoin evaluates this condition per batch of candidate pairs and indexes the result by
@@ -2504,7 +2499,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         else if (use_block_nested_loop)
             block_nested_loop_condition = std::move(on_clause_expression);
         else
-            table_join->getMixedJoinExpression() = std::move(on_clause_expression);
+            description.mixed_condition = std::move(on_clause_expression);
         on_clause_condition = JoinActionRef(nullptr);
     }
 
@@ -2649,8 +2644,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes);
 
-    /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
-    /// `table_join` (consumed only there) is left untouched.
+    /// Neither the InequalityJoin nor the block nested loop path reaches `chooseJoinAlgorithm`, so
+    /// `description` (consumed only there) is left incomplete.
     if (use_block_nested_loop)
     {
         QueryPlanNode node;
@@ -2661,7 +2656,10 @@ static QueryPlanNode buildPhysicalJoinImpl(
             std::make_pair(bnl_residual_filter_condition_name, can_remove_residual_filter),
             std::move(block_nested_loop_condition),
             join_operator.kind, join_operator.strictness,
-            join_settings, table_join->getTempDataOnDisk(), nodes);
+            join_settings,
+            TableJoin::makeTempDataScopeForJoin(
+                description.tmp_data, join_settings.temporary_files_buffer_size, join_settings.temporary_files_codec),
+            nodes);
         return node;
     }
 
@@ -2680,9 +2678,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         return node;
     }
 
-    table_join->setInputColumns(
-        left_dag.getNamesAndTypesList(),
-        right_dag.getNamesAndTypesList());
+    description.left_header = blockWithActionsDAGOutput(left_dag);
+    description.right_header = blockWithActionsDAGOutput(right_dag);
     {
         auto used_columns = residual_dag.getRequiredColumnsNames();
         if (used_columns.empty())
@@ -2696,30 +2693,14 @@ static QueryPlanNode buildPhysicalJoinImpl(
             else if (!right_dag.getOutputs().empty())
                 used_columns.push_back(right_dag.getOutputs().front()->result_name);
         }
-        table_join->setUsedColumns(used_columns);
+        description.used_columns = std::move(used_columns);
     }
-    table_join->setJoinOperator(join_operator);
+    description.join_operator = join_operator;
+    description.join_operator.expression.clear();
+    description.join_operator.residual_filter.clear();
 
-    if (logical_lookup && prepared_join_storage.storage_join)
-    {
-        /// Right keys of the Join engine whose output type is corrected after the join (USING
-        /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
-        /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
-        /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
-        NameSet using_promoted_right_keys;
-        for (const auto * action : actions_after_join)
-        {
-            JoinActionRef action_ref(action, expression_actions);
-            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight())
-                using_promoted_right_keys.insert(action->result_name);
-        }
-        table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
-    }
-
-    SharedHeader left_sample_block = blockWithActionsDAGOutput(left_dag);
-    SharedHeader right_sample_block = blockWithActionsDAGOutput(right_dag);
-
-    const bool right_has_strings = std::any_of(right_sample_block->begin(), right_sample_block->end(), [](const auto & column)
+    const auto & right_header = *description.right_header;
+    const bool right_has_strings = std::any_of(right_header.begin(), right_header.end(), [](const auto & column)
     {
         return isString(removeNullable(removeLowCardinality(column.type)));
     });
@@ -2744,28 +2725,44 @@ static QueryPlanNode buildPhysicalJoinImpl(
         }
         QueryPlanOptimizations::remapColumnStats(right_column_stats, right_dag);
         for (const auto & [name, stats] : right_column_stats)
-            table_join->setRightColumnAvgBytes(name, stats.avg_bytes);
+            description.right_columns_avg_bytes[name] = stats.avg_bytes;
         for (const auto * output : right_dag.getOutputs())
             if (!holdsInputValues(*output))
-                table_join->setRightColumnComputed(output->result_name);
+                description.right_computed_columns.insert(output->result_name);
     }
 
-    JoinPtr join_algorithm_ptr = chooseJoinAlgorithm(
-        table_join,
-        prepared_join_storage,
-        left_sample_block,
-        right_sample_block,
-        join_algorithm_params);
+    /// The checks of the algorithms take a `TableJoin`, and so does the join of a prepared storage. For any other join
+    /// it is not kept: the physical step makes a new one from the description.
+    auto table_join = makeTableJoin(description);
+    if (logical_lookup && prepared_join_storage.storage_join)
+    {
+        table_join->setStorageJoin(prepared_join_storage.storage_join);
+
+        /// Right keys of the Join engine whose output type is corrected after the join (USING
+        /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
+        /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
+        /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
+        NameSet using_promoted_right_keys;
+        for (const auto * action : actions_after_join)
+        {
+            JoinActionRef action_ref(action, expression_actions);
+            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight())
+                using_promoted_right_keys.insert(action->result_name);
+        }
+        table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
+    }
+
+    auto filled_join_or_algorithm
+        = chooseJoinAlgorithm(table_join, prepared_join_storage, description.right_header, join_algorithm_params);
 
     QueryPlanNode node;
     node.children = std::move(children);
     String residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
-    if (!join_algorithm_ptr->isFilled())
+    if (auto * algorithm = std::get_if<SelectedJoinAlgorithm>(&filled_join_or_algorithm))
     {
         constructPhysicalStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag), std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
-            std::move(join_algorithm_ptr), optimization_settings, join_settings, sorting_settings, nodes, std::move(logical_join_info),
-            disjunctions_optimization_applied);
+            std::move(description), std::move(*algorithm), optimization_settings, sorting_settings, nodes, std::move(logical_join_info));
     }
     else
     {
@@ -2784,11 +2781,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
             std::move(right_type_correction_actions),
             std::move(residual_dag),
             std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
-            std::move(join_algorithm_ptr),
+            std::get<JoinPtr>(std::move(filled_join_or_algorithm)),
             join_settings,
-            nodes,
-            disjunctions_optimization_applied
-        );
+            nodes);
     }
     return node;
 }
@@ -2905,12 +2900,6 @@ void JoinStepLogical::buildPhysicalJoin(
         optimization_settings,
         nodes,
         std::move(logical_join_info),
-        /// The physical step inherits the guard. `tryPushDownFilter` runs a second time over the tree
-        /// once join runtime filters have been added, and by then this join is physical, so it is the
-        /// physical step the guard is read off. That read is inert today - `JoinStep` is built without
-        /// `use_join_disjunctions_push_down`, so the push-down cannot run on it either way - but the
-        /// field is what decides it if that ever changes, and a default `false` would decide it wrong.
-        join_step->isDisjunctionsOptimizationApplied(),
         join_step->right_relation.column_stats
     );
 

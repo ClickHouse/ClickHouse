@@ -11,13 +11,10 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/IJoin.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/TableJoin.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/ConvertingActions.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
@@ -54,10 +51,8 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node * node)
         if (!node->children.empty())
         {
             // in case of RIGHT JOIN, - reading from right table is parallelized among replicas
-            const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
-                || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
+            if (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right)
                 node = node->children.at(1);
             else
                 node = node->children.at(0);
@@ -104,10 +99,8 @@ VectorWithMemoryTracking<QueryPlan::Node *> findReadingSteps(QueryPlan::Node * r
 
         if (!node->children.empty())
         {
-            const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
-                || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
+            if (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right)
             {
                 if (right_branch_selected)
                     *right_branch_selected = true;

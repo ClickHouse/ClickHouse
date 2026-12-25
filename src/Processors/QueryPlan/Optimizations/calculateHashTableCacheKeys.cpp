@@ -532,8 +532,8 @@ void calculateHashTableCacheKeys(
         /// that otherwise identical subtrees with different kinds (`INNER` vs `LEFT`) do not collide.
         if (const auto * join_step = typeid_cast<const JoinStep *>(node.step.get()); join_step && node.children.size() == 2)
         {
-            const auto & table_join = join_step->getJoin()->getTableJoin();
-            auto kind = table_join.kind();
+            const auto & description = join_step->getDescription();
+            auto kind = description.getKind();
             /// Remember the original orientation: the RIGHT->LEFT remap below swaps the children, and the
             /// per-output-column side bits mixed in further down must be expressed in the remapped
             /// orientation to stay orientation-invariant.
@@ -564,19 +564,17 @@ void calculateHashTableCacheKeys(
 
             SipHash keys_left;
             SipHash keys_right;
-            for (const auto & clause : table_join.getClauses())
+            for (const auto & clause : description.clauses)
             {
-                for (size_t i = 0; i < clause.keysCount(); ++i)
+                for (const auto & key : clause.keys)
                 {
-                    const bool nullsafe = clause.nullsafe_compare_key_indexes.contains(i);
-                    update_with_column(keys_left, left_header, clause.key_names_left[i]);
-                    keys_left.update(nullsafe);
-                    update_with_column(keys_right, right_header, clause.key_names_right[i]);
-                    keys_right.update(nullsafe);
+                    update_with_column(keys_left, left_header, key.left);
+                    keys_left.update(key.null_safe);
+                    update_with_column(keys_right, right_header, key.right);
+                    keys_right.update(key.null_safe);
                 }
-                const auto [left_cond, right_cond] = clause.condColumnNames();
-                update_with_column(keys_left, left_header, left_cond);
-                update_with_column(keys_right, right_header, right_cond);
+                update_with_column(keys_left, left_header, clause.left_filter_column);
+                update_with_column(keys_right, right_header, clause.right_filter_column);
             }
             auto a = cache_keys[node.children.at(0)] ^ keys_left.get64();
             auto b = cache_keys[node.children.at(1)] ^ keys_right.get64();
@@ -591,20 +589,20 @@ void calculateHashTableCacheKeys(
             /// (Locality is not mixed in: it is a distributed-execution strategy and does not change
             /// the join result's cardinality, so it doesn't affect the collected output bytes.)
             frame.hash.update(static_cast<uint8_t>(kind));
-            frame.hash.update(static_cast<uint8_t>(table_join.strictness()));
+            frame.hash.update(static_cast<uint8_t>(description.getStrictness()));
             /// For ASOF the inequality (`<`, `<=`, `>`, `>=`) is part of the join semantics: it
             /// changes which rows match and thus the output, so the same inputs under different
             /// inequalities must not share collected statistics.
-            if (table_join.strictness() == JoinStrictness::Asof)
-                frame.hash.update(static_cast<uint8_t>(table_join.getAsofInequality()));
-            frame.hash.update(table_join.joinUseNulls());
+            if (description.getStrictness() == JoinStrictness::Asof)
+                frame.hash.update(static_cast<uint8_t>(description.asof_inequality));
+            frame.hash.update(description.join_use_nulls);
             /// The residual on-clause predicate is a DAG whose node names come from
             /// `calculateActionNodeName` and are therefore branch-local; hash what it computes instead.
             /// It reads from both sides, so give it the header it actually sees - the left columns
             /// followed by the right ones. Without it `lhs.ts < rhs.ts` and `rhs.ts < lhs.ts` collapse
             /// onto one hash once the qualifier index is erased, and two joins with quite different
             /// residual selectivity would share a statistics entry.
-            if (const auto & mixed = table_join.getMixedJoinExpression())
+            if (const auto & mixed = description.mixed_condition)
             {
                 Block joined_header = *node.children.at(0)->step->getOutputHeader();
                 for (const auto & column : *node.children.at(1)->step->getOutputHeader())
@@ -667,15 +665,15 @@ void calculateHashTableCacheKeys(
             }
             /// `join_any_take_last_row` selects the last instead of the first matching right-side row for
             /// `ANY` joins, so the two modes can produce very different outputs (and thus very different
-            /// collected `output_bytes`) for the same query shape. The physical `JoinStep` no longer
-            /// carries `JoinSettings`, but the concrete algorithm does, so read the bit off `IJoin`.
+            /// collected `output_bytes`) for the same query shape. Not every algorithm honors the
+            /// setting, so read the bit off the traits of the selected one.
             ///
             /// It is mixed in only when set, so that the default keeps hashing exactly as before. That
             /// also keeps the single-replica and parallel-replicas plan builds matching if only one of
             /// them happens to pick an algorithm that does not honor the setting: in the worst case
             /// Auto-PR just does not run for a `join_any_take_last_row = 1` query, which is the
             /// fail-closed direction.
-            if (join_step->getJoin()->anyTakeLastRow())
+            if (join_step->getAlgorithmTraits().any_take_last_row)
                 frame.hash.update("any_take_last_row");
             frame.hash.update(a);
             frame.hash.update(b);

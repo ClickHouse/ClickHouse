@@ -1,4 +1,3 @@
-#include <Interpreters/IJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -43,7 +42,7 @@ StreamOrderUse getStreamOrderUse(const IQueryPlanStep & step, size_t child)
 
     if (const auto * join = typeid_cast<const JoinStep *>(&step))
     {
-        if (join->swap_streams || join->getJoin()->pipelineType() == JoinPipelineType::YShaped || !join->primary_key_sharding.empty())
+        if (join->getAlgorithmTraits().pipeline_type == JoinPipelineType::YShaped || !join->primary_key_sharding.empty())
             return StreamOrderUse::Required;
         /// The right input fills the join, the left one is joined block by block.
         return child == 1 ? StreamOrderUse::Ignored : StreamOrderUse::PassedOn;

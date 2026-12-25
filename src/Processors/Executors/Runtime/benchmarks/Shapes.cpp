@@ -21,8 +21,6 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/TableJoin.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -191,20 +189,22 @@ void addHashJoin(
     const auto header = plan.getCurrentHeader();
     const auto build_header = build.getCurrentHeader();
 
-    auto table_join = std::make_shared<TableJoin>(context->getSettingsRef(), JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->getTableJoin().kind = JoinKind::Inner;
-    table_join->getTableJoin().strictness = JoinStrictness::All;
-    table_join->addDisjunct();
-    table_join->getClauses().back().addKey(key_name, build_key_name, /*null_safe_comparison=*/ false);
-    table_join->setColumnsFromJoinedTable(build_header->getNamesAndTypesList(), header->getNameSet(), "", header->getNamesAndTypesList());
-    table_join->setColumnsAddedByJoin(build_header->getNamesAndTypesList());
+    PhysicalJoinDescription description{JoinSettings(context->getSettingsRef())};
+    description.join_operator = JoinOperator(JoinKind::Inner, JoinStrictness::All);
+    description.clauses.emplace_back().addKey(key_name, build_key_name, /*null_safe=*/ false);
+    description.left_header = header;
+    description.right_header = build_header;
+    description.used_columns = header->getNames();
+    description.used_columns.append_range(build_header->getNames());
 
-    auto output_names = header->getNameSet();
-    output_names.merge(build_header->getNameSet());
+    NameSet output_names(description.used_columns.begin(), description.used_columns.end());
 
-    auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
+    SelectedJoinAlgorithm algorithm;
+    algorithm.parallel_hash_layout = true;
+    algorithm.max_threads = max_streams;
+
     auto step = std::make_unique<JoinStep>(
-        header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(output_names), /*use_new_analyzer=*/ true);
+        header, build_header, std::move(description), std::move(algorithm), max_block_size, 0, 0, max_streams, std::move(output_names));
 
     QueryPlanPtrs sides;
     sides.push_back(std::make_unique<QueryPlan>(std::move(plan)));

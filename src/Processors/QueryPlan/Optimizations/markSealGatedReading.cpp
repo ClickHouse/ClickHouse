@@ -1,7 +1,5 @@
 #include <Columns/ColumnConst.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -74,16 +72,14 @@ void tryMarkJoin(QueryPlan::Node & node)
         return;
 
     /// Only the hash-join pipeline (build the right side first) wires the seal.
-    if (join_step->getJoin()->pipelineType() != JoinPipelineType::FillRightFirst)
+    if (join_step->getAlgorithmTraits().pipeline_type != JoinPipelineType::FillRightFirst)
         return;
 
     /// A set-operation join starts the build only after its probe side has a row, so this would deadlock.
-    if (join_step->getJoin()->getTableJoin().setOperation() != JoinSetOperation::None)
+    if (join_step->getDescription().join_operator.set_operation != JoinSetOperation::None)
         return;
 
-    const size_t probe_idx = join_step->swap_streams ? 1 : 0;
-
-    auto * reading = findProbeSideReading(node.children[probe_idx]);
+    auto * reading = findProbeSideReading(node.children[0]);
     if (!reading)
         return;
 
@@ -115,7 +111,7 @@ void tryMarkJoin(QueryPlan::Node & node)
         {
             if (const auto * key_column = descr.tryGetKeyColumn(); !key_column || key_column->result_name != pk_column)
                 continue;
-            if (auto * build_step = findBuildSideRuntimeFilter(node.children[1 - probe_idx], descr.filter_id))
+            if (auto * build_step = findBuildSideRuntimeFilter(node.children[1], descr.filter_id))
             {
                 covering = &descr;
                 covering_build_step = build_step;

@@ -1,4 +1,3 @@
-#include <Interpreters/HashJoin/HashJoin.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -44,7 +43,7 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes
         {
             size_t probe_columns = !child->children.empty() ? child->children.front()->step->getOutputHeader()->columns() : 0;
             if (probe_columns >= settings.min_columns_for_join_lazy_indexing)
-                child_join_step->getJoin()->setEnableLazyColumnsIndexing(true);
+                child_join_step->enableLazyColumnsIndexing();
             break;
         }
 
