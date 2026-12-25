@@ -110,6 +110,8 @@ BlockIO InterpreterDeleteQuery::execute()
         getContext());
     if (!columns_read.empty())
         getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+    if (mayReadAnyColumn({delete_query.predicate}, getContext()))
+        getContext()->checkAccess(AccessType::SELECT, table_id);
 
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())

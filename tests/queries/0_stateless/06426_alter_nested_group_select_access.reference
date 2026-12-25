@@ -1,0 +1,72 @@
+-- denied: the name of a Nested with a column the user cannot read
+-- denied: the name of the Nested is also an alias of the expression
+-- denied: a grant on the name of the Nested only
+-- denied: the right side of IN on a table named like its database
+-- denied: the right side of IN on a table with a column named like its database
+-- data and columns unchanged
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1	masked
+dots	['id','public','a.b.secret']
+gap	['id','n.open','public','n.secret']
+t	['id','public','n.secret','n.open']
+-- allowed: a readable column of the Nested, a lambda parameter with its name, the Nested after GRANT
+[\'open_1\']
+[2]
+[(\'hidden_1\',\'open_1\')]
+-- denied: an existing column under the name of a column that the statement adds
+-- denied: a name that means other columns after another command of the statement
+-- denied: a name with a column above or below it that the user cannot read
+-- denied: a name with the table in front that can mean a column the user cannot read
+-- denied: the right side of IN with the name of a column and of a temporary table
+-- denied: a lambda with a name, without SELECT on the whole table
+-- denied: a SQL function by name, without SELECT on the whole table
+-- denied: the name of a placeholder table in front of a column
+-- denied: the hosts of ON CLUSTER and the shards of a Distributed table may have the added column
+-- data and columns unchanged
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+1	public_1
+add	['id','public','n.secret']
+both	['id','public','n','n.secret']
+deep	['id','public','secret','j','j.a']
+dist	['id','public']
+fn	['id','public','secret','tup']
+mixed	['id','public','n.secret','n.k']
+plain	['id','public','secret','n.secret']
+scalar	['id','public','n.secret','n.k']
+shadow	['id','public','n','n.s']
+sizes	['id','public','n.secret']
+sub	['id','public','tup']
+-- allowed: columns with new names
+new
+new_m
+new_nn
+-- allowed: a temporary table with a new name on the right side of IN
+in_ids
+-- allowed: a built-in function by name, a lambda without a name, a SQL function that reads other columns
+1
+open_1x
+f1open_1
+-- allowed: a lambda with a name and a SQL function by name, with SELECT on the whole table
+[2]
+hidden_1
+-- allowed: a subcolumn with a grant of its own, and the names above after GRANT on the other column
+open_1
+plain_1
+masked
+open_1
+[(7)]
+-- a table with a missing source: denied without a grant, allowed with it
+['id','x']

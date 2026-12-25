@@ -38,6 +38,9 @@ public:
     /// Check if function with function_name registered.
     [[nodiscard]] bool has(const String & function_name) const;
 
+    /// Whether a SQL function has this name, or can be created with it: not the name of a built-in or of a configured executable function.
+    [[nodiscard]] bool canHaveName(const String & function_name, const ContextPtr & query_context) const;
+
     /// Get all user defined functions registered names.
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 
