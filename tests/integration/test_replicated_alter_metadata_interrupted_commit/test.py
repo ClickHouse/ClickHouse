@@ -512,7 +512,7 @@ def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
     """A startup attempt that fails after the attach checks passed leaves the table readonly but readable, and
     the restarting thread retries it, dropping the loaded mutations first. Until an attempt gets through, the parts
     must keep being read with the local metadata they match; after that, the adopted metadata is read with the
-    queued ALTER's conversions."""
+    queued ALTER's conversions, also before the queue has written it to the local metadata file."""
     table = f"startup_failure_during_{alter.split()[0].lower()}"
     node.query(
         f"""
@@ -534,6 +534,11 @@ def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
     zk = cluster.get_kazoo_client("zoo1")
     quorum_status_path = f"/clickhouse/{table}/quorum/status"
     zk.create(quorum_status_path, b"not a quorum entry")
+    # Parks the queue's replay of the entry before it writes the local metadata file, as in
+    # test_columns_delta_recovers. The replay cannot start before an attempt gets through.
+    node.replace_in_config(
+        FAILPOINT_CONFIG, f"<{FAILPOINT}>false<", f"<{FAILPOINT}>true<"
+    )
     try:
         node.start_clickhouse()
         node.wait_for_log_line(
@@ -553,17 +558,25 @@ def test_startup_failure_keeps_local_metadata(start_cluster, alter, row_after):
             == "x\ny\n"
         )
         assert node.query(f"SELECT x, y FROM {table}") == "1\t10\n"
-    finally:
-        zk.delete(quorum_status_path)
 
-    # The restarting thread retries with a backoff of up to 10 seconds.
-    assert_eq_with_retry(
-        node,
-        f"SELECT is_readonly FROM system.replicas WHERE table = '{table}'",
-        "0\n",
-        retry_count=60,
-    )
-    assert node.query(f"SELECT * FROM {table}") == row_after
+        # The restarting thread retries with a backoff of up to 10 seconds.
+        zk.delete(quorum_status_path)
+        node.query(f"SYSTEM WAIT FAILPOINT {FAILPOINT} PAUSE", timeout=120)
+        assert_eq_with_retry(
+            node,
+            f"SELECT is_readonly FROM system.replicas WHERE table = '{table}'",
+            "0\n",
+        )
+        assert count_queue_entries(table) >= 1
+        assert node.query(f"SELECT * FROM {table}") == row_after
+    finally:
+        if zk.exists(quorum_status_path):
+            zk.delete(quorum_status_path)
+        node.replace_in_config(
+            FAILPOINT_CONFIG, f"<{FAILPOINT}>true<", f"<{FAILPOINT}>false<"
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
+
     assert_eq_with_retry(
         node,
         f"SELECT count() FROM system.zookeeper WHERE path = '{replica_path(table)}/queue'",
