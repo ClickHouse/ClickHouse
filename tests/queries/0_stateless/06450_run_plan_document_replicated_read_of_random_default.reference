@@ -1,0 +1,34 @@
+-- a document with a replicated read of the column
+-- the same with the columns that the part has
+81920	4
+-- a distributed plan of a SQL query
+4	1
+4	1
+-- the column is in the part, so the read is replicated again
+Output: uniqExact(z), max(payload)
+
+MergingAggregated
+│  Keys:
+│  Aggregates: uniqExact(z), max(payload)
+│  Mode: memory-efficient
+└──GatherExchange
+   └──Aggregating
+      │  Keys:
+      │  Aggregates: uniqExact(z), max(payload)
+      │  Skip merging: 0
+      └──JoinLogical (Broadcast HashJoin )
+         │  Join: random_default_left[hint~100000000] ⋈ random_default_right[hint~4]
+         │  ResultRows: ~~100000000
+         │  Type: INNER
+         │  Strictness: ALL
+         │  Locality: UNSPECIFIED
+         │  Expression: equals(modulo(__table1.x, 4_UInt8), __table2.y)
+         ├──ReadFromMergeTree (ParallelRead default.random_default_left)
+         │     Read type: Default
+         │     Parts: 1 | Granules: 160
+         │     Output: payload, x
+         └──ReadFromMergeTree (ReplicatedRead default.random_default_right)
+               Read type: Default
+               Parts: 1 | Granules: 1
+               Output: z, y
+4	1

@@ -112,6 +112,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_query_plan_document;
     extern const SettingsBool enable_substrait;
     extern const SettingsBool explain_syntax_single_record;
@@ -535,6 +537,16 @@ namespace
 
     using HideSecretArgumentsVisitor = InDepthNodeVisitor<HideSecretArgumentsMatcher, true>;
 
+}
+
+/// The plan of the query already has the filters of these settings, so its document would have them as its own. `RUN PLAN`
+/// adds the filters of its session, so in the same session each of them would run two times.
+static void checkNoFiltersFromSettings(const Context & context)
+{
+    const auto & settings = context.getSettingsRef();
+    if (!settings[Setting::additional_table_filters].value.empty() || !settings[Setting::additional_result_filter].value.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Option 'plan_document' is not supported with the settings `additional_table_filters` and `additional_result_filter`");
 }
 
 BlockIO InterpreterExplainQuery::execute()
@@ -1438,6 +1450,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             if (settings.plan_document)
             {
+                checkNoFiltersFromSettings(*context);
                 const auto document = exportPlanDocument(plan, plans_of_sets, canDisplaySecrets(query_context)).toJSON();
                 /// The server runs a plan document as it is, so a document with a hidden value would be another plan.
                 const auto masked = hideSecretsInExplainOutput(document, query_context);

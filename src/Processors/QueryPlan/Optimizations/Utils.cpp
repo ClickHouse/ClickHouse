@@ -218,6 +218,10 @@ bool hasExchange(const QueryPlan::Node & root)
 
 bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
 {
+    const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
+    if (merge_tree_read && merge_tree_read->computesColumnsNonDeterministically())
+        return false;
+
     const auto prewhere = read.getPrewhereInfo();
     if (prewhere && dagContainsNonDeterministicFunction(prewhere->prewhere_actions))
         return false;

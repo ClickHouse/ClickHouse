@@ -1112,6 +1112,31 @@ private:
                 "`ROLLUP`, `CUBE` and `GROUPING SETS`. Give another name to the column");
     }
 
+    /// The columns of a query can have one name and different values, as in `SELECT x, y AS x` with
+    /// `prefer_column_name_to_alias`. A document finds a column by its name, so it would have one of the values two times.
+    static void checkOneValueOfName(const ActionsDAG & dag, const Block & header, const String & column_name)
+    {
+        const auto has_name = [&](const auto & column) { return column.name == column_name; };
+        size_t output_count = 0;
+        const ActionsDAG::Node * value = nullptr;
+        bool has_one_value = true;
+        for (const auto * output : dag.getOutputs())
+        {
+            if (output->result_name != column_name)
+                continue;
+            ++output_count;
+            const auto * value_of_output = &withoutAliases(*output);
+            has_one_value &= !value || value == value_of_output;
+            value = value_of_output;
+        }
+
+        /// A column of the input that the expression does not name is in `header` and not in the outputs.
+        const size_t header_count = std::ranges::count_if(header, has_name);
+        if (!has_one_value || (output_count > 0 && output_count < header_count))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: two columns of the query have the name '{}' and different values. Give them different names", column_name);
+    }
+
     /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
     Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input)
     {
@@ -1154,7 +1179,10 @@ private:
             /// name that the planner gives it, or one expression that the query names two times. Both have one name in
             /// the document, so the document has the column one time.
             if (!seen_columns.insert(name).second)
+            {
+                checkOneValueOfName(dag, header, column.name);
                 continue;
+            }
 
             changes_nothing &= is_same_column;
             expressions.push_back(is_same_column ? expression : fmt::format("{} AS {}", expression, identifierText(name)));
