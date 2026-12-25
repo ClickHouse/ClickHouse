@@ -23,6 +23,9 @@ BUILDX_RETRY_ERRORS = [
     "connection reset by peer",
     "connection refused",
     "unexpected EOF",
+    # buildx could not connect to its BuildKit builder within a fixed 20 s
+    "failed to list workers: Unavailable",
+    "waiting for BuildKit: DeadlineExceeded",
 ]
 
 # A mirror did not hand over the file; a genuine packaging error produces none of these.

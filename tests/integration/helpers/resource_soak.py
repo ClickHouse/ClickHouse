@@ -17,6 +17,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence
 
+from helpers.test_tools import assert_eq_with_retry
+
 MiB = 1024 * 1024
 
 # AddressSanitizer keeps freed memory in a quarantine to detect use after free, up to `quarantine_size_mb` (256 MiB by default on 64-bit targets, ClickHouse does not change it in `base/base/sanitizer_options.h`). The quarantine fills with the churn of allocations, not with leaks, and its memory stays resident, so on an ASan build the resident memory may grow by this much without any leak.
@@ -109,9 +111,15 @@ class ResourceSampler:
         self.asan = node.is_built_with_sanitizer("address")
         self.msan = node.is_built_with_sanitizer("memory")
         self.tsan = node.is_built_with_sanitizer("thread")
+        self.jemalloc = node.query("SELECT value FROM system.build_options WHERE name = 'USE_JEMALLOC'").strip() == "1"
         self.samples: List[Sample] = []
 
     def sample(self, iteration: int) -> Sample:
+        # A background merge or mutation, for example of a system log table, holds memory and file descriptors until it ends, which on a slow build is several iterations later.
+        assert_eq_with_retry(self.node, "SELECT count() FROM system.merges", "0\n", retry_count=600, sleep_time=0.2)
+        # jemalloc keeps freed pages resident for `dirty_decay_ms` (5 s), longer than a few iterations, so give them back before reading the resident memory.
+        if self.jemalloc:
+            self.node.query("SYSTEM JEMALLOC PURGE")
         names = ", ".join(f"'{m}'" for m in self.metrics)
         rows = self.node.query(f"SELECT metric, value FROM system.metrics WHERE metric IN ({names})")
         values = {}
