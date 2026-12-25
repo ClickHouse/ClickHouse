@@ -256,8 +256,6 @@ public:
 
 private:
     Chunk generateImpl();
-    /// Whether the batch must be ended because of the files which failed before the first row.
-    bool failedFilesReachedCommitLimit() const;
     /// Log to system.s3(azure)_queue_log.
     void appendLogElement(
         const FileMetadataPtr & file_metadata_,

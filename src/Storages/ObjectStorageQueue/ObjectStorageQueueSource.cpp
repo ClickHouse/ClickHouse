@@ -1154,31 +1154,6 @@ Chunk ObjectStorageQueueSource::generate()
 
 void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStream(); }
 
-bool ObjectStorageQueueSource::failedFilesReachedCommitLimit() const
-{
-    /// A failed file is not counted as processed, so the limits which are checked
-    /// after a processed file do not end a batch of files which all fail.
-    if (commit_settings.max_processed_files_before_commit
-        && processed_files.size() >= commit_settings.max_processed_files_before_commit)
-    {
-        LOG_DEBUG(log, "Number of max files before commit reached with failed files "
-                  "(files in batch: {}, processed files: {}, time: {:.3f})",
-                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-        return true;
-    }
-
-    if (commit_settings.max_processing_time_sec_before_commit
-        && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
-    {
-        LOG_DEBUG(log, "Max processing time before commit reached with failed files "
-                  "(files in batch: {}, processed files: {}, time: {:.3f})",
-                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-        return true;
-    }
-
-    return false;
-}
-
 namespace
 {
 
@@ -1350,6 +1325,14 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 if (!failed_object || getCurrentExceptionCode() == ErrorCodes::QUERY_WAS_CANCELLED)
                     throw;
 
+                /// The file takes a place in the batch, the same as a file which was opened.
+                if (!reserve_before_claim && !reserve_file())
+                {
+                    file_iterator->returnForRetry(last_object_iterator->last_object, failed_object->file_metadata);
+                    failed_without_file = false;
+                    break;
+                }
+
                 /// `createReader` took the file from the iterator, but failed to open it.
                 /// Set the file as failed, the same as a file with a read error.
                 const auto message = getCurrentExceptionMessage(true);
@@ -1366,9 +1349,15 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 if (mode == ObjectStorageQueueMode::ORDERED)
                     return {};
 
-                /// Do not keep all the files which cannot be opened in one batch.
-                if (failedFilesReachedCommitLimit())
-                    return {};
+                /// End the batch if it is full, the same as after a processed file.
+                if (commit_settings.max_processed_files_before_commit
+                    && progress->processed_files >= commit_settings.max_processed_files_before_commit)
+                    break;
+
+                if (commit_settings.max_processing_time_sec_before_commit
+                    && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
+                    break;
+
                 continue;
             }
 
