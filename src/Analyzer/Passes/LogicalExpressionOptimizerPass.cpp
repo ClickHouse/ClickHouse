@@ -35,6 +35,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
+#include <array>
 #include <base/sanitizer_defs.h>
 
 
@@ -190,6 +191,40 @@ static bool filledInExpressionsHaveAnd(QueryNode & query_node)
     return false;
 }
 
+/// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on whether
+/// an argument is a constant. A shard resolves the types again from the text of the query, so an argument that was not a
+/// constant must not become one. Is there an `and` inside such a function, in the clauses other than FROM, PREWHERE and WHERE?
+static bool hasAndInsideFunctionWithTypeByConstness(const QueryNode & query_node)
+{
+    /// A node and whether it is inside such a function.
+    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process;
+    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            nodes_to_process.emplace_back(child.get(), false);
+
+    std::array<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>, 2> visited;
+    while (!nodes_to_process.empty())
+    {
+        auto [node, is_inside] = nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!visited[is_inside].insert(node).second || isQueryOrUnionNode(node))
+            continue;
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            const auto & name = function_node->getFunctionName();
+            if (is_inside && name == "and")
+                return true;
+            is_inside |= name == "if" || name == "multiIf" || name == "transform";
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.emplace_back(child.get(), is_inside);
+    }
+    return false;
+}
 
 static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
 {
@@ -2158,6 +2193,10 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
+    /// Per enclosing query: the nodes that must not become constants, see `hasAndInsideFunctionWithTypeByConstness`.
+    /// These are the nodes of whole clauses: an expression and its copy in GROUP BY have to stay equal.
+    VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_constness;
+
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
     /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
@@ -2281,6 +2320,9 @@ public:
             nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
             filled_in_expressions_have_and.push_back(
                 outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
+            nodes_keeping_constness.emplace_back();
+            if (mode == Mode::OTHER_REWRITES && hasAndInsideFunctionWithTypeByConstness(*query_node))
+                nodes_keeping_constness.back() = copyFiltersSharingNodes(*query_node, /*keep_subqueries=*/ true);
         }
 
         if (auto * join_node = node->as<JoinNode>())
@@ -2338,7 +2380,10 @@ public:
 
         if (function_node->getFunctionName() == "and")
         {
+            const bool keeps_constness = !nodes_keeping_constness.empty() && nodes_keeping_constness.back().contains(node.get());
             tryOptimizeAndCompareNotEqualsChain(node);
+            if (keeps_constness && node->getNodeType() == QueryTreeNodeType::CONSTANT)
+                node = createResolvedFunction(getContext(), "materialize", {std::move(node)});
             return;
         }
 
@@ -2351,6 +2396,7 @@ public:
         {
             nodes_keeping_redundant_equals.pop_back();
             filled_in_expressions_have_and.pop_back();
+            nodes_keeping_constness.pop_back();
         }
 
         /// Every subquery that is entered inside a kept one is counted, so this is the one that was counted for the node.

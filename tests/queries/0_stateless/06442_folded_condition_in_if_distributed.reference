@@ -1,0 +1,48 @@
+-- { echoOn }
+
+-- https://github.com/ClickHouse/ClickHouse/issues/146275
+SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
+0
+SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+0	6
+-- An empty intersection of a comparison and an `IN` list, as in 03113_analyzer_not_found_column_in_block_2.
+SELECT multiIf(
+        ((multiIf(ID = '' AND (ID = 'a' OR ID = 'c' OR ID = 'b'), 'a', 'x') AS y) = 'c')
+        OR (multiIf(ID = '' AND (ID = 'a' OR ID = 'c' OR ID = 'b'), 'a', 'x') = 'b')
+        OR (multiIf(ID = '' AND (ID = 'a' OR ID = 'c' OR ID = 'b'), 'a', 'x') = 'd'), 'test', 'x') AS r, count()
+FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+x	6
+-- Other functions with such a type.
+SELECT multiIf(ID = 'b' AND ID = 'a', 'a', ID = 'c' AND ID = 'd', 'b', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+0	6
+SELECT transform(ID = 'b' AND ID = 'a', [0, 1], ['p', 'q'], 'z') IN ('p', 'r') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+1	6
+-- The constant is below other functions.
+SELECT if(NOT (ID = 'b' AND ID = 'a'), 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+1	6
+SELECT if((ID = 'b' AND ID = 'a') OR (ID = 'c' AND ID = 'd'), 'a', 'x') IN ('x', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+1	6
+SELECT if((ID = 'b' AND ID = 'a') AND c, 'a', 'x') IN ('x', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+1	6
+-- A branch, and not the condition, is made of the constant.
+SELECT if(c, toString(ID = 'b' AND ID = 'a'), 'y') IN ('0', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+0	2
+1	4
+-- Always true.
+SELECT if(c >= 0 AND c <= 255, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;
+1	6
+-- The condition is also a key, and also a part of the filter.
+WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY f, r;
+0	0	6
+WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE NOT f GROUP BY f, r;
+0	0	6
+-- A key and its copy inside `if` stay equal.
+SELECT if((ID = 'b' AND ID = 'a') OR c, 'a', 'x') AS v FROM folded_condition GROUP BY (ID = 'b' AND ID = 'a') OR c ORDER BY v;
+a
+x
+WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') AS v, count() FROM folded_condition GROUP BY f;
+x	3
+-- A filter gets a constant, also when it shares the expression with `if`.
+SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') FROM folded_condition WHERE f)
+WHERE explain ILIKE '%if(materialize(0)%WHERE 0%';
+1
