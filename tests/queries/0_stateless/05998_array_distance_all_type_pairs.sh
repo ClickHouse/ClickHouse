@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-msan
+# no-msan: its 202 queries take about 4 minutes in the CI MSan job; 06322_array_distance_type_pairs_without_own_loops runs a part of them under MSan
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

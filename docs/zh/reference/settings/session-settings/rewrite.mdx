@@ -37,6 +37,8 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 将类似 &#39;x IN subquery&#39; 的表达式重写为 JOIN。这可能有助于通过重排 join 顺序来优化整个查询。
 
+此时，该子查询会像拼接后的表一样成为查询计划的一部分：`IN` 不再参与主键分析和按序读取，并且不保证保留行的顺序。
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

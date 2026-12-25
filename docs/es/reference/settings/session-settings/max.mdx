@@ -103,6 +103,18 @@ Tamaño máximo del árbol de sintaxis de la consulta, en número de nodos, tras
 
 Este mismo límite también restringe el número de nodos que se crean al sustituir elementos `WITH` (expresiones de tabla comunes y expresiones con alias) en la consulta. Se aplica en todos los casos en que se sustituyen elementos `WITH`, incluidas las consultas `SELECT`, `CREATE VIEW` y `CREATE MATERIALIZED VIEW`, `ATTACH` con una definición completa, `ALTER TABLE ... MODIFY QUERY`, las expresiones de mutación en `ALTER TABLE ... UPDATE/DELETE` y la actualización ligera `UPDATE`, `INSERT ... SELECT` distribuido y la propagación de elementos `WITH` a todas las partes de un `UNION`. Si se supera el límite, la consulta falla con el error `TOO_BIG_AST`.
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "Nueva configuración para limitar el número de archivos temporales que se fusionan simultáneamente en la ordenación externa, incluida la ordenación para JOINs `full_sorting_merge`, `DISTINCT` externo y `LIMIT BY` externo. Cualquier secuencia in-memory restante solo se incorpora a la fusión final y no cuenta para este límite. Un valor de `0` mantiene un fan-in ilimitado."}]}]} />
+
+Limita el número de archivos temporales que se fusionan simultáneamente en la ordenación externa, incluida la ordenación para joins `full_sorting_merge`, `DISTINCT` externo y `LIMIT BY` externo. Cualquier secuencia in-memory restante solo se incorpora a la fusión final y no cuenta para este límite. Los conjuntos de archivos más grandes se reducen mediante fusiones intermedias en disco, que combinan primero los archivos más pequeños para minimizar la cantidad de datos reescritos.
+
+Los valores más pequeños distintos de cero reducen el número de lectores activos, pero pueden requerir más E/S de disco. Este parámetro de configuración no modifica el umbral de volcado a disco ni limita la memoria total de la consulta.
+
+Valores posibles: `0` para un fan-in ilimitado, o enteros a partir de `2`. Con `0`, todos los archivos temporales pasan directamente a la fusión final, sin fusiones intermedias.
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />

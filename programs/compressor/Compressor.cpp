@@ -16,7 +16,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
-#include <Parsers/IAST.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/TerminalSize.h>
 #include <Common/ThreadPool.h>
@@ -58,7 +57,9 @@ void checkAndWriteHeader(DB::ReadBuffer & in, DB::WriteBuffer & out)
         if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
             throw DB::Exception(DB::ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Too large size_compressed. Most likely corrupted data.");
 
-        DB::writeText(codec->getFullCodecDescription()->formatWithSecretsOneLine(), out);
+        DB::writeString("CODEC(", out);
+        DB::writeString(DB::getCodecFamilyChain(codec), out);
+        DB::writeChar(')', out);
         DB::writeChar('\t', out);
         DB::writeText(size_decompressed, out);
         DB::writeChar('\t', out);

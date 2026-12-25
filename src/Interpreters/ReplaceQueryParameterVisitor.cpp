@@ -12,7 +12,9 @@
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -69,6 +71,13 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                  if (const auto * select_query = ast->as<ASTSelectQuery>())
                  {
                      add_clause(select_query->settings());
+                     return clauses;
+                 }
+
+                 /// `INSERT ... SETTINGS param_x = ...` binds `x` for the whole statement, also for `PARTITION BY`.
+                 if (const auto * insert_query = ast->as<ASTInsertQuery>())
+                 {
+                     add_clause(insert_query->settings_ast);
                      return clauses;
                  }
 
@@ -145,6 +154,15 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             else
                 visitChildren(ast);
         }
+        else if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>();
+                 attribute && attribute->expression && attribute->expression->as<ASTQueryParameter>())
+        {
+            const String type_name = attribute->expression->as<ASTQueryParameter &>().type;
+            visitChildren(ast);
+            /// A string literal at the root of `EXPRESSION` is the text of the expression, so a parameter there stays a value.
+            if (attribute->expression->as<ASTLiteral>())
+                attribute->replace(attribute->expression, addTypeConversionToAST(ASTPtr(attribute->expression), type_name));
+        }
         else
             visitChildren(ast);
     }
@@ -209,7 +227,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
             [](const DataTypePtr & type) -> DataTypePtr
             {
                 if (isDateTime64(type) || isTime64(type))
-                    return std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, getDecimalScale(*type));
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
                 /// Parsing the name checks the aggregate function's argument types, which may reject the decimals,
                 /// e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
                 if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
@@ -250,22 +268,23 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     try
     {
+        /// The messages of the parser, recorded in `system.errors`, may contain the value.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
         if (name == "_request_body")
             serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
         else
             serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
     }
-    catch (Exception & e)
+    catch (const Exception & e)
     {
-        e.addMessage("value {} cannot be parsed as {} for query parameter '{}'", value, type_name, name);
-        throw;
+        /// The parser's message may contain the value, which may be secret (e.g. a key of `encrypt`).
+        throw Exception(e.code(), "Cannot parse query parameter {{{}:{}}}", name, type_name);
     }
 
     if (!read_buffer.eof())
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
-            "Value {} cannot be parsed as {} for query parameter '{}'"
-            " because it isn't parsed completely: only {} of {} bytes was parsed: {}",
-            value, type_name, name, read_buffer.count(), value.size(), value.substr(0, read_buffer.count()));
+            "Cannot parse query parameter {{{}:{}}} completely: only {} of {} bytes were parsed",
+            name, type_name, read_buffer.count(), value.size());
 
     Field literal;
 

@@ -14,6 +14,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <base/pathToString.h>
 
 namespace DB::Iceberg
 {
@@ -24,7 +25,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr context,
     LoggerPtr log,
-    Int32 current_schema_id)
+    Int32 current_schema_id,
+    Int32 table_format_version)
 {
     SnapshotReferencedFiles files;
 
@@ -50,7 +52,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
                 continue;
 
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -101,7 +103,7 @@ void collectMetadataRootFiles(
     out.insert(metadata_path);
 
     /// version-hint.text is not a metadata path: it is a fixed object under the storage root.
-    out.insert(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text");
+    out.insert(pathToGenericString(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text"));
 
     if (metadata->has(f_metadata_log))
     {
@@ -183,7 +185,13 @@ ReachableFilesResult collectReachableFiles(
     persistent_table_components.schema_processor->registerMetadata(metadata);
 
     auto snapshot_files = collectSnapshotReferencedFiles(
-        snapshots, object_storage, persistent_table_components, context, log, current_schema_id);
+        snapshots,
+        object_storage,
+        persistent_table_components,
+        context,
+        log,
+        current_schema_id,
+        metadata->getValue<Int32>(f_format_version));
 
     for (const auto & path : snapshot_files.manifest_list_paths)
         reachable.insert(resolver.resolve(path));
