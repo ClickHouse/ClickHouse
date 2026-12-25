@@ -279,11 +279,9 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->parameters = function_ast->children.back();
     }
 
-    /// The second argument of `IN` can be a big tuple, and a type would make the query much longer, so a list
-    /// whose literal keeps its type is sent without a cast. Any other list needs it: the shard names the set
-    /// after the type of the list and converts its values from that type.
-    /// A shard does not fold a cast to a column of 1 MiB or more and would compare the values row by row,
-    /// so such a list is sent without a cast too.
+    /// The second argument of `IN` can be a big tuple, so its type is sent only if the literal loses it:
+    /// the shard names the set after the type of the list and converts its values from that type.
+    /// A shard does not fold a cast to a column of 1 MiB or more and would compare the values row by row.
     if (isNameOfInFunction(function_name) && argument_nodes.size() > 1 && argument_nodes[1]->getNodeType() == QueryTreeNodeType::CONSTANT
         && !static_cast<const ConstantNode *>(argument_nodes[1].get())->hasSourceExpression()
         && !isArray(argument_nodes[1]->getResultType())

@@ -59,7 +59,6 @@ bool holdsInteger(const Field & value)
             && value.safeGet<Int64>() <= std::numeric_limits<T>::max();
 }
 
-/// Whether the literal of `value` has the type `type` when it is parsed.
 bool isTypeOfLiteral(const Field & value, const DataTypePtr & type)
 {
     /// `Bool` is written as `true` or `false`.
@@ -502,7 +501,6 @@ bool ConstantNode::literalKeepsType() const
     const auto & element_types = getElementTypes(type);
     forEachDeferredElement(*deferred_values, element_types, [&]<typename T>(size_t i, T element)
     {
-        /// A deferred string is a `String`.
         if constexpr (!is_string_element<T>)
         {
             using Integer = std::conditional_t<std::is_unsigned_v<T>, UInt64, Int64>;

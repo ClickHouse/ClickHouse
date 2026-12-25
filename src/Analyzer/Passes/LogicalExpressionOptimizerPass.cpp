@@ -1553,9 +1553,6 @@ using IndexedNodes = std::vector<IndexedNode>;
 /// A constant and its value converted to the type of the expression that it is compared with.
 using ConvertedConstant = std::pair<const ConstantNode *, Field>;
 
-/// Make the list of `IN` for `constants`, which are compared with an expression of the type `expression_type`.
-/// The type of an `Enum` is its whole definition, so an `Enum` constant goes to the list as a value of the type of the expression,
-/// by name if that type is an `Enum` too.
 static QueryTreeNodePtr makeInList(const std::vector<ConvertedConstant> & constants, const DataTypePtr & expression_type)
 {
     const auto value_type = removeNullable(expression_type);
@@ -1568,6 +1565,7 @@ static QueryTreeNodePtr makeInList(const std::vector<ConvertedConstant> & consta
     types.reserve(constants.size());
     for (const auto & [constant, converted_value] : constants)
     {
+        /// The type of an `Enum` is its whole definition, too long to repeat for every value.
         if (isEnum(removeNullable(removeLowCardinality(constant->getResultType()))) && !isVariant(value_type))
         {
             values.push_back(enum_type ? Field(enum_type->castToName(converted_value)) : converted_value);
@@ -1575,9 +1573,8 @@ static QueryTreeNodePtr makeInList(const std::vector<ConvertedConstant> & consta
         }
         else
         {
-            /// Carry the resolved constant type over: deriving it from the `Field` value instead
-            /// would collapse `DateTime` to `UInt32` and so on, and the list would hold different
-            /// values than the comparisons it replaces.
+            /// Deriving the type from the `Field` value instead would collapse `DateTime` to `UInt32` and so on,
+            /// and the list would hold different values than the comparisons it replaces.
             values.push_back(constant->getValue());
             types.push_back(constant->getResultType());
         }
@@ -3916,7 +3913,6 @@ private:
             };
             std::vector<ConvertedConstant> constants;
             constants.reserve(equals_functions.size());
-            /// first we collect the constants of equals functions
             for (const auto & equals : equals_functions)
             {
                 is_any_nullable |= removeLowCardinality(equals->getResultType())->isNullable();
