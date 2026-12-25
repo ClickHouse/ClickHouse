@@ -10,7 +10,7 @@ SET alter_sync = 2;
 -- A late-added column changes from non-nullable to nullable.
 DROP TABLE IF EXISTS t_proj_types_to_nullable;
 CREATE TABLE t_proj_types_to_nullable (id UInt64, x UInt8)
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_proj_types_to_nullable VALUES (1, 1), (2, 1);
 ALTER TABLE t_proj_types_to_nullable ADD COLUMN v UInt64;
 ALTER TABLE t_proj_types_to_nullable ADD PROJECTION p (SELECT sumIf(ifNull(v, 10), x IS NOT NULL));
@@ -31,7 +31,7 @@ DROP TABLE t_proj_types_to_nullable;
 -- A nullable element of a `Tuple` becomes non-nullable, while the `Tuple` itself stays non-nullable.
 DROP TABLE IF EXISTS t_proj_types_nested;
 CREATE TABLE t_proj_types_nested (id UInt64, x UInt8)
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_proj_types_nested VALUES (1, 1), (2, 1);
 ALTER TABLE t_proj_types_nested ADD COLUMN v Tuple(a Nullable(UInt64));
 ALTER TABLE t_proj_types_nested ADD PROJECTION p (SELECT sumIf(ifNull(v.a, 10), x IS NOT NULL));

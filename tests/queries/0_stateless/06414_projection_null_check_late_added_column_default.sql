@@ -9,7 +9,7 @@ SET alter_sync = 2;
 
 DROP TABLE IF EXISTS t_proj_late_default;
 CREATE TABLE t_proj_late_default (x UInt8)
-ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_proj_late_default VALUES (1), (2);
 ALTER TABLE t_proj_late_default ADD COLUMN v UInt64 DEFAULT 1;
 ALTER TABLE t_proj_late_default ADD PROJECTION p (SELECT sumIf(v, x IS NOT NULL));
