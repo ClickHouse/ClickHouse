@@ -364,7 +364,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         {
             auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.format_settings, params.forbid_unknown_enum_values);
 
-            bool need_insert_null = params.transform_null_in && canContainNull(*lhs_type);
+            bool need_insert_null = params.transform_null_in ? canContainNull(*lhs_type) : inKeyKeepsNullAsValue(lhs_type);
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
                 column->insertRangeFrom(**converted, 0, 1);
         }
@@ -416,7 +416,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
             if (!converted)
                 break;
 
-            bool need_insert_null = params.transform_null_in && canContainNull(*lhs_unpacked_types[i]);
+            bool need_insert_null
+                = params.transform_null_in ? canContainNull(*lhs_unpacked_types[i]) : inKeyKeepsNullAsValue(lhs_unpacked_types[i]);
             if ((*converted)->isNullAt(0) && !need_insert_null)
                 break;
 
@@ -711,6 +712,11 @@ DataTypes getInKeyColumnTypes(const DataTypePtr & lhs_type)
     return {lhs_type};
 }
 
+bool inKeyKeepsNullAsValue(const DataTypePtr & key_type)
+{
+    return canContainNull(*key_type) && !isNullableOrLowCardinalityNullable(key_type);
+}
+
 bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, size_t rhs_tuple_size)
 {
     const auto & elements = key_tuple_type.getElements();
@@ -725,6 +731,7 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
 /// or a NULL element of a member of a multi-column key (a plain `Tuple` lhs with several elements is
 /// unpacked into one key column per element). A NULL field of a `Nullable(Tuple)` or single-element tuple
 /// key is part of the key value.
+/// A `Variant` or `Dynamic` key holds NULL as a value, so its NULL member stays in either mode, as in `Set`.
 /// If `transform_null_in` is false, then `SELECT NULL IN (NULL, 1)` returns NULL, otherwise it returns true.
 
 ColumnsWithTypeAndName getSetElementsForConstantValue(
@@ -918,86 +925,39 @@ NO_INLINE ColumnsWithTypeAndName getSetElementsForConstantValue(
 }
 
 std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
-    const DataTypePtr & lhs_expression_type, const Tuple & rhs_elements, bool transform_null_in)
+    const DataTypePtr & lhs_expression_type, const ColumnPtr & rhs_values, bool transform_null_in)
 {
     /// A scalar key reads the tuple as a set of members (`build_from_tuple`), converted to the key type without `LowCardinality`.
     DataTypePtr lhs_type = lhs_expression_type;
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(lhs_type.get()))
         lhs_type = low_cardinality_type->getDictionaryType();
 
-    if (rhs_elements.empty())
+    if (rhs_values->empty())
         return std::nullopt;
 
-    if (rhs_elements.front().getType() == Field::Types::String)
+    if (typeid_cast<const ColumnString *>(rhs_values.get()))
     {
         /// A `String` member converts to a `String` key unchanged.
         if (!isString(lhs_type) || lhs_type->hasCustomName())
             return std::nullopt;
 
-        size_t total_size = 0;
-        for (const auto & element : rhs_elements)
-        {
-            if (element.getType() != Field::Types::String)
-                return std::nullopt;
-            total_size += element.safeGet<String>().size();
-        }
-
-        auto column = ColumnString::create();
-        column->getOffsets().reserve(rhs_elements.size());
-        column->getChars().reserve(total_size);
-        for (const auto & element : rhs_elements)
-        {
-            const auto & value = element.safeGet<String>();
-            column->insertData(value.data(), value.size());
-        }
-
-        return ColumnsWithTypeAndName{{std::move(column), lhs_type, ""}};
+        return ColumnsWithTypeAndName{{rhs_values, lhs_type, ""}};
     }
 
-    /// Integer members hold the same values as `UInt64` (or `Int64` if one is an `Int64` and all fit), so one accurate
-    /// cast keeps exactly the members the per-member conversion keeps, as `tryConvertNativeNumberMembersBatch` does.
-    bool has_int64 = false;
-    for (const auto & element : rhs_elements)
-    {
-        if (element.getType() == Field::Types::Int64)
-            has_int64 = true;
-        else if (element.getType() != Field::Types::UInt64)
-            return std::nullopt;
-    }
+    /// Integer members hold the same values as `UInt64` (or `Int64` if one is signed), so one accurate cast keeps exactly
+    /// the members the per-member conversion keeps, as `tryConvertNativeNumberMembersBatch` does.
+    DataTypePtr source_type;
+    if (typeid_cast<const ColumnUInt64 *>(rhs_values.get()))
+        source_type = make_intrusive<DataTypeUInt64>();
+    else if (typeid_cast<const ColumnInt64 *>(rhs_values.get()))
+        source_type = make_intrusive<DataTypeInt64>();
+    else
+        return std::nullopt;
 
-    DataTypePtr source_type = has_int64 ? DataTypePtr(make_intrusive<DataTypeInt64>()) : DataTypePtr(make_intrusive<DataTypeUInt64>());
     if (!nativeBatchApplicable(source_type, lhs_type))
         return std::nullopt;
 
-    ColumnPtr gathered;
-    if (!has_int64)
-    {
-        auto column = ColumnUInt64::create();
-        auto & data = column->getData();
-        data.reserve(rhs_elements.size());
-        for (const auto & element : rhs_elements)
-            data.push_back(element.safeGet<UInt64>());
-        gathered = std::move(column);
-    }
-    else
-    {
-        auto column = ColumnInt64::create();
-        auto & data = column->getData();
-        data.reserve(rhs_elements.size());
-        for (const auto & element : rhs_elements)
-        {
-            if (element.getType() == Field::Types::Int64)
-                data.push_back(element.safeGet<Int64>());
-            else if (element.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                data.push_back(static_cast<Int64>(element.safeGet<UInt64>()));
-            else
-                return std::nullopt;
-        }
-        gathered = std::move(column);
-    }
-
     return ColumnsWithTypeAndName{
-        {buildSingleNativeKey(gathered, source_type, lhs_type, /*element_null=*/std::nullopt, transform_null_in), lhs_type, ""}};
+        {buildSingleNativeKey(rhs_values, source_type, lhs_type, /*element_null=*/std::nullopt, transform_null_in), lhs_type, ""}};
 }
-
 }

@@ -182,7 +182,7 @@ SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate('2149-01-01')]); -- {
 SELECT a FROM values('a DateTime(''UTC'')', toDate32('2200-01-01')); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT a, t FROM values('a Array(DateTime(''UTC'')), t Tuple(DateTime(''UTC''))', ([toDate32('2000-01-01')], tuple(toDate('2000-01-01'))));
 CREATE TABLE t_overflow_values_nested_ignore (arr Array(DateTime('UTC'))) ENGINE = Memory;
-INSERT INTO t_overflow_values_nested_ignore SETTINGS input_format_null_as_default = 0 VALUES ([toDate32('2200-01-01')]); -- { error TYPE_MISMATCH }
+INSERT INTO t_overflow_values_nested_ignore SETTINGS input_format_null_as_default = 0 VALUES ([toDate32('2200-01-01')]); -- { error ARGUMENT_OUT_OF_BOUND }
 INSERT INTO t_overflow_values_nested_ignore VALUES ([toDate32('2000-01-01')]);
 SELECT * FROM t_overflow_values_nested_ignore;
 DROP TABLE t_overflow_values_nested_ignore;

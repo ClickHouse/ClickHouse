@@ -105,9 +105,9 @@ public:
         else if (const auto * constant_node = in_second_argument->as<ConstantNode>())
         {
             std::optional<ColumnsWithTypeAndName> set_from_values;
-            if (const auto deferred_field = constant_node->tryGetDeferredField())
+            if (const auto deferred_values = constant_node->tryGetDeferredValues())
                 set_from_values = tryGetSetElementsForTupleOfPlainValues(
-                    in_first_argument->getResultType(), deferred_field->safeGet<Tuple>(), settings[Setting::transform_null_in]);
+                    in_first_argument->getResultType(), deferred_values, settings[Setting::transform_null_in]);
 
             auto set = set_from_values
                 ? std::move(*set_from_values)

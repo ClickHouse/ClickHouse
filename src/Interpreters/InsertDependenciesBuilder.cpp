@@ -53,9 +53,6 @@
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTConstraintDeclaration.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Formats/FormatFactory.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -127,6 +124,7 @@ namespace Setting
     extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
+    extern const SettingsBool log_query_settings;
     extern const SettingsBool log_query_views;
     extern const SettingsBool log_queries;
     extern const SettingsUInt64 log_queries_cut_to_length;
@@ -140,7 +138,6 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
@@ -516,37 +513,6 @@ private:
 };
 
 
-static DB::ConstraintsDescription buildConstraints(StorageMetadataPtr metadata, StoragePtr storage)
-{
-    auto constraints = metadata->getConstraints();
-
-    auto storage_merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-    if (storage_merge_tree
-        && (storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::Collapsing
-            || storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::VersionedCollapsing)
-        && (*storage_merge_tree->getSettings())[MergeTreeSetting::add_implicit_sign_column_constraint_for_collapsing_engine])
-    {
-        auto sign_column_check_constraint = make_intrusive<ASTConstraintDeclaration>();
-        sign_column_check_constraint->name = "_implicit_sign_column_constraint";
-        sign_column_check_constraint->type = ASTConstraintDeclaration::Type::CHECK;
-
-        Array valid_values_array;
-        valid_values_array.emplace_back(-1);
-        valid_values_array.emplace_back(1);
-
-        auto valid_values_ast = make_intrusive<ASTLiteral>(std::move(valid_values_array));
-        auto sign_column_ast = make_intrusive<ASTIdentifier>(storage_merge_tree->merging_params.sign_column);
-        sign_column_check_constraint->set(sign_column_check_constraint->expr, makeASTOperator("in", std::move(sign_column_ast), std::move(valid_values_ast)));
-
-        auto constraints_ast = constraints.getConstraints();
-        constraints_ast.push_back(std::move(sign_column_check_constraint));
-        constraints = ConstraintsDescription(constraints_ast);
-    }
-
-    return constraints;
-}
-
-
 /// Returns the names from `supplied` that `target` stores. The other ones are dropped silently by the conversion in
 /// front of the target (see `allow_materialized_view_with_bad_select`), and an ALIAS column has no storage.
 static Names columnsStoredBy(const ColumnsDescription & target, const Names & supplied)
@@ -747,7 +713,8 @@ private:
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                inner_share_nested_offsets,
+                /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -2118,7 +2085,8 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        inner_share_nested_offsets,
+        /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
@@ -2201,7 +2169,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     if (!inner_storage->supportsSparseSerialization())
         result.addSink(std::make_shared<RemovingSparseTransform>(header));
 
-    auto constraints = buildConstraints(inner_metadata, inner_storage);
+    auto constraints = inner_metadata->getConstraints();
     if (!constraints.empty())
         result.addSink(std::make_shared<CheckConstraintsTransform>(inner_table_id, header, constraints, insert_context));
 
@@ -2384,7 +2352,13 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             element.written_bytes = profile_counters[ProfileEvents::InsertedBytes];
 
             if (settings[Setting::log_profile_events] != 0)
-                element.profile_counters = std::move(profile_counters);
+                element.profile_counters.emplace(profile_counters);
+
+            if (settings[Setting::log_query_settings])
+            {
+                if (auto it = insert_contexts.find(view_id); it != insert_contexts.end())
+                    element.view_settings = it->second->getSettingsRef().changedToPackedString();
+            }
 
             element.status = event_status;
             element.exception_code = 0;
