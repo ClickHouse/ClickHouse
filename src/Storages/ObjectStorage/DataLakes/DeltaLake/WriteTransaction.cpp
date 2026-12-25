@@ -200,16 +200,13 @@ void WriteTransaction::create(const DB::Names & partition_columns, const DB::Nam
             "Unexpected path format: {}", write_path);
     }
     auto storage_type_str = write_path.substr(0, pos);
-    if (storage_type_str == "s3" || storage_type_str == "gcs")
+    if (storage_type_str == "s3" || storage_type_str == "gcs" || storage_type_str == "file")
     {
-        auto pos_to_bucket = pos + std::strlen("://");
-        auto pos_to_path = write_path.substr(pos_to_bucket).find('/');
-        path_prefix = write_path.substr(pos_to_bucket + pos_to_path + 1);
-    }
-    else if (storage_type_str == "file")
-    {
-        auto pos_to_file = pos + std::strlen("://");
-        path_prefix = write_path.substr(pos_to_file);
+        /// `write_path` is the escaped table location. The reader resolves every committed `add.path`
+        /// against `getDataPath`, so write under it too.
+        path_prefix = kernel_helper->getDataPath();
+        if (!path_prefix.empty() && !path_prefix.ends_with('/'))
+            path_prefix += '/';
     }
     else
     {
