@@ -1189,29 +1189,44 @@ private:
                 "`ROLLUP`, `CUBE` and `GROUPING SETS`. Give another name to the column");
     }
 
-    /// The columns of a query can have one name and different values, as in `SELECT x, y AS x` with
-    /// `prefer_column_name_to_alias`. A document finds a column by its name, so it would have one of the values two times.
-    static void checkOneValueOfName(const ActionsDAG & dag, const Block & header, const String & column_name)
+    /// A document finds a column by its name, so all columns of `header` with one name in the document must have one value.
+    /// Columns with different values get one name when the query gives them one name, as in `SELECT x, y AS x` with
+    /// `prefer_column_name_to_alias`, or when an alias of the query looks like a name of the planner, such as `__table1.x`.
+    void checkEachNameHasOneValue(const ActionsDAG & dag, const Block & header)
     {
-        const auto has_name = [&](const auto & column) { return column.name == column_name; };
-        size_t output_count = 0;
-        const ActionsDAG::Node * value = nullptr;
-        bool has_one_value = true;
-        for (const auto * output : dag.getOutputs())
+        /// What gives the value: a node of `dag`, or a column of the input by its name in the document.
+        using ValueSource = std::pair<const ActionsDAG::Node *, String>;
+        MapWithMemoryTracking<String, ValueSource> source_of_name;
+        const auto add_source = [&](const String & column_name, const ValueSource & source)
         {
-            if (output->result_name != column_name)
-                continue;
-            ++output_count;
-            const auto * value_of_output = &withoutAliases(*output);
-            has_one_value &= !value || value == value_of_output;
-            value = value_of_output;
-        }
+            const auto [known, is_new] = source_of_name.emplace(names.get(column_name), source);
+            if (!is_new && known->second != source)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: two columns of the query get the name '{}' in the document and have different values. Give them "
+                    "different names", known->first);
+        };
 
-        /// A column of the input that the expression does not name is in `header` and not in the outputs.
-        const size_t header_count = std::ranges::count_if(header, has_name);
-        if (!has_one_value || (output_count > 0 && output_count < header_count))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: two columns of the query have the name '{}' and different values. Give them different names", column_name);
+        for (const auto & column : header)
+        {
+            if (isColumnOfSubtotalNumber(column.name))
+                continue;
+
+            size_t output_count = 0;
+            for (const auto * output : dag.getOutputs())
+            {
+                if (output->result_name != column.name)
+                    continue;
+                ++output_count;
+                const auto & value = withoutAliases(*output);
+                const bool is_input = value.type == ActionsDAG::ActionType::INPUT;
+                add_source(column.name, is_input ? ValueSource{nullptr, names.get(value.result_name)} : ValueSource{&value, ""});
+            }
+
+            /// A column of the input that the expression does not name is in `header` and not in the outputs.
+            const size_t header_count = std::ranges::count_if(header, [&](const auto & other) { return other.name == column.name; });
+            if (output_count < header_count)
+                add_source(column.name, {nullptr, names.get(column.name)});
+        }
     }
 
     /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
@@ -1222,6 +1237,7 @@ private:
         Names expressions;
         Names result_columns;
         NameSet seen_columns;
+        bool has_repeated_names = false;
         bool changes_nothing = true;
         for (const auto & column : header)
         {
@@ -1257,7 +1273,7 @@ private:
             /// the document, so the document has the column one time.
             if (!seen_columns.insert(name).second)
             {
-                checkOneValueOfName(dag, header, column.name);
+                has_repeated_names = true;
                 continue;
             }
 
@@ -1265,6 +1281,8 @@ private:
             expressions.push_back(is_same_column ? expression : fmt::format("{} AS {}", expression, identifierText(name)));
             result_columns.push_back(name);
         }
+        if (has_repeated_names)
+            checkEachNameHasOneValue(dag, header);
 
         /// When the step only removes columns, `withColumnsOf` removes them. A column that a node below computes for this
         /// step, such as `grouping`, is not a column of `input` yet.
@@ -1543,12 +1561,12 @@ private:
             condition = formatExpression(condition_writer.write(*condition_node));
         const auto sets = positionsOfSets(condition_writer);
 
-        /// A stateful function, such as `rowNumberInBlock`, must see only the rows that passed the filters below it, so two
-        /// filters do not become one condition if one of them has such a function. The optimizer has the same rule, see
-        /// `tryMergeFilters`.
-        const bool is_stateful = dag.hasStatefulFunctions();
+        /// The value of a function such as `rowNumberInBlock` or `blockSize` depends on the rows that it sees, which must be
+        /// only the rows that passed the filters below it. So two filters do not become one condition if one of them has
+        /// such a function.
+        const bool depends_on_other_rows = dag.hasNonDeterministicOrStatefulFunctions();
         const bool can_join_condition_of_read = document.nodes[input.node].condition.empty()
-            || (!is_stateful && !reads_with_stateful_condition.contains(input.node));
+            || (!depends_on_other_rows && !reads_whose_condition_depends_on_other_rows.contains(input.node));
 
         Relation filtered = input;
         if (document.nodes[input.node].kind == NodeKind::Read && !hasSeveralUses(input.node) && can_join_condition_of_read)
@@ -1558,8 +1576,8 @@ private:
             auto & read = document.nodes[input.node];
             if (!condition.empty())
                 read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
-            if (is_stateful)
-                reads_with_stateful_condition.insert(input.node);
+            if (depends_on_other_rows)
+                reads_whose_condition_depends_on_other_rows.insert(input.node);
             for (const size_t set : sets)
                 if (std::ranges::find(read.sets, set) == read.sets.end())
                     read.sets.push_back(set);
@@ -1853,7 +1871,7 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
-    String fillBoundText(const Field & value, const DataTypePtr & type) const
+    [[nodiscard]] String fillBoundText(const Field & value, const DataTypePtr & type) const
     {
         return formatExpression(constantToAST(ConstantValue(value, type), context));
     }
@@ -1865,7 +1883,7 @@ private:
         return interval_kind ? fmt::format("INTERVAL {} {}", number, interval_kind->toKeyword()) : number;
     }
 
-    String fillClauseText(const SortColumnDescription & element) const
+    [[nodiscard]] String fillClauseText(const SortColumnDescription & element) const
     {
         const auto & fill = element.fill_description;
         String text = " WITH FILL";
@@ -2262,8 +2280,8 @@ private:
     MapWithMemoryTracking<String, size_t> position_of_set;
     /// The id of the root node of the plan of each set that the document has, by the state that the set fills.
     MapWithMemoryTracking<const SetAndKey *, String> id_of_exported_set;
-    /// The `read` nodes whose condition has a stateful function, see `exportFilter`.
-    SetWithMemoryTracking<size_t> reads_with_stateful_condition;
+    /// The `read` nodes whose condition has a function such as `rowNumberInBlock`, see `exportFilter`.
+    SetWithMemoryTracking<size_t> reads_whose_condition_depends_on_other_rows;
     /// The number of partial `sort` and `distinct` nodes for which the document has no final node yet.
     size_t partial_sorts_without_final = 0;
     /// The positions of the `intersect` and `except` nodes with `DISTINCT` whose `DISTINCT` step is not exported yet.
