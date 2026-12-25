@@ -1730,6 +1730,11 @@ void DDLWorker::runCleanupThread()
 
             cleanupQueue(current_time_seconds, zookeeper);
             cleanupStaleReplicas(current_time_seconds, zookeeper);
+            /// The session was lost during the cleanup, so an entry can be left half-deleted, and a host that starts from it
+            /// waits until it is deleted. Do not delay the next cleanup, the main thread requests it after reconnecting.
+            if (zookeeper->expired())
+                continue;
+
             last_cleanup_time_seconds = current_time_seconds;
         }
         catch (...)
