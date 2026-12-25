@@ -1597,13 +1597,15 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
-void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+void ClientBase::checkPagerIsSupported(const String & pager_command)
 {
 #if defined(OS_WINDOWS)
     /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
     /// when it is set rather than at the first query result.
     if (!pager_command.empty())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#else
+    UNUSED(pager_command);
 #endif
 }
 
@@ -3513,7 +3515,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     }
 }
 
-bool ClientBase::sendCancel(std::exception_ptr exception_ptr)
+bool ClientBase::sendCancel(const std::exception_ptr & exception_ptr)
 {
     if (!connection->isConnected())
     {
@@ -3627,6 +3629,10 @@ void ClientBase::processParsedSingleQuery(
         Settings old_settings = client_context->getSettingsRef();
         /// The timeouts are overridden by the query settings below, restore them together with the settings.
         const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
+        /// `applySettingsFromQuery` adds the `param_x` of `INSERT ... SETTINGS` for this query only.
+        std::optional<NameToNameMap> old_query_parameters;
+        if (InterpreterSetQuery::queryAddsQueryParameters(parsed_query))
+            old_query_parameters = client_context->getQueryParameters();
         SCOPE_EXIT_SAFE({
             connection_parameters.timeouts = old_timeouts;
             try
@@ -3645,6 +3651,8 @@ void ClientBase::processParsedSingleQuery(
                 }
             }
             resetClientContextAfterQuery(old_settings);
+            if (old_query_parameters)
+                client_context->setQueryParameters(*old_query_parameters);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
@@ -3866,7 +3874,7 @@ void ClientBase::processParsedSingleQuery(
             for (const auto & [name, value] : set_query->query_parameters)
                 query_parameters.insert_or_assign(name, value);
 
-            client_context->addQueryParameters(NameToNameMap{set_query->query_parameters.begin(), set_query->query_parameters.end()});
+            client_context->addQueryParameters(set_query->getQueryParametersMap());
         }
         if (parsed_query->as<ASTUseQuery>())
         {
