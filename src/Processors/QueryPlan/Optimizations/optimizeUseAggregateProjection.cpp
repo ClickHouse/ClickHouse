@@ -341,6 +341,22 @@ static bool hasFoldedConstant(const IQueryTreeNode & node)
     return false;
 }
 
+/// A parameter of an aggregate function, such as the size of `groupArray`, is applied when the state is written.
+/// A folded parameter can have another value in the query than in the `INSERT`, so the stored states may differ
+/// from the states the query expects.
+static bool hasFoldedAggregateParameter(const IQueryTreeNode & node)
+{
+    if (const auto * function = node.as<FunctionNode>(); function && function->isAggregationCall()
+        && hasFoldedConstant(function->getParameters()))
+        return true;
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedAggregateParameter(*child))
+            return true;
+
+    return false;
+}
+
 /// Get required info from aggregate projection.
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
 static AggregateProjectionInfo getAggregatingProjectionInfo(
@@ -357,7 +373,8 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.aggregates = projection_planner.getAggregates();
     const auto & query = projection_planner.getQueryTree()->as<QueryNode &>();
     info.can_use_time_keys = context->getSettingsRef()[Setting::optimize_use_projection_time_keys]
-        && !query.hasWhere() && !hasFoldedConstant(query.getGroupBy());
+        && !query.hasWhere() && !hasFoldedConstant(query.getGroupBy())
+        && !hasFoldedAggregateParameter(query.getProjection());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.

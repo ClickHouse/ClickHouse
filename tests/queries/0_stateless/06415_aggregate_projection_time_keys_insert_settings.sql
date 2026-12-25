@@ -107,3 +107,35 @@ INSERT INTO tab VALUES ('2024-03-01 01:05:00'), ('2024-03-01 01:20:00');
 SET cast_string_to_date_time_mode = 'best_effort_us';
 SELECT toStartOfFifteenMinutes(t) AS k, count() FROM tab GROUP BY k ORDER BY k;
 DROP TABLE tab;
+
+-- The size of `groupArray` folds to 1 at insertion and to 10 in the query.
+SET cast_string_to_date_time_mode = 'best_effort';
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    x UInt64,
+    PROJECTION p
+    (
+        SELECT toStartOfHour(t), groupArray(if(toMonth(CAST('04/03/2024' AS DateTime('UTC'))) = 3, 1, 10))(x)
+        GROUP BY toStartOfHour(t)
+    )
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab SELECT toDateTime('2024-03-01 01:00:00', 'UTC'), number FROM numbers(3);
+SET cast_string_to_date_time_mode = 'best_effort_us';
+SELECT toYYYYMM(t) AS m, length(groupArray(if(toMonth(CAST('04/03/2024' AS DateTime('UTC'))) = 3, 1, 10))(x)) FROM tab GROUP BY m;
+SELECT toYYYYMM(t) AS m, length(groupArray(if(toMonth(CAST('04/03/2024' AS DateTime('UTC'))) = 3, 1, 10))(x)) FROM tab GROUP BY m SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+DROP TABLE tab;
+
+-- A literal parameter does not prevent the substitution.
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    x UInt64,
+    PROJECTION p (SELECT toStartOfHour(t), groupArray(10)(x) GROUP BY toStartOfHour(t))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab SELECT toDateTime('2024-03-01 01:00:00', 'UTC'), number FROM numbers(3);
+SELECT toYYYYMM(t) AS m, length(groupArray(10)(x)) FROM tab GROUP BY m SETTINGS force_optimize_projection_name = 'p';
+DROP TABLE tab;
+SET cast_string_to_date_time_mode = DEFAULT;
