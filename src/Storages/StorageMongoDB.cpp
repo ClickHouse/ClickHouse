@@ -1828,10 +1828,14 @@ SELECT count() FROM sample_oid WHERE another_oid_column = '67bf6cc40000000000ea4
 
 ## Supported clauses {#supported-clauses}
 
-Only queries with simple expressions are supported (for example, `WHERE field = <constant> ORDER BY field2 LIMIT <constant>`).
-Such expressions are translated to MongoDB query language and executed on the server side.
-You can disable all these restriction, using [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query).
-In that case ClickHouse tries to convert query on best effort basis, but it can lead to full table scan and processing on ClickHouse side.
+By default, the engine supports simple expressions such as `WHERE field = <constant> ORDER BY field2 LIMIT <constant>`.
+ClickHouse sends a filter to MongoDB and evaluates `WHERE` again after converting BSON values to the declared column types.
+For example, `WHERE s = '1'` on a `String` column can match both the BSON string `"1"` and the number `1`.
+When the remote filter can return extra rows, ClickHouse applies `LIMIT` locally.
+ClickHouse also handles `ORDER BY` and any accompanying `LIMIT` locally because converting BSON values can change their sort order.
+
+To allow unsupported expressions, set [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query) to `0`.
+ClickHouse may then need to read the entire collection to evaluate the query.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\
