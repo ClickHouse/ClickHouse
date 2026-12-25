@@ -136,6 +136,26 @@ String readRange(int fd, const String & file_name, UInt64 offset, size_t size)
     return result;
 }
 
+/// The hash (`sipHash64`) of the bytes [offset, offset + size) of the file, or nothing if the file ends earlier.
+/// The bytes are read in chunks of a fixed size: the range is given by a cursor, so its size is not limited by
+/// the records that were read, and it must not be allocated as a whole.
+std::optional<UInt64> hashRange(int fd, const String & file_name, UInt64 offset, size_t size)
+{
+    constexpr size_t chunk_size = 64 * 1024;
+    SipHash hash;
+    String chunk;
+    size_t bytes_hashed = 0;
+    while (bytes_hashed < size)
+    {
+        chunk = readRange(fd, file_name, offset + bytes_hashed, std::min(chunk_size, size - bytes_hashed));
+        if (chunk.empty())
+            return std::nullopt;
+        hash.update(chunk.data(), chunk.size());
+        bytes_hashed += chunk.size();
+    }
+    return hash.get64();
+}
+
 struct stat statDescriptor(int fd, const String & file_name)
 {
     struct stat file_stat{};
@@ -382,12 +402,20 @@ bool FileLogStreamSource::tryUpdateFiles(bool initial)
             else if (*entry->offset >= 0 && entry->end && *entry->end > static_cast<UInt64>(*entry->offset) && *entry->end <= size
                 && isRecordStart(fd, file_name, *entry->end))
             {
-                state.last_offset = *entry->offset;
-                state.position = *entry->end;
-                state.head = readRange(fd, file_name, 0, std::min<UInt64>(state.position, consumed_head_size));
                 const UInt64 record_offset = static_cast<UInt64>(*entry->offset);
-                const String record = readRange(fd, file_name, record_offset, state.position - 1 - record_offset);
-                state.last_record_hash = sipHash64(record);
+                /// The last record read is right before the position, without its newline.
+                const auto record_hash = hashRange(fd, file_name, record_offset, *entry->end - 1 - record_offset);
+                if (record_hash)
+                {
+                    state.last_offset = *entry->offset;
+                    state.position = *entry->end;
+                    state.head = readRange(fd, file_name, 0, std::min<UInt64>(state.position, consumed_head_size));
+                    state.last_record_hash = *record_hash;
+                }
+                else
+                {
+                    LOG_DEBUG(log, "File {} was truncated since the cursor, reading it from the beginning", file_name);
+                }
             }
             else if (*entry->offset >= 0 && !entry->end && static_cast<UInt64>(*entry->offset) < size
                 && isRecordStart(fd, file_name, static_cast<UInt64>(*entry->offset)))
@@ -493,10 +521,10 @@ bool FileLogStreamSource::contentsChanged(
         /// checked too: otherwise a rewrite that only extends the last record (e.g. `a` to `ab`) keeps its hash, while the
         /// read position falls inside the new record.
         chassert(record_offset >= 0 && record_end > static_cast<UInt64>(record_offset));
-        const size_t record_size = record_end - static_cast<UInt64>(record_offset);
-        const String record = readRange(fd, file_name, static_cast<UInt64>(record_offset), record_size);
-        if (record.size() != record_size || record.back() != '\n'
-            || sipHash64(record.data(), record_size - 1) != *record_hash)
+        if (!isRecordStart(fd, file_name, record_end))
+            return true;
+        const size_t record_size = record_end - 1 - static_cast<UInt64>(record_offset);
+        if (hashRange(fd, file_name, static_cast<UInt64>(record_offset), record_size) != record_hash)
             return true;
     }
 
