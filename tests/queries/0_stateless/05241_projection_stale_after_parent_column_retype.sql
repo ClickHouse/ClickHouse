@@ -518,3 +518,42 @@ OPTIMIZE TABLE t_enum_not_stored FINAL;
 SELECT 'Y after a merge', groupArray(e) FROM (SELECT e FROM t_enum_not_stored WHERE id >= 0 ORDER BY id)
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 DROP TABLE t_enum_not_stored;
+
+SELECT '-- Z. a parameter of a lambda is not the column that has its name, but a lambda can also read the column';
+DROP TABLE IF EXISTS t_retype_lambda;
+CREATE TABLE t_retype_lambda
+(
+    id UInt64,
+    x DateTime('UTC'),
+    a Array(UInt64),
+    PROJECTION key_parameter (SELECT id, a ORDER BY arrayMap(x -> x + 1, a)),
+    PROJECTION key_column (SELECT id, a, x ORDER BY arrayMap(y -> y + toHour(x), a))
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+-- the two block columns are pinned off for the reason given in case S
+         enable_block_number_column = 0, enable_block_offset_column = 0;
+INSERT INTO t_retype_lambda SELECT number, toDateTime(0, 'UTC'), [number % 4] FROM numbers(8);
+ALTER TABLE t_retype_lambda ADD COLUMN s UInt64 DEFAULT arraySum(x -> x + 1, a);
+-- the alias `x` is visible only inside the lambda, so the last `x` is the column
+ALTER TABLE t_retype_lambda ADD COLUMN h UInt64 DEFAULT arraySum(y -> (y + 1 AS x), a) + toHour(x);
+ALTER TABLE t_retype_lambda ADD PROJECTION default_parameter (SELECT s, count() GROUP BY s);
+ALTER TABLE t_retype_lambda ADD PROJECTION default_column (SELECT h, count() GROUP BY h);
+ALTER TABLE t_retype_lambda MATERIALIZE PROJECTION default_parameter SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_retype_lambda MATERIALIZE PROJECTION default_column SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'Z control, projection answers before the retype', groupArray((h, c)) FROM (SELECT h, count() AS c FROM t_retype_lambda GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'default_column';
+ALTER TABLE t_retype_lambda MODIFY COLUMN x DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'Z key, parameter', groupArray(id) FROM (SELECT id FROM t_retype_lambda WHERE arrayMap(x -> x + 1, a) = [2] ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'key_parameter';
+SELECT 'Z key, column', groupArray(id) FROM (SELECT id FROM t_retype_lambda WHERE arrayMap(y -> y + toHour(x), a) = [10] ORDER BY id)
+SETTINGS optimize_use_projections = 1;
+SELECT id FROM t_retype_lambda WHERE arrayMap(y -> y + toHour(x), a) = [10]
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+SELECT 'Z default, parameter', groupArray((s, c)) FROM (SELECT s, count() AS c FROM t_retype_lambda GROUP BY s ORDER BY s)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'default_parameter';
+SELECT 'Z default, column', groupArray((h, c)) FROM (SELECT h, count() AS c FROM t_retype_lambda GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1;
+SELECT h, count() FROM t_retype_lambda GROUP BY h
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+DROP TABLE t_retype_lambda;

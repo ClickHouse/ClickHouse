@@ -39,6 +39,7 @@
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnKeeper.h>
 #endif
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -4653,9 +4654,10 @@ bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
 
     auto add_identifiers = [&](const ASTPtr & expression)
     {
-        IdentifierNameSet identifiers;
-        expression->collectIdentifierNames(identifiers);
-        for (const auto & identifier : identifiers)
+        /// `requiredColumns` would leave out a column that has the name of an alias inside a lambda.
+        RequiredSourceColumnsVisitor::Data identifiers;
+        RequiredSourceColumnsVisitor(identifiers).visit(expression);
+        for (const auto & [identifier, _] : identifiers.required_names)
             add_column(identifier);
     };
 
