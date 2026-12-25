@@ -220,6 +220,19 @@ namespace
             return false;
         }
 
+        /// The identifiers `(scope, id)` with the default type of `id`, see the argument `stored_tags_scope` of `timeSeriesSelector`.
+        if (const auto * second_tuple = typeid_cast<const ColumnTuple *>(&second_column); second_tuple && (second_tuple->tupleSize() == 2))
+        {
+            const auto * nested_uint64 = typeid_cast<const ColumnUInt64 *>(&second_tuple->getColumn(0));
+            const auto * nested_uuid = typeid_cast<const ColumnUUID *>(&second_tuple->getColumn(1));
+            if (!nested_uint64 || !nested_uuid)
+                return false;
+            func(TwoComponentID{
+                first_getter,
+                TwoComponentID{OneComponentID<UInt64>{nested_uint64->getData().data()}, OneComponentID<UUID>{nested_uuid->getData().data()}}});
+            return true;
+        }
+
         /// A dictionary-encoded (LowCardinality) second component is read through its dictionary:
         /// the getter produces the same native representation as a plain column of the dictionary
         /// type, so these identifiers share their typed map with the plain layout (the store side
@@ -572,10 +585,12 @@ ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::
         return id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
         return id_map_pair_uint64_uint64;
+    else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt128>>)
+        return id_map_pair_uint64_uint128;
     else
     {
-        static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        static_assert(std::is_same_v<IDType, std::pair<UInt64, std::pair<UInt64, UInt128>>>);
+        return id_map_pair_uint64_pair_uint64_uint128;
     }
 }
 
@@ -589,10 +604,12 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
         return id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
         return id_map_pair_uint64_uint64;
+    else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt128>>)
+        return id_map_pair_uint64_uint128;
     else
     {
-        static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        static_assert(std::is_same_v<IDType, std::pair<UInt64, std::pair<UInt64, UInt128>>>);
+        return id_map_pair_uint64_pair_uint64_uint128;
     }
 }
 

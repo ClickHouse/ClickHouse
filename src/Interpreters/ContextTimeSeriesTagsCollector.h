@@ -19,7 +19,8 @@ class ColumnString;
 ///
 /// Identifiers can be of any type. Lookups must use the same type of identifiers which was used to store them.
 /// Identifier columns with one of the common fixed-size layouts (UInt64, UInt128, UUID, FixedString(16),
-/// and two-element tuples with a UInt64 first component and a UInt64/UInt128/UUID second component)
+/// two-element tuples with a UInt64 first component and a UInt64/UInt128/UUID second component,
+/// and tuples of a UInt64 and a tuple (UInt64, UUID))
 /// are stored in typed maps keyed by the ids' native binary representation; identifiers of other types
 /// are stored in a generic map in serialized form.
 /// Identifiers sharing one map are treated as the same identifier if their key representations are identical
@@ -207,6 +208,7 @@ private:
         size_t operator()(const UInt128 & id) const { return DefaultHash<UInt128>{}(id); }
         size_t operator()(const std::pair<UInt64, UInt64> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, id.second}); }
         size_t operator()(const std::pair<UInt64, UInt128> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, UInt128Hash{}(id.second)}); }
+        size_t operator()(const std::pair<UInt64, std::pair<UInt64, UInt128>> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, (*this)(id.second)}); }
     };
 
     /// A typed identifier map: the keys are the ids' native binary representation.
@@ -265,6 +267,7 @@ private:
     IDMap<UInt128> id_map_uint128 TSA_GUARDED_BY(mutex);
     IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
     IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
+    IDMap<std::pair<UInt64, std::pair<UInt64, UInt128>>> id_map_pair_uint64_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
     GenericIDMap generic_id_map TSA_GUARDED_BY(mutex);
 };
 
