@@ -673,13 +673,16 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         /*with_tags=*/false,
         format_settings);
 
+    std::shared_ptr<std::atomic<UInt64>> min_worker_cluster_function_protocol_version;
     if (local_context->getSettingsRef()[Setting::cluster_table_function_split_granularity] == ObjectStorageGranularityLevel::BUCKET)
     {
+        min_worker_cluster_function_protocol_version = std::make_shared<std::atomic<UInt64>>(0);
         iterator = std::make_shared<ObjectIteratorSplitByBuckets>(
             std::move(iterator),
             configuration,
             object_storage,
             local_context,
+            min_worker_cluster_function_protocol_version,
             getStorageID());
     }
 
@@ -737,7 +740,8 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     return RemoteQueryExecutor::Extension{
         .task_iterator = std::move(callback),
         .distributed_top_k_coordinator = nullptr,
-        .distributed_top_k_participant = std::nullopt};
+        .distributed_top_k_participant = std::nullopt,
+        .min_worker_cluster_function_protocol_version = std::move(min_worker_cluster_function_protocol_version)};
 }
 
 }

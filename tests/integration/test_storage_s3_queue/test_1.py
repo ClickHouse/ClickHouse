@@ -406,13 +406,15 @@ def test_max_set_age(started_cluster, mode):
     )
     create_mv(node, table_name, dst_table_name)
 
-    _ = generate_random_files(started_cluster, files_path, files_to_generate, row_num=1)
-
-    expected_rows = files_to_generate
-
     if mode != "exclusive":
         node.wait_for_log_line("Checking failed nodes for tracking limits")
         node.wait_for_log_line("Node limits check finished")
+
+    # Upload after the log waits: a docker exec can stall ~20 s on a loaded host, longer than
+    # tracked_file_ttl_sec, and the exact counts below must start their clock after it.
+    _ = generate_random_files(started_cluster, files_path, files_to_generate, row_num=1)
+
+    expected_rows = files_to_generate
 
     def get_count():
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))

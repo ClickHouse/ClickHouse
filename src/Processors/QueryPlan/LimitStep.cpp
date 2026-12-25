@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>

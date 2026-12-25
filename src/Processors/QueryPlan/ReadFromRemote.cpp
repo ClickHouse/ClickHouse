@@ -44,6 +44,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/thread_local_rng.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Client/ConnectionPool.h>
@@ -57,6 +58,8 @@
 
 #include <fmt/format.h>
 #include <Common/StackWithMemoryTracking.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -1131,6 +1134,23 @@ void ReadFromRemote::initializePipeline(QueryPipelineBuilder & pipeline, const B
     if (context->canUseOffsetParallelReplicas() && !allow_reading_shard_from_several_replicas)
         LOG_DEBUG(log, "Reading every shard from one replica, the consumers of the read may depend on the order of its streams");
 
+    /// A shard gets its remote query only when its source first runs, and a query that fails is cancelled
+    /// before the shards that have not got it yet. With the sources in the order of the cluster definition,
+    /// the first shards also run the remote queries of every distributed query that fails later, and they
+    /// get overloaded while the last shards are idle. Creating the sources in random order spreads that work.
+    ///
+    /// Whole shards are shuffled, not the resulting pipes: with a custom key for parallel replicas, `addPipe`
+    /// adds several pipes for one shard. So the order of the streams of one shard, which the memory efficient
+    /// merge of two-level aggregation and the aggregation in order rely on, does not change.
+    ///
+    /// With totals, the order of the shards is kept: `uniteTotals` in `Pipe.cpp` returns the totals of the
+    /// first shard that has any instead of combining them.
+    if (shards.size() > 1 && !hasTotals())
+    {
+        std::shuffle(shards.begin(), shards.end(), thread_local_rng);
+        LOG_TRACE(log, "Reading from {} shards in random order", shards.size());
+    }
+
     Pipes pipes = addPipes(shards, output_header, unavailable_shard_tracker);
 
     /// One pipe per executor, so the built pipes are this query's complete unit count.
@@ -1294,8 +1314,8 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     , context(context_)
     , filter_rewrite_context(std::move(filter_rewrite_context_))
     , throttler(throttler_)
-    , scalars(scalars_)
-    , external_tables{external_tables_}
+    , scalars(std::move(scalars_))
+    , external_tables{std::move(external_tables_)}
     , storage_limits(std::move(storage_limits_))
     , log(log_)
     , pools_to_use(std::move(pools_to_use_))
