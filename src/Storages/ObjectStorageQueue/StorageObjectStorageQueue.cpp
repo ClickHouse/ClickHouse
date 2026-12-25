@@ -1080,7 +1080,8 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
                 /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
                 setLastPollTimestamp(storage_id);
 
-                if (streamToViews(streaming_tasks_index, cycle_epoch))
+                /// An interrupted cycle says nothing about whether there are new files.
+                if (streamToViews(streaming_tasks_index, cycle_epoch) || stream_control.isCancelRequested(cycle_epoch))
                 {
                     /// Reset the reschedule interval.
                     std::lock_guard lock(mutex);

@@ -341,12 +341,15 @@ def test_cancel_during_insert_does_not_duplicate(started_cluster):
         additional_settings={
             "max_processed_files_before_commit": 1000,
             "processing_threads_num": 1,
+            # A retry that backs off after CANCEL comes too late for `wait_dst_count`.
+            "polling_backoff_ms": 600000,
         },
     )
     node.query(f"DROP TABLE IF EXISTS {table}_dst")
     node.query(
         f"CREATE TABLE {table}_dst (column1 UInt32, column2 UInt32, column3 UInt32) "
-        "ENGINE = MergeTree ORDER BY column1"
+        "ENGINE = MergeTree ORDER BY column1 "
+        "SETTINGS non_replicated_deduplication_window = 100"
     )
     node.query(
         f"CREATE MATERIALIZED VIEW {table}_mv TO {table}_dst AS "
@@ -365,6 +368,9 @@ def test_cancel_during_insert_does_not_duplicate(started_cluster):
 
     # Every file lands exactly once: count reaches n_files*ROWS and never grows (no duplicate, no loss).
     wait_dst_count(node, table, n_files * ROWS_PER_FILE)
+    assert node.contains_in_log(
+        f"{table}.*Consumption interrupted by SYSTEM STOP/CANCEL", from_host=True
+    )
     assert_dst_count_stable(node, table, n_files * ROWS_PER_FILE, seconds=8)
 
 
