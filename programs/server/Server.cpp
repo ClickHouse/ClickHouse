@@ -58,6 +58,8 @@
 #include <Common/FailPoint.h>
 #include <Common/CPUID.h>
 #include <Common/HTTPConnectionPool.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Server/waitServersToFinish.h>
 #include <Interpreters/Cache/FileCacheFactory.h>
@@ -3185,6 +3187,37 @@ catch (...)
     return static_cast<UInt8>(code) ? code : -1;
 }
 
+namespace
+{
+
+/// The layers `buildProtocolStackFromConfig` builds for an endpoint, in order: the module and the `type` of every
+/// module of the `impl` chain that has a `type`.
+VectorWithMemoryTracking<std::pair<String, String>> resolveProtocolStackLayers(
+    const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
+{
+    VectorWithMemoryTracking<std::pair<String, String>> layers;
+    std::string conf_name = protocol;
+    std::string prefix = protocol + ".";
+    UnorderedSetWithMemoryTracking<std::string> pset {conf_name};
+    while (true)
+    {
+        if (config.has(prefix + "type"))
+            layers.emplace_back(conf_name, config.getString(prefix + "type"));
+
+        if (!config.has(prefix + "impl"))
+            return layers;
+
+        conf_name = "protocols." + config.getString(prefix + "impl");
+        prefix = conf_name + ".";
+
+        /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+        if (!pset.insert(conf_name).second)
+            return layers;
+    }
+}
+
+}
+
 std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     const Poco::Util::AbstractConfiguration & config,
     const ServerSettings & server_settings,
@@ -3792,6 +3825,7 @@ void Server::updateServers(
             std::string port_name = server->getPortName();
             bool has_host = false;
             bool is_http = false;
+            bool protocol_stack_changed = false;
             String handlers_key = "http_handlers";
             if (port_name.starts_with("protocols."))
             {
@@ -3824,6 +3858,10 @@ void Server::updateServers(
                     if (!pset.insert(conf_name).second)
                         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Protocol '{}' configuration contains a loop on '{}'", protocol, conf_name);
                 }
+
+                /// The protocol stack is built once, when the listener is created.
+                protocol_stack_changed
+                    = resolveProtocolStackLayers(previous_config, protocol) != resolveProtocolStackLayers(config, protocol);
             }
             else
             {
@@ -3839,6 +3877,11 @@ void Server::updateServers(
             bool force_restart = is_http && !isSameConfiguration(previous_config, config, handlers_key);
             if (force_restart)
                 LOG_TRACE(log, "<{}> had been changed, will reload {}", handlers_key, server->getDescription());
+            if (protocol_stack_changed)
+            {
+                force_restart = true;
+                LOG_TRACE(log, "The protocol stack had been changed, will reload {}", server->getDescription());
+            }
 
             if (!has_host || !has_port || config.getInt(server->getPortName()) != server->portNumber() || force_restart)
             {
