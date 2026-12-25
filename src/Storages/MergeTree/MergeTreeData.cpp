@@ -7377,28 +7377,6 @@ bool isSameApartFromChangingValues(const IAST & old_ast, const IAST & old_again,
     return true;
 }
 
-/// The `ALIAS` columns that `ast` reads, directly or through other `ALIAS` columns.
-NameSet getAliasColumnsReadBy(const IAST & ast, const ColumnsDescription & columns)
-{
-    NameSet result;
-    VectorWithMemoryTracking<const IAST *> stack{&ast};
-    while (!stack.empty())
-    {
-        const IAST * node = stack.back();
-        stack.pop_back();
-        if (const auto * identifier = node->as<ASTIdentifier>())
-        {
-            const auto * column = columns.tryGet(identifier->name());
-            if (column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression
-                && result.insert(identifier->name()).second)
-                stack.push_back(column->default_desc.expression.get());
-        }
-        for (const auto & child : node->children)
-            stack.push_back(child.get());
-    }
-    return result;
-}
-
 }
 
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
@@ -9123,7 +9101,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     == rebuilt_old_again.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true);
             if (!key_repeatable || !where_repeatable)
             {
-                for (const auto & alias_column : getAliasColumnsReadBy(*old_projection.definition_ast, old_metadata.columns))
+                const auto alias_columns = getAliasColumnsOfProjectionQuery(
+                    rebuilt_old.query_ast, rebuilt_old.createQuerySource(old_metadata), createContextForStoredDefinition(apply_context));
+                for (const auto & alias_column : alias_columns)
                 {
                     const auto & old_default = old_metadata.columns.get(alias_column).default_desc;
                     const auto * new_column = new_metadata.columns.tryGet(alias_column);

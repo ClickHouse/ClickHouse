@@ -157,6 +157,22 @@ bool restoreExpressionsOverColumns(QueryTreeNodePtr & node, const QueryTreeNodeP
     return reads_column;
 }
 
+void collectAliasColumns(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_node, NameSet & alias_columns)
+{
+    checkStackSize();
+
+    if (const auto * column_node = node->as<ColumnNode>();
+        column_node && column_node->hasExpression() && column_node->getColumnSourceOrNull() == table_node)
+        alias_columns.insert(column_node->getColumnName());
+
+    if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+        collectAliasColumns(constant_node->getSourceExpression(), table_node, alias_columns);
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectAliasColumns(child, table_node, alias_columns);
+}
+
 /// the constant that a key is for the analyzer; an `ALIAS` column is the expression that it has
 QueryTreeNodePtr getConstantOfKey(QueryTreeNodePtr key)
 {
@@ -368,6 +384,15 @@ QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const Storag
             restoreExpressionsOverColumns(child, table_node);
 
     return query_tree;
+}
+
+NameSet getAliasColumnsOfProjectionQuery(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context)
+{
+    auto query_tree = resolveProjectionQuery(query_ast, source, context, /*only_analyze=*/true);
+
+    NameSet alias_columns;
+    collectAliasColumns(query_tree, query_tree->as<QueryNode &>().getJoinTreeNode(), alias_columns);
+    return alias_columns;
 }
 
 String getStoredName(const QueryTreeNodePtr & node, const ContextPtr & context)

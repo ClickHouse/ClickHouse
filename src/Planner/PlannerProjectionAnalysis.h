@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
+#include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
@@ -15,6 +16,9 @@ void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr &
 
 /// session settings do not change the analysis; with `only_analyze` scalar subqueries are not run and get a default value
 QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context, bool only_analyze = true);
+
+/// the `ALIAS` columns of `source` that the query reads, directly or through other `ALIAS` columns
+NameSet getAliasColumnsOfProjectionQuery(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context);
 
 /// the name a projection part stores this expression under
 String getStoredName(const QueryTreeNodePtr & node, const ContextPtr & context);
