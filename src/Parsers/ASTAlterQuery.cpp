@@ -20,7 +20,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <base/scope_guard.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>

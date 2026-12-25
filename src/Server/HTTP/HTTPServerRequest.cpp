@@ -76,6 +76,11 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             /// Writing the error response would start the timed-out TLS handshake over, on the body timeouts.
             if (e.code() != ErrorCodes::SOCKET_TIMEOUT || secureHandshakePending(socket))
                 throw;
+
+            /// A browser may open a spare TLS connection and mistake an unsolicited 400 for the response to its next request.
+            if (socket_in->count() == 0)
+                throw Poco::Net::NoMessageException();
+
             /// `HTTPServerConnection` answers 400 to this; a `DB` exception escapes its handlers.
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }

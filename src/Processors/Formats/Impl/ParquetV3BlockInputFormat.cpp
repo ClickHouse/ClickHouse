@@ -24,6 +24,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/KeyCondition.h>
 
@@ -168,7 +169,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(header_, &buf)
+    : IInputFormat(std::move(header_), &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -493,6 +494,25 @@ void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_group
     }
 }
 
+/// The rows that the reader reads: those of the row groups left after pruning by statistics, or with lazy materialization,
+/// the requested rows in them. Row groups and pages that are skipped only while reading (by Bloom filters, dictionaries,
+/// the page index or TopN) are included, so this is an upper bound.
+static size_t approxRowsToRead(const Parquet::Reader & reader)
+{
+    const bool lazy_materialization = reader.format_filter_info && reader.format_filter_info->rows_to_read;
+    size_t rows = 0;
+    for (const auto & row_group : reader.row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (lazy_materialization)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    return rows;
+}
+
 Chunk ParquetV3BlockInputFormat::read()
 {
     if (need_only_count)
@@ -563,10 +583,14 @@ Chunk ParquetV3BlockInputFormat::read()
             chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(first_row));
 
         reported_count = true;
+        approx_total_rows_to_read = num_rows;
         return chunk;
     }
 
     initializeIfNeeded();
+    /// Not with min / max from statistics, which reads no rows.
+    if (!approx_total_rows_to_read && !min_max_from_statistics && !reader->reader.min_max_chunk.has_value())
+        approx_total_rows_to_read = approxRowsToRead(reader->reader);
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -589,7 +613,7 @@ Chunk ParquetV3BlockInputFormat::read()
     return std::move(res.chunk);
 }
 
-static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_statistics_only)
+static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_skip_may_match)
 {
     VectorWithMemoryTracking<size_t> matched;
     for (const auto & row_group : reader.row_groups)
@@ -597,11 +621,11 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
         if (!row_group.need_to_process)
             continue;
 
-        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
-        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// Unless `top_k_skip_may_match`, a row group skipped by a threshold that also filters rows holds no row of the
+        /// result: its whole range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
         /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
         /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
-        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
+        if (!top_k_skip_may_match && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -614,7 +638,7 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
+        if (produced_rows || (top_k_skip_may_match && row_group.skipped_by_top_k.load()))
             matched.push_back(row_group.row_group_idx);
     }
     return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
@@ -624,9 +648,11 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
 {
     if (!reader || min_max_from_statistics)
         return std::nullopt;
-    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
-    const bool top_k_statistics_only = format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows;
-    return getMatchedRowGroups(reader->reader, top_k_statistics_only);
+    /// A row group skipped by the threshold may match: a statistics-only threshold never checked it against the
+    /// filter, and the strict threshold of a single sort column skips row groups that may hold rows equal to it.
+    const auto & top_k = format_filter_info->top_k_filter;
+    const bool top_k_skip_may_match = top_k && (!top_k->filter_rows || top_k->single_sort_column);
+    return getMatchedRowGroups(reader->reader, top_k_skip_may_match);
 }
 
 VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::getTopKBestValuesOfBuckets() const
@@ -635,8 +661,18 @@ VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::ge
     if (!reader)
         return res;
     for (const auto & row_group : reader->reader.row_groups)
-        if (row_group.need_to_process && row_group.top_k_best_value)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (row_group.skipped_by_top_k.load() && row_group.top_k_sort_column_range)
+        {
+            const Range & range = *row_group.top_k_sort_column_range;
+            const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
+            res.emplace_back(row_group.row_group_idx, ascending ? range.left : range.right);
+        }
+        else if (row_group.top_k_best_value)
             res.emplace_back(row_group.row_group_idx, (*row_group.top_k_best_value)[0]);
+    }
     return res;
 }
 
@@ -722,6 +758,7 @@ void ParquetV3BlockInputFormat::resetParser()
     previous_block_missing_values.clear();
     previous_approx_rows_read_for_chunk = 0;
     approx_rows_and_bytes_read_after_last_chunk = {};
+    approx_total_rows_to_read.reset();
     IInputFormat::resetParser();
 }
 
@@ -836,9 +873,14 @@ Chunk ParquetFullyCachedInputFormat::read()
     return {};
 }
 
+std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
+{
+    return approxRowsToRead(reader);
+}
+
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
-    return getMatchedRowGroups(reader, /*top_k_statistics_only=*/ false);
+    return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
 }
 
 NativeParquetSchemaReader::NativeParquetSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -943,6 +985,16 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(const RowGroupIndices & row_group_i
 ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
     : byte_range(std::make_pair(offset, length))
 {
+}
+
+std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
+{
+    if (!file_footer)
+        return std::nullopt;
+    size_t rows = 0;
+    for (size_t row_group : row_group_ids)
+        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
+    return rows;
 }
 
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const

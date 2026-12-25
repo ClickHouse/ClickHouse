@@ -2,7 +2,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

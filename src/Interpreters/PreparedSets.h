@@ -14,7 +14,7 @@
 #include <Interpreters/FutureSetSettings.h>
 #include <Interpreters/SetKeys.h>
 #include <Interpreters/SetSpillable.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

@@ -84,13 +84,13 @@ class IDataType;
 ///   and in `Routing` if not. A set from the start costs inserts that miss the cache, which pay only for keys repeated
 ///   many times, and the bound is far from the one of the switch during the routing, so that the estimate of the
 ///   distinct keys does not move the streams between the modes from run to run.
-/// - A stream in `Routing` is not deduplicated if its keys are at most twice its budget, because a deduplication late in
-///   the stream costs a pass over its keys that the build repeats anyway. For example, with 700000 distinct keys the
-///   budget is 5.6 million keys: a stream of 6 million keys is not deduplicated, and one of 20 million is first
-///   deduplicated at 5.6 million.
+/// - A stream in `Routing` with at most 16 times as many keys as distinct keys is not deduplicated, because that costs a pass
+///   over keys that the build repeats anyway. A stream with more keys starts as without the statistics.
+/// The sets allocated from the start and the keys that are not deduplicated may take at most half of the available memory, and
+/// at most the spill threshold. Otherwise, the streams start as without the statistics.
 ///
-/// On `hits` with 16 streams, the later runs of `count(DISTINCT WatchID)` are 1.6x faster than without the statistics,
-/// `URLHash` 1.4x, and `EventTime` 1.1x.
+/// On `hits` with 16 streams, the later runs of `count(DISTINCT WatchID)` are 1.3x faster than without the statistics,
+/// `URLHash` 1.7x, and `EventTime` 1.4x.
 class IRadixUniqExactState
 {
 public:

@@ -88,7 +88,7 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
         const auto & elem = block.getByPosition(i);
 
         ISerialization::SerializeBinaryBulkSettings settings;
-        settings.getter = [&ostr](ISerialization::SubstreamPath) -> WriteBuffer * { return &ostr; };
+        settings.getter = [&ostr](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &ostr; };
         settings.position_independent_encoding = false;
         settings.low_cardinality_max_dictionary_size = 0;
 
@@ -117,7 +117,7 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     }
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns();
@@ -193,7 +193,7 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
         return;
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns() - 1;
@@ -387,8 +387,11 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     /// `mayBeTrueOnGranule` uses it as a pre-check before the exact per-value evaluation.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
 
+    /// The same name of such an index expression does not give the same value, so no condition can use it.
+    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(index_description.expression->getActionsDAG());
     for (const auto & column : index_description.sample_block)
-        key_columns.emplace(column.name, column.type);
+        if (!name_dependent_columns.contains(column.name))
+            key_columns.emplace(column.name, column.type);
 
     if (!filter_dag.predicate)
         return;

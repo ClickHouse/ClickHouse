@@ -62,7 +62,7 @@ DateTime64 gridPoint(size_t grid_index)
 }
 
 /// The bucket of `timeSeriesLastToGrid`: the latest sample.
-using Bucket = AggregateFunctionTimeseriesLastToGridTraits<DateTime64, Float64, /* return_timestamp_ = */ false>::Summary;
+using Bucket = AggregateFunctionTimeseriesLastToGridTraits<DateTime64, Float64, /* return_timestamp_ = */ false>::Bucket;
 using Buckets = TimeSeriesBucketsMap<Bucket>;  /// the production bucket map type
 using Dataset = std::vector<Buckets>;  /// one Buckets map per series; STYLE_CHECK_ALLOW_STD_CONTAINERS
 

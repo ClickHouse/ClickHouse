@@ -304,15 +304,7 @@ void applyQueryLevelSettings(
     if (!set_query.query_parameters.empty())
     {
         query_parameters.insert(query_parameters.end(), set_query.query_parameters.begin(), set_query.query_parameters.end());
-        /// `ParserSetQuery` appends one entry per occurrence, and `ReplaceQueryParameterVisitor`
-        /// substitutes with last-wins semantics (`insert_or_assign` over the same vector). Build the
-        /// map with the same last-wins rule - a range-constructed `NameToNameMap` would keep the FIRST
-        /// binding, so `SETTINGS param_x = '1', param_x = '2'` would substitute `{x:...}` as `2` in the
-        /// AST while `Context::getQueryParameters` still reported `1`.
-        NameToNameMap query_parameters_map;
-        for (const auto & [parameter_name, parameter_value] : set_query.query_parameters)
-            query_parameters_map.insert_or_assign(parameter_name, parameter_value);
-        updated_context->addQueryParameters(query_parameters_map);
+        updated_context->addQueryParameters(set_query.getQueryParametersMap());
     }
 
     /// The clause of a query inside the body of a `SQL SECURITY DEFINER` / `NONE` view must not turn parallel replicas back on.

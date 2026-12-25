@@ -29,7 +29,6 @@ ACCESS_DENIED: SELECT on the tables that use the path, or SELECT ON *.*
 -- SELECT ON *.* allows a source no table of this server uses
 KEEPER_EXCEPTION
 -- a lazily loaded source is checked without loading it
-TableProxy
 ACCESS_DENIED: SELECT ON db1.lsrc
-NO_ACTIVE_REPLICAS
-TableProxy
+NO_REPLICA_HAS_PART
+0	1

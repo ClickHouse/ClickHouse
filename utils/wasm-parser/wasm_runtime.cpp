@@ -132,15 +132,6 @@ bool Exception::isErrorCodeImportant() const
 
 template Exception::Exception(int, FormatStringHelperImpl<>);
 
-/// `Core/Settings.cpp` is not built: one call (`ParserSetQuery` asking whether a bare `SET x`
-/// names a Bool setting) would otherwise pull in the whole settings schema - every
-/// `SettingField*Traits` specialization - which dwarfs the parser itself. Answering
-/// "yes, it could be a Bool" keeps `SET x` parsing; the server still validates the name.
-Field Settings::castValueUtil(std::string_view, const Field & value)
-{
-    return value;
-}
-
 /// `Core/SettingsSecrets.cpp` is not built: the module formats with secrets shown, so no setting
 /// value is masked, and the URL masking it reaches stays out of the bundle.
 std::optional<String> CoreSettings::renderSecretSettingValue(const String &, const Field &)
@@ -382,8 +373,8 @@ const AccessControl & Context::getAccessControl() const
 
 /// `Interpreters/Context.cpp` is not built either, and these two are defined there. There is no
 /// server context in a browser, so they stay null and every `Context::getGlobalContextInstance`
-/// in the parser - the `storage_shared_set_join_use_inner_uuid` lookup in `CreateQueryUUIDs`, the
-/// access-control lookups in `AccessRightsElement` - takes its contextless branch.
+/// that the parser reaches - the access-control lookups in `AccessRightsElement` - takes its
+/// contextless branch.
 ContextPtr ContextData::global_context_instance;
 ContextPtr ContextData::background_context_instance;
 

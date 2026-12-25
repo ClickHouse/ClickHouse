@@ -189,7 +189,7 @@ namespace
         return path;
     }
 
-    std::string ensureTrailingSlashInPath(std::string url)
+    std::string ensureTrailingSlashInPath(const std::string & url)
     {
         auto uri = parseURI(url, false);
         uri.setPath(ensureTrailingSlash(uri.getPath()));

@@ -40,7 +40,7 @@ INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) (id,
 SELECT '-- timeSeriesSelector returns the same samples as a direct filtered read of the samples table';
 
 SELECT id, sample.1 AS timestamp, sample.2 AS value
-FROM (SELECT id, arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo', 100, 250, 'samples'))
+FROM (SELECT id, arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo', min_time = 100, max_time = 250, return_columns = 'samples'))
 ORDER BY id, timestamp;
 
 SELECT '(direct read for comparison)';
@@ -58,6 +58,6 @@ SELECT '-- the SELECT over the samples table uses bare columns, time range first
 -- `optimize_move_to_prewhere = 0` keeps the generated condition order.
 SELECT position(plan, 'bucket >=') BETWEEN 1 AND position(plan, 'id IN') AS bare_bucket_condition_before_id_in,
        position(plan, 'max_time >=') BETWEEN 1 AND position(plan, 'id IN') AS max_time_condition_before_id_in
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'foo', 100, 250, 'samples') SETTINGS optimize_move_to_prewhere = 0));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'foo', min_time = 100, max_time = 250, return_columns = 'samples') SETTINGS optimize_move_to_prewhere = 0));
 
 DROP TABLE ts;

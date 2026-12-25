@@ -41,6 +41,7 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
+    extern const int S3_ERROR;
 }
 
 namespace DB::Setting
@@ -130,6 +131,7 @@ public:
         : DB::WithContext(query_context_)
         , kernel_snapshot_state(kernel_snapshot_state_)
         , captured_credentials_fingerprint(helper_->getCredentialsFingerprint())
+        , query_engine(kernel_snapshot_state_->createQueryEngine(*helper_))
         , helper(helper_)
         , read_schema(read_schema_)
         , table_schema(table_schema_)
@@ -203,6 +205,10 @@ public:
 
     const std::string & getTableLocation() const { return helper->getTableLocation(); }
 
+    ::SharedExternEngine * getEngine() const { return getEngine(*kernel_snapshot_state); }
+
+    ::SharedExternEngine * getEngine(const KernelSnapshotState & state) const { return query_engine.get() ? query_engine.get() : state.engine.get(); }
+
     /// Called on the scanning thread. Under the mutex, so that `next` does not miss the notification between
     /// checking the condition and starting to wait, and reads `scan_exception` after it is set.
     void setScanException()
@@ -225,7 +231,7 @@ public:
             return KernelScan(KernelUtils::unwrapResult(
                 ::scan(
                     state.snapshot.get(),
-                    state.engine.get(),
+                    getEngine(state),
                     predicate.get(),
                     /* schema */nullptr),
                 "scan"));
@@ -234,7 +240,7 @@ public:
         return KernelScan(KernelUtils::unwrapResult(
             ::scan(
                 state.snapshot.get(),
-                state.engine.get(),
+                getEngine(state),
                 /* predicate */nullptr,
                 /* schema */nullptr),
             "scan"));
@@ -245,7 +251,7 @@ public:
         scan = createScan(*kernel_snapshot_state, engine_predicate_exception);
 
         scan_data_iterator = KernelUtils::unwrapResult(
-            ::scan_metadata_iter_init(kernel_snapshot_state->engine.get(), scan.get()),
+            ::scan_metadata_iter_init(getEngine(), scan.get()),
             "scan_metadata_iter_init");
     }
 
@@ -253,7 +259,7 @@ public:
     /// enqueued yet — replaying would emit duplicates to the consumer.
     bool tryRefreshAndRetryScanState(const DB::Exception & e)
     {
-        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
             return false;
         const auto & msg = e.message();
         const bool stale_credentials_error =
@@ -670,10 +676,10 @@ public:
             std::exception_ptr predicate_exception;
             auto totals_scan = createScan(state, predicate_exception);
             KernelScanDataIterator totals_scan_iterator(KernelUtils::unwrapResult(
-                ::scan_metadata_iter_init(state.engine.get(), totals_scan.get()),
+                ::scan_metadata_iter_init(getEngine(state), totals_scan.get()),
                 "scan_metadata_iter_init"));
 
-            Visitor visitor(*this, state.engine.get());
+            Visitor visitor(*this, getEngine(state));
             while (!visitor.stopped && !shutdown.load())
             {
                 bool have_scan_data = KernelUtils::unwrapResult(
@@ -736,7 +742,7 @@ public:
             ::KernelRowIndexArray row_indexes = KernelUtils::unwrapResult(
                 ::row_indexes_from_dv(
                     dv_info_ptr,
-                    kernel_snapshot_state->engine.get(),
+                    getEngine(),
                     KernelUtils::toDeltaString(getTableLocation())),
                 "row_indexes_from_dv");
 
@@ -774,7 +780,7 @@ public:
             KernelUtils::unwrapResult(
                 ::visit_scan_metadata(
                     scan_metadata,
-                    iter->kernel_snapshot_state->engine.get(),
+                    iter->getEngine(),
                     engine_context,
                     Iterator::scanCallback),
                 "visit_scan_metadata");
@@ -925,6 +931,7 @@ private:
     /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
     /// reflects any refresh the SDK performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
+    KernelExternEngine query_engine;
     KernelScan scan;
     KernelScanDataIterator scan_data_iterator;
     std::optional<PartitionPruner> pruner;
@@ -1040,12 +1047,14 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStats() const
 TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
 {
     auto state = getKernelSnapshotState();
+    const auto query_engine = state->createQueryEngine(*helper);
+    auto * engine = query_engine.get() ? query_engine.get() : state->engine.get();
 
     KernelScan fallback_scan;
     fallback_scan = KernelUtils::unwrapResult(
         ::scan(
             state->snapshot.get(),
-            state->engine.get(),
+            engine,
             /* predicate */nullptr,
             /* schema */nullptr),
         "scan");
@@ -1053,7 +1062,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
     KernelScanMetadataIterator fallback_scan_data_iterator;
     fallback_scan_data_iterator = KernelUtils::unwrapResult(
         ::scan_metadata_iter_init(
-            state->engine.get(), fallback_scan.get()),
+            engine, fallback_scan.get()),
         "scan_metadata_iter_init");
 
     struct StatsVisitor
@@ -1124,7 +1133,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
         }
     };
 
-    StatsVisitor visitor(state->engine.get());
+    StatsVisitor visitor(engine);
 
     while (true)
     {
@@ -1174,7 +1183,7 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     DB::UInt128 pre_fingerprint,
     const char * context_for_log) const
 {
-    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
         return false;
     const auto & msg = e.message();
     const bool stale_credentials_error =
@@ -1248,7 +1257,8 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
             "ExpiredToken: forced by delta_kernel_force_stale_token_error failpoint");
     });
 
-    auto * engine_builder = helper_.createBuilder();
+    object_metadata_cache = createObjectMetadataCache();
+    auto * engine_builder = helper_.createReadBuilder(object_metadata_cache);
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
@@ -1270,6 +1280,14 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     scan = KernelUtils::unwrapResult(
         ::scan(snapshot.get(), engine.get(), /* predicate */{}, /* engine_schema */nullptr),
         "scan");
+}
+
+TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQueryEngine(const IKernelHelper & helper_) const
+{
+    if (!helper_.readsThroughObjectStorage())
+        return {};
+    return KernelExternEngine(KernelUtils::unwrapResult(
+        ::builder_build(helper_.createReadBuilder(object_metadata_cache)), "builder_build"));
 }
 
 DB::ObjectIterator TableSnapshot::iterate(

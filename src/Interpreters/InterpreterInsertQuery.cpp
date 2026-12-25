@@ -19,6 +19,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -161,7 +162,8 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_,
+    bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -173,6 +175,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -534,7 +537,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                         col_idx,
                         ColumnWithTypeAndName(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
+                            makeNullableOrLowCardinalityNullable(
+                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
                             query_columns[col_idx].name));
                     nulls_from_source_only[col_idx] = true;
                 }
@@ -914,7 +918,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
@@ -2052,7 +2057,10 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            /* query_snapshot_store */nullptr,
+            /* query_snapshot_participant */nullptr,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }

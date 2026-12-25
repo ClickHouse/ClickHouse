@@ -51,7 +51,7 @@ using KernelExpression = KernelPointerWrapper<::SharedExpression, ::free_kernel_
 
 KernelExternEngine createEngine(const IKernelHelper & helper)
 {
-    return KernelExternEngine(KernelUtils::unwrapResult(::builder_build(helper.createBuilder()), "builder_build"));
+    return KernelExternEngine(KernelUtils::unwrapResult(::builder_build(helper.createReadBuilder()), "builder_build"));
 }
 
 KernelTableChanges createTableChanges(

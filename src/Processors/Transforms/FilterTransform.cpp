@@ -441,7 +441,7 @@ FilterTransform::FilterTransform(
     bool update_row_numbers_info_,
     std::optional<bool> optimize_constant_columns_after_filter_)
     : ISimpleTransform(
-            header_,
+            std::move(header_),
             std::make_shared<const Block>(checkAndRemoveFilterColumn(*transformed_header_, filter_column_name_, remove_filter_column_)),
             true)
     , expression(std::move(expression_))
@@ -450,7 +450,7 @@ FilterTransform::FilterTransform(
     , on_totals(on_totals_)
     , update_row_numbers_info(update_row_numbers_info_)
     , rows_filtered(rows_filtered_)
-    , condition(condition_)
+    , condition(std::move(condition_))
     , transformed_header(*transformed_header_)
     , optimize_constant_columns_after_filter(optimize_constant_columns_after_filter_)
 {

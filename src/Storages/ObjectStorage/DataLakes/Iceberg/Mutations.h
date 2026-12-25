@@ -10,7 +10,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/MutationsInterpreter.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
@@ -33,7 +33,7 @@ void mutate(
     ContextPtr context,
     StoragePtr storage_ptr,
     StorageMetadataPtr storage_metadata,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -44,7 +44,7 @@ void mutate(
 void alter(
     const AlterCommands & params,
     ContextPtr context,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,

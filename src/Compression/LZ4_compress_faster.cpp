@@ -221,7 +221,7 @@ ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW const UInt8 * candidateOfMatch(
 /// The first position at or after `ip` where the data differs from the data at `candidate`, but at most `limit`.
 ALWAYS_INLINE const UInt8 * extendMatch(const UInt8 * ip, const UInt8 * candidate, const UInt8 * limit)
 {
-    while (ip + 8 <= limit)
+    while (limit - ip >= 8)
     {
         const UInt64 diff = load64(ip) ^ load64(candidate);
         if (diff)

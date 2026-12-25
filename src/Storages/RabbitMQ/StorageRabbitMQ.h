@@ -30,6 +30,7 @@ public:
             const ColumnsDescription & columns_,
             const String & comment,
             std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
+            bool use_server_credentials,
             LoadingStrictnessLevel mode);
 
     ~StorageRabbitMQ() override;
@@ -161,7 +162,7 @@ private:
 
 
     static Names parseSettings(String settings_list);
-    static AMQP::ExchangeType defineExchangeType(String exchange_type_);
+    static AMQP::ExchangeType defineExchangeType(const String & exchange_type_);
     static String getTableBasedName(String name, const StorageID & table_id);
 
     ContextMutablePtr addSettings(ContextPtr context) const;
@@ -180,7 +181,7 @@ private:
     bool streamToViews(UInt64 cycle_epoch, bool wait_on_worker);
     bool hasDependencies(const StorageID & table_id);
 
-    static VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
+    static VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode, const ColumnsDescription & columns);
 
     static String getRandomName()
     {

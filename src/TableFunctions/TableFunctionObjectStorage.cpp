@@ -991,7 +991,7 @@ SETTINGS use_native_gcs = 1;
 
 In native mode credentials are resolved via the Google-native mechanisms rather than S3 HMAC keys:
 
-- **Application Default Credentials** (the default when no credentials are given): `GOOGLE_APPLICATION_CREDENTIALS`, the GCE/GKE metadata server, or the `gcloud` SDK configuration.
+- **Application Default Credentials** (the default when no credentials are given): `GOOGLE_APPLICATION_CREDENTIALS`, the GCE/GKE metadata server, or the `gcloud` SDK configuration. A credentials file of the type `impersonated_service_account` makes the client access the bucket as a service account that the credentials in the file are allowed to impersonate, see [Service account impersonation](/concepts/features/configuration/server-config/storing-data#native-gcs-storage-impersonation).
 - **`NOSIGN`**, and **`use_environment_credentials = 0`** — anonymous access (public buckets and the GCS emulator). A named collection that only specifies a `url` is anonymous, because that is what `use_environment_credentials = 0` means and named collections default it to `0`.
 - **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`** — a Google "authorized user" refresh-token triple. The access token minted from it is renewed as it nears expiry, so it is also usable by a long-lived disk.
 - Those are the authentication modes supported by the SQL surface. Service-account keys are supported by server-configured GCS disks.
@@ -1805,7 +1805,7 @@ Every attribute of a file is optional in the SFTP protocol, and what a server ha
 - `sftp_throw_on_zero_files_match` — throw an error if a glob matches no files. Disabled by default.
 - `schema_inference_use_cache_for_sftp` — use the cache of inferred schemas. Enabled by default.
 
-The servers that queries can connect to are restricted with [remote_url_allow_hosts](/reference/settings/server-settings/settings/network#remote_url_allow_hosts), and the function requires the `READ ON SFTP` privilege.
+The servers that queries can connect to are restricted with [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), and the function requires the `READ ON SFTP` privilege.
 
 ## Related {#related}
 

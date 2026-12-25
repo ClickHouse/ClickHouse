@@ -88,6 +88,13 @@ private:
     bool allow_variable_number_of_columns;
     bool is_header_detected = false;
 
+    /// For `countRows`: the number of rows to skip with `skipRow` before `skipRows` of the reader is called again.
+    /// It is one row (the row it has stopped at) after a call that has skipped many rows. After the calls
+    /// that have skipped a few rows or none, it is also one more row, then two, then twice as many every time,
+    /// so that the calls cost little where they do not help.
+    size_t rows_to_skip_one_by_one = 0;
+    size_t next_rows_to_skip_one_by_one = 1;
+
     /// Created by `readRows`, when the mapping of the columns is known and the input has more than a few rows.
     std::unique_ptr<DelimitedTextBatchReader> batch_reader;
 };
@@ -154,6 +161,12 @@ public:
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method skipRow is not implemented for format reader");
     }
+
+    /// Skips several whole rows at once, at most `max_rows`, and returns their number, if the format finds the ends
+    /// of many rows faster than `skipRow` finds the end of each. It is called at the start of a row and leaves
+    /// the position right after the last skipped row. It can skip fewer rows than there are, or none:
+    /// the next row is then skipped with `skipRow`.
+    virtual size_t skipRows(size_t /*max_rows*/) { return 0; }
 
     /// Skip delimiters, if any.
     virtual void skipPrefixBeforeHeader() {}

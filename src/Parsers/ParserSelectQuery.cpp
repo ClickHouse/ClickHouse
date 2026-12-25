@@ -852,14 +852,20 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (!exp_elem.parse(pos, limit_length, expected))
                 return false;
 
+            /// `OFFSET k` before this `LIMIT` is the query-level offset (`DISTINCT ON (x) ... OFFSET k LIMIT n`),
+            /// and a second one would replace it.
             if (s_comma.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 limit_offset = limit_length;
                 if (!exp_elem.parse(pos, limit_length, expected))
                     return false;
             }
             else if (s_offset.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 if (!exp_elem.parse(pos, limit_offset, expected))
                     return false;
             }

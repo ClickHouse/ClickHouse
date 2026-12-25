@@ -91,6 +91,9 @@ private:
     {
         KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_);
 
+        [[nodiscard]] KernelExternEngine createQueryEngine(const IKernelHelper & helper_) const;
+
+        ObjectMetadataCachePtr object_metadata_cache;
         KernelExternEngine engine;
         KernelSnapshot snapshot;
         KernelScan scan;

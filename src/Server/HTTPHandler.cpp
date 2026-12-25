@@ -1574,6 +1574,11 @@ void HTTPHandler::processQuery(
                 if (used_output.out_holder->isCanceled())
                     return;
 
+                /// The format was finalized before the query failed (it was killed while the format wrote its epilogue),
+                /// so the exception can't be written into it anymore. `trySendExceptionToClient` sends it instead.
+                if (!framing && current_output_format.isFinalized())
+                    return;
+
                 bool with_stacktrace = (params.getParsed<bool>("stacktrace", false) && server.config().getBool("enable_http_stacktrace", true));
                 ExecutionStatus status = ExecutionStatus::fromCurrentException("", with_stacktrace);
 
