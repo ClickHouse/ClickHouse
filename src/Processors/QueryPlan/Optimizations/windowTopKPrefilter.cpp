@@ -1,4 +1,3 @@
-#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/IFunction.h>
@@ -9,6 +8,7 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
@@ -180,7 +180,7 @@ void windowTopKPrefilter(QueryPlan::Node & node, QueryPlan::Nodes &, const Query
     NameSet ranking_columns;
     for (const auto & window_function : window_step->getWindowFunctions())
     {
-        if (!window_function.aggregate_function || !isBoundableRankingFunction(window_function.aggregate_function->getName()))
+        if (!window_function.general_function || !isBoundableRankingFunction(window_function.general_function->getName()))
             return;
         ranking_columns.insert(window_function.column_name);
     }
