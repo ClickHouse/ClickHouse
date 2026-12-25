@@ -7,6 +7,9 @@ TABLE_ALREADY_EXISTS
 OK
 2
 ['c:definer']
+-- the same DROP while a failing statement holds the clone
+TABLE_ALREADY_EXISTS
+['c:definer']
 -- an object that names the clone while a failing statement holds it
 TABLE_ALREADY_EXISTS
 3

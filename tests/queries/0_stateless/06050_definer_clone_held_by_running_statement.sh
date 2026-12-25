@@ -46,7 +46,7 @@ resume()
     cat "$out"
 }
 
-for u in b c d e; do
+for u in b c d e f; do
     ${CLICKHOUSE_CLIENT} -q "CREATE USER ${p}_$u IN memory"
 done
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT, INSERT ON $db.* TO ${p}_c"
@@ -71,6 +71,14 @@ ${CLICKHOUSE_CLIENT} -q "INSERT INTO $db.src VALUES (2)"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM $db.mv_c"
 clones
 
+echo "-- the same DROP while a failing statement holds the clone"
+${CLICKHOUSE_CLIENT} -q "CREATE VIEW $db.o DEFINER = ${p}_f SQL SECURITY DEFINER AS SELECT 1 AS x"
+start_paused mv_f f
+${CLICKHOUSE_CLIENT} -q "DROP TABLE $db.o"
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE $db.mv_f (x Int32) ENGINE = Memory"
+resume
+clones
+
 echo "-- an object that names the clone while a failing statement holds it"
 start_paused mv_d d
 ${CLICKHOUSE_CLIENT} -q "CREATE VIEW $db.w DEFINER = \`${p}_d:definer\` SQL SECURITY DEFINER AS SELECT 3 AS x"
@@ -87,8 +95,8 @@ resume
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $memory_db.w"
 clones
 
-${CLICKHOUSE_CLIENT} -q "DROP TABLE $db.mv_c, $db.w, $db.mv_b, $db.mv_d, $db.mv_e, $db.src"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE $db.mv_c, $db.w, $db.mv_b, $db.mv_d, $db.mv_e, $db.mv_f, $db.src"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE $memory_db"
-for u in b c d e; do
+for u in b c d e f; do
     ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${p}_$u, \`${p}_$u:definer\`"
 done
