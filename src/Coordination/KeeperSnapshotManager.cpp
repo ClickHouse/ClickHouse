@@ -2246,8 +2246,9 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
         out_stats.num_children = num_children;
 
-    if (!path.starts_with('/') || path.starts_with("//") || (path.size() > 1 && path.ends_with('/')))
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot is not normalized", path);
+    /// `//b` is accepted: a client can create it, as a child of the root.
+    if (!path.starts_with('/') || (path.size() > 1 && path.ends_with('/')))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot does not start with '/' or ends with '/'", path);
     if (path == "/" && (out_stats.isEphemeral() || out_stats.isTTL()))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,

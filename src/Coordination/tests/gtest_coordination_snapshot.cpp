@@ -3047,14 +3047,18 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
 
     /// The snapshot is not compressed, so its bytes can be changed. Its format does not depend on the storage
     /// implementation: write it from the in-memory one, and load it into the tested one.
+    const auto serialize_storage = [&](DB::KeeperStorage & storage)
+    {
+        const DB::KeeperStorageSnapshot snapshot(&storage, 0, nullptr, DB::SnapshotVersion::V9);
+        DB::WriteBufferFromOwnString out;
+        DB::KeeperStorageSnapshot::serialize(snapshot, out, this->keeper_context);
+        return out.str();
+    };
     const auto write_snapshot = [&](auto && change_nodes)
     {
         const auto storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
         change_nodes(*storage->nodes_storage);
-        const DB::KeeperStorageSnapshot snapshot(storage.get(), 0, nullptr, DB::SnapshotVersion::V9);
-        DB::WriteBufferFromOwnString out;
-        DB::KeeperStorageSnapshot::serialize(snapshot, out, this->keeper_context);
-        return out.str();
+        return serialize_storage(*storage);
     };
     const auto add_node = [](DB::KeeperNodesStorage & nodes, std::string_view path, const Stats & stats = {})
     {
@@ -3152,7 +3156,7 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
             nodes.removeCommittedNode("/a");
             add_node(nodes, "xa");
         }),
-        "Node path xa of the snapshot is not normalized");
+        "Node path xa of the snapshot does not start with '/' or ends with '/'");
 
     /// A path is written as its length and its bytes.
     const auto snapshot_with_path = [&](std::initializer_list<std::string_view> written_paths, std::string_view from, std::string_view to)
@@ -3167,10 +3171,20 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
             to);
     };
     expect_corrupted(snapshot_with_path({"/node"}, "\x05/node", std::string_view("\x00", 1)), "Snapshot contains an empty node path");
-    expect_corrupted(snapshot_with_path({"/a", "/aZ"}, "\x03/aZ", "\x03/a/"), "Node path /a/ of the snapshot is not normalized");
-    expect_corrupted(snapshot_with_path({"/Z"}, "\x02/Z", "\x02//"), "Node path // of the snapshot is not normalized");
-    /// `/b` and `//b` have the same parent and the same base name.
-    expect_corrupted(snapshot_with_path({"/b", "/Zb"}, "\x03/Zb", "\x03//b"), "Node path //b of the snapshot is not normalized");
+    expect_corrupted(snapshot_with_path({"/a", "/aZ"}, "\x03/aZ", "\x03/a/"), "Node path /a/ of the snapshot does not start with '/' or ends with '/'");
+    expect_corrupted(snapshot_with_path({"/Z"}, "\x02/Z", "\x02//"), "Node path // of the snapshot does not start with '/' or ends with '/'");
+
+    /// Keeper accepts a request to create `//b`, so a snapshot with this path is not malformed.
+    {
+        const auto written_storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+        const auto create_request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
+        create_request->path = "//b";
+        written_storage->preprocessRequest(create_request, /*session_id=*/1, /*time=*/0, /*commit_zxid=*/1, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = written_storage->processRequest(create_request, /*session_id=*/1, /*commit_zxid=*/1);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Coordination::Error::ZOK);
+        EXPECT_TRUE(load_snapshot(serialize_storage(*written_storage))->nodes_storage->getCommittedNodeSimple("//b", /*out_stats=*/nullptr, /*out_data=*/nullptr));
+    }
 
     /// The in-memory storage keeps one of two nodes with the same path.
     const std::string snapshot_with_repeated_path = snapshot_with_path({"/b", "/Z"}, "\x02/Z", "\x02/b");
