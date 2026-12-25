@@ -101,6 +101,17 @@ SELECT 'lightweight selected', arraySort(groupArray(id)) FROM mut_tz_in_lightwei
 DELETE FROM mut_tz_in_lightweight WHERE time IN ('2000-01-01 01:00:00');
 SELECT 'lightweight survivors', arraySort(groupArray(id)) FROM mut_tz_in_lightweight;
 
+-- An ALIAS column is computed when the mutation runs, in the server timezone, so its
+-- literal is left as written, to be read in that timezone too.
+DROP TABLE IF EXISTS mut_tz_in_computed SYNC;
+CREATE TABLE mut_tz_in_computed (id UInt32, s String, time DateTime ALIAS toDateTime(s)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO mut_tz_in_computed (id, s) SELECT number + 1, ['2000-01-01 01:00:00', '2000-06-01 01:00:00'][number % 2 + 1] FROM numbers(6);
+SELECT 'in computed selected', arraySort(groupArray(id)) FROM mut_tz_in_computed WHERE time IN ('2000-01-01 01:00:00');
+ALTER TABLE mut_tz_in_computed DELETE WHERE id IN (1, 2) AND time IN ('2000-01-01 01:00:00');
+ALTER TABLE mut_tz_in_computed DELETE WHERE id IN (3, 4) AND mut_tz_in_computed.time = '2000-01-01 01:00:00';
+ALTER TABLE mut_tz_in_computed DELETE WHERE id IN (5, 6) AND mut_tz_in_computed.time IN tuple('2000-01-01 01:00:00');
+SELECT 'in computed survivors', arraySort(groupArray(id)) FROM mut_tz_in_computed;
+
 -- An empty list has no literal to rewrite: no error, and no row is affected.
 DROP TABLE IF EXISTS mut_tz_in_empty SYNC;
 CREATE TABLE mut_tz_in_empty (id UInt32, time DateTime) ENGINE = MergeTree ORDER BY id;
@@ -285,6 +296,7 @@ DROP TABLE mut_tz_qual_in SYNC;
 DROP TABLE mut_tz_db_qual SYNC;
 DROP TABLE mut_tz_in_dt64 SYNC;
 DROP TABLE mut_tz_in_lightweight SYNC;
+DROP TABLE mut_tz_in_computed SYNC;
 DROP TABLE mut_tz_in_empty SYNC;
 DROP TABLE mut_tz_in_explicit SYNC;
 DROP TABLE mut_tz_sub SYNC;

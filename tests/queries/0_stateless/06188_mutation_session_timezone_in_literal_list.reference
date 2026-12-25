@@ -20,6 +20,8 @@ in dt64 selected	[1]
 in dt64 survivors	[9]
 lightweight selected	[1]
 lightweight survivors	[9]
+in computed selected	[1,3,5]
+in computed survivors	[2,4,6]
 in empty selected	[]
 in empty survivors	[1,9]
 in empty rewritten	0

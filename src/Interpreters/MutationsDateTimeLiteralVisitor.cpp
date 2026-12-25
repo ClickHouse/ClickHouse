@@ -98,7 +98,7 @@ DataTypePtr getDateTimeColumnType(
 
         /// A `Tuple(time DateTime)` element is not a real column, so only a subcolumn lookup sees `x.time`.
         if (auto resolved = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-            return eligibleDateTimeType(resolved->type);
+            return offset != 0 && columns.hasAlias(column_name) ? nullptr : eligibleDateTimeType(resolved->type);
     }
     return nullptr;
 }
@@ -284,7 +284,8 @@ bool tryWrapInLiterals(
         return false;
 
     /// A set value would drop an alias, and fits only the column itself, not a lambda parameter or alias of its name.
-    const bool use_set_values = !bound_by_name && right->tryGetAlias().empty();
+    /// An `ALIAS` column is computed when the mutation runs, in the same server timezone as a string left as written.
+    const bool use_set_values = !bound_by_name && !columns.hasAlias(id->name()) && right->tryGetAlias().empty();
     /// Any other string is wrapped only under these operators and for a column found by its whole name, else kept as written.
     const auto wrap_type = wrapping_in_functions.contains(function.name) ? getDateTimeColumnType(id->name(), columns) : nullptr;
 
