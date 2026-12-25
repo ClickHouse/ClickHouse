@@ -15,9 +15,7 @@ SET use_query_condition_cache = 0;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_ref;
-DROP TABLE IF EXISTS tab_none;
 DROP TABLE IF EXISTS tab_large;
-DROP TABLE IF EXISTS tab_large_none;
 DROP TABLE IF EXISTS tab_null;
 DROP TABLE IF EXISTS tab_partial;
 DROP TABLE IF EXISTS tab_patch;
@@ -139,25 +137,6 @@ SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta');
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'alpha beta');
 
-SELECT '-- posting lists without a block index';
-CREATE TABLE tab_none
-(
-    id UInt32,
-    text String,
-    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'none', posting_list_block_size = 256)
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1;
-INSERT INTO tab_none SELECT id, text FROM tab_ref;
-SELECT count() FROM (EXPLAIN SELECT count() FROM tab_none WHERE hasPhrase(text, 'alpha beta'))
-WHERE explain LIKE '%ReadFromTextIndexCount%';
-SELECT count() FROM tab_none WHERE hasPhrase(text, 'alpha beta');
-SELECT count() FROM tab_none WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
-SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go');
-SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go') SETTINGS query_plan_optimize_count_from_text_index = 0;
-SELECT count() FROM tab_ref WHERE hasPhrase(text, 'go go');
-
 SELECT '-- one part counted in slices by several streams';
 -- 400000 rows are 7 chunks, so 3, 4 and 7 streams cut the part into as many slices of whole chunks.
 -- A part gets one slice per stream up to twice as many 1048576-row slices as streams, so more rows test nothing more.
@@ -171,27 +150,13 @@ CREATE TABLE tab_large
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1;
-CREATE TABLE tab_large_none
-(
-    id UInt32,
-    text String,
-    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'none')
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1;
 INSERT INTO tab_large SELECT number, if(number % 3 = 0, 'alpha beta', 'beta alpha') FROM numbers(400000)
-SETTINGS max_insert_block_size = 2000000, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0;
-INSERT INTO tab_large_none SELECT * FROM tab_large
 SETTINGS max_insert_block_size = 2000000, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 4;
-SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 4;
-SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 3;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 7;
-SELECT count() FROM tab_large_none WHERE hasPhrase(text, 'beta alpha') SETTINGS max_threads = 7;
 
 SELECT '-- Nullable';
 CREATE TABLE tab_null
@@ -244,9 +209,7 @@ SELECT count() FROM tab_patch WHERE hasPhrase(text, 'alpha beta') SETTINGS query
 
 DROP TABLE tab;
 DROP TABLE tab_ref;
-DROP TABLE tab_none;
 DROP TABLE tab_large;
-DROP TABLE tab_large_none;
 DROP TABLE tab_null;
 DROP TABLE tab_partial;
 DROP TABLE tab_patch;

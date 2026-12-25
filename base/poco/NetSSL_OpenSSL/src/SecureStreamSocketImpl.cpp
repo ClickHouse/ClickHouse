@@ -312,12 +312,6 @@ void SecureStreamSocketImpl::setBioMethod(const BIO_METHOD * method)
 }
 
 
-void SecureStreamSocketImpl::setMutex(std::unique_ptr<SecureSocketImpl::RecursiveMutex> mutex)
-{
-    _impl.setMutex(std::move(mutex));
-}
-
-
 void SecureStreamSocketImpl::setIndependentReadWrite(bool flag)
 {
     _impl.setIndependentReadWrite(flag);

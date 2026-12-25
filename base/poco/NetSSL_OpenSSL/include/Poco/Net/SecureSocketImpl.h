@@ -26,7 +26,6 @@
 #include "Poco/Net/Session.h"
 #include "Poco/Net/SocketImpl.h"
 
-#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -239,16 +238,6 @@ namespace Net
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
 
-        struct RecursiveMutex
-        {
-            virtual ~RecursiveMutex() = default;
-            virtual void lock() = 0;
-            virtual void unlock() = 0;
-        };
-
-        void setMutex(std::unique_ptr<RecursiveMutex> mutex);
-        /// Replace the lock guarding SSL operations.
-
         void setIndependentReadWrite(bool flag);
         /// Let `receiveBytes` and `sendBytes` progress independently when two callers use the
         /// socket concurrently, one reading and one writing, as a full-duplex relay does.
@@ -286,12 +275,12 @@ namespace Net
         /// Returns true iff the given host name is the local host
         /// (either "localhost" or "127.0.0.1").
 
-        std::unique_lock<RecursiveMutex> * unlockWhileWaitingFor(int sslError, std::unique_lock<RecursiveMutex> & lock) const;
+        std::unique_lock<std::recursive_mutex> * unlockWhileWaitingFor(int sslError, std::unique_lock<std::recursive_mutex> & lock) const;
         /// The lock to release while waiting to retry an operation that failed with sslError, if any.
 
         bool mustRetry(
             int rc, int sslError, int socketError, Poco::Timespan & remaining_time,
-            std::unique_lock<RecursiveMutex> * unlockWhileWaiting = nullptr, bool unbounded = false);
+            std::unique_lock<std::recursive_mutex> * unlockWhileWaiting = nullptr, bool unbounded = false);
         /// Returns true if the last operation should be retried,
         /// otherwise false.
         ///
@@ -345,16 +334,7 @@ namespace Net
         /// Returns the BIO_METHOD to use for the SSL transport BIO.
         /// Falls back to `BIO_s_socket()` when no custom method was set via `setBioMethod`.
 
-        struct StdRecursiveMutex final : RecursiveMutex
-        {
-            void lock() override { _m.lock(); }
-            void unlock() override { _m.unlock(); }
-            std::recursive_mutex _m;
-        };
-
-        using ScopedLock = std::lock_guard<RecursiveMutex>;
-
-        mutable std::unique_ptr<RecursiveMutex> _mutex{std::make_unique<StdRecursiveMutex>()};
+        mutable std::recursive_mutex _mutex;
         SSL * _pSSL; // GUARDED_BY _mutex
         Poco::AutoPtr<SocketImpl> _pSocket;
         Context::Ptr _pContext;
