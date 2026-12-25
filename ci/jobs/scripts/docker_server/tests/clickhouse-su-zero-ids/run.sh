@@ -1,8 +1,33 @@
 #!/bin/bash
+# Verify that `clickhouse su` treats a numeric UID/GID 0 as an ID even when no account has it,
+# and that an unknown user or group name is an error instead of a fallback to root.
 set -eo pipefail
 
-docker run --rm -i --network none --user 0:0 --entrypoint /bin/sh "$1" -se <<'SH'
+image="$1"
+
+tools_dir=""
+busybox_cid=""
+trap '[ -z "$busybox_cid" ] || docker rm -f "$busybox_cid" > /dev/null; rm -rf ${tools_dir:+"$tools_dir"}' EXIT
+
+# The default image is built `FROM scratch` and has neither a shell nor `id`:
+# mount a statically linked busybox with the applets the test needs and put it first in `PATH`.
+shell_args=(--entrypoint /bin/sh)
+if ! docker run --rm --entrypoint /bin/sh "$image" -c true > /dev/null 2>&1; then
+    tools_dir="$(mktemp -d)"
+    busybox_cid="$(docker create busybox:musl)"
+    docker cp "$busybox_cid:/bin/busybox" "$tools_dir/busybox"
+    docker rm -f "$busybox_cid" > /dev/null
+    busybox_cid=""
+    for applet in sh id printf; do
+        ln -s busybox "$tools_dir/$applet"
+    done
+    chmod 755 "$tools_dir" "$tools_dir/busybox"
+    shell_args=(-v "$tools_dir":/busybox:ro --entrypoint /busybox/sh -e PATH=/busybox:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)
+fi
+
+docker run --rm -i --network none --user 0:0 "${shell_args[@]}" "$image" -se <<'SH'
 # Restrict account lookups to files so NSS cannot synthesize an entry for root.
+# The `FROM scratch` image uses `musl`, which reads the files directly.
 printf 'passwd: files\ngroup: files\n' > /etc/nsswitch.conf
 : > /etc/passwd
 : > /etc/group
