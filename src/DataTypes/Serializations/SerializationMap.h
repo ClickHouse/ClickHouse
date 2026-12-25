@@ -25,6 +25,9 @@ private:
     /// 'nested' is an Array(Tuple(key_type, value_type))
     SerializationPtr nested_serialization;
     MergeTreeMapSerializationVersion serialization_version;
+    /// True when the backing part carries `map_normalize_keys` and this `Map` has `String` keys
+    /// (strictly ascending unique UTF-8 keys in each row/bucket).
+    bool normalized_keys;
 
     /// Version of the on-disk format for the Map buckets info stream.
     /// This stream stores the number of buckets and optional per-column
@@ -40,17 +43,24 @@ private:
         const DataTypePtr & key_type_,
         const DataTypePtr & value_type_,
         const SerializationPtr & nested_serialization_,
-        MergeTreeMapSerializationVersion serialization_version_);
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_ = false);
 
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, MergeTreeMapSerializationVersion serialization_version_);
+    static UInt128 getHash(
+        const SerializationPtr & nested_,
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_ = false);
     static SerializationPtr create(
         const SerializationPtr & key_serialization_,
         const SerializationPtr & value_serialization_,
         const DataTypePtr & key_type_,
         const DataTypePtr & value_type_,
         const SerializationPtr & nested_serialization_,
-        MergeTreeMapSerializationVersion serialization_version_);
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_ = false);
+
+    bool hasNormalizedKeys() const { return normalized_keys; }
 
     bool supportsPooling() const override { return nested_serialization->supportsPooling(); }
 

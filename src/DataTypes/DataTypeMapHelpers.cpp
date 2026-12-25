@@ -1,21 +1,40 @@
 #include <DataTypes/DataTypeMapHelpers.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/LowCardinalityValueIndex.h>
+#include <Core/Block.h>
 #include <Core/CompareHelper.h>
+#include <Core/NamesAndTypes.h>
+#include <DataTypes/DataTypeMap.h>
+#include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <base/memcmpSmall.h>
+#include <base/sort.h>
+
+#include <algorithm>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 namespace
 {
@@ -206,15 +225,100 @@ bool tryFindKeyPositionsLowCardinality(
     return true;
 }
 
+/// Fast lookup for strictly ascending unique UTF-8 `ColumnString` keys (guaranteed when a part
+/// carries the `map_normalize_keys` stamp). Because duplicate keys are absent, a cross-row
+/// relative-offset prediction is exact (O(1) on schema-stable rows) and narrows any miss before
+/// choosing early-exit linear scan (small slices) or `lower_bound` binary search (wide slices).
+void findKeyPositionsStringSorted(
+    const ColumnString & keys_column,
+    ColumnArray::OffsetsView offsets,
+    std::string_view target,
+    size_t start,
+    size_t end,
+    PaddedPODArray<size_t> & matched_positions)
+{
+    constexpr size_t BINARY_SEARCH_THRESHOLD = 16;
+    const size_t num_rows = end - start;
+    matched_positions.resize(num_rows);
+    size_t prev_rel = 0;
+
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        const size_t row = start + i;
+        const size_t row_begin = offsets[ssize_t(row) - 1];
+        const size_t row_end = offsets[row];
+        const size_t row_len = row_end - row_begin;
+        if (row_len == 0)
+        {
+            matched_positions[i] = KEY_NOT_FOUND;
+            continue;
+        }
+
+        size_t lo = row_begin;
+        size_t hi = row_end;
+        if (prev_rel < row_len)
+        {
+            const size_t cand_pos = row_begin + prev_rel;
+            const int cmp = keys_column.getDataAt(cand_pos).compare(target);
+            if (cmp == 0)
+            {
+                matched_positions[i] = cand_pos;
+                continue;
+            }
+            if (cmp < 0)
+                lo = cand_pos + 1;
+            else
+                hi = cand_pos;
+        }
+
+        size_t found = KEY_NOT_FOUND;
+        if (hi - lo < BINARY_SEARCH_THRESHOLD)
+        {
+            for (size_t pos = lo; pos < hi; ++pos)
+            {
+                const int cmp = keys_column.getDataAt(pos).compare(target);
+                if (cmp >= 0)
+                {
+                    if (cmp == 0)
+                    {
+                        found = pos;
+                        prev_rel = pos - row_begin;
+                    }
+                    break;
+                }
+            }
+        }
+        else
+        {
+            const size_t search_end = hi;
+            while (lo < hi)
+            {
+                const size_t mid = lo + ((hi - lo) >> 1);
+                if (keys_column.getDataAt(mid) < target)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo < search_end && keys_column.getDataAt(lo) == target)
+            {
+                found = lo;
+                prev_rel = lo - row_begin;
+            }
+        }
+        matched_positions[i] = found;
+    }
+}
+
 /// Dispatches to the appropriate specialized matcher based on the key column type,
-/// then calls findKeyPositions with that matcher.
+/// then calls findKeyPositions (or findKeyPositionsStringSorted when keys are normalized).
 void findKeyPositionsDispatch(
     const IColumn & keys_column,
     ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
-    PaddedPODArray<size_t> & matched_positions)
+    PaddedPODArray<size_t> & matched_positions,
+    bool sorted_keys)
 {
     TypeIndex type_id = keys_column.getDataType();
 
@@ -265,6 +369,11 @@ void findKeyPositionsDispatch(
             const auto & typed_col = assert_cast<const ColumnString &>(keys_column);
             const auto & key_col = assert_cast<const ColumnString &>(key);
             auto key_ref = key_col.getDataAt(0);
+            if (sorted_keys)
+            {
+                findKeyPositionsStringSorted(typed_col, offsets, key_ref, start, end, matched_positions);
+                return;
+            }
             KeyMatcherString matcher{typed_col.getChars(), typed_col.getOffsets(), key_ref.data(), key_ref.size()};
             findKeyPositions(offsets, matcher, start, end, matched_positions);
             return;
@@ -550,7 +659,8 @@ void extractKeyValueFromMap(
     const IColumn & key,
     IColumn & result,
     size_t start,
-    size_t end)
+    size_t end,
+    bool sorted_keys)
 {
     const auto & array_column = assert_cast<const ColumnArray &>(nested_column);
     const auto & tuple_column = assert_cast<const ColumnTuple &>(array_column.getData());
@@ -560,7 +670,7 @@ void extractKeyValueFromMap(
 
     /// Phase 1: find the position of the requested key in each row.
     PaddedPODArray<size_t> matched_positions;
-    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions);
+    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions, sorted_keys);
 
     /// Phase 2: extract values at the matched positions.
     extractValuesDispatch(values_column, result, matched_positions);
@@ -586,6 +696,211 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     auto map_column_name = column_name.substr(0, pos);
     auto serialized_key = column_name.substr(pos + map_key_marker.size());
     return std::pair{std::move(map_column_name), std::move(serialized_key)};
+}
+
+namespace
+{
+
+struct MapKeyEntry
+{
+    const UInt8 * data;
+    size_t size;
+    size_t pos;
+};
+
+/// Normalize a monotonic row `[begin, end)` in linear time without sorting:
+/// - strictly ascending: bulk `iota`
+/// - weakly ascending (sorted with duplicates): forward keep-first deduplication
+/// - weakly descending (reversed, with or without duplicates): reverse keep-first deduplication
+/// Returns false when the row is not monotonic and needs sorting.
+bool tryNormalizeMonotonicRow(
+    const ColumnString & keys,
+    size_t begin,
+    size_t end,
+    ColumnUInt64::Container & positions)
+{
+    const size_t len = end - begin;
+    if (len <= 1)
+    {
+        if (len == 1)
+            positions.push_back(begin);
+        return true;
+    }
+
+    size_t i = begin + 1;
+    int first_cmp = 0;
+    while (i < end)
+    {
+        first_cmp = keys.compareAt(i - 1, i, keys, 1);
+        if (first_cmp >= 0)
+            break;
+        ++i;
+    }
+
+    if (i == end)
+    {
+        const size_t old_size = positions.size();
+        positions.resize(old_size + len);
+        iota(positions.data() + old_size, len, static_cast<UInt64>(begin));
+        return true;
+    }
+
+    if (first_cmp == 0)
+    {
+        size_t j = i + 1;
+        while (j < end && keys.compareAt(j - 1, j, keys, 1) <= 0)
+            ++j;
+        if (j == end)
+        {
+            positions.push_back(begin);
+            for (size_t k = begin + 1; k < end; ++k)
+                if (keys.compareAt(k - 1, k, keys, 1) != 0)
+                    positions.push_back(k);
+            return true;
+        }
+    }
+
+    if (i == begin + 1)
+    {
+        size_t j = begin + 2;
+        while (j < end && keys.compareAt(j - 1, j, keys, 1) >= 0)
+            ++j;
+        if (j == end)
+        {
+            /// Scanning right-to-left and keeping positions where `idx == begin` or `keys[idx - 1] != keys[idx]`
+            /// emits the earliest occurrence of each distinct key in strictly ascending order.
+            for (size_t k = end; k > begin; --k)
+            {
+                const size_t idx = k - 1;
+                if (idx == begin || keys.compareAt(idx - 1, idx, keys, 1) != 0)
+                    positions.push_back(idx);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+ColumnPtr normalizeMapRows(const ColumnPtr & column, const ColumnMap & map)
+{
+    ColumnPtr full_keys_ptr = map.getNestedData().getColumnPtr(0)->convertToFullIfWrapped();
+    const auto & keys = checkAndGetColumn<ColumnString>(*full_keys_ptr);
+    const auto & offsets = map.getNestedColumn().getOffsets();
+
+    auto is_canonical = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin + 1; i < end; ++i)
+            if (keys.compareAt(i - 1, i, keys, 1) >= 0)
+                return false;
+        return true;
+    };
+
+    size_t first_unordered = 0;
+    while (first_unordered < offsets.size() && is_canonical(offsets[ssize_t(first_unordered) - 1], offsets[first_unordered]))
+        ++first_unordered;
+    if (first_unordered == offsets.size())
+        return column;
+
+    auto perm = ColumnUInt64::create();
+    auto & positions = perm->getData();
+    positions.reserve(keys.size());
+    auto new_offsets = ColumnArray::ColumnOffsets::create(offsets.size());
+    auto & new_offsets_data = new_offsets->getData();
+
+    /// Copy already-canonical prefix in bulk before normalizing from `first_unordered`.
+    if (first_unordered > 0)
+    {
+        const size_t prefix_elems = offsets[first_unordered - 1];
+        if (prefix_elems > 0)
+        {
+            positions.resize(prefix_elems);
+            iota(positions.data(), prefix_elems, UInt64(0));
+        }
+        std::copy_n(offsets.data(), first_unordered, new_offsets_data.data());
+    }
+
+    const UInt8 * key_chars = keys.getChars().data();
+    const auto & key_offsets = keys.getOffsets();
+    PODArrayWithStackMemory<MapKeyEntry, 4096> row_entries;
+
+    /// `::stableSort` preserves original order on equal keys, so the first occurrence supplies the value.
+    auto entry_less = [](const MapKeyEntry & lhs, const MapKeyEntry & rhs)
+    {
+        return memcmpSmallAllowOverflow15(lhs.data, lhs.size, rhs.data, rhs.size) < 0;
+    };
+
+    for (size_t row = first_unordered; row < offsets.size(); ++row)
+    {
+        const size_t begin = offsets[ssize_t(row) - 1];
+        const size_t end = offsets[row];
+        if (!tryNormalizeMonotonicRow(keys, begin, end, positions))
+        {
+            const size_t len = end - begin;
+            row_entries.resize(len);
+            for (size_t i = 0; i < len; ++i)
+            {
+                const size_t str_begin = key_offsets[ssize_t(begin + i) - 1];
+                row_entries[i] = {key_chars + str_begin, key_offsets[begin + i] - str_begin, begin + i};
+            }
+            ::stableSort(row_entries.begin(), row_entries.end(), entry_less);
+            for (size_t k = 0; k < len; ++k)
+                if (k == 0 || !memequalSmallAllowOverflow15(row_entries[k].data, row_entries[k].size, row_entries[k - 1].data, row_entries[k - 1].size))
+                    positions.push_back(row_entries[k].pos);
+        }
+        new_offsets_data[row] = positions.size();
+    }
+
+    const auto & values = map.getNestedData().getColumn(1);
+    return ColumnMap::create(keys.index(*perm, 0), values.index(*perm, 0), std::move(new_offsets));
+}
+
+ColumnPtr normalizeMapColumnImpl(const ColumnPtr & column, const IDataType & type)
+{
+    if (const auto * col_const = typeid_cast<const ColumnConst *>(column.get()))
+    {
+        auto normalized = normalizeMapColumnImpl(col_const->getDataColumnPtr(), type);
+        if (normalized.get() == col_const->getDataColumnPtr().get())
+            return column;
+        return ColumnConst::create(normalized, col_const->size());
+    }
+    if (const auto * col_sparse = typeid_cast<const ColumnSparse *>(column.get()))
+    {
+        auto normalized = normalizeMapColumnImpl(col_sparse->getValuesPtr(), type);
+        if (normalized.get() == col_sparse->getValuesPtr().get())
+            return column;
+        return ColumnSparse::create(normalized, col_sparse->getOffsetsPtr(), col_sparse->size());
+    }
+    if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    {
+        auto normalized = normalizeMapColumnImpl(col_replicated->getNestedColumn(), type);
+        if (normalized.get() == col_replicated->getNestedColumn().get())
+            return column;
+        return ColumnReplicated::create(normalized, col_replicated->getIndexesColumn());
+    }
+
+    const auto * map = typeid_cast<const ColumnMap *>(column.get());
+    if (!map)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ColumnMap for {}, got {}", type.getName(), column->getName());
+
+    return normalizeMapRows(column, *map);
+}
+
+}
+
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type)
+{
+    if (!column || !DataTypeMap::isNormalizableMapType(type))
+        return column;
+
+    return normalizeMapColumnImpl(column, type);
+}
+
+void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns)
+{
+    for (auto & col : block)
+        if (col.column && col.type && DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
+            col.column = normalizeMapColumnImpl(col.column, *col.type);
 }
 
 }

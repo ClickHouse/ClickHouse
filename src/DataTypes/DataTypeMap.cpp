@@ -120,14 +120,22 @@ Field DataTypeMap::getDefault() const
     return Map();
 }
 
+bool DataTypeMap::isNormalizableMapType(const IDataType & type)
+{
+    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+    return map && isString(map->getKeyType());
+}
+
 SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings & settings) const
 {
     SerializationPtr key_serialization;
     SerializationPtr value_serialization;
     if (settings.propagate_types_serialization_versions_to_nested_types)
     {
-        key_serialization = key_type->getSerialization(settings);
-        value_serialization = value_type->getSerialization(settings);
+        auto nested_settings = settings;
+        nested_settings.map_normalize_keys = false;
+        key_serialization = key_type->getSerialization(nested_settings);
+        value_serialization = value_type->getSerialization(nested_settings);
     }
     else
     {
@@ -140,7 +148,8 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
     auto key_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(key_serialization, "keys", SubstreamType::TupleElement));
     auto value_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(value_serialization, "values", SubstreamType::TupleElement));
     auto nested_serialization = SerializationArray::create(SerializationTuple::create(SerializationTuple::ElementSerializations{key_serialization_named, value_serialization_named}, DataTypes{key_type, value_type}, true), getNestedDataType());
-    return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version);
+    const bool sorted_keys = settings.map_normalize_keys && isString(key_type);
+    return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version, sorted_keys);
 }
 
 bool DataTypeMap::equals(const IDataType & rhs) const
@@ -236,7 +245,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
         map_serialization.getMapSerializationVersion(),
         key_column->getPtr(),
         read_whole_map ? getPtr() : nested,
-        read_whole_map);
+        read_whole_map,
+        map_serialization.hasNormalizedKeys() && !read_whole_map);
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(key_value_serialization).withType(value_type);
 

@@ -16,6 +16,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
+    extern const MergeTreeSettingsBool map_normalize_keys;
 }
 
 IMergedBlockOutputStream::IMergedBlockOutputStream(
@@ -38,6 +39,7 @@ IMergedBlockOutputStream::IMergedBlockOutputStream(
         (*storage_settings)[MergeTreeSetting::nullable_serialization_version],
         (*storage_settings)[MergeTreeSetting::map_serialization_version],
         (*storage_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*storage_settings)[MergeTreeSetting::map_normalize_keys],
     }
     , new_serialization_infos(info_settings)
 {

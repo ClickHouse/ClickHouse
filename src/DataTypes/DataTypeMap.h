@@ -61,6 +61,8 @@ public:
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 
     static bool isValidKeyType(DataTypePtr key_type);
+    /// Whether `type` is eligible for `map_normalize_keys` (top-level `Map(String, V)`).
+    static bool isNormalizableMapType(const IDataType & type);
 
     size_t getNumberOfChildren() const override { return 2; }
     const DataTypePtr & getChild(size_t index) const override

@@ -23,7 +23,8 @@ private:
         MergeTreeMapSerializationVersion serialization_version_,
         ColumnPtr key_,
         const DataTypePtr & nested_type_,
-        bool read_whole_map_);
+        bool read_whole_map_,
+        bool sorted_keys_ = false);
 
 public:
     static SerializationPtr create(
@@ -32,7 +33,8 @@ public:
         MergeTreeMapSerializationVersion serialization_version_,
         ColumnPtr key_,
         const DataTypePtr & nested_type_,
-        bool read_whole_map_);
+        bool read_whole_map_,
+        bool sorted_keys_ = false);
 
     /// Does not support pooling because it stores runtime data (ColumnPtr key).
     bool supportsPooling() const override { return false; }
@@ -82,6 +84,8 @@ private:
     DataTypePtr nested_type;
     /// Read all buckets instead of the bucket of the key.
     bool read_whole_map;
+    /// True when keys in each read row/bucket are guaranteed strictly ascending and unique.
+    bool sorted_keys;
 };
 
 }

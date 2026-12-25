@@ -124,9 +124,13 @@
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
+#include <Poco/String.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -452,6 +456,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version_for_zero_level_parts;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsMergeTreeObjectSerializationVersion object_serialization_version;
     extern const MergeTreeSettingsMergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version;
     extern const MergeTreeSettingsMergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version_for_small_parts;
@@ -1646,6 +1651,131 @@ bool MergeTreeData::hasBucketedMapSerialization() const
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
 }
 
+namespace
+{
+
+/// Rejects any direct or `ALIAS`-indirect reference to a top-level `Map(String, V)` column
+/// (as well as wildcard / `COLUMNS` matchers) inside DDL clauses when `map_normalize_keys` is enabled.
+void checkNoNormalizedMapRef(
+    const IAST * ast, const ColumnsDescription & columns, std::string_view clause, NameSet & visiting)
+{
+    if (!ast)
+        return;
+
+    /// `count(*)` counts rows without inspecting column values.
+    if (const auto * func = ast->as<ASTFunction>();
+        func && Poco::toLower(func->name) == "count" && func->arguments && func->arguments->children.size() == 1
+        && func->arguments->children[0]->as<ASTAsterisk>())
+        return;
+
+    if (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>()
+        || ast->as<ASTColumnsRegexpMatcher>() || ast->as<ASTColumnsListMatcher>()
+        || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>())
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "{} cannot use wildcard or `COLUMNS` matcher on a `map_normalize_keys` table with normalizable `Map` columns",
+            clause);
+    }
+
+    if (const auto * ident = ast->as<ASTIdentifier>())
+    {
+        const String & name = ident->name();
+        if (columns.has(name))
+        {
+            const auto & desc = columns.get(name);
+            if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
+            {
+                if (visiting.insert(name).second)
+                {
+                    checkNoNormalizedMapRef(desc.default_desc.expression.get(), columns, clause, visiting);
+                    visiting.erase(name);
+                }
+                return;
+            }
+        }
+
+        if (const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            col && DataTypeMap::isNormalizableMapType(*col->getTypeInStorage()))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "{} cannot reference `map_normalize_keys` `Map` column `{}`",
+                clause, col->getNameInStorage());
+        return;
+    }
+
+    for (const auto & child : ast->children)
+        checkNoNormalizedMapRef(child.get(), columns, clause, visiting);
+}
+
+void checkNormalizedMapKeysProperties(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & effective_settings, const ContextPtr & local_context)
+{
+    if (!effective_settings[MergeTreeSetting::map_normalize_keys])
+        return;
+
+    if (effective_settings[MergeTreeSetting::serialization_info_version] < MergeTreeSerializationInfoVersion::WITH_TYPES)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'map_normalize_keys' requires serialization_info_version >= 'with_types'");
+
+    const bool has_normalizable_map = std::ranges::any_of(
+        metadata.columns.getAllPhysical(),
+        [](const auto & col) { return DataTypeMap::isNormalizableMapType(*col.type); });
+
+    NameSet visiting;
+    auto check_ast = [&](const IAST * ast, std::string_view clause)
+    {
+        if (has_normalizable_map)
+            checkNoNormalizedMapRef(ast, metadata.columns, clause, visiting);
+    };
+
+    for (const auto & col : metadata.columns)
+        if (col.default_desc.expression && col.default_desc.kind != ColumnDefaultKind::Alias)
+            check_ast(col.default_desc.expression.get(), "Column default");
+
+    check_ast(metadata.partition_key.expression_list_ast.get(), "PARTITION BY");
+    check_ast(metadata.sorting_key.expression_list_ast.get(), "ORDER BY");
+    check_ast(metadata.primary_key.expression_list_ast.get(), "PRIMARY KEY");
+    check_ast(metadata.unique_key.expression_list_ast.get(), "UNIQUE KEY");
+    check_ast(metadata.sampling_key.expression_list_ast.get(), "SAMPLE BY");
+
+    for (const auto & index : metadata.secondary_indices)
+        check_ast(index.expression_list_ast.get(), "INDEX");
+
+    for (const auto & projection : metadata.projections)
+    {
+        if (!projection.settings_changes.empty())
+        {
+            MergeTreeSettings projection_settings(effective_settings);
+            projection_settings.applyChanges(projection.settings_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+            if (projection_settings[MergeTreeSetting::serialization_info_version] < MergeTreeSerializationInfoVersion::WITH_TYPES)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "PROJECTION `{}` with `map_normalize_keys` requires `serialization_info_version >= 'with_types'`",
+                    projection.name);
+        }
+        check_ast((projection.query_ast ? projection.query_ast : projection.definition_ast).get(), "PROJECTION");
+        if (projection.metadata)
+        {
+            for (const auto & col : projection.metadata->getColumns().getAllPhysical())
+                if (DataTypeMap::isNormalizableMapType(*col.type))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "PROJECTION `{}` cannot physically store `map_normalize_keys` `Map` column `{}`",
+                        projection.name, col.name);
+        }
+    }
+
+    check_ast(metadata.table_ttl.definition_ast.get(), "TTL");
+    for (const auto & [_, ttl] : metadata.column_ttls_by_name)
+        check_ast(ttl.expression_ast.get(), "TTL");
+
+    for (const auto & constraint_ast : metadata.constraints.getConstraints())
+        if (const auto * constraint = constraint_ast->as<ASTConstraintDeclaration>())
+            check_ast(constraint->expr, "CONSTRAINT");
+}
+
+}
+
 bool MergeTreeData::producesMergeableState(const ContextPtr & query_context) const
 {
     return query_context->canUseParallelReplicasOnInitiator();
@@ -2182,6 +2312,7 @@ void MergeTreeData::checkProperties(
     }
 
     checkKeyExpression(*new_sorting_key.expression, new_sorting_key.sample_block, "Sorting", allow_nullable_key_);
+    checkNormalizedMapKeysProperties(new_metadata, effective_settings, local_context ? local_context : getContext());
 }
 
 void MergeTreeData::checkMetadataProperties(
@@ -18805,6 +18936,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
         (*settings)[MergeTreeSetting::nullable_serialization_version],
         (*settings)[MergeTreeSetting::map_serialization_version],
         (*settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*settings)[MergeTreeSetting::map_normalize_keys],
     };
 
     new_data_part->setColumns(columns, SerializationInfoByName{info_settings}, metadata_snapshot->getMetadataVersion());

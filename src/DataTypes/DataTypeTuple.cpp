@@ -458,10 +458,13 @@ SerializationPtr DataTypeTuple::getSerialization(const SerializationInfo & info)
 
 MutableSerializationInfoPtr DataTypeTuple::createSerializationInfo(const SerializationInfoSettings & settings) const
 {
+    auto elem_settings = settings;
+    elem_settings.map_normalize_keys = false;
+
     MutableSerializationInfos infos;
     infos.reserve(elems.size());
     for (const auto & elem : elems)
-        infos.push_back(elem->createSerializationInfo(settings));
+        infos.push_back(elem->createSerializationInfo(elem_settings));
 
     return std::make_shared<SerializationInfoTuple>(std::move(infos), names);
 }
@@ -488,9 +491,12 @@ SerializationInfoMutablePtr DataTypeTuple::getSerializationInfoImpl(const IColum
     const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
     chassert(elems.size() == column_tuple.getColumns().size());
 
+    auto elem_settings = settings;
+    elem_settings.map_normalize_keys = false;
+
     for (size_t i = 0; i < elems.size(); ++i)
     {
-        auto element_info = elems[i]->getSerializationInfo(column_tuple.getColumn(i), settings);
+        auto element_info = elems[i]->getSerializationInfo(column_tuple.getColumn(i), elem_settings);
         infos.push_back(const_pointer_cast<SerializationInfo>(element_info));
     }
 
