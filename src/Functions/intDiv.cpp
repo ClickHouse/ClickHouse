@@ -101,6 +101,17 @@ struct DivideIntegralByConstantImpl
         /// Division with too large divisor.
         if (b > std::numeric_limits<A>::max()) [[unlikely]]
         {
+            /// The minimal signed number is one larger in magnitude than the maximal one, so its quotient by `max(A) + 1` is -1.
+            if constexpr (is_signed_v<A> && is_signed_v<B> && sizeof(B) > sizeof(A))
+            {
+                if (b == static_cast<B>(std::numeric_limits<A>::max()) + 1)
+                {
+                    for (size_t i = 0; i < size; ++i)
+                        c_pos[i] = a_pos[i] == std::numeric_limits<A>::lowest() ? -1 : 0;
+                    return;
+                }
+            }
+
             for (size_t i = 0; i < size; ++i)
                 c_pos[i] = 0;
             return;
