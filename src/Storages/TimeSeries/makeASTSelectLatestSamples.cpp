@@ -2,7 +2,6 @@
 
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -25,7 +24,8 @@ namespace
     constexpr const char * LAST_TIMESTAMP_COLUMN = "last_timestamp";
 
     /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
-    /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
+    /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+    ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
     /// UNION ALL ...
     ASTPtr makeASTSelectSamplesOfSelectors(
         const StorageID & time_series_storage_id,
@@ -33,7 +33,7 @@ namespace
         const ASTPtr & min_time,
         const ASTPtr & max_time)
     {
-        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        ASTs selects;
         for (const auto & selector : selectors)
         {
             PrometheusQueryToSQL::SelectQueryBuilder builder;
@@ -41,24 +41,22 @@ namespace
             builder.select_list.back()->setAlias(GROUP_COLUMN);
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value));
+            /// The query reads the tags of the time series with `timeSeriesIdToGroup`, so the selector registers them
+            /// (`store_tags_in_context = true`).
             builder.from_table_function = makeASTFunction(
                 "timeSeriesSelector",
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
                 make_intrusive<ASTLiteral>(selector),
-                min_time->clone(),
-                max_time->clone(),
-                make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), min_time->clone()),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), max_time->clone()),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value"})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
-            auto select = builder.getSelectQuery();
-            list_of_selects->children.push_back(select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0));
+            selects.push_back(builder.getSelectQuery());
         }
 
-        auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        union_query->union_mode = SelectUnionMode::UNION_ALL;
-        union_query->children.push_back(std::move(list_of_selects));
-        union_query->list_of_selects = union_query->children.back();
-        return union_query;
+        return makeASTUnionAll(std::move(selects));
     }
 }
 

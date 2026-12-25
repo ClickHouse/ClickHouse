@@ -1,0 +1,121 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- The argument `return_columns` of `timeSeriesSelector` ('tags' by default):
+--   'tags' returns `id` and `tags` (a `Map(String, String)` sorted by name, as `timeSeriesTagsToMap` returns) of the time series, one row per time series,
+--     without reading the samples; the tags are the same as `timeSeriesIdToTags(id)` gives for the same time series read with 'samples';
+--   the other values return the samples: 'samples', 'histograms', 'samples_and_histograms', 'timestamp_and_value'.
+-- `store_tags_in_context` (false by default) tells whether the tags of the time series are registered for `timeSeriesIdToTags`.
+-- The positional arguments are `table, selector` or `database, table, selector`; every argument can be given by name after them,
+--   and `min_time`, `max_time`, `return_columns`, `store_tags_in_context` are given by name only; an absent `min_time` or `max_time` bound is unlimited.
+
+SET allow_experimental_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts_cols;
+DROP TABLE IF EXISTS ts_plain;
+DROP TABLE IF EXISTS ts_old;
+
+-- The tables are of version 12, the latest version whose tags table stores one row per time series
+-- (version 13 and later store a row of a time series per time bucket).
+CREATE TABLE ts_cols ENGINE = TimeSeries SETTINGS version = 12, tags_to_columns = {'job': 'job_column', 'instance': 'instance_column'}, recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_plain ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_old ENGINE = TimeSeries SETTINGS version = 10, recent_samples_ttl_seconds = 0;
+
+INSERT INTO ts_cols (metric_name, tags, samples) VALUES
+    ('http_requests', {'job': 'crawler', 'instance': 'host1:8080', 'region': 'eu'}, [(toDateTime64(100, 3), 1.), (toDateTime64(200, 3), 2.)]),
+    ('http_requests', {'job': 'crawler', 'instance': 'host2:8080'}, [(toDateTime64(100, 3), 3.), (toDateTime64(4000, 3), 4.)]),
+    ('http_requests', {'region': 'us'}, [(toDateTime64(150, 3), 5.)]),
+    ('http_errors', {'job': 'api', 'instance': 'host1:8080', 'code': '500'}, [(toDateTime64(4000, 3), 6.)]),
+    ('up', {}, [(toDateTime64(100, 3), 1.)]);
+
+INSERT INTO ts_plain (metric_name, tags, samples) VALUES
+    ('m', {'b': '2', 'a': '1', 'z': '', 'c': '3'}, [(toDateTime64(100, 3), 1.)]),
+    ('m', {'a': '1'}, [(toDateTime64(100, 3), 2.)]),
+    ('n', {}, [(toDateTime64(100, 3), 3.)]);
+
+INSERT INTO ts_old (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 1.), (toDateTime64(4000, 3), 2.)]),
+    ('m', {'a': '3'}, [(toDateTime64(100, 3), 3.)]);
+
+SELECT '-- the returned columns';
+DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags');
+DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags', store_tags_in_context = false);
+
+SELECT '-- the database, the table and the selector by name';
+SELECT count() FROM timeSeriesSelector(table = 'ts_cols', selector = 'up', return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector(database = currentDatabase(), table = 'ts_cols', selector = 'http_requests', return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector(currentDatabase(), 'ts_cols', 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector('ts_cols', 'http_requests', database = currentDatabase(), min_time = 0, max_time = 5000, return_columns = 'tags');
+
+SELECT '-- the series with their tags: metric name and tag columns';
+SELECT tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*"}', min_time = 0, max_time = 5000, return_columns = 'tags') ORDER BY tags;
+
+SELECT '-- the tags are sorted, a tag with an empty value is dropped, no tag columns';
+SELECT tags FROM timeSeriesSelector(ts_plain, '{__name__=~".+"}', min_time = 0, max_time = 5000, return_columns = 'tags') ORDER BY tags;
+
+SELECT '-- the id has the type of the id of the tags table, the same as with the samples';
+SELECT toTypeName(id) = (SELECT toTypeName(id) FROM timeSeriesSelector(ts_cols, 'up', min_time = 0, max_time = 5000, return_columns = 'samples') LIMIT 1)
+FROM timeSeriesSelector(ts_cols, 'up', min_time = 0, max_time = 5000, return_columns = 'tags');
+
+-- The tags of 'tags' must equal timeSeriesIdToTags(id) of the same time series read with samples.
+-- The query prints the number of time series returned by 'tags' and by the samples, how many of them are returned by both
+-- but have different tags, and how many are returned by the samples but not by 'tags'.
+{% macro compare_tags(table, selector, min_time, max_time, samples_columns = 'samples') -%}
+SELECT '{{ table }} {{ selector }} [{{ min_time }}, {{ max_time }}]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
+    countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
+FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector({{ table }}, '{{ selector }}', min_time = {{ min_time }}, max_time = {{ max_time }}, return_columns = 'tags')) AS s
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector({{ table }}, '{{ selector }}', min_time = {{ min_time }}, max_time = {{ max_time }}, return_columns = '{{ samples_columns }}', store_tags_in_context = true) GROUP BY id) AS p USING (id);
+{%- endmacro %}
+
+SELECT '-- tags vs timeSeriesIdToTags: metric name matchers and tag columns';
+{% for selector in ['http_requests', '{job="crawler"}', 'http_requests{region=~"e.|us"}', '{__name__=~".+", __name__!="up", job!="api"}',
+                    '{instance="host1:8080"}', '{__name__=~".+", job!="crawler"}', '{__name__=~"http_.*", job=~"cr.*|api"}', 'nothing'] -%}
+{{ compare_tags('ts_cols', selector, 0, 5000) }}
+{% endfor %}
+SELECT '-- tags vs timeSeriesIdToTags: no tag columns';
+{% for selector in ['m', '{__name__=~".+"}', 'm{a="1", c="3"}'] -%}
+{{ compare_tags('ts_plain', selector, 0, 5000) }}
+{% endfor %}
+-- The time range: 'tags' filters the time series by the time range of all their samples (the min and max time), not by their samples,
+-- so it can return a time series which has no samples in the range, while 'samples' returns only the time series with samples in the range.
+SELECT '-- tags vs timeSeriesIdToTags: time range';
+{% for table, selector, min_time, max_time in [
+    ('ts_cols', 'http_requests', 0, 120), ('ts_cols', 'http_requests', 3000, 5000), ('ts_cols', '{__name__=~".+"}', 3900, 4100),
+    ('ts_cols', 'http_requests', 1000, 3000), ('ts_cols', 'http_requests', 9000, 9001),
+    ('ts_old', 'm', 0, 5000), ('ts_old', 'm', 3000, 5000), ('ts_old', 'm', 1000, 3000)] -%}
+{{ compare_tags(table, selector, min_time, max_time) }}
+{% endfor %}
+SELECT '-- time range: the tags returned';
+SELECT tags FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 3000, max_time = 5000, return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_old, 'm', min_time = 1000, max_time = 3000, return_columns = 'tags') ORDER BY tags;
+
+-- An absent `min_time` or `max_time` bound is unlimited: the tags of every time series matching the selector are returned.
+SELECT '-- optional time bounds: an absent bound is unlimited';
+SELECT tags FROM timeSeriesSelector(ts_cols, '{__name__=~".+"}', return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_cols, 'http_requests', max_time = 120, return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 3000, return_columns = 'tags') ORDER BY tags;
+SELECT (SELECT count() FROM timeSeriesSelector(ts_cols, 'up')) = (SELECT count() FROM timeSeriesSelector(ts_cols, 'up', min_time = 0, max_time = 5000));
+
+SELECT '-- store_tags_in_context = true returns the same samples as the default';
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'samples', store_tags_in_context = true))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'samples'));
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', min_time = 0, max_time = 5000, return_columns = 'samples', store_tags_in_context = true))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_old, 'm', min_time = 0, max_time = 5000, return_columns = 'samples'));
+
+SELECT '-- the default does not register the tags';
+SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts_cols, 'up', min_time = 0, max_time = 5000, return_columns = 'samples'); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts_cols, 'up', return_columns = 'tags'); -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- tags with store_tags_in_context = true registers the tags too';
+SELECT timeSeriesIdToTags(id) = tags FROM timeSeriesSelector(ts_cols, 'http_requests', return_columns = 'tags', store_tags_in_context = true);
+
+SELECT '-- join tags with samples by id';
+SELECT s.tags, arraySum(arrayMap(x -> x.2, p.samples)) AS sum_values
+FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'tags') AS s
+INNER JOIN (SELECT id, timeSeriesGroupArray(samples) AS samples FROM timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'samples', store_tags_in_context = false) GROUP BY id) AS p USING (id)
+ORDER BY s.tags;
+
+DROP TABLE ts_cols;
+DROP TABLE ts_plain;
+DROP TABLE ts_old;

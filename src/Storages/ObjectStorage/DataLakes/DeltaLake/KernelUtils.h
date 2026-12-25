@@ -9,6 +9,8 @@
 #include <Common/Exception.h>
 #include "delta_kernel_ffi.hpp"
 
+#include <exception>
+
 namespace DB
 {
 class Block;
@@ -51,6 +53,9 @@ namespace KernelUtils
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
 
+    std::string rememberCallbackException(const void * owner, std::exception_ptr exception);
+    void forgetCallbackExceptions(const void * owner);
+
     /// Process DeltaKernel result in cases is is ::ExternResult,
     /// which means that it would either contain the result of type `T` or the error.
     template <class T>
@@ -75,6 +80,8 @@ namespace KernelUtils
 };
 
 std::string getPhysicalName(const std::string & name, const DB::NameToNameMap & physical_names_map);
+/// The physical name of the table column `column_name`: the name itself without column mapping.
+std::string getPhysicalColumnName(const std::string & column_name, const DB::NameToNameMap & physical_names_map);
 std::optional<std::string> tryGetPhysicalName(const std::string & name, const DB::NameToNameMap & physical_names_map);
 /// Keys of the physical names map: field names from the table column down, joined with dots. A dot or a backslash
 /// inside a name is escaped with a backslash, so a column `a.b` and the field `b` of a column `a` have different keys.

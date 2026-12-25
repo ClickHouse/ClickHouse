@@ -7,6 +7,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/setThreadName.h>
 
@@ -124,7 +125,7 @@ protected:
     std::map<QualifiedTableName, TableInfo> table_infos TSA_GUARDED_BY(mutex);
     TablesDependencyGraph tables_dependencies TSA_GUARDED_BY(mutex);
 
-    std::vector<std::future<void>> futures TSA_GUARDED_BY(mutex);
+    ListWithMemoryTracking<std::future<void>> futures TSA_GUARDED_BY(mutex);
     std::atomic<bool> exception_caught = false;
     ThreadPool & thread_pool;
     mutable std::mutex mutex;
