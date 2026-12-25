@@ -268,10 +268,12 @@ class ElOraculoDeTablas:
     # Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
     DATA_FUNCTION_ERRORS = "(32, 43, 69, 117, 128, 131, 190)"
     # A codec in `TTL ... RECOMPRESS` or `default_compression_codec`, or on a `Dynamic` or `JSON` column, meets the data types only when a part
-    # is written. `allow_suspicious_codecs` accepts one that does not fit them, and then the merges and mutations fail on every retry
+    # is written. `allow_suspicious_codecs` accepts one that does not fit them, or `SZ3` after another codec in a chain, and then the merges
+    # and mutations fail on every retry
     CODEC_TYPE_MISMATCH = (
         "'^Code: (36|270|431)[.] DB::Exception: ("
-        "Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column) |"
+        "Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column|is lossy and can only be applied to) |"
+        "The SZ3 codec compresses whole [0-9]+-byte floating-point values|"
         "T64 codec (is not supported for specified type|doesn.t support compression without information about column type)|"
         "Cannot compress with ALP codec, data size [0-9]+ is not aligned to)'"
     )
