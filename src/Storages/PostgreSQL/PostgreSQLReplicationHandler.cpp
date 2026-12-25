@@ -1679,7 +1679,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     {
         try
         {
-            consumer->addNested(table_name, std::move(storage_info_and_position.first), storage_info_and_position.second);
+            consumer->addNested(table_name, storage_info_and_position.first, storage_info_and_position.second);
         }
         catch (const Exception & e)
         {
