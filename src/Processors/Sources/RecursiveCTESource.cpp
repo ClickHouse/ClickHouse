@@ -90,8 +90,16 @@ VectorWithMemoryTracking<TableNode *> collectTableNodesWithTemporaryTableName(co
 /// from the caller (a mutation installs one with `enable_sharing_sets_for_mutations`) would therefore
 /// hand the set built in the first iteration to every later one. Detach the cache from the contexts of
 /// every query in the recursive member, including nested subqueries, so each iteration builds its own sets.
-void disablePreparedSetsCache(IQueryTreeNode * root)
+/// Cloned CTE references share query contexts. Give each generator its own contexts so concurrent
+/// iterations cannot replace each other's working tables or `GLOBAL IN` and `GLOBAL JOIN` results.
+void prepareRecursiveQueryContexts(IQueryTreeNode * root)
 {
+    auto prepare_context = [](ContextMutablePtr & context)
+    {
+        context = Context::createCopy(context);
+        context->setPreparedSetsCache(nullptr);
+    };
+
     VectorWithMemoryTracking<IQueryTreeNode *> nodes_to_process;
     nodes_to_process.push_back(root);
 
@@ -101,9 +109,9 @@ void disablePreparedSetsCache(IQueryTreeNode * root)
         nodes_to_process.pop_back();
 
         if (auto * query_node = subtree_node->as<QueryNode>())
-            query_node->getMutableContext()->setPreparedSetsCache(nullptr);
+            prepare_context(query_node->getMutableContext());
         else if (auto * union_node = subtree_node->as<UnionNode>())
-            union_node->getMutableContext()->setPreparedSetsCache(nullptr);
+            prepare_context(union_node->getMutableContext());
 
         for (auto & child : subtree_node->getChildren())
         {
@@ -154,9 +162,9 @@ public:
             recursive_query = std::move(working_union_query);
         }
 
+        prepareRecursiveQueryContexts(recursive_query.get());
         recursive_query_context = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getMutableContext() :
             recursive_query->as<UnionNode &>().getMutableContext();
-        disablePreparedSetsCache(recursive_query.get());
 
         const auto & recursive_query_projection_columns = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getProjectionColumns() :
             recursive_query->as<UnionNode &>().computeProjectionColumns();
