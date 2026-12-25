@@ -5,6 +5,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
@@ -80,8 +81,8 @@ const NamesAndTypes & getMCAPMetadataColumns()
         res[COL_MESSAGE_END_TIME] = {"message_end_time", nullable(time)};
         res[COL_SCHEMAS] = {"schemas", tuples({uint16, string, string, string}, {"id", "name", "encoding", "data"})};
         res[COL_CHANNELS] = {"channels", tuples(
-            {uint16, string, uint16, string, map, nullable(uint64)},
-            {"id", "topic", "schema_id", "message_encoding", "metadata", "num_messages"})};
+            {uint16, string, uint16, string, string, map, nullable(uint64)},
+            {"id", "topic", "schema_id", "schema_name", "message_encoding", "metadata", "num_messages"})};
         res[COL_CHUNKS] = {"chunks", tuples(
             {time, time, uint64, uint64, string, uint64, uint64, make_intrusive<DataTypeArray>(uint16)},
             {"message_start_time", "message_end_time", "offset", "length", "compression", "compressed_size", "uncompressed_size",
@@ -288,6 +289,12 @@ Chunk MCAPMetadataInputFormat::read()
             }
             case COL_CHANNELS:
             {
+                UnorderedMapWithMemoryTracking<UInt16, std::string_view> schema_names;
+                for (const auto & schema : summary.schemas)
+                    schema_names.emplace(schema.id, schema.name);
+                /// A channel without a schema has this id.
+                schema_names[0] = {};
+
                 Array channels;
                 for (const auto & channel : summary.channels)
                 {
@@ -298,8 +305,8 @@ Chunk MCAPMetadataInputFormat::read()
                         num_messages = it == statistics->channel_message_counts.end() ? 0 : it->second;
                     }
                     channels.push_back(Tuple{
-                        channel.id, toField(channel.topic), channel.schema_id, toField(channel.message_encoding),
-                        toField(channel.metadata), std::move(num_messages)});
+                        channel.id, toField(channel.topic), channel.schema_id, toField(schema_names[channel.schema_id]),
+                        toField(channel.message_encoding), toField(channel.metadata), std::move(num_messages)});
                 }
                 value = std::move(channels);
                 break;
@@ -417,6 +424,15 @@ then reads its messages.
 </Note>
 
 <Note>
+A damaged file is an error, for example a recording that has only zero bytes
+after a loss of power. The error stops a query that reads many files. An
+[S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks
+such a file as `Failed` in
+[system.s3queue_metadata_cache](/reference/system-tables/s3queue_metadata_cache)
+and loads the other files.
+</Note>
+
+<Note>
 The input must have a known size and support seek, for example a file, an
 object of an object storage, or a URL of a server that supports range requests.
 The `profile` and `library` columns take one more read at the start of the
@@ -460,6 +476,7 @@ The elements of `channels`:
 | `id` | `UInt16` | Identifier of the channel in the file |
 | `topic` | `String` | Topic of the channel, for example `/camera/image` |
 | `schema_id` | `UInt16` | Identifier of the schema of the messages. `0` if the channel has no schema |
+| `schema_name` | `String` | Name of the schema, which is the type of the messages, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema or the summary section does not have it |
 | `message_encoding` | `String` | Encoding of the messages, for example `cdr` (ROS 2), `json` or `protobuf` |
 | `metadata` | `Map(String, String)` | Metadata of the channel that the writer added |
 | `num_messages` | `Nullable(UInt64)` | Number of messages of the channel. `NULL` if the writer did not count the messages of each channel |
@@ -502,6 +519,7 @@ List the channels of a file:
 ```sql title="Query"
 SELECT
     channel.topic AS topic,
+    channel.schema_name AS schema_name,
     channel.message_encoding AS message_encoding,
     channel.num_messages AS num_messages
 FROM file('recording.mcap', MCAPMetadata)
@@ -509,11 +527,11 @@ ARRAY JOIN channels AS channel
 ```
 
 ```text title="Response"
-┌─topic─┬─message_encoding─┬─num_messages─┐
-│ /imu  │ json             │           10 │
-│ /pose │ cdr              │           10 │
-│ /log  │ json             │           10 │
-└───────┴──────────────────┴──────────────┘
+┌─topic─┬─schema_name─────────────┬─message_encoding─┬─num_messages─┐
+│ /imu  │ Imu                     │ json             │           10 │
+│ /pose │ geometry_msgs/msg/Point │ cdr              │           10 │
+│ /log  │                         │ json             │           10 │
+└───────┴─────────────────────────┴──────────────────┴──────────────┘
 ```
 
 Read the statistics and the metadata records of a file:
@@ -543,6 +561,7 @@ CREATE TABLE recordings
     path String,
     size UInt64,
     topic LowCardinality(String),
+    schema_name LowCardinality(String),
     start_time DateTime64(9),
     end_time DateTime64(9),
     num_messages Nullable(UInt64)
@@ -551,7 +570,7 @@ ENGINE = MergeTree
 ORDER BY (topic, start_time);
 
 INSERT INTO recordings
-SELECT _path, _size, channel.topic, message_start_time, message_end_time, channel.num_messages
+SELECT _path, _size, channel.topic, channel.schema_name, message_start_time, message_end_time, channel.num_messages
 FROM
 (
     SELECT _path, _size, message_start_time, message_end_time, channels
@@ -564,6 +583,15 @@ SETTINGS input_format_mcap_allow_truncated_file = 1;
 `LEFT ARRAY JOIN` keeps the files without channels in their summary section, such
 as a recording that was interrupted. Such a file has one row with an empty topic,
 and its `num_messages` is `NULL`.
+
+A query reads `max_threads` files at the same time. If it reads thousands of
+files from an object storage, it mostly waits for the storage, so it is faster
+with more threads than CPU cores, for example with `max_threads = 128`. The
+setting `max_threads_min_free_memory_per_thread` can lower this number.
+
+Different robots often have different topics for the same kind of data, but the
+types of the messages are usually standard. For example, the condition
+`schema_name = 'sensor_msgs/msg/Imu'` finds the data of IMU sensors under any topic.
 
 Find the files that have the messages of a topic for a time range:
 
@@ -661,7 +689,7 @@ CREATE TABLE recordings_queue
 (
     message_start_time DateTime64(9),
     message_end_time DateTime64(9),
-    channels Array(Tuple(topic String, num_messages Nullable(UInt64)))
+    channels Array(Tuple(topic String, schema_name String, num_messages Nullable(UInt64)))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
 SETTINGS mode = 'unordered', input_format_mcap_allow_truncated_file = 1;
@@ -671,6 +699,7 @@ SELECT
     concat('bucket/', _path) AS path,
     _size AS size,
     channel.topic AS topic,
+    channel.schema_name AS schema_name,
     message_start_time AS start_time,
     message_end_time AS end_time,
     channel.num_messages AS num_messages
