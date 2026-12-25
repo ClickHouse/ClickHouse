@@ -125,8 +125,9 @@ public:
 
         std::lock_guard lock(mutex);
         auto it = container.emplace(priority, 0).first;
+        auto handle = std::make_shared<HandleImpl>(*this, *it, wait_time);
         ++it->second;
-        return std::make_shared<HandleImpl>(*this, *it, wait_time);
+        return handle;
     }
 };
 
