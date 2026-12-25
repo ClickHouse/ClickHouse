@@ -89,7 +89,7 @@ echo "refused definitions"
 $CLIENT -q "CREATE TABLE bad (d Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE dst, d + 1 TO TABLE dst2" 2>&1 | grep -o -m1 'BAD_TTL_EXPRESSION'
 $CLIENT -q "CREATE TABLE bad (d Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE bad" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 $CLIENT -q "ALTER TABLE src2 MODIFY TTL d TO TABLE src2" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
-$CLIENT -q "CREATE TABLE bad (d Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE dst SETTINGS leader_election = 1" 2>&1 | grep -o -m1 'has a `TTL ... TO TABLE` rule'
+$CLIENT -q "CREATE TABLE bad (d Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE dst SETTINGS leader_election = 1" 2>&1 | grep -o -m1 'has a .TTL ... TO TABLE. rule'
 
 echo "the grants of MOVE PARTITION TO TABLE are required"
 user="u_06300_${CLICKHOUSE_DATABASE}"
