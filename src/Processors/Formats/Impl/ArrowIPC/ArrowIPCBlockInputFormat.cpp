@@ -827,7 +827,7 @@ Chunk ArrowIPCBlockInputFormat::buildChunk(ArrowIPC::RecordBatchDecoder::Decoded
                         const DataTypePtr & nested_table_type = collected.front().type;
                         if (case_insensitive)
                             nested_column.type = alignStructFieldNamesCaseInsensitive(nested_column.type, nested_table_type);
-                        nested_column.column = castColumn(nested_column, nested_table_type);
+                        nested_column.column = castColumn(nested_column, nested_table_type, format_settings);
                         nested_column.type = nested_table_type;
                     }
                     auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
@@ -895,7 +895,7 @@ Chunk ArrowIPCBlockInputFormat::buildChunk(ArrowIPC::RecordBatchDecoder::Decoded
 
         try
         {
-            column.column = castColumn(column, header_column.type);
+            column.column = castColumn(column, header_column.type, format_settings);
         }
         catch (Exception & e)
         {
