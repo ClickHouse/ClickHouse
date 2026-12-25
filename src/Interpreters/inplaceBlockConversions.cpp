@@ -74,6 +74,39 @@ namespace ErrorCodes
 
 namespace
 {
+struct SubcolumnOfColumn
+{
+    String column_name;
+    DataTypePtr column_type;
+    String subcolumn_name;
+};
+
+/// The physical column missing in `block` that `name` is a subcolumn of. Not of an `ALIAS` or `EPHEMERAL` column: the part reader
+/// does not read the columns that its expression needs when only a subcolumn of it is required, so its default would be computed
+/// from wrong values. An `EPHEMERAL` column is looked up as well, because it hides a subcolumn with the same name of another column
+/// (`a.key_x` next to a `Map` column `a`).
+std::optional<SubcolumnOfColumn> tryGetSubcolumnOfColumn(const Block & block, const ColumnsDescription & columns, const String & name)
+{
+    auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, name);
+    if (!subcolumn || !subcolumn->isSubcolumn())
+        return {};
+
+    const String storage_name = subcolumn->getNameInStorage();
+    if (!columns.hasPhysical(storage_name))
+        return {};
+
+    /// The column is in the block, so the expressions resolve the subcolumn from it. The name may also be bound inside the
+    /// expression that requires it (`arrayMap(f -> (f AS abs) + `abs.size0`, arr)`), and an alias with this name would hide it.
+    if (block.has(storage_name))
+        return {};
+
+    /// Nor of a `Nested` member: the reader builds a missing member from the sizes of its stored siblings, not from its type default.
+    if (isArray(subcolumn->getTypeInStorage()) && Nested::extractTableName(storage_name) != storage_name)
+        return {};
+
+    return SubcolumnOfColumn{storage_name, subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName()};
+}
+
 /// The parameters of `lambda(tuple(x, y), body)`, see `RequiredSourceColumnsMatcher`.
 std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
 {
@@ -461,6 +494,31 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
     return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
 }
 
+/// The default expressions of the missing columns are evaluated in one expression list, so they share the scope of
+/// the aliases, and a call `f(...)` of a function added here would be resolved to a callable alias `f` in another
+/// default expression (`(x -> 42) AS defaultValueOfTypeName`). Give such aliases other names.
+void renameCallableAliasesOfAddedFunctions(ASTPtr & ast)
+{
+    NameSet callable_aliases;
+    collectLambdaBodyLambdaAliases(ast, callable_aliases);
+    for (const String function_name : {"defaultValueOfTypeName", "getSubcolumn"})
+    {
+        if (!callable_aliases.contains(function_name))
+            continue;
+
+        NameSet used_names;
+        collectIdentifierNames(ast, used_names);
+        String new_name = "__alias_" + function_name;
+        while (used_names.contains(new_name))
+            new_name += "_";
+
+        renameLambdaParameterReferences(ast, function_name, new_name, {}, /*rename_calls=*/ true, callable_aliases);
+        renameLambdaBodyAliases(ast, function_name, new_name);
+        callable_aliases.erase(function_name);
+        callable_aliases.insert(new_name);
+    }
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -486,6 +544,7 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
+        renameCallableAliasesOfAddedFunctions(column_default_expr);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -599,14 +658,28 @@ void addDefaultRequiredExpressionsRecursively(
         }
 
         /// This column is required, but doesn't have default expression, so lets use "default default"
-        auto default_value = column.type->getDefault();
-        ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
+        /// A literal of the default value does not carry the type of the column: the default of `FixedString(3)` is an empty
+        /// `String`, of `Array(UInt32)` is `Array(Nothing)`, of `Nullable(String)` is `Nullable(Nothing)`, and the default of
+        /// `QBit` cannot even be cast back from its literal. So build the default from the declared type itself, otherwise
+        /// the default expressions that depend on this column are evaluated over a different type, and the result of `ifNull`
+        /// below can be of a different type too.
+        ASTPtr expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
         if (is_column_in_query && convert_null_to_default)
-        {
-            /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
-            auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
-        }
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
+        default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
+        added_columns.emplace(required_column_name);
+    }
+    else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name))
+    {
+        /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
+        /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
+        addDefaultRequiredExpressionsRecursively(block,
+            subcolumn->column_name, subcolumn->column_type,
+            columns, default_expr_list_accum, added_columns,
+            /* null_as_default */ false, nested_sizes_sources);
+
+        ASTPtr expr = makeASTFunction("getSubcolumn",
+            make_intrusive<ASTIdentifier>(subcolumn->column_name), make_intrusive<ASTLiteral>(subcolumn->subcolumn_name));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }

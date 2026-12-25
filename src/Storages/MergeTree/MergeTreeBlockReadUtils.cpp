@@ -182,10 +182,15 @@ bool injectRequiredColumnsRecursively(
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
     {
-        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share.
-        if (column_in_storage && !column_in_storage->isSubcolumn() && share_nested && isArray(column_in_storage->type)
-            && Nested::extractTableName(column_in_storage->name) != column_in_storage->name)
-            add_column(column_name);
+        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share. For a subcolumn of such
+        /// a member (`n.b.null`), the member itself is read: its type default has no elements, so the subcolumn cannot be
+        /// extracted from it.
+        if (column_in_storage && share_nested)
+        {
+            const auto name_in_storage = column_in_storage->getNameInStorage();
+            if (isArray(column_in_storage->getTypeInStorage()) && Nested::extractTableName(name_in_storage) != name_in_storage)
+                add_column(column_name);
+        }
         return false;
     }
 
