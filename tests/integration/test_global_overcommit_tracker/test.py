@@ -59,15 +59,16 @@ def test_global_overcommit():
 
         answer_B, err_B = node.query_and_get_answer_with_error(GLOBAL_TEST_QUERY_B, user="B")
         # B can be refused when A ends before B wakes up, so it is enough that B finishes in one round.
-        assert answer_B or "Memory overcommit has not freed enough memory" in err_B, err_B
+        assert not err_B or "Memory overcommit has not freed enough memory" in err_B, err_B
 
         _, err_A = request_A.get_answer_and_error()
         assert "Query was selected to stop by OvercommitTracker" in err_A
 
-        if answer_B:
+        if not err_B:
             break
 
-    assert answer_B.strip() == "89999999", "all tasks are killed"
+    assert not err_B, "all tasks are killed"
+    assert answer_B.strip() == "89999999"
 
     node.query("DROP USER IF EXISTS A")
     node.query("DROP USER IF EXISTS B")
