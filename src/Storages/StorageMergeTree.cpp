@@ -1037,7 +1037,9 @@ void StorageMergeTree::drop()
     /// `startup` was never called.
     bool skip_data_cleanup = (*getSettings())[MergeTreeSetting::leader_election];
     shutdown(true);
-    if (!skip_data_cleanup)
+    if (skip_data_cleanup)
+        clearCachesOfTable(); /// A table with this UUID can be created again after the shared data is removed.
+    else
         dropAllData();
 }
 

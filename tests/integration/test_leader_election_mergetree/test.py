@@ -777,3 +777,84 @@ def test_leader_drop_table_keeps_shared_data(started_cluster):
                 pass
 
 
+SHARED_UUID_DROP_CACHES = "12345678-abcd-abcd-abcd-12345678ab34"
+
+
+def remove_shared_data(uuid):
+    """The cleanup that `DROP TABLE` leaves to the operator: removes the directories of the table and its lease."""
+    prefixes = []
+    for object_name, path in directory_paths_on_storage():
+        if uuid in path:
+            meta_prefix = object_name[: -len("prefix.path")]
+            prefixes += [meta_prefix, meta_prefix.replace("__meta/", "", 1)]
+    objects = list(
+        cluster.minio_client.list_objects(
+            cluster.minio_bucket, "data/", recursive=True
+        )
+    )
+    for obj in objects:
+        if uuid in obj.object_name or obj.object_name.startswith(tuple(prefixes)):
+            cluster.minio_client.remove_object(cluster.minio_bucket, obj.object_name)
+
+
+def test_drop_table_removes_cached_blocks(started_cluster):
+    """
+    `DROP TABLE` keeps the shared data, but not the blocks of the table in the uncompressed cache:
+    after the operator removes the data, a table created with the same UUID writes parts with the
+    same names, and must not read the blocks of the dropped one.
+    """
+    ensure_node_up(node1)
+    table = "test_drop_caches"
+
+    def insert(values):
+        deadline = time.monotonic() + 60
+        while True:
+            _, error = node1.query_and_get_answer_with_error(
+                f"INSERT INTO {table} VALUES {values}"
+            )
+            if not error:
+                return
+            assert "TABLE_IS_READ_ONLY" in error and time.monotonic() < deadline, error
+            time.sleep(0.5)
+
+    def select(use_uncompressed_cache):
+        return node1.query(
+            f"SELECT x FROM {table} ORDER BY x",
+            settings={
+                "use_uncompressed_cache": use_uncompressed_cache,
+                "use_columns_cache": 0,
+            },
+        )
+
+    def part_names():
+        return node1.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+            f" AND table = '{table}' AND active"
+        )
+
+    def cached_blocks():
+        return int(
+            node1.query(
+                "SELECT value FROM system.metrics WHERE metric = 'UncompressedCacheCells'"
+            )
+        )
+
+    try:
+        node1.query("SYSTEM DROP UNCOMPRESSED CACHE")
+        create_table_on_first_node(node1, table, SHARED_UUID_DROP_CACHES)
+        insert("(1), (2), (3)")
+        first_part_names = part_names()
+        assert select(use_uncompressed_cache=1) == "1\n2\n3\n"
+        assert cached_blocks() > 0
+
+        node1.query(f"DROP TABLE {table} SYNC")
+        remove_shared_data(SHARED_UUID_DROP_CACHES)
+
+        create_table_on_first_node(node1, table, SHARED_UUID_DROP_CACHES)
+        insert("(4), (5), (6)")
+        assert part_names() == first_part_names
+        assert select(use_uncompressed_cache=0) == "4\n5\n6\n"
+        assert select(use_uncompressed_cache=1) == "4\n5\n6\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        remove_shared_data(SHARED_UUID_DROP_CACHES)
