@@ -24,6 +24,9 @@ rand step	2	1	0
 estimate_2	1	0
 rand_step	0	0
 whole columns	1	42857	6387408003036864559	6407143
+partial	1	40000	16821340714357463444
+partial	1	40000	16821340714357463444
+partial hits	1	1	0
 --- the cache was used
 1	1
 --- the read-only reads took the filtered string column from the cache

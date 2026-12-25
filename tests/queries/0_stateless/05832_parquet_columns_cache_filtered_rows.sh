@@ -93,6 +93,7 @@ check "nullable" "SELECT count(), sum(n), countIf(n IS NULL) FROM ${SOURCE} WHER
 
 # A read that cannot write to the cache decodes a string column of `PREWHERE` with the filter of its condition, but still
 # takes it from the entries another read has written. Once without the cache, once writing, then three times read-only.
+# The order of the steps is fixed: a step moved to the front decodes its column for all rows.
 check_read_only()
 {
     for RUN in 0 1 2 2 2; do
@@ -101,7 +102,7 @@ check_read_only()
             1) MODE="${SETTINGS}, use_columns_cache = 1" ;;
             2) MODE="${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1" ;;
         esac
-        $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_${RUN}" -q "$2 SETTINGS ${MODE}, apply_string_filters_during_scan = 1, allow_reorder_prewhere_conditions = 1"
+        $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_${RUN}" -q "$2 SETTINGS ${MODE}, apply_string_filters_during_scan = 1, allow_reorder_prewhere_conditions = 1, parquet_adaptive_prewhere_step_order = 0"
     done | sort | uniq -c | sed -e "s/^ *\([0-9]*\) /$1\t\1\t/"
 }
 
@@ -154,6 +155,30 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "SELECT sum(cityHash64(s)), sum(w) FROM ${SOURCE} SETTINGS ${SETTINGS}, use_columns_cache = 1" > /dev/null
 $CLICKHOUSE_CLIENT -q "SELECT 'whole columns', max(blockSize()) <= 1000, count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 3 SETTINGS ${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1, input_format_parquet_max_block_size = 1000"
 
+# A row group that the column index leaves only in part is read in the blocks the settings ask for, by a read that writes
+# and by one that does not, so the second one finds every column that the first one wrote.
+PARTIAL="${CLICKHOUSE_TEST_UNIQUE_NAME}_partial.parquet"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO FUNCTION file('${PARTIAL}', Parquet)
+    SELECT number AS k, toString(number * 7919) AS s FROM numbers(200000)
+    SETTINGS output_format_parquet_row_group_size = 200000, output_format_parquet_row_group_size_bytes = 536870912,
+        output_format_parquet_data_page_size = 8192, output_format_parquet_batch_size = 1024, output_format_parquet_write_page_index = 1, engine_file_truncate_on_insert = 1"
+touch -d "1 minute ago" "${USER_FILES_PATH}/${PARTIAL}"
+for RUN in write read; do
+    MODE="${SETTINGS}"
+    [ "${RUN}" = read ] && MODE="${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}"
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_partial_${RUN}" -q "SELECT 'partial', max(blockSize()) <= 1000, count(), sum(cityHash64(s)) FROM file('${PARTIAL}', Parquet, 'k UInt64, s String') WHERE k >= 30000 AND k < 150000 AND k % 3 = 0 SETTINGS ${MODE}, use_columns_cache = 1, input_format_parquet_max_block_size = 1000, input_format_parquet_page_filter_push_down = 1, input_format_parquet_filter_push_down = 1"
+done
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'partial hits', sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write') > 0,
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheHits'], log_comment LIKE '%_read')
+            = sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write'),
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_read')
+    FROM system.query_log
+    WHERE log_comment IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_partial_write', '${CLICKHOUSE_TEST_UNIQUE_NAME}_partial_read') AND type = 'QueryFinish'
+        AND current_database = currentDatabase()"
+
 echo "--- the cache was used"
 $CLICKHOUSE_CLIENT -q "
     SYSTEM FLUSH LOGS query_log;
@@ -175,4 +200,4 @@ $CLICKHOUSE_CLIENT -q "
     SELECT countIf(rows > row_end - row_begin) = 0, countIf(rows < row_end - row_begin) > 0
     FROM system.columns_cache WHERE endsWith(part, '${FILE}')"
 
-rm -f "${FILE_PATH}"
+rm -f "${FILE_PATH}" "${USER_FILES_PATH}/${PARTIAL}"

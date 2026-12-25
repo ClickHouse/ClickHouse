@@ -1,8 +1,8 @@
 262144	[131072,131072]
---- a part of both row groups, optimize_move_to_prewhere = 0: the blocks that the settings ask for, nothing is written
+--- a part of both row groups, optimize_move_to_prewhere = 0: the blocks that the settings ask for, no whole chunk is written
 200000	25999900000	1130000	1000
 200000	25999900000	1130000	1000
---- a part of both row groups, optimize_move_to_prewhere = 1: the blocks that the settings ask for, nothing is written
+--- a part of both row groups, optimize_move_to_prewhere = 1: the blocks that the settings ask for, no whole chunk is written
 200000	25999900000	1130000	1000
 200000	25999900000	1130000	1000
 --- a part of the first row group and the whole second one: the second is written, in its chunks

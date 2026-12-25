@@ -3865,7 +3865,8 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// be decoded in whole chunks of the cache, which are larger blocks than the settings ask for (65536 strings of
     /// 1 KB take 64 MiB), and the chunks decoded before the first incomplete one would be put into the cache,
     /// evicting other entries, only to be removed again.
-    if (num_rows != size_t(std::max<Int64>(0, row_group.meta->num_rows)))
+    const bool is_partly_read = num_rows != size_t(std::max<Int64>(0, row_group.meta->num_rows));
+    if (is_partly_read)
         row_group.columns_cache_writes.clear();
 
     size_t rows_per_subgroup = num_rows;
@@ -3889,7 +3890,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// since the cache holds those rows anyway (but see below), and never together with another chunk.
     /// So is a row group with a column taken from the cache by the set of rows a read decodes (see `lookUpFilteredColumns`),
     /// whatever is cached or written now: such an entry is keyed by its subgroup, so repeated reads of these rows must cut
-    /// them into the same subgroups.
+    /// them into the same subgroups. This is decided by the planned order of the steps.
     bool filtered_lookups = false;
     const bool filtered_cache_used = filtered_columns_cache_possible && (options.columns_cache->enable_reads || canWriteToColumnsCache());
     const size_t steps_before_filter = filtered_cache_used ? stepsBeforeFilter(row_group) : 0;
@@ -3942,8 +3943,11 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         /// ask for, when a whole chunk is more than twice as many rows: the rows are cut out of the cached chunk, which
         /// costs a copy, but a chunk served whole is a single block, processed by a single thread. E.g. a file of wide
         /// rows that fits in one chunk was processed by one thread from the cache, but by all of them when decoded.
+        /// So is a partly read row group, also with `filtered_lookups`: no read of these rows writes whole chunks, so they
+        /// are always cut like this. Lazy materialization decodes only the requested rows, so its whole chunks are small.
         const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
-        const bool serve_requested_blocks = row_group.columns_cache_writes.empty() && !filtered_lookups
+        const bool serve_requested_blocks = row_group.columns_cache_writes.empty()
+            && (!filtered_lookups || (is_partly_read && !format_filter_info->rows_to_read))
             && 2 * rows_per_subgroup < chunk_rows;
         if (chunk_too_large)
             row_group.columns_cache_writes.clear();
