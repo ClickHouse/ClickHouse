@@ -400,7 +400,7 @@ bool hasCommands(const CommandSegments & segments)
     return std::ranges::any_of(segments, [](const auto & segment) { return std::holds_alternative<CommandsType>(segment); });
 }
 
-CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
+CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const ContextPtr & context)
 {
     SegmentsHolder segments_holder;
     const auto & settings = context->getSettingsRef();
@@ -453,32 +453,6 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
                         throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Alter command '{}' is rewritten to invalid command '{}'",
                             command_ast->formatForErrorMessage(), rewritten_command_ast->formatForErrorMessage());
-                }
-            }
-
-            /// When session_timezone is set, string literals compared to DateTime columns
-            /// must be wrapped with explicit timezone to avoid misinterpretation in the
-            /// background mutation thread which lacks the session context.
-            const auto & session_tz = settings[Setting::session_timezone].value;
-            if (!session_tz.empty())
-            {
-                auto source_alter = mutation_command->ast();
-                auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
-                auto tz_rewritten_ast = rewriteDateTimeLiteralsWithTimezone(
-                    *source_alter, metadata_snapshot->columns, table->getStorageID(), session_tz);
-                if (tz_rewritten_ast)
-                {
-                    auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
-                    mutation_command = MutationCommand::parse(
-                        *tz_alter_command,
-                        /* parse_alter_commands = */ false,
-                        /* with_pure_metadata_commands = */ false,
-                        settings[Setting::max_parser_depth],
-                        settings[Setting::max_parser_backtracks]);
-                    if (!mutation_command)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Alter command '{}' is rewritten to invalid command '{}'",
-                            source_alter->formatForErrorMessage(), tz_rewritten_ast->formatForErrorMessage());
                 }
             }
 
@@ -557,6 +531,39 @@ void validateReplicatedDatabaseSegments(const CommandSegments & segments, const 
                     "to execute ALTERs of different types (replicated and non replicated) in single query");
 }
 
+/// With session_timezone, a string literal compared to a DateTime column gets an explicit timezone: the background
+/// mutation thread lacks the session context. `metadata_snapshot` is the one the mutation runs with, after the
+/// preceding segments of the same ALTER.
+void rewriteDateTimeLiteralsInMutations(
+    MutationCommands & commands, const StoragePtr & table, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    const auto & session_tz = settings[Setting::session_timezone].value;
+    if (session_tz.empty())
+        return;
+
+    for (auto & command : commands)
+    {
+        auto source_alter = command.ast();
+        auto tz_rewritten_ast = rewriteDateTimeLiteralsWithTimezone(
+            *source_alter, metadata_snapshot->columns, table->getStorageID(), session_tz);
+        if (!tz_rewritten_ast)
+            continue;
+
+        auto rewritten_command = MutationCommand::parse(
+            *tz_rewritten_ast->as<ASTAlterCommand>(),
+            /* parse_alter_commands = */ false,
+            /* with_pure_metadata_commands = */ false,
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks]);
+        if (!rewritten_command)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Alter command '{}' is rewritten to invalid command '{}'",
+                source_alter->formatForErrorMessage(), tz_rewritten_ast->formatForErrorMessage());
+        command = std::move(*rewritten_command);
+    }
+}
+
 std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, const ASTPtr & query_ptr)
 {
     bool has_update_commands = false;
@@ -587,7 +594,7 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
         return throw_if_needed("Not only update commands were passed to alter");
 
     chassert(segments.size() == 1);
-    const MutationCommands & mutation_commands = std::get<MutationCommands>(segments.at(0));
+    MutationCommands & mutation_commands = std::get<MutationCommands>(segments.at(0));
 
     if (!settings[Setting::enable_lightweight_update])
         return throw_if_needed("Lightweight updates are not allowed. Set 'enable_lightweight_update = 1' to allow them");
@@ -603,6 +610,8 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
         return throw_if_needed(supports.error().text);
 
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
+
+    rewriteDateTimeLiteralsInMutations(mutation_commands, table, metadata_snapshot, context);
 
     BlockIO res;
     res.pipeline = table->updateLightweight(mutation_commands, context);
@@ -706,6 +715,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
                 auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
+                rewriteDateTimeLiteralsInMutations(*mutation_commands, table, metadata_snapshot, context);
                 /// Checked ahead of the full validation below, which repeats it, so that a
                 /// nondeterministic mutation is reported as such even when the predicate also
                 /// fails to analyze.
@@ -1109,7 +1119,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     ASTPtr command_list_ptr = alter.command_list->ptr();
     visitor.visit(command_list_ptr);
 
-    auto segments = parseAlterCommandSegments(alter, table, getContext());
+    auto segments = parseAlterCommandSegments(alter, getContext());
     validateSegmentsCombination(segments);
     validateMutationsAllowed(segments, database, getContext());
     validateReplicatedDatabaseSegments(segments, database);
