@@ -717,6 +717,9 @@ public:
     std::pair<RemoveUnusedColumnsResult, std::unique_ptr<LazilyReadFromMergeTree>> removeUnusedColumnsAndCreateLazyReadStep(
         const std::vector<size_t> & unneeded_output_positions, const std::vector<size_t> & lazy_output_positions);
 
+    /// Whether the read fills the column of storage from its default in some of its parts.
+    bool fillsColumnFromDefaultInSomePart(const String & column_name) const;
+
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
     bool hasLazilyReadColumns() const { return !columns_read_lazily.empty(); }
