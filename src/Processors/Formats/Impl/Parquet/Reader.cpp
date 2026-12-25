@@ -3606,6 +3606,11 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
 
+            /// Polars before 2.1 can mark a page containing NaN as all NULL despite a zero null count.
+            /// Neither the flag nor the bounds are reliable for this page.
+            if (always_null && !can_be_null)
+                continue;
+
             bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
                 && typeMayHoldNaN(output_block_type)
                 && !(column_index.__isset.nan_counts && column_index.nan_counts[page_idx] == 0);
