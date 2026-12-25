@@ -1,0 +1,8 @@
+-- a part of the condition of the second join connects the two small tables: `x` and `q2` are joined first
+x ⋈ q2 ⋈ q3
+-- the same with a `WHERE` condition between the first two tables merged into the second join
+x ⋈ q2 ⋈ q3
+-- the result
+1	123
+2	123
+3	123

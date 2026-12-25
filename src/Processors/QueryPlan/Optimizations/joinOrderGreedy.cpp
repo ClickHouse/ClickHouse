@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
+#include <Processors/QueryPlan/RelationEstimateInfo.h>
 
 #include <Common/Exception.h>
 #include <IO/Operators.h>
@@ -24,6 +25,39 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// Whether the conditions in `edges` that connect `left` and `right` are a whole condition of a join of the query.
+/// Returns false when they are only a part of one: another conjunct of the same `ON` clause waits for a relation
+/// that is not joined yet, as `b.y = c.y` in `a JOIN b ON a.x = b.x JOIN c ON a.x = c.x AND b.y = c.y` for `b` and `c`.
+/// Such a part can be much less selective than the condition the query wrote.
+bool joinsByWholeWrittenCondition(
+    const QueryGraph & query_graph, const VectorWithMemoryTracking<JoinActionRef *> & edges, const BitSet & left, const BitSet & right)
+{
+    if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
+        return true;
+
+    const BitSet joined = left | right;
+    bool has_part_of_condition = false;
+    for (const auto * edge : edges)
+    {
+        if (!connects(edge, left, right))
+            continue;
+
+        const size_t op_index = query_graph.edge_conflict_ops[static_cast<size_t>(edge - query_graph.edges.data())];
+        bool is_whole = true;
+        for (size_t i = 0; i < query_graph.edges.size() && is_whole; ++i)
+        {
+            const auto & other = query_graph.edges[i];
+            if (other && query_graph.edge_conflict_ops[i] == op_index && !isSubsetOf(other.getSourceRelations(), joined))
+                is_whole = false;
+        }
+
+        if (is_whole)
+            return true;
+        has_part_of_condition = true;
+    }
+    return !has_part_of_condition;
+}
 
 class GreedyJoinOrderOptimizer
 {
@@ -58,12 +92,23 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
         components.push_back(std::make_shared<DPJoinEntry>(i, rel.estimated_rows, rel.column_stats));
     }
 
+    /// Relations whose joins are estimated without column statistics: the estimates cannot tell a join by a part of
+    /// a written condition from a join by the whole of it.
+    BitSet relations_without_statistics;
+    for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
+    {
+        const auto & rel = query_graph.relation_stats[i];
+        if (!rel.estimated_rows || isMissingStatisticsSource(rel.source))
+            relations_without_statistics.set(i);
+    }
+
     VectorWithMemoryTracking<JoinActionRef *> applied_edges;
     /// Iteratively join components until we have a single plan
     while (components.size() > 1)
     {
         std::shared_ptr<DPJoinEntry> best_plan = nullptr;
         bool best_plan_equi_connected = false;
+        bool best_plan_whole_condition = false;
         size_t best_i = 0;
         size_t best_j = 0;
 
@@ -87,14 +132,22 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                 if (!connected && best_plan)
                     continue;
 
+                /// Without column statistics, a pair joined by a whole condition of the query supersedes a pair joined
+                /// by a part of one, regardless of cost: an equi-join without NDV is estimated at its larger input,
+                /// however few distinct values the part of the key has.
+                const bool whole_condition = !areIntersecting(relations_without_statistics, left->relations | right->relations)
+                    || joinsByWholeWrittenCondition(query_graph, edges, left->relations, right->relations);
+
                 auto selectivity = computeSelectivity(query_graph, dp_table, expression_selectivity, edges, left->relations, right->relations);
                 auto current_cost = computeJoinCost(left, right, selectivity);
                 /// An equi-connected pair always supersedes one without an equi key, regardless of
                 /// cost: without an equi predicate the cost estimate is essentially a cross product
                 /// (a relation without a row estimate makes it look arbitrarily small), so such a
                 /// pair that happened to be evaluated first must not shadow valid equi-joined plans.
+                const bool same_rank = equi_connected == best_plan_equi_connected && whole_condition == best_plan_whole_condition;
                 if (!best_plan || (equi_connected && !best_plan_equi_connected)
-                    || (equi_connected == best_plan_equi_connected && current_cost < best_plan->cost))
+                    || (equi_connected == best_plan_equi_connected && whole_condition && !best_plan_whole_condition)
+                    || (same_rank && current_cost < best_plan->cost))
                 {
                     if (join_kind == JoinKind::Inner && edges.empty() && !transitively_connected)
                         join_kind = JoinKind::Cross;
@@ -117,6 +170,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                         left, right, current_cost, selectivity.reported_value, cardinality, std::move(join_operator));
                     best_plan->selectivity_assumes_unique_key = selectivity.assumesUniqueKey();
                     best_plan_equi_connected = equi_connected;
+                    best_plan_whole_condition = whole_condition;
                     best_i = i;
                     best_j = j;
                 }
