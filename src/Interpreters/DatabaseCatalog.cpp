@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
@@ -1195,6 +1196,38 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
             res.emplace(database_name, database);
     }
     return res;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+{
+    VectorWithMemoryTracking<String> result;
+    std::lock_guard lock{databases_mutex};
+    for (const auto & [name, _] : databases)
+        if (equalsCaseInsensitive(name, database_name))
+            result.push_back(name);
+    return result;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+    const String & database_name, const String & table_name, ContextPtr local_context) const
+{
+    auto database = tryGetDatabase(database_name);
+    if (!database)
+        return {};
+
+    /// Listing the tables of a remote or data lake catalog is a remote call: only the name as written is tried.
+    if (database->isExternal())
+        return {table_name};
+
+    if (database->isTableExist(table_name, local_context))
+        return {table_name};
+
+    VectorWithMemoryTracking<String> result;
+    /// Names are listed from memory, including tables that are still loading; no table is loaded.
+    for (const auto & name : database->getAllTableNames(local_context))
+        if (equalsCaseInsensitive(name, table_name))
+            result.push_back(name);
+    return result;
 }
 
 void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)

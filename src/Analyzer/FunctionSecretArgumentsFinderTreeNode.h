@@ -89,18 +89,23 @@ public:
         const QueryTreeNodes * arguments = nullptr;
     };
 
-    explicit FunctionTreeNodeImpl(const FunctionNodeType & function_) : function(&function_)
+    explicit FunctionTreeNodeImpl(const FunctionNodeType & function_) : FunctionTreeNodeImpl(function_, getFunctionNameImpl(&function_)) {}
+    FunctionTreeNodeImpl(const FunctionNodeType & function_, String function_name_)
+        : function(&function_), function_name(std::move(function_name_))
     {
         if (const auto & nodes = function->getArguments().getNodes(); !nodes.empty())
             arguments = std::make_unique<ArgumentsTreeNode>(&nodes);
     }
-    [[nodiscard]] String name() const override { return getFunctionNameImpl(function); }
+    [[nodiscard]] String name() const override { return function_name; }
 private:
     const FunctionNodeType * function = nullptr;
+    String function_name;
 };
 
 /// Finds the secret arguments of a function or a table function of the query tree.
 SecretArgumentsResult findSecretArguments(const FunctionNode & function);
+/// The same for a call that is not resolved yet and whose function is registered as `function_name`.
+SecretArgumentsResult findSecretArguments(const FunctionNode & function, const String & function_name);
 SecretArgumentsResult findSecretArguments(const TableFunctionNode & function);
 
 /// Visits the secret value slots selected by a finder result in a resolved argument list, for the

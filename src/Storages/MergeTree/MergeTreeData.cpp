@@ -315,6 +315,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_drop_detached;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
@@ -7189,6 +7190,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        analysis_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
@@ -13770,6 +13773,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     }
     /// Read table names as written, like `MutationsInterpreter` does for the commands.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would
@@ -17263,7 +17268,7 @@ void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const Col
         else
         {
             for (const auto & column : columns)
-                if (matcher_node->isMatchingColumn(column.name))
+                if (matcher_node->isMatchingColumn(column.name, column.name))
                     names.insert(column.name);
         }
     }
@@ -17280,6 +17285,15 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 {
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
+
+    /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     const auto throw_exception = throwAffectedByUnfinishedMutation;
 
@@ -17313,7 +17327,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     ASTPtr predicate(alter->predicate);
                     normalizeSetOperations(predicate, local_context);
 
-                    auto query_tree = buildQueryTree(predicate, local_context);
+                    auto query_tree = buildQueryTree(predicate, build_context);
                     auto identifiers = collectIdentifiersFullNames(query_tree);
 
                     if (identifiers.contains(command.column_name))
@@ -17331,7 +17345,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
-                        auto query_tree = buildQueryTree(assignment_expression, local_context);
+                        auto query_tree = buildQueryTree(assignment_expression, build_context);
                         auto identifiers = collectIdentifiersFullNames(query_tree);
                         if (identifiers.contains(command.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);
@@ -17397,10 +17411,19 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet read;
     NameSet updated;
 
+    /// The names are compared with real column names: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     auto add_identifiers = [&](ASTPtr expression)
     {
         normalizeSetOperations(expression, local_context);
-        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+        collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
 
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.

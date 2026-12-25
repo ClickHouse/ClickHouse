@@ -63,6 +63,8 @@ void WindowFunctionFactory::registerFunction(const String & name, Value registra
     if (!functions.emplace(name, registration).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "WindowFunctionFactory: the window function name '{}' is not unique", name);
 
+    registerNameIgnoringCase(name);
+
     if (case_sensitiveness == Case::Insensitive)
     {
         auto key = Poco::toLower(name);

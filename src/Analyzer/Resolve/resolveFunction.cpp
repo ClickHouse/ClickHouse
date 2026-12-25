@@ -98,6 +98,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool execute_exists_as_scalar_subquery;
@@ -280,7 +281,12 @@ bool isGroupConcatWithSeparatorArgument(const FunctionNode & function_node, cons
         return false;
 
     const auto & function_name = function_node.getFunctionName();
-    auto arguments_count = getGroupConcatArgumentsCountWithSeparator(function_name);
+    String aggregate_function_name = function_name;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        if (auto registered_name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name))
+            aggregate_function_name = std::move(*registered_name);
+
+    auto arguments_count = getGroupConcatArgumentsCountWithSeparator(aggregate_function_name);
     return arguments_count && function_node.getArguments().getNodes().size() == *arguments_count
         && (function_node.isWindowCall()
             || (!UserDefinedSQLFunctionFactory::instance().tryGet(function_name)
@@ -289,6 +295,13 @@ bool isGroupConcatWithSeparatorArgument(const FunctionNode & function_node, cons
 
 namespace
 {
+
+bool isUserDefinedFunctionName(const String & name, const ContextPtr & context)
+{
+    return UserDefinedSQLFunctionFactory::instance().has(name)
+        || UserDefinedExecutableFunctionFactory::has(name, context) /// NOLINT(readability-static-accessed-through-instance)
+        || UserDefinedWebAssemblyFunctionFactory::instance().has(name);
+}
 
 /// The arity of a registered function name, or nothing when no function with this name is
 /// registered. Used by the rewrites that turn a function name into a lambda (the bare function
@@ -311,8 +324,11 @@ struct RegisteredFunctionArity
   * must stay strictly non-throwing — it runs before column/alias resolution, so a throw would
   * break the documented "column/alias names take priority" contract and would also be
   * disruptive for queries run with `terminate_on_any_exception` enabled.
+  *
+  * With `Case::Insensitive` a built-in function is found ignoring case, after the UDFs of exactly this name.
   */
-std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const String & function_name, const ContextPtr & context)
+std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(
+    const String & function_name, const ContextPtr & context, FunctionFactory::Case case_sensitiveness)
 {
     auto resolver = FunctionFactory::instance().tryGet(function_name, context);
     if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
@@ -373,6 +389,10 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const Strin
             }
         }
     }
+
+    if (case_sensitiveness == FunctionFactory::Case::Insensitive && !isUserDefinedFunctionName(function_name, context))
+        if (auto function = FunctionFactory::instance().tryGet(function_name, context, case_sensitiveness))
+            return RegisteredFunctionArity{function->getNumberOfArguments(), function->isVariadic()};
 
     return {};
 }
@@ -668,7 +688,8 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -704,7 +725,8 @@ bool hasLateAttachedTableFilter(
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -1665,7 +1687,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// The parser cannot distinguish the single element array constructor `ARRAY[x]` from subscripting
     /// a column named `ARRAY`, and parses it as a subscript. If there is no such column, it is the constructor.
     /// Only the bracket syntax is rewritten, not an explicit `arrayElement(array, x)` call.
-    if (function_name == "arrayElement"
+    if (equalsCaseInsensitive(function_name, "arrayElement")
         && function_node_ptr->isOperator()
         && !function_node_ptr->isWindowCall()
         && function_node_ptr->getParameters().getNodes().empty()
@@ -1712,12 +1734,47 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
+    bool is_aggregate_or_grouping_function
+        = !lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr);
+
+    /// `enable_case_insensitive_syntax`: the call is lower-cased, so find the function ignoring case and use its registered
+    /// name below. The node keeps the lower-cased name for the result column. A UDF of exactly this name wins.
+    if (!lambda_expression_untyped && scope.isCaseInsensitiveSyntaxEnabled())
+    {
+        const bool is_window_call = function_node_ptr->isWindowCall();
+        const bool is_user_defined_function = isUserDefinedFunctionName(function_name, scope.context);
+        if (!is_user_defined_function)
+        {
+            std::optional<String> registered_name;
+            if (is_window_call)
+                registered_name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name);
+            else if (auto function = FunctionFactory::instance().tryGet(function_name, scope.context, FunctionFactory::Case::Insensitive))
+                registered_name = function->getName();
+
+            if (!registered_name)
+                registered_name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name);
+            /// Only for the error about a missing OVER clause.
+            if (!registered_name && !is_window_call)
+                registered_name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name);
+
+            if (registered_name)
+                function_name = std::move(*registered_name);
+        }
+
+        is_aggregate_or_grouping_function = !is_user_defined_function
+            && ((!is_window_call && AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
+                || function_name == "grouping");
+        if (!scope.expressions_in_resolve_process_stack.empty()
+            && scope.expressions_in_resolve_process_stack.getTop() == node)
+            scope.expressions_in_resolve_process_stack.setTopIsAggregateOrGroupingFunction(is_aggregate_or_grouping_function);
+    }
+
     /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
     /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
     if (lambda_expression_untyped
         && !scope.expressions_in_resolve_process_stack.empty()
         && scope.expressions_in_resolve_process_stack.getTop() == node)
-        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+        scope.expressions_in_resolve_process_stack.setTopIsAggregateOrGroupingFunction(false);
 
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.
@@ -1966,6 +2023,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());
 
+            String first_argument_name = identifier.getFullName();
             if (is_special_function_dict_get)
             {
                 /// Check access before reading the dictionary definition, so that a user without access learns nothing
@@ -1976,7 +2034,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             else
             {
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-                    identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage).resolved_identifier;
+                    identifier, scope.context, scope.allow_compound_table_identifier_qualification,
+                    scope.isCaseInsensitiveSyntaxEnabled(), replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1991,9 +2050,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         function_name,
                         identifier.getFullName(),
                         scope.scope_node->formatASTForErrorMessage());
+
+                /// `joinGet` finds the table by this name again: pass the real one, for a temporary table the session name.
+                if (scope.isCaseInsensitiveSyntaxEnabled())
+                    first_argument_name = table_node_typed.isTemporaryTable()
+                        ? table_node_typed.getTemporaryTableName()
+                        : table_node_typed.getStorageID().getFullTableName();
             }
 
-            first_argument = std::make_shared<ConstantNode>(identifier.getFullName());
+            first_argument = std::make_shared<ConstantNode>(first_argument_name);
         }
     }
 
@@ -2319,6 +2384,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * parameters (e.g. `arrayPartialSort`), variadic inner functions may need an
       * explicit lambda.
       */
+    const auto name_case
+        = scope.isCaseInsensitiveSyntaxEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive;
     {
         auto & argument_nodes = function_node_ptr->getArguments().getNodes();
         size_t argument_nodes_size = argument_nodes.size();
@@ -2341,7 +2408,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         const auto & identifier_name = identifier.getFullName();
 
-                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context))
+                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context, name_case))
                         {
                             /// Determine the lambda arity:
                             /// - Inner function with fixed arity: use it directly. This handles
@@ -2418,7 +2485,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         IsHigherOrderFunction is_higher_order_function = [&](const String & name)
         {
-            auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
+            const bool ignore_case = name_case == FunctionFactory::Case::Insensitive && !isUserDefinedFunctionName(name, scope.context);
+            auto resolver = FunctionFactory::instance().tryGet(
+                name, scope.context, ignore_case ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             return resolver && resolver->isHigherOrderFunction();
         };
 
@@ -2447,7 +2516,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     backQuote(operand_identifier.getFullName()),
                     scope.scope_node->formatASTForErrorMessage());
 
-            auto operand_arity = tryGetRegisteredFunctionArity(operand_identifier.getFullName(), scope.context);
+            const auto & operand_name = operand_identifier.getFullName();
+            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context, name_case);
             if (!operand_arity)
                 return nullptr;
 
@@ -2458,8 +2528,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Cannot compose the variadic function {}: its number of arguments is not known. "
                         "Use argument placeholders: {}(_1, ..., _N). In scope {}",
-                        backQuote(operand_identifier.getFullName()),
-                        operand_identifier.getFullName(),
+                        backQuote(operand_name),
+                        operand_name,
                         scope.scope_node->formatASTForErrorMessage());
                 lambda_arity = *required_arity;
             }
@@ -2471,7 +2541,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             Names lambda_argument_names;
             lambda_argument_names.reserve(lambda_arity);
 
-            auto function_call = std::make_shared<FunctionNode>(operand_identifier.getFullName());
+            auto function_call = std::make_shared<FunctionNode>(operand_name);
             auto & function_call_arguments = function_call->getArguments().getNodes();
             function_call_arguments.reserve(lambda_arity);
 
@@ -2544,7 +2614,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
     /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
-    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    if (is_aggregate_or_grouping_function)
     {
         for (auto & argument : function_node_ptr->getArguments().getNodes())
             restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
@@ -2553,7 +2623,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))
     {
-        if (SecretArgumentsResult secret_arguments = findSecretArguments(*function_node_ptr); secret_arguments.hasSecrets())
+        if (SecretArgumentsResult secret_arguments = findSecretArguments(*function_node_ptr, function_name); secret_arguments.hasSecrets())
         {
             auto & argument_nodes = function_node_ptr->getArgumentsNode()->as<ListNode &>().getNodes();
 

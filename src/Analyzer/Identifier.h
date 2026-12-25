@@ -131,6 +131,9 @@ public:
         popLast();
     }
 
+    /// Lower-case every part (ASCII) in place. Parts are not split again, so a quoted part with a dot stays one part.
+    void toLowerASCII();
+
     void push_back(std::string && part) /// NOLINT
     {
         emplace_back(std::move(part));

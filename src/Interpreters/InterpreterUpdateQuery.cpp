@@ -242,6 +242,7 @@ BlockIO InterpreterUpdateQuery::execute()
 
     MutationCommands commands;
     commands.emplace_back(createMutationCommand(update_query, settings));
+    MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(commands);
 
     auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 

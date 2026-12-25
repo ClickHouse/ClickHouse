@@ -1125,6 +1125,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     auto segments = parseAlterCommandSegments(alter, table, getContext());
     validateSegmentsCombination(segments);
     validateMutationsAllowed(segments, database, getContext());
+    for (const auto & segment : segments)
+        if (const auto * mutation_commands = std::get_if<MutationCommands>(&segment))
+            MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(*mutation_commands);
     validateReplicatedDatabaseSegments(segments, database);
 
     {

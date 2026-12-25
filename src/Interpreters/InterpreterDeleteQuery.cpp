@@ -192,6 +192,7 @@ BlockIO InterpreterDeleteQuery::execute()
 
         mutation_commands.emplace_back(mut_command);
 
+        MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(mutation_commands);
         table->checkMutationIsPossible(mutation_commands, getContext()->getSettingsRef());
         /// Checked ahead of the full validation below, which repeats it, so that a
         /// nondeterministic mutation is reported as such even when the predicate also fails

@@ -64,6 +64,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 promql_max_points_per_series;
     extern const SettingsBool promql_push_down_label_matchers;
 }
@@ -612,6 +613,8 @@ void PrometheusHTTPProtocolAPI::getSeries(
     auto query_context = Context::createCopy(getContext());
     /// The generated query names resolved tables: they are read as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
+    if (query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        query_context->setSetting("enable_case_insensitive_syntax", false);
     StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 
@@ -922,6 +925,8 @@ void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
     auto query_context = Context::createCopy(getContext());
     /// The generated query names resolved tables: they are read as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
+    if (query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        query_context->setSetting("enable_case_insensitive_syntax", false);
     StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 

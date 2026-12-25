@@ -1,3 +1,4 @@
+#include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 
@@ -45,6 +46,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool group_by_use_nulls;
 }
 
@@ -996,9 +998,14 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
         auto project_names = projection_analysis_result.projection_column_names_with_display_aliases;
         const auto & interpolated_column_names = sort_analysis_result_optional->interpolated_column_names;
         /// A result column takes the interpolated values only if it is the column the target interpolates.
+        /// The target is lower-cased with `enable_case_insensitive_syntax`, a result column of `*` keeps its real name.
+        const bool ignore_case = query_node.getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (auto & [name, alias] : project_names)
-            if (auto it = interpolated_column_names.find(alias); it != interpolated_column_names.end() && it->second == name)
-                name = sort_analysis_result_optional->interpolate_target_column_names.at(alias);
+        {
+            auto it = interpolated_column_names.find(ignore_case ? toLowerCopyASCII(alias) : alias);
+            if (it != interpolated_column_names.end() && it->second == name)
+                name = sort_analysis_result_optional->interpolate_target_column_names.at(it->first);
+        }
 
         project_names_actions->dag.project(project_names, keep_inputs);
     }

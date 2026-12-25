@@ -29,6 +29,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -126,6 +127,8 @@ public:
             auto modified_context = Context::createCopy(context);
             /// The table is read by its bound identity: its generated name is read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                modified_context->setSetting("enable_case_insensitive_syntax", false);
             inner_context = modified_context;
             const auto & storage_id = inner_storage->getStorageID();
             buildSelectQueryPlan(

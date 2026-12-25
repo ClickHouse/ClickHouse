@@ -124,7 +124,7 @@ MatcherNode::MatcherNode(MatcherNodeType matcher_type_,
         columns_identifiers_set.insert(column_identifier.getFullName());
 }
 
-bool MatcherNode::isMatchingColumn(const std::string & column_name)
+bool MatcherNode::isMatchingColumn(const std::string & column_name, const std::string & name_key)
 {
     if (matcher_type == MatcherNodeType::ASTERISK)
         return true;
@@ -132,10 +132,10 @@ bool MatcherNode::isMatchingColumn(const std::string & column_name)
     if (columns_matcher)
         return RE2::PartialMatch(column_name, *columns_matcher);
 
-    return columns_identifiers_set.contains(column_name);
+    return columns_identifiers_set.contains(name_key);
 }
 
-bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_name) const
+bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_name, const std::string & name_key) const
 {
     for (const auto & transformer : getColumnTransformers().getNodes())
     {
@@ -143,12 +143,12 @@ bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_nam
             return false;
         if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
         {
-            if (except_transformer->isColumnMatching(column_name))
+            if (except_transformer->isColumnMatching(column_name, name_key))
                 return true;
         }
         else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
         {
-            if (replace_transformer->findReplacementExpression(column_name))
+            if (replace_transformer->findReplacementExpression(name_key))
                 return true;
         }
     }

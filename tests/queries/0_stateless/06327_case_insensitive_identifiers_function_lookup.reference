@@ -1,0 +1,14 @@
+3	5	1	7
+Nullable(UInt64)
+3	[3]
+abc
+5
+-- the delimiter parameter replaced by the separator argument does not define an alias
+1,2	2
+-- the same arguments are hidden as with the setting off
+trydecrypt(\'aes-128-ecb\', [HIDDEN id: 1], [HIDDEN id: 2])
+\N
+-- a table created with the setting on gets lower-case column names, a view keeps the written ones
+t	sumif(number, 1)
+t	tostring(number)
+v	toString(number)

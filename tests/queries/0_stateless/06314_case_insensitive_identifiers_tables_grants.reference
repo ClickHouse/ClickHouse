@@ -1,0 +1,48 @@
+-- mixed-case database, lower-case qualified
+42
+-- mixed-case database, unqualified after USE
+42
+-- with the setting off the lower-case database name is unknown
+UNKNOWN_DATABASE
+-- granted user resolves the lower-case name
+42
+-- user without the grant is denied
+ACCESS_DENIED
+-- only one twin visible: resolves without ambiguity
+1
+-- both twins visible: ambiguous
+AMBIGUOUS_IDENTIFIER
+-- real name in query_log.tables
+1
+-- SQL function body is lower-cased: the body's 'Id' is the column 'Id'
+1	0
+-- and is ambiguous over a table with the columns 'Id' and 'id'
+AMBIGUOUS_IDENTIFIER
+-- SQL function parameters that differ only in case collide once the body is lower-cased
+BAD_ARGUMENTS
+-- a call argument is query text: resolved in the query ignoring case
+1
+0
+-- column grant: the granted column resolves ignoring case
+1
+-- column grant: a non-granted column is denied
+ACCESS_DENIED
+-- the exact lower-case table (no grant) hides the granted mixed-case sibling
+ACCESS_DENIED
+-- SQL SECURITY DEFINER view body is read as written; the view resolves ignoring case
+3
+-- USE does not match a database ignoring case
+UNKNOWN_DATABASE
+-- database-level ambiguity: two databases differ only in case and both hold the table
+AMBIGUOUS_IDENTIFIER
+-- with a sibling database that differs only in case, the shard read is ambiguous (accepted limitation)
+AMBIGUOUS_IDENTIFIER
+-- the shard query text carries the real table name, not the lower-cased one
+1	0
+-- real column name in query_log.columns
+1
+-- lower-case file resolves, a mixed-case file is not reachable (external db is not scanned)
+1
+UNKNOWN_TABLE
+-- the exact lower-case database (empty) hides the mixed-case sibling that holds the table
+UNKNOWN_TABLE

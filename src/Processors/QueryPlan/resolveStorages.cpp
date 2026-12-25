@@ -39,6 +39,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -272,6 +273,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         {
             auto as_written_context = Context::createCopy(context);
             as_written_context->setAllowCompoundTableIdentifierQualification(false);
+            if (as_written_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                as_written_context->setSetting("enable_case_insensitive_syntax", false);
             analysis_context = std::move(as_written_context);
         }
 
