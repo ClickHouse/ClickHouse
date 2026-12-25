@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
@@ -31,6 +32,7 @@ namespace ErrorCodes
 
 namespace QueryPlanSerializationSetting
 {
+    extern const QueryPlanSerializationSettingsBool aggregate_functions_skip_nan;
     extern const QueryPlanSerializationSettingsUInt64 window_sliding_aggregation_min_frame_rows;
 }
 
@@ -405,6 +407,14 @@ void WindowStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
     sort_settings.updatePlanSettings(settings, version);
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_SLIDING_AGGREGATION)
         settings[QueryPlanSerializationSetting::window_sliding_aggregation_min_frame_rows] = function_settings.sliding_aggregation_min_frame_rows;
+
+    /// The same as in `AggregatingStep`: the functions are serialized by name, and the adapter that skips NaN values
+    /// has the name of its function. A peer that does not know the setting rejects the plan, as the setting is `IMPORTANT`.
+    if (std::ranges::any_of(window_functions, [](const auto & function)
+        {
+            return function.aggregate_function && isAggregateFunctionSkippingNaN(*function.aggregate_function);
+        }))
+        settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan] = true;
 }
 
 void WindowStep::serialize(Serialization & ctx) const
@@ -457,6 +467,12 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
         window_description.order_by.end());
 
     window_description.window_functions = deserializeWindowFunctions(ctx.in, *ctx.input_headers.front());
+
+    /// The functions are created by the factory, which does not add the adapter that skips NaN values.
+    if (ctx.settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan])
+        for (auto & function : window_description.window_functions)
+            if (function.aggregate_function)
+                function.aggregate_function = makeAggregateFunctionSkippingNaN(function.aggregate_function);
 
     return std::make_unique<WindowStep>(
         ctx.input_headers.front(),

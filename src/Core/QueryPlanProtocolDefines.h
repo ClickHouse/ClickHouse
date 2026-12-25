@@ -140,6 +140,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG
 /// name is an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 /// Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that knows the `IMPORTANT` plan setting `aggregate_functions_skip_nan` of
+/// the `Aggregating` and `Window` steps. It is written only if the aggregate functions of the step skip NaN values, for
+/// every peer: a peer that does not know the name rejects the plan instead of processing NaN values.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATE_FUNCTIONS_SKIP_NAN = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ArrayJoin`, with its sizes-only columns.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache

@@ -1,5 +1,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/AggregateDescription.h>
@@ -70,6 +71,9 @@ void AggregateDescription::explain(WriteBuffer & out, const std::string & prefix
         }
 
         out << ") → " << function->getResultType()->getName() << "\n";
+
+        if (isAggregateFunctionSkippingNaN(*function))
+            out << prefix_with_indent << "  Skip NaN: true\n";
     }
     else
         out << prefix_with_indent << "  Function: nullptr\n";
@@ -156,6 +160,9 @@ void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
 
         function_map->add("Argument Types", std::move(args_array));
         function_map->add("Result Type", function->getResultType()->getName());
+
+        if (isAggregateFunctionSkippingNaN(*function))
+            function_map->add("Skip NaN", true);
 
         map.add("Function", std::move(function_map));
     }

@@ -201,6 +201,9 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
 
+    /// PromQL defines what its functions do with NaN values, including the staleness markers.
+    context.setSetting("aggregate_functions_skip_nan", false);
+
     /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
     /// getResultColumns), which `CAST` rejects without the setting.
     context.setSetting("enable_nullable_tuple_type", true);

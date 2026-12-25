@@ -1,5 +1,8 @@
 #include <Analyzer/Passes/AggregateFunctionOfGroupByKeysPass.h>
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
@@ -22,6 +25,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
@@ -302,6 +306,11 @@ private:
                 || function_name == "quantileExactHigh"
                 || function_name == "groupBitAnd"
                 || function_name == "groupBitOr"))
+            return false;
+
+        /// With `aggregate_functions_skip_nan`, the function of a key that is NaN is calculated over no values,
+        /// so its result is not the key.
+        if (getSettings()[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function->getAggregateFunction()))
             return false;
 
         std::vector<NodeWithInfo> candidates;
