@@ -23,7 +23,7 @@ public:
     static constexpr auto name = "timeSeriesGroupToTags";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesGroupToTags>(context); }
-    explicit FunctionTimeSeriesGroupToTags(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
+    explicit FunctionTimeSeriesGroupToTags(ContextPtr context) : tags_collector(TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context)) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
