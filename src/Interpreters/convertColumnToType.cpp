@@ -702,7 +702,11 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
     if (const auto * nullable_from = typeid_cast<const DataTypeNullable *>(from.get()))
     {
         const DataTypePtr nested = rewriteNestedAlternativesType(nullable_from->getNestedType(), to);
-        return nested == nullable_from->getNestedType() ? from : makeNullable(nested);
+        if (nested == nullable_from->getNestedType())
+            return from;
+        /// The nested composite may be rewritten to a destination type that holds NULL itself, such as `Variant`,
+        /// which cannot be inside `Nullable`: it already represents a NULL source value.
+        return nested->canBeInsideNullable() ? makeNullable(nested) : nested;
     }
 
     const DataTypePtr unwrapped_to = removeLowCardinalityAndNullable(to);
