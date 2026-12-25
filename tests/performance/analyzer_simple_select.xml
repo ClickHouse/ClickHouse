@@ -1,0 +1,15 @@
+<test>
+    <create_query>CREATE TABLE simple_select (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO simple_select SELECT number, number * 3 FROM numbers(4096)</fill_query>
+
+    <!-- Constants, a metadata count, a single range and a point lookup. -->
+    <query>SELECT 1</query>
+    <query>SELECT 1 + 2</query>
+    <query>SELECT count() FROM simple_select</query>
+    <query>SELECT count() FROM simple_select WHERE k >= 1234 AND k &lt; 2345</query>
+    <query>SELECT v FROM simple_select WHERE k = 424</query>
+
+    <!-- Control that runs the full set of rewrites. -->
+    <query>SELECT sum(v) FROM simple_select</query>
+    <drop_query>DROP TABLE IF EXISTS simple_select</drop_query>
+</test>
