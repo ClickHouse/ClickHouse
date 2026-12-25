@@ -211,7 +211,7 @@ WakeupFd::WakeupFd()
 }
 
 
-void WakeupFd::validate(PipeEnd end [[maybe_unused]]) const
+void WakeupFd::validate(PipeEnd end) const
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
     const bool is_read = end == PipeEnd::Read;
@@ -252,6 +252,8 @@ void WakeupFd::validate(PipeEnd end [[maybe_unused]]) const
             static_cast<UInt64>(st.st_ino),
             expected.dev,
             expected.ino);
+#else
+    UNUSED(end);
 #endif
 }
 

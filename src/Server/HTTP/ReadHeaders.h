@@ -4,6 +4,7 @@
 
 namespace Poco::Net
 {
+class HTTPMessage;
 class HTTPRequest;
 }
 
@@ -34,5 +35,9 @@ struct HTTPRequestHeadLimits
 /// Malformed or oversized input is reported with `Poco::Net::MessageException` (or `Poco::Net::NoMessageException`
 /// if `in` is empty), which the server answers with 400 Bad Request.
 void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, const HTTPRequestHeadLimits & limits);
+
+/// RFC 9112, section 6: throws `Poco::Net::MessageException` unless the body length of `request` has one meaning,
+/// or a proxy in front of the server can split requests differently.
+void checkBodyFraming(const Poco::Net::HTTPMessage & request);
 
 }
