@@ -1,13 +1,16 @@
 -- denied: expressions reading columns without SELECT
 -- denied: a matcher in a projection or a constraint
+-- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
 -- denied: a name that can become a SQL function
 -- denied: ON CLUSTER
--- allowed: granted columns, count(*), ASSUME, a column of the same statement
+-- allowed: granted columns, count(*), ASSUME, a column of the same statement, IN with a list
 -- allowed: UPDATE that reads a field through a matcher, or a column named one
 (\'s_1\',\'p_1\')
 field_1
--- allowed after GRANT: the columns by name, then the matcher with the whole table
+-- UPDATE and DELETE: an alias needs no grant unless a column has its name, a subquery needs one on what it reads
+public_1_public_1
+-- allowed after GRANT: the columns by name, then the matcher and the subquery with the whole table
 index	a1
 index	a2
 index	a7
@@ -15,10 +18,12 @@ index	a8
 index	g1
 index	g2
 projection	a10
+projection	a11
 projection	a3
 projection	a4
 projection	a9
 projection	g3
+projection	g4
 constraint	a5	length(public) > 0
 constraint	a6	secret != \'\'
 constraint	existing	id < 1000

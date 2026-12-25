@@ -37,4 +37,8 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 /// Whether `expressions` read columns through `*` or `COLUMNS(...)`, so without naming them. `count(*)` reads none.
 bool readColumnsThroughMatcher(const ASTs & expressions, const StorageID & table_id);
 
+/// Whether `expressions` have a subquery, or a table on the right side of `IN`. It can read any column of the table that the
+/// expressions are over, and the text does not always show it: the table can be behind a view or `merge()`.
+bool readThroughSubquery(const ASTs & expressions);
+
 }

@@ -1408,10 +1408,10 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
 
-            /// A stored matcher also reads the columns that are added later.
-            const bool stores_matcher
-                = (command.projection_decl || command.constraint_decl) && readColumnsThroughMatcher(expressions, table_id);
-            if (stores_matcher || mayReadAnyColumn(expressions, getContext()))
+            /// The matchers of a stored definition also read the columns that are added later, and its subqueries run without the user.
+            const bool stores_expression = command.projection_decl || command.constraint_decl;
+            if ((stores_expression && (readColumnsThroughMatcher(expressions, table_id) || readThroughSubquery(expressions)))
+                || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 

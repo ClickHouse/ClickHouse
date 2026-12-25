@@ -17,6 +17,8 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 
 #include <fmt/ranges.h>
@@ -75,6 +77,19 @@ Strings withoutTableQualifier(const Strings & parts, const StorageID & table_id,
             names.push_back(fmt::format("{}", fmt::join(qualifier_end, parts.end(), ".")));
     }
     return names;
+}
+
+/// Collects the aliases of `ast`, except those inside subqueries. A name may repeat: every lambda is a scope of its own.
+void collectAliases(const ASTPtr & ast, Aliases & aliases)
+{
+    if (const String alias = ast->tryGetAlias(); !alias.empty())
+        aliases.emplace(alias, ast);
+
+    if (ast->as<ASTSubquery>())
+        return;
+
+    for (const auto & child : ast->children)
+        collectAliases(child, aliases);
 }
 
 /// Collects from `ast` as written: the dotted identifiers, which may be column references, and the identifiers on the
@@ -136,17 +151,6 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
 
     for (const auto & child : ast->children)
         collectNamesAsWritten(child, table_id, lambda_parameters, collected);
-}
-
-/// `QueryAliasesVisitor` throws when an alias has two expressions, which a projection may have in different lambdas.
-void collectAliases(const ASTPtr & ast, Aliases & aliases)
-{
-    if (const String alias = ast->tryGetAlias(); !alias.empty())
-        aliases.emplace(alias, ast);
-    if (ast->as<ASTSubquery>())
-        return;
-    for (const auto & child : ast->children)
-        collectAliases(child, aliases);
 }
 
 /// `t.col` and `db.t.col` become `col`, and `count(*)` becomes `count()`. The table has no columns here, so nothing else
@@ -376,6 +380,27 @@ bool readColumnsThroughMatcher(const ASTs & expressions, const StorageID & table
         ASTPtr copy = expression->clone();
         translateQualifiedNames(copy, table_id);
         return findColumnMatcherInExpression(*copy) != nullptr;
+    });
+}
+
+bool readThroughSubquery(const ASTs & expressions)
+{
+    return std::ranges::any_of(expressions, [](const ASTPtr & ast)
+    {
+        if (!ast)
+            return false;
+        if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
+            return true;
+
+        /// Also when an alias or a parameter of a lambda has this name: the analyzer takes it for a table first.
+        if (const auto * function = ast->as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name)
+            && function->arguments && function->arguments->children.size() == 2)
+        {
+            const auto & right_side = function->arguments->children[1];
+            if (right_side->as<ASTIdentifier>() || right_side->as<ASTTableIdentifier>())
+                return true;
+        }
+        return readThroughSubquery(ast->children);
     });
 }
 
