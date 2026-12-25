@@ -622,6 +622,9 @@ private:
     /// parts of this follower is and which parts its queries still hold. See `MergeTreeLeaderElection`.
     void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
 
+    /// Under `leader_election`: a follower forgets the mutations whose files the leader has removed.
+    void onRefreshedFromSharedStorage() override;
+
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;

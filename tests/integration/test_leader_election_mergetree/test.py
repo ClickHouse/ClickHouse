@@ -1388,9 +1388,34 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
         )
         assert rows(follower) == "9\t852"
 
-        leader.start_clickhouse()
-        assert _wait_until(lambda: rows(leader) == "9\t852"), (
-            f"The restarted node does not see the mutations of the new leader: {rows(leader)}"
+        # The new leader accepts a mutation and does not get to run it, and the other node loads it
+        # when it starts as a follower: it applies the mutation in a query that applies the mutations
+        # on the fly. Once the leader has killed the mutation, the follower forgets it, and stops
+        # applying it.
+        new_leader, new_follower = follower, leader
+
+        def rows_on_fly(node):
+            return node.query(
+                f"SELECT count(), sum(y) FROM {table} WHERE x > 0"
+                " SETTINGS apply_mutations_on_fly = 1"
+            ).strip()
+
+        new_leader.query(f"SYSTEM STOP MERGES {table}")
+        new_leader.query(f"ALTER TABLE {table} UPDATE y = y + 1000 WHERE x = 3")
+        assert rows_on_fly(new_leader) == "9\t1852"
+
+        new_follower.start_clickhouse()
+        assert _wait_until(lambda: rows(new_follower) == "9\t852"), (
+            f"The restarted node does not see the mutations of the new leader: {rows(new_follower)}"
+        )
+        assert rows_on_fly(new_follower) == "9\t1852"
+
+        new_leader.query(
+            f"KILL MUTATION WHERE database = currentDatabase() AND table = '{table}' AND NOT is_done"
+        )
+        assert rows_on_fly(new_leader) == "9\t852"
+        assert _wait_until(lambda: rows_on_fly(new_follower) == "9\t852"), (
+            f"The follower keeps applying the killed mutation on the fly: {rows_on_fly(new_follower)}"
         )
     finally:
         for node in (node1, node2):

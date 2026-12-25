@@ -7892,6 +7892,79 @@ bool StorageMergeTree::hasLeaderElection() const
     return leader_election_ptr != nullptr;
 }
 
+void StorageMergeTree::onRefreshedFromSharedStorage()
+{
+    /// The leader has its mutations from its own commands and from its takeover. A follower has loaded them when the
+    /// table was loaded, and the leader may have killed some since then, or finished and removed them: such an entry
+    /// would stay in memory here, and a query with `apply_mutations_on_fly` would keep applying a killed mutation.
+    /// The file of a killed mutation is removed, while the periodic refresh of the disk may keep listing it (it does
+    /// not list the files of a directory again), so the objects of the files are looked at. Without the lock of the
+    /// mutations: this is a request to the object storage per mutation. The entries of mutations that the leader has
+    /// added since the table was loaded are not loaded here, as the cached listing does not have them; the takeover
+    /// loads them with a full listing (`loadMutations`).
+    if (!leader_election_ptr || mayMutateSharedStorage())
+        return;
+
+    struct LoadedEntry
+    {
+        UInt64 version;
+        DiskPtr disk;
+        String file_name;
+    };
+    std::vector<LoadedEntry> loaded_entries;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+            if (entry.disk)
+                loaded_entries.push_back({version, entry.disk, entry.file_name});
+    }
+
+    std::vector<LoadedEntry> removed_entries;
+    for (auto & loaded_entry : loaded_entries)
+    {
+        const String path = pathToGenericString(fs::path(relative_data_path) / loaded_entry.file_name);
+        bool object_exists = true;
+        try
+        {
+            object_exists = loaded_entry.disk->checkUniqueId(loaded_entry.disk->getUniqueId(path));
+        }
+        catch (...)
+        {
+            if (getCurrentExceptionCode() == ErrorCodes::FILE_DOESNT_EXIST)
+                object_exists = false;
+            else
+                tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", loaded_entry.file_name));
+        }
+
+        if (!object_exists)
+            removed_entries.push_back(std::move(loaded_entry));
+    }
+
+    if (removed_entries.empty())
+        return;
+
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & removed_entry : removed_entries)
+        {
+            auto it = current_mutations_by_version.find(removed_entry.version);
+            /// The entry may have been replaced meanwhile by a takeover (this node became the leader).
+            if (it == current_mutations_by_version.end() || it->second.file_name != removed_entry.file_name || mayMutateSharedStorage())
+                continue;
+
+            LOG_INFO(log, "Mutation {} is no longer present on shared storage (killed or cleaned up by the leader); "
+                "removing its in-memory entry", removed_entry.file_name);
+            if (!it->second.is_done)
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
+            current_mutations_by_version.erase(it);
+        }
+    }
+
+    /// As in `loadMutations`, after the lock of the mutations is released.
+    std::lock_guard wait_lock(mutation_wait_mutex);
+    mutation_wait_event.notify_all();
+}
+
 void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep)
 {
     if (leader_election_ptr)

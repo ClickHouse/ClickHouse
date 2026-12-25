@@ -1202,6 +1202,10 @@ public:
     /// start of that listing. `parts_to_keep` is the result of `collectPartsToKeepOnSharedStorage` taken after the refresh.
     virtual void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point /*view_time*/, Names /*parts_to_keep*/) {}
 
+    /// Called after the set of parts was refreshed from a storage shared with other servers: what else this server
+    /// keeps in memory about the files on that storage is refreshed too.
+    virtual void onRefreshedFromSharedStorage() {}
+
     /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
     /// scanned but holds no part directory is present with an empty set; a broken disk, which is
     /// not scanned at all, is absent altogether.
