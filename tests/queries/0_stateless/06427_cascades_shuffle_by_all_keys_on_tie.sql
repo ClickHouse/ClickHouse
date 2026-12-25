@@ -11,6 +11,8 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, max_rows
 SET query_plan_enable_optimizations = 1, optimize_read_in_order = 0, optimize_aggregation_in_order = 0;
 -- Only a shuffle of the input rows has the choice between the keys.
 SET distributed_plan_force_shuffle_aggregation = 1;
+-- In ClickHouse Cloud a scan on shared storage is replaced by `ReadFromMergeTreeAtWorker`.
+SET distributed_plan_prefer_replicas_over_workers = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 SET param__internal_join_table_stat_hints = '{"t_shuffle_tie": {"cardinality": 100000000, "distinct_keys": {"a": 50000000, "b": 50000000}}}';
 
