@@ -74,7 +74,7 @@ struct SortedBlocksWriter
                        const SortDescription & description, size_t rows_in_block_, size_t num_files_to_merge_)
         : size_limits(size_limits_)
         , tmp_data(tmp_data_)
-        , sample_block(sample_block_)
+        , sample_block(materializeBlock(sample_block_))
         , sort_description(description)
         , rows_in_block(rows_in_block_)
         , num_files_for_merge(num_files_to_merge_)

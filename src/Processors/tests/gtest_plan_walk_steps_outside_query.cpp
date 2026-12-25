@@ -62,7 +62,7 @@ TEST(PlanWalk, StepsBuiltOutsideOfQueryEmptyTheWalk)
     onThreadWithoutGroup([&](const auto &)
     {
         const auto header = makeHeader();
-        plan.addStep(std::make_unique<ReadNothingStep>(header));
+        plan.addStep(ReadNothingStep::create(header));
         plan.addStep(makeLimit(header));
     });
 
@@ -85,7 +85,7 @@ TEST(PlanWalk, StepBuiltOutsideOfQueryBelowTheRootEmptiesTheWalk)
     onThreadWithoutGroup([&](const auto & with_group)
     {
         const auto header = makeHeader();
-        plan.addStep(std::make_unique<ReadNothingStep>(header));
+        plan.addStep(ReadNothingStep::create(header));
         plan.addStep(with_group([&] { return makeLimit(header); }));
     });
 

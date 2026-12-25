@@ -1,0 +1,12 @@
+UInt64, sum	1	froze	thawed	wrote no table
+UInt64, sum	1	did not freeze	did not thaw	wrote tables
+UInt64, no aggregates	1	froze	thawed	wrote no table
+UInt64, no aggregates	1	did not freeze	did not thaw	wrote tables
+String, count	1	froze	thawed	wrote no table
+String, count	1	did not freeze	did not thaw	wrote tables
+UInt32 and String, no aggregates	1	froze	thawed	wrote no table
+UInt32 and String, no aggregates	1	did not freeze	did not thaw	wrote tables
+one thread	1	froze	thawed	wrote no table
+one thread	1	did not freeze	did not thaw	wrote tables
+top 10 in memory	1	froze	thawed	wrote no table
+top 10 in memory	1	did not freeze	did not thaw	wrote no table	pruned
