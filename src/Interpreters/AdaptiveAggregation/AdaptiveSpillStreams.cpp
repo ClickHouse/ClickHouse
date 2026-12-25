@@ -115,12 +115,29 @@ AdaptiveSpillStreams::Writer::Writer(AdaptiveSpillStreams & streams_, size_t byt
     streams.has_spilled.store(true, std::memory_order_relaxed);
 }
 
-size_t AdaptiveSpillStreams::Writer::append(
-    size_t partition, BlockKind kind, const PartitionedRecordBuffer & records, size_t records_partition, size_t large_state_bytes)
+size_t AdaptiveSpillStreams::Writer::appendStagedRecords(size_t partition, const PartitionedRecordBuffer & records)
 {
     UInt64 bytes = 0;
-    records.forEachChunk(records_partition, [&](std::string_view chunk) { bytes += chunk.size(); });
+    records.forEachChunk(partition, [&](std::string_view chunk) { bytes += chunk.size(); });
+    return appendBlock(partition, BlockKind::StagedRecords, bytes, records.recordsOf(partition), 0, [&](WriteBuffer & out)
+    {
+        records.forEachChunk(partition, [&](std::string_view chunk) { out.write(chunk.data(), chunk.size()); });
+    });
+}
 
+size_t AdaptiveSpillStreams::Writer::appendGroups(
+    size_t partition, BlockKind kind, std::string_view records, size_t groups, size_t large_state_bytes)
+{
+    return appendBlock(partition, kind, records.size(), groups, large_state_bytes, [&](WriteBuffer & out)
+    {
+        out.write(records.data(), records.size());
+    });
+}
+
+size_t AdaptiveSpillStreams::Writer::appendBlock(
+    size_t partition, BlockKind kind, UInt64 bytes, size_t count, size_t large_state_bytes,
+    absl::FunctionRef<void(WriteBuffer &)> write_records)
+{
     PartitionStream & to = streams.partition_streams[partition];
     {
         std::lock_guard lock(to.mutex);
@@ -129,14 +146,14 @@ size_t AdaptiveSpillStreams::Writer::append(
         {
             writeBinaryLittleEndian(static_cast<UInt8>(kind), out);
             writeBinaryLittleEndian(bytes, out);
-            records.forEachChunk(records_partition, [&](std::string_view chunk) { out.write(chunk.data(), chunk.size()); });
+            write_records(out);
         }
         catch (...)
         {
             to.write_failure = std::current_exception();
             throw;
         }
-        to.record_count += records.recordsOf(records_partition);
+        to.record_count += count;
         to.large_state_bytes += large_state_bytes;
     }
     unwritten_bytes -= std::min<size_t>(unwritten_bytes, bytes);
