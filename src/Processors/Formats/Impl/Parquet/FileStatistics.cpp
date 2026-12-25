@@ -269,15 +269,15 @@ std::optional<int> compareParquetStatisticsValues(ParquetValueOrder order, std::
 std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder order, const VectorWithMemoryTracking<ParquetRowGroupColumnSummary> & row_groups)
 {
     UInt64 total_rows = 0;
-    UInt64 max_dictionary_values = 0;
-    bool has_dictionary = false;
+    UInt64 max_distinct_values = 0;
+    bool has_distinct_values = false;
     for (const auto & row_group : row_groups)
     {
         total_rows += row_group.non_null_rows;
-        if (row_group.dictionary_values)
+        if (row_group.distinct_values)
         {
-            has_dictionary = true;
-            max_dictionary_values = std::max(max_dictionary_values, *row_group.dictionary_values);
+            has_distinct_values = true;
+            max_distinct_values = std::max(max_distinct_values, *row_group.distinct_values);
         }
         if (row_group.non_null_rows == 0)
             continue;
@@ -288,7 +288,7 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
         if (!min_max || *min_max > 0)
             return std::nullopt;
     }
-    if (!has_dictionary)
+    if (!has_distinct_values)
         return std::nullopt;
 
     /// The sum of the shares of the sampled row groups of the distinct values of the rows that overlap them.
@@ -296,7 +296,7 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
     UInt64 sampled_rows = 0;
     for (const auto & sample : row_groups)
     {
-        if (!sample.dictionary_values || sample.non_null_rows == 0)
+        if (!sample.distinct_values || sample.non_null_rows == 0)
             continue;
         UInt64 overlapping_rows = 0;
         for (const auto & other : row_groups)
@@ -311,15 +311,15 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
             if (*other_max_sample_min >= 0 && *sample_max_other_min >= 0)
                 overlapping_rows += other.non_null_rows;
         }
-        const UInt64 distinct_values = estimateDistinctValuesFromSample(sample.non_null_rows, *sample.dictionary_values, overlapping_rows);
+        const UInt64 distinct_values = estimateDistinctValuesFromSample(sample.non_null_rows, *sample.distinct_values, overlapping_rows);
         shares += static_cast<double>(distinct_values) * static_cast<double>(sample.non_null_rows) / static_cast<double>(overlapping_rows);
         sampled_rows += sample.non_null_rows;
     }
     if (sampled_rows == 0)
-        return max_dictionary_values;
+        return max_distinct_values;
 
     const double estimate = shares * static_cast<double>(total_rows) / static_cast<double>(sampled_rows);
-    return std::clamp<UInt64>(static_cast<UInt64>(std::llround(estimate)), max_dictionary_values, std::max(total_rows, max_dictionary_values));
+    return std::clamp<UInt64>(static_cast<UInt64>(std::llround(estimate)), max_distinct_values, std::max(total_rows, max_distinct_values));
 }
 
 UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distinct_values, UInt64 population_rows)
@@ -429,8 +429,8 @@ std::optional<ParquetFileSummary> summarizeParquetFile(
         auto & summary = result.columns[column_name];
         summary.order = leaf->order;
         auto & chunks = parsed[k++].chunks;
-        /// The column chunks of the row groups in `summary.row_groups`.
-        VectorWithMemoryTracking<const parq::ColumnMetaData *> chunks_meta;
+        /// The column chunks without `statistics.distinct_count` with their positions in `summary.row_groups`.
+        VectorWithMemoryTracking<std::pair<size_t, const parq::ColumnMetaData *>> chunks_meta;
         for (size_t row_group = 0; row_group < chunks.size() && row_group < metadata.row_groups.size(); ++row_group)
         {
             auto & chunk = chunks[row_group];
@@ -459,21 +459,27 @@ std::optional<ParquetFileSummary> summarizeParquetFile(
             }
             if (meta.__isset.statistics && meta.statistics.__isset.min_value && meta.statistics.__isset.max_value)
                 row_group_summary.bounds.emplace(meta.statistics.min_value, meta.statistics.max_value);
-            chunks_meta.push_back(&meta);
 
-            if (summary.fully_dictionary_encoded && !isFullyDictionaryEncoded(meta))
-                summary.fully_dictionary_encoded = false;
+            /// Some writers write 0 for an unknown count, and a row group with values has at least one.
+            if (meta.__isset.statistics && meta.statistics.__isset.distinct_count && meta.statistics.distinct_count > 0)
+                row_group_summary.distinct_values = static_cast<UInt64>(meta.statistics.distinct_count);
+            else
+            {
+                chunks_meta.emplace_back(summary.row_groups.size() - 1, &meta);
+                if (summary.has_distinct_values && !isFullyDictionaryEncoded(meta))
+                    summary.has_distinct_values = false;
+            }
         }
 
-        if (!summary.fully_dictionary_encoded || chunks_meta.empty() || max_dictionary_pages_to_read == 0)
+        if (!summary.has_distinct_values || chunks_meta.empty() || max_dictionary_pages_to_read == 0)
             continue;
         /// The dictionaries of row groups spread over the file, as its parts may differ.
         const size_t count = chunks_meta.size();
         const size_t to_read = std::min(count, max_dictionary_pages_to_read);
         for (size_t i = 0; i < to_read; ++i)
         {
-            const size_t position = to_read == 1 ? 0 : i * (count - 1) / (to_read - 1);
-            summary.row_groups[position].dictionary_values = readDictionaryPageValues(prefetcher, *chunks_meta[position], file_size);
+            const auto & [position, chunk_meta] = chunks_meta[to_read == 1 ? 0 : i * (count - 1) / (to_read - 1)];
+            summary.row_groups[position].distinct_values = readDictionaryPageValues(prefetcher, *chunk_meta, file_size);
         }
     }
     return result;
