@@ -69,7 +69,7 @@ void TableFunctionZeros<multithreaded>::parseArguments(const ASTPtr & ast_functi
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
 
     if (!arguments.empty())
-        length = evaluateArgument(context, arguments[0]);
+        length = evaluateArgument(getContextToEvaluateArguments(context), arguments[0]);
 }
 
 template <bool multithreaded>

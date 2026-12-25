@@ -16,16 +16,13 @@
 #include <base/scope_guard.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Poco/UUIDGenerator.h>
 #include <Poco/Logger.h>
 #include <base/FnTraits.h>
 #include <base/range.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -51,12 +48,8 @@ namespace
         return "ID(" + toString(id) + ")";
     }
 
-    /// Tracks how deep we are inside `IAccessStorage::remove`. Concrete storages (e.g.
-    /// `DiskAccessStorage`) call `remove` on their internal in-memory cache, and
-    /// `MultipleAccessStorage::removeImpl` delegates to a sub-storage's `remove`. We
-    /// only want to cascade dependency cleanup once — at the outermost user-facing call —
-    /// otherwise an inner cascade can update the in-memory state without writing it to
-    /// disk, and the outer cascade then sees no work to do.
+    /// Tracks how deep we are inside `IAccessStorage::remove`: `MultipleAccessStorage::removeImpl` delegates to a
+    /// sub-storage's `remove`, and references to the removed entities must be removed once, at the outermost call.
     thread_local size_t remove_depth = 0;
 }
 
@@ -827,7 +820,7 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
 }
 
 bool IAccessStorage::acceptsEmptyPassword(
-    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until)
+    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until, bool skip_bcrypt)
 {
     /// The rules of `authenticateImpl` for an empty password. A method that accepts it is verified locally, so the fail-close
     /// ambiguity scan there takes it into account: the login succeeds if an allowed method accepts the empty password and has
@@ -838,6 +831,7 @@ bool IAccessStorage::acceptsEmptyPassword(
     for (const auto & method : user.authentication_methods)
     {
         if (!authenticationTypeIsAllowed(method.getType(), allow_no_password, allow_plaintext_password)
+            || (skip_bcrypt && method.getType() == AuthenticationType::BCRYPT_PASSWORD)
             || !Authentication::acceptsEmptyPassword(method))
             continue;
 
@@ -1013,7 +1007,7 @@ void IAccessStorage::clearConflictsInEntitiesList(std::vector<std::pair<UUID, Ac
     }
 
     /// Remove conflicting entities.
-    for (size_t pos : positions_to_remove | boost::adaptors::reversed) /// Must remove in reversive order.
+    for (size_t pos : positions_to_remove | std::views::reverse) /// Must remove in reversive order.
         entities.erase(entities.begin() + pos);
 }
 
@@ -1099,11 +1093,6 @@ void IAccessStorage::throwBackupNotAllowed() const
 void IAccessStorage::throwRestoreNotAllowed() const
 {
     throw Exception(ErrorCodes::ACCESS_STORAGE_DOESNT_ALLOW_BACKUP, "Restore of access entities is not allowed in {}", getStorageName());
-}
-
-bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name)
-{
-    return parseIdentifierOrStringLiteral(pos, expected, storage_name);
 }
 
 }

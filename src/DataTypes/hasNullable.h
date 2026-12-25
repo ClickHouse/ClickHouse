@@ -19,4 +19,8 @@ bool hasTypeThatCanContainFloat(const DataTypePtr & type);
 /// type is only known at runtime, so a Field carrying one loses the discriminator their compareAt ranks by.
 bool hasRuntimeTypedType(const DataTypePtr & type);
 
+/// `ColumnVariant::getExtremes`, which `ColumnDynamic` delegates to, sets both bounds to Null without reading the rows,
+/// and a Null bound in a `Range` means "unbounded", never "the value NULL".
+bool hasMeaningfulFieldExtremes(const IDataType & type);
+
 }

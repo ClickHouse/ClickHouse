@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <IO/Operators_pcg_random.h>
@@ -13,6 +15,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <pcg_random.hpp>
 #include <Poco/Exception.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/NaNUtils.h>
 #include <Common/PODArray.h>
 
@@ -278,41 +281,91 @@ public:
             Array from = std::move(samples);
             samples.assign(b.samples.begin(), b.samples.end());
             total_values = b.total_values;
+            rng = b.rng;
             for (size_t i = 0; i < from.size(); ++i)
                 insert(from[i]);
         }
         else
         {
-            /// Replace every element in our reservoir to the b's reservoir
-            /// with the probability of b.total_values / (a.total_values + b.total_values)
-            /// Do it more roughly than true random sampling to save performance.
+            /// Every slot takes `b`'s sample with probability `b.total_values / (total_values + b.total_values)`.
+            const double total = static_cast<double>(total_values) + static_cast<double>(b.total_values);
+            const double scaled = static_cast<double>(b.total_values) * static_cast<double>(sample_count);
+            const double share = static_cast<double>(b.total_values) / total;
+            const size_t a_values = total_values;
 
-            /// `total_values` can overflow when an aggregate state is multiplied by a huge
-            /// constant: `executeAggregateMultiply` self-merges the reservoir with
-            /// exponentiation by squaring, doubling `total_values` each step. On overflow the
-            /// wrapped sum would make `frequency` drop below 1, turning the loop below into a
-            /// near-infinite one. Saturate the sum so `frequency` stays >= 1.
+            /// `total_values` can overflow when an aggregate state is multiplied by a huge constant
+            /// (`executeAggregateMultiply` self-merges the reservoir), so saturate it.
             if (__builtin_add_overflow(total_values, b.total_values, &total_values))
                 total_values = std::numeric_limits<size_t>::max();
 
-            /// Will replace every frequency'th element in a to element from b.
-            double frequency = static_cast<double>(total_values) / static_cast<double>(b.total_values);
+            /// Less than one slot: one slot with probability `scaled / total`.
+            if (scaled < total && static_cast<double>(rng()) * total >= scaled * 0x1p32)
+                return;
 
-            /// When frequency is too low, replace just one random element with the corresponding probability.
-            if (frequency * 2 >= static_cast<double>(sample_count))
+            /// All generators start from the same seed: pick the slots from a stream seeded by two draws of each generator
+            /// and by both value counts, or the picks can repeat the ones of an earlier merge of these states.
+            pcg32_fast b_rng = b.rng;
+            const UInt64 b_high = b_rng();
+            const UInt64 draws = intHash64(genRandom64() ^ intHash64((b_high << 32) | b_rng()));
+            rng.seed(intHash64(intHash64(draws ^ a_values) ^ b.total_values));
+
+            if (scaled < total)
             {
-                UInt64 rnd = genRandom(static_cast<UInt64>(frequency));
-                if (rnd < sample_count)
-                    samples[rnd] = b.samples[rnd];
+                const size_t i = genSlot();
+                samples[i] = b.samples[i];
+                return;
             }
-            else
+
+            UInt64 counter = genRandom64();
+            T * dst = samples.data();
+            const T * src = b.samples.data();
+            if (share < 0.5)
             {
-                for (double i = 0; i < static_cast<double>(sample_count); i += frequency) /// NOLINT
+                /// `b`'s sample goes to one slot of every tile of a random tiling, or, when few slots take it, to slots drawn
+                /// with replacement, which is cheaper then.
+                if (share * 6 > 1)
+                    takeOnePerTile<1>(total / static_cast<double>(b.total_values), sample_count, counter, src);
+                else
+                    forRandomSlots(genDraws(share, sample_count), sample_count, counter, [dst, src](size_t i) { dst[i] = src[i]; });
+                return;
+            }
+
+            if (share < 0.75)
+            {
+                /// Every pair of slots takes `b`'s sample at one of them, chosen at random, then pairs picked like the slots
+                /// above take it at both, so that each slot takes it with probability `share`.
+                const size_t pairs = sample_count / 2;
+                for (size_t base = 0; base < pairs; base += 64)
                 {
-                    size_t idx = static_cast<size_t>(i);
-                    samples[idx] = b.samples[idx];
+                    UInt64 lane = nextHash(counter);
+                    const size_t n = std::min<size_t>(64, pairs - base);
+                    T * pair_dst = dst + 2 * base;
+                    const T * pair_src = src + 2 * base;
+                    for (size_t t = 0; t < n; ++t, lane >>= 1)
+                        pair_dst[2 * t + (lane & 1)] = pair_src[2 * t + (lane & 1)];
                 }
+                const double both = 2 * share - 1;
+                if (both * 6 > 1)
+                    takeOnePerTile<2>(1 / both, pairs, counter, src);
+                else
+                    forRandomSlots(genDraws(both, pairs), pairs, counter,
+                        [dst, src](size_t p) { std::memcpy(dst + 2 * p, src + 2 * p, 2 * sizeof(T)); });
+                if (sample_count % 2 && static_cast<double>(rng()) < share * 0x1p32)
+                    dst[sample_count - 1] = src[sample_count - 1];
+                return;
             }
+
+            /// Otherwise one pass over all slots: each takes `b`'s sample with probability `share`, rounded at random to
+            /// 8 binary digits for every 64 slots, so that the expectation stays exact.
+            const double scaled_share = share * 256;
+            const UInt64 low = static_cast<UInt64>(scaled_share);
+            const UInt64 up = static_cast<UInt64>((scaled_share - static_cast<double>(low)) * 0x1p32);
+            const int first = up ? 0 : std::countr_zero(low | 256);
+            takeSlots(src, [&](size_t)
+            {
+                const UInt64 digits = low + (up && (nextHash(counter) >> 32) < up);
+                return bitsWithProbability(digits, first, counter);
+            });
         }
     }
 
@@ -370,6 +423,132 @@ private:
         if (limit <= static_cast<UInt64>(pcg32_fast::max()))
             return rng() % limit; /// NOLINT(clang-analyzer-core.DivideZero)
         return (static_cast<UInt64>(rng()) * (static_cast<UInt64>(pcg32_fast::max()) + 1ULL) + static_cast<UInt64>(rng())) % limit;
+    }
+
+    UInt64 genRandom64()
+    {
+        const UInt64 high = rng();
+        return (high << 32) | rng();
+    }
+
+    /// A slot index from one 32-bit draw, by multiplication instead of a division.
+    size_t genSlot() { return static_cast<size_t>((static_cast<UInt64>(rng()) * sample_count) >> 32); }
+
+    static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW nextHash(UInt64 & counter) { return intHash64(counter += 0x9E3779B97F4A7C15ULL); }
+
+    /// 64 bits, each set with probability `digits / 256`: one hash per binary digit from `first` (the digits below it are 0),
+    /// OR for a 1, AND for a 0.
+    static UInt64 bitsWithProbability(UInt64 digits, int first, UInt64 & counter)
+    {
+        UInt64 bits = 0;
+        for (int digit = first; digit < 8; ++digit)
+        {
+            const UInt64 h = nextHash(counter);
+            bits = ((digits >> digit) & 1) ? (bits | h) : (bits & h);
+        }
+        return digits >= 256 ? ~0ULL : bits;
+    }
+
+    /// The number of draws with replacement out of `count` that leave each one untouched with probability `1 - p`:
+    /// `log(1 - p) / log(1 - 1 / count)` rounded down, plus one with the probability that keeps the expectation exact.
+    size_t genDraws(double p, size_t count)
+    {
+        const double log_untouched = std::log1p(-1.0 / static_cast<double>(count));
+        const double exact = std::log1p(-p) / log_untouched;
+        const size_t draws = static_cast<size_t>(exact);
+        const double up = -static_cast<double>(count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
+        return draws + (static_cast<double>(rng()) < up * 0x1p32);
+    }
+
+    /// Calls `visit` for `draws` indexes below `count` drawn with replacement.
+    template <typename Visit>
+    static void forRandomSlots(size_t draws, size_t count, UInt64 counter, Visit visit)
+    {
+        if (std::has_single_bit(count) && count <= 65536)
+            visitRandomSlots<16>(draws, counter, [shift = 16 - std::countr_zero(count)](UInt64 r) { return r >> shift; }, visit);
+        else
+            visitRandomSlots<32>(draws, counter, [count](UInt64 r) { return (r * count) >> 32; }, visit);
+    }
+
+    /// `64 / bits` slots per hash.
+    template <int bits, typename Slot, typename Visit>
+    static void visitRandomSlots(size_t draws, UInt64 counter, Slot slot, Visit visit)
+    {
+        constexpr UInt64 mask = (1ULL << bits) - 1;
+        size_t j = 0;
+        for (; j + 64 / bits <= draws; j += 64 / bits)
+        {
+            const UInt64 h = nextHash(counter);
+            for (int shift = 0; shift < 64; shift += bits)
+                visit(slot((h >> shift) & mask));
+        }
+        for (UInt64 h = nextHash(counter); j < draws; ++j, h >>= bits)
+            visit(slot(h & mask));
+    }
+
+    /// Takes `src` at one unit `i` of `width` slots, uniform over its tile, of every tile of a random tiling of the first `units`
+    /// units into tiles of `f > 1` units on average. The tiling looks the same from every unit, so each one takes it with
+    /// probability `1 / f`.
+    template <size_t width>
+    void takeOnePerTile(double f, size_t units, UInt64 & counter, const T * src)
+    {
+        T * dst = samples.data();
+        const auto take = [dst, src](size_t i)
+        {
+            if constexpr (width == 1)
+                dst[i] = src[i];
+            else
+                std::memcpy(dst + width * i, src + width * i, width * sizeof(T));
+        };
+        /// Tiles start at `(phase + j * step) >> 16` for every integer `j`, with `phase` uniform in `[0, step)`.
+        const UInt64 step = static_cast<UInt64>(f * 0x1p16);
+        UInt64 acc = static_cast<UInt64>(static_cast<double>(nextHash(counter) >> 11) * 0x1p-53 * static_cast<double>(step));
+        size_t start = acc >> 16;
+        /// The tile that ends at `start` begins before unit 0.
+        const Int64 before = (static_cast<Int64>(acc) - static_cast<Int64>(step)) >> 16;
+        const UInt64 before_length = static_cast<UInt64>(static_cast<Int64>(start) - before);
+        if (const Int64 i = before + static_cast<Int64>(((nextHash(counter) & 0xFF) * before_length) >> 8);
+            i >= 0 && static_cast<size_t>(i) < units)
+            take(static_cast<size_t>(i));
+
+        const auto pick = [](size_t from, size_t to, UInt64 byte) { return from + ((byte * (to - from)) >> 8); };
+        while (((acc + 8 * step) >> 16) <= units)
+        {
+            const UInt64 r = nextHash(counter);
+            for (size_t shift = 0; shift < 64; shift += 8)
+            {
+                acc += step;
+                const size_t end = acc >> 16;
+                take(pick(start, end, (r >> shift) & 0xFF));
+                start = end;
+            }
+        }
+        for (UInt64 r = nextHash(counter); start < units; r >>= 8)
+        {
+            acc += step;
+            const size_t end = acc >> 16;
+            if (const size_t i = pick(start, end, r & 0xFF); i < units)
+                take(i);
+            start = end;
+        }
+    }
+
+    /// Takes `src[i]` at every slot whose bit is set, with the bits of slots `64 * block ...` from `bits_of_block(block)`.
+    template <typename BitsOfBlock>
+    void takeSlots(const T * src, BitsOfBlock bits_of_block)
+    {
+        T * dst = samples.data();
+        for (size_t base = 0; base < sample_count; base += 64)
+        {
+            const UInt64 bits = bits_of_block(base / 64);
+            const size_t n = std::min<size_t>(64, sample_count - base);
+            for (size_t t = 0; t < n; ++t)
+            {
+                const T from_src = src[base + t];
+                const T kept = dst[base + t];
+                dst[base + t] = ((bits >> t) & 1) ? from_src : kept;
+            }
+        }
     }
 
     void sortIfNeeded()
