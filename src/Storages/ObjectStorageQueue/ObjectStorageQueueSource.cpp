@@ -1651,7 +1651,6 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     const bool use_buckets_for_processing = file_iterator->useBucketsForProcessing();
     const bool has_partitioning = files_metadata->getPartitioningMode() != ObjectStorageQueuePartitioningMode::NONE;
     std::map<size_t, size_t> last_processed_file_idx_per_bucket;
-    std::map<size_t, ObjectStorageQueueIFileMetadata::ProcessedPointerSnapshot> processed_pointer_per_bucket;
 
     /// For Ordered mode collect a map: bucket_id -> max_processed_path.
     /// If no buckets are used, we still do this for Ordered mode,
@@ -1673,15 +1672,6 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             {
                 it->second = i;
             }
-        }
-
-        /// For a destination-less batch: snapshot each bucket's processed pointer once before
-        /// the per-file loop so every file of the batch sees the same value.
-        if (!rows_persisted)
-        {
-            for (const auto & [bucket, max_idx] : last_processed_file_idx_per_bucket)
-                processed_pointer_per_bucket[bucket] =
-                    processed_files[max_idx].metadata->getProcessedPointerSnapshot();
         }
     }
 
@@ -1735,47 +1725,14 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                                 file_map,
                                 /* advance */rows_persisted);
                         }
-                        /// In a destination-less batch every file's rows are lost. A file is Failed only
-                        /// when its own pointer is already strictly past it: then it can never be re-read.
-                        bool hidden_by_pointer = false;
-                        if (!rows_persisted)
-                        {
-                            if (auto it = file_map.find(file_metadata->getProcessedNodePath());
-                                has_partitioning && it != file_map.end())
-                            {
-                                /// With partitioning a file is hidden by its partition's child node.
-                                hidden_by_pointer = !it->second.observed_pointer.empty()
-                                    && it->second.observed_pointer > file_metadata->getPath();
-                            }
-                            else
-                            {
-                                /// No partition entry (no partitioning, or the regex did not match): the
-                                /// file's own pointer is the bucket node, so compare it against the value.
-                                hidden_by_pointer = processed_pointer_per_bucket[bucket].bucket_value.has_value()
-                                    && *processed_pointer_per_bucket[bucket].bucket_value > file_metadata->getPath();
-                            }
-                        }
                         if (is_max)
                         {
                             file_metadata->prepareProcessedRequests(requests, created_nodes);
-                        }
-                        else if (hidden_by_pointer)
-                        {
-                            file_metadata->markOvertakenWithoutPersistence();
-                            file_metadata->prepareFailedRequests(
-                                requests,
-                                ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage,
-                                /* reduce_retry_count */true);
                         }
                         else
                         {
                             file_metadata->prepareResetProcessingRequests(requests);
                         }
-                        /// A destination-less batch loses every file's rows. A file that is still re-readable
-                        /// (its own pointer is behind it) is returned to the queue for a re-read instead of
-                        /// being consumed; this commit writes no pointers, so the file will be re-listed.
-                        if (!rows_persisted && !file_metadata->wasOvertakenWithoutPersistence())
-                            file_metadata->markReturnedForReread();
                     }
                     else
                     {
@@ -1845,46 +1802,6 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             }
         }
     }
-
-    /// A destination-less batch writes no pointer, so check this batch's pointer node(s) in
-    /// the multi: a concurrent advance between the snapshot and the commit must fail it.
-    if (insert_succeeded && is_ordered_mode && !rows_persisted)
-    {
-        /// pointer node path -> observed version (-1: the node did not exist)
-        std::map<std::string, int32_t> pointer_versions;
-        if (has_partitioning)
-        {
-            /// A file with a partition entry is hidden only by its partition child node; a file
-            /// without one (the regex did not match) is hidden only by its bucket pointer, so
-            /// both node kinds must be checked.
-            for (const auto & [partition_processed_path, info] : file_map)
-                pointer_versions[partition_processed_path] = info.version;
-            for (const auto & file : processed_files)
-            {
-                if (file_map.contains(file.metadata->getProcessedNodePath()))
-                    continue;
-                pointer_versions[file.metadata->getProcessedBucketPath()] =
-                    processed_pointer_per_bucket[file.metadata->getBucket()].bucket_version.value_or(-1);
-            }
-        }
-        else
-        {
-            for (const auto & [bucket, snapshot] : processed_pointer_per_bucket)
-                pointer_versions[
-                    processed_files[last_processed_file_idx_per_bucket[bucket]].metadata->getProcessedBucketPath()] =
-                    snapshot.bucket_version.value_or(-1);
-        }
-        for (const auto & [pointer_path, version] : pointer_versions)
-        {
-            /// A node that did not exist at snapshot time needs a check_not_exists: a plain
-            /// check with version -1 asserts that the node exists (any version).
-            auto zk_client = files_metadata->getZooKeeper();
-            if (version == -1)
-                zkutil::addCheckNotExistsRequest(requests, *zk_client, pointer_path);
-            else
-                requests.push_back(zkutil::makeCheckRequest(pointer_path, version));
-        }
-    }
 }
 
 void ObjectStorageQueueSource::preparePartitionProcessedRequests(
@@ -1912,14 +1829,6 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
                 partition_processed_path, last_processed_file_info.file_path, zkutil::CreateMode::Persistent));
         }
     }
-}
-
-void ObjectStorageQueueSource::prepareRaceLostRequests(Coordination::Requests & requests, const std::string & message)
-{
-    for (auto & [file_state, file_metadata, exception_during_read, exception_during_read_code, last_modified] : processed_files)
-        /// A file that failed to be read keeps its own (more specific) failure message.
-        file_metadata->prepareFailedRequestsNoRetry(
-            requests, file_state == FileState::ErrorOnRead ? exception_during_read : message);
 }
 
 bool ObjectStorageQueueSource::hasFilesForRetry(bool insert_succeeded) const

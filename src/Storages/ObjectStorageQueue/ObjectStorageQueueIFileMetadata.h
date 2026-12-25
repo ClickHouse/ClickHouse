@@ -201,9 +201,6 @@ public:
         Coordination::Requests & requests,
         const std::string & exception_message,
         bool reduce_retry_count);
-    /// Permanently fail this file (Failed node, processing node removed, no pointer writes)
-    /// without the retry bookkeeping of `prepareFailedRequests`.
-    void prepareFailedRequestsNoRetry(Coordination::Requests & requests, const std::string & exception_message);
 
     /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX
     /// partitioning modes). When `advance` is false the partition pointers are only observed,
@@ -240,12 +237,6 @@ public:
     static inline const std::string OvertakenWithoutPersistenceMessage =
         "File was overtaken by the processed pointer before its commit while its reader had no destination "
         "(no materialized views): its rows were not persisted anywhere";
-    /// Recorded when a destination-less commit lost the race with a concurrent commit that
-    /// advanced the processed pointer between its pointer snapshot and its Keeper commit.
-    static inline const std::string RaceLostMessage =
-        "The processed pointer was advanced by a concurrent commit between this batch's pointer "
-        "snapshot and its Keeper commit, while its reader had no destination (no materialized "
-        "views): the rows were not persisted anywhere, so the file is marked failed";
     /// Whether the file must be finalized as Failed due to OvertakenWithoutPersistence (the reader had no
     /// destination, so its rows were discarded instead of being inserted into views).
     [[nodiscard]] bool wasOvertakenWithoutPersistence() const { return overtaken_without_persistence.load(); }

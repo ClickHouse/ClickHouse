@@ -225,8 +225,9 @@ public:
 
     /// Commit files after insertion into storage finished.
     /// `success` defines whether insertion was successful or not.
-    /// `rows_persisted` defines whether the reader's output was durable (views, or the query result returned
-    /// to the client); a false batch that is overtaken before commit must end Failed, not Processed.
+    /// `rows_persisted` defines whether the reader's output was durable (views, or the query result
+    /// returned to the client); it is true for every current caller, as a view-less batch never
+    /// reaches a commit (the consumption cycle stops before the sources are created).
     void prepareCommitRequests(
         Coordination::Requests & requests,
         bool insert_succeeded,
@@ -240,10 +241,6 @@ public:
     static void preparePartitionProcessedRequests(
         Coordination::Requests & requests,
         const PartitionLastProcessedFileInfoMap & last_processed_file_per_partition);
-
-    /// Permanently fail every file of this batch (Failed node, processing node removed, no
-    /// pointer writes): the fallback when a destination-less commit's pointer checks failed.
-    void prepareRaceLostRequests(Coordination::Requests & requests, const std::string & message);
 
     /// Mark all processed files' metadata so that their destructors check ownership
     /// before removing the processing node (rather than asserting).

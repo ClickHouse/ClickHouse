@@ -1674,8 +1674,7 @@ void StorageObjectStorageQueue::commit(
     ObjectStorageQueueMetadata & metadata,
     time_t transaction_start_time,
     const std::string & exception_message,
-    int error_code,
-    bool rows_persisted) const
+    int error_code) const
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedRows, inserted_rows);
 
@@ -1692,12 +1691,9 @@ void StorageObjectStorageQueue::commit(
     auto created_nodes = std::make_shared<LastProcessedFileInfoMap>();
     for (auto & source : sources)
     {
-        // `rows_persisted` is this batch's own destination, captured when its insert pipeline was built
-        // (not the table's current ready-view count, which can change while the batch is still reading).
         source->prepareCommitRequests(
             requests, insert_succeeded, successful_objects,
-            last_processed_file_per_partition, created_nodes, exception_message, error_code,
-            rows_persisted);
+            last_processed_file_per_partition, created_nodes, exception_message, error_code);
     }
 
     // Use partition-based processing for both HIVE and REGEX modes
@@ -1811,82 +1807,6 @@ void StorageObjectStorageQueue::commit(
         chassert(code.value() == Coordination::Error::ZOK || Coordination::isUserError(code.value()));
         if (code.value() != Coordination::Error::ZOK)
         {
-            /// A destination-less ordered commit whose multi failed with a user error on the
-            /// first attempt means a concurrent commit changed the queue in between (the
-            /// pointer appeared or moved, or a processing node vanished): the batch writes no
-            /// pointer, so finalize it as failed (the fallback writes no pointer either, so it
-            /// cannot regress one) and make the loss of its rows visible.
-            if (insert_succeeded
-                && try_num == 1
-                && mode == ObjectStorageQueueMode::ORDERED
-                && !rows_persisted)
-            {
-                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueUnsuccessfulCommits);
-                DimensionalMetrics::add(
-                    DimensionalMetrics::ObjectStorageQueueFailures,
-                    {getStorageID().getDatabaseName(), getStorageID().getTableName(),
-                     "commit", String(magic_enum::enum_name(code.value()))});
-                LOG_WARNING(
-                    log,
-                    "The processed pointer was advanced by a concurrent commit between this "
-                    "destination-less batch's pointer snapshot and its Keeper commit; finalizing "
-                    "the batch as failed so the loss of its rows is visible");
-
-                Coordination::Requests race_requests;
-                for (auto & source : sources)
-                    source->prepareRaceLostRequests(race_requests, ObjectStorageQueueIFileMetadata::RaceLostMessage);
-
-                auto race_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
-                std::optional<Coordination::Error> race_code;
-                Coordination::Responses race_responses;
-                try
-                {
-                    race_retry.retryLoop(
-                        [&] { race_code = getZooKeeper()->tryMulti(race_requests, race_responses); });
-                }
-                catch (const zkutil::KeeperException &)
-                {
-                    /// Retries were exhausted on a hardware error and the fallback multi's outcome
-                    /// is unknown: same treatment as any uncertain commit.
-                    for (auto & source : sources)
-                        source->setUncertainCommit();
-                    throw;
-                }
-                if (!race_code.has_value() || race_code.value() != Coordination::Error::ZOK)
-                {
-                    for (auto & source : sources)
-                        source->setUncertainCommit();
-                    throw zkutil::KeeperMultiException(
-                        race_code.value_or(Coordination::Error::ZCONNECTIONLOSS), race_requests, race_responses);
-                }
-
-                const auto race_commit_id = generateCommitID();
-                const auto race_commit_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-                std::exception_ptr race_finalize_exception;
-                for (auto & source : sources)
-                {
-                    try
-                    {
-                        source->finalizeCommit(
-                            /* insert_succeeded */false, race_commit_id, race_commit_time, transaction_start_time,
-                            ObjectStorageQueueIFileMetadata::RaceLostMessage, {});
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(log);
-                        if (!race_finalize_exception)
-                            race_finalize_exception = std::current_exception();
-                    }
-                }
-                if (race_finalize_exception)
-                    std::rethrow_exception(race_finalize_exception);
-                LOG_WARNING(
-                    log,
-                    "Finalized the destination-less batch as failed after losing the race with a "
-                    "concurrent pointer advance (commit id {})",
-                    race_commit_id);
-                return;
-            }
             ProfileEvents::increment(ProfileEvents::ObjectStorageQueueUnsuccessfulCommits);
             /// If an earlier attempt hit a hardware error (e.g. ZCONNECTIONLOSS) that got retried,
             /// prefer that stored transport error over `code.value()`: this retry may have applied
