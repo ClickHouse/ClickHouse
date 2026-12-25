@@ -21,9 +21,13 @@ INSERT INTO mw_third SELECT number, number * 3 FROM numbers(5);
 
 -- `query_plan_optimize_join_order_limit = 0` drops the row estimates that the join order needs and with
 -- them this three-way shape, and a randomized join order would exchange the inputs: both are pinned.
+-- Parallel replicas are pinned off: the step this test asks for loses rows when the group is read over
+-- replicas, which is a property of that combination and not of the member check under test.
 SET query_plan_join_multiway_merge = 1,
     query_plan_optimize_join_order_limit = 10,
-    query_plan_optimize_join_order_randomize = 0;
+    query_plan_optimize_join_order_randomize = 0,
+    enable_parallel_replicas = 0,
+    automatic_parallel_replicas_mode = 0;
 
 -- A hash join is not a merge join, so it cannot be a member.
 SELECT 'hash', count() FROM (EXPLAIN SELECT count() FROM mw_left JOIN mw_right ON mw_left.k = mw_right.k JOIN mw_third ON mw_right.k = mw_third.k

@@ -53,15 +53,27 @@ probe before
 # listener at all. The `SELECT` that follows them in the same session shows that the native
 # connection which sent them is still served: `SYSTEM STOP LISTEN` ends the connections of a
 # selected listener, so an answer here means the plain TCP listener was not among them.
-${CLICKHOUSE_CLIENT} --query "
+#
+# `--send_logs_level=none`: `SYSTEM STOP LISTEN` hands the listeners to
+# `UsersWithoutPasswordWarning::setListeners` (src/Server/UsersWithoutPasswordWarning.cpp), which
+# re-checks in the thread of this very query, so the server log entry of a changed "N users can
+# connect without a password" warning is sent to this client and lands in the stderr of the test.
+# The harness runs the client with `--send_logs_level=warning`, and N changes whenever a test
+# running in parallel adds or removes a user, so the entry appears at random. No statement of this
+# test expects a server log entry.
+${CLICKHOUSE_CLIENT} --send_logs_level=none --query "
     SYSTEM STOP LISTEN CUSTOM 'https_port';
     SYSTEM STOP LISTEN CUSTOM 'tcp_ssh_port';
     SYSTEM STOP LISTEN CUSTOM 'tcp_with_proxy_port';
     SELECT 'tcp', 1 FORMAT TSV;
 "
 
-# And the plain HTTP listener still accepts a new connection, which a stopped listener would refuse.
-echo "http $(${CLICKHOUSE_CURL} "http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1" 2>/dev/null)"
+# And the HTTP endpoint of the harness still accepts a new connection, which a stopped listener
+# would refuse. The scheme is `$CLICKHOUSE_PORT_HTTP_PROTO`, never assumed: under
+# `clickhouse-test --secure` the harness sets it to `https` and points `$CLICKHOUSE_PORT_HTTP` at
+# the TLS port (tests/clickhouse-test), so `http://` would reach a TLS listener. `--insecure`
+# covers the self-signed certificate of that case and does nothing over plain HTTP.
+echo "http $(${CLICKHOUSE_CURL} --insecure "${CLICKHOUSE_PORT_HTTP_PROTO}://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1" 2>/dev/null)"
 
 # `CUSTOM` without a protocol name is not a query at all: the parser requires a string literal after
 # the keyword (`ParserSystemQuery.cpp`), so the statement is rejected before anything is stopped.
