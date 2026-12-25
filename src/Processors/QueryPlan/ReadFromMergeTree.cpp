@@ -3518,10 +3518,8 @@ const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTr
     if (all_column_names.empty() != other.all_column_names.empty())
         return "columns";
 
-    const auto & order = query_info.input_order_info;
-    const auto & other_order = other.query_info.input_order_info;
-    if (static_cast<bool>(order) != static_cast<bool>(other_order) || (order && *order != *other_order))
-        return "read order";
+    /// The read order is not compared: the ranges do not depend on it, and each read takes it from itself when it reads.
+    /// The analysis only names it in `read_type`, for `EXPLAIN`.
 
     /// For `ORDER BY ... LIMIT n` without `WHERE`, the analysis keeps only the granules whose min-max index says they can
     /// hold the first `n` rows, so its ranges fit only a read with the same sort column, direction and `LIMIT`.
