@@ -20,6 +20,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -1843,6 +1844,24 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         /// so the unrelated setting survives in two carriers (and the timeout is stripped from both).
         EXPECT_EQ(2u, countSettingOccurrences(ast, "max_block_size")) << "dropped an unrelated setting: " << query;
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
+    }
+}
+
+TEST(ParserSystemQuery, DropDatabaseReplicaOnClusterPreservesTarget)
+{
+    for (const String & suffix :
+         {"'r' FROM SHARD 's' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM ZKPATH '/db' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM DATABASE db WITH TABLES"s,
+          "'s|r'"s})
+    {
+        const String query = "SYSTEM DROP DATABASE REPLICA ON CLUSTER c " + suffix;
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        const auto & system_query = ast->as<ASTSystemQuery &>();
+        EXPECT_EQ(
+            "SYSTEM DROP DATABASE REPLICA " + suffix,
+            system_query.getRewrittenQueryWithoutOnCluster({.default_database = "worker_db", .host_id = "h"}));
     }
 }
 

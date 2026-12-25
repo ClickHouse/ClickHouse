@@ -190,6 +190,18 @@ function restore_keeper_feature_flags()
         sudo sed -i "/<feature_flags>/,/<\/feature_flags>/s|<${flag%=*}>[01]</${flag%=*}>|<${flag%=*}>${flag#*=}</${flag%=*}>|" \
             /etc/clickhouse-server/config.d/keeper_port.xml
     done
+
+    # A feature flag that the previous release does not know is not in its config (see `remove_keeper_config` in
+    # tests/config/install.sh), so the upgraded server does not get it either: a new feature flag is enabled when
+    # all servers of the Keeper cluster are upgraded, not by the upgrade itself.
+    local name
+    for flag in $(read_keeper_feature_flags); do
+        name=${flag%=*}
+        if [[ " $1 " != *" $name="* ]]; then
+            sudo sed -i "/<feature_flags>/,/<\/feature_flags>/{/<$name>[01]<\/$name>/d}" \
+                /etc/clickhouse-server/config.d/keeper_port.xml
+        fi
+    done
 }
 
 keeper_feature_flags=$(read_keeper_feature_flags)
@@ -295,6 +307,16 @@ if previous_release_at_most 26.12 "the named collections of the databases that 0
 then
     grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
         | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
+
+# The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
+# (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
+# table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
+# release's tests leave detached permanently, except in a `Replicated` database as above.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
+        | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 fi
 
 detached_objects=unknown

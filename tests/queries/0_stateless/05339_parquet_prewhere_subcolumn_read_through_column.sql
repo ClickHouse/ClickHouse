@@ -6,6 +6,7 @@
 -- A Parquet read with PREWHERE must still return the subcolumns that the format reads through their
 -- whole column (`n.null`, `arr.size0`), also when nothing above uses them (`indexHint`).
 
+SET allow_nondeterministic_engine_arguments = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_05339.parquet')
 SELECT number, if(number % 3 = 0, NULL, number) AS n, range(number % 4) AS arr
 FROM numbers(100)
