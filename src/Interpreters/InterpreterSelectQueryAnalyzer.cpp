@@ -36,6 +36,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <Planner/findQueryForParallelReplicas.h>
 
@@ -488,7 +489,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 
         /// Shards of distributed queries (and `StorageMerge` child plans built via `is_local_plan_for_distributed_query`)
         /// run only the resolve passes, and the outer table cannot rewrite functions to subcolumns because it does not
-        /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE do not change the header, so
+        /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE normally preserve the header, so
         /// they are applied here. Skip parallel-replica secondary queries (the initiator already ran the full pass
         /// against its replica) and serialized logical plans (`build_logical_plan`), including those built while
         /// handling a nested `SECONDARY_QUERY`, because the builder only sees its local copy of the table rather than
@@ -498,7 +499,10 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
             && (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
                 || select_query_options.is_local_plan_for_distributed_query);
 
-        if (is_query_on_shard && !select_query_options.is_create_view)
+        /// A window step on the initiator can reuse an expression computed in the shard filter.
+        /// Rewriting just the filter would remove that expression from the intermediate header.
+        if (is_query_on_shard && !select_query_options.is_create_view
+            && !(select_query_options.to_stage == QueryProcessingStage::WithMergeableState && hasWindowFunctionNodes(query_tree)))
         {
             QueryTreePassManager function_to_subcolumns_pass_manager(context);
             function_to_subcolumns_pass_manager.addPass(std::make_unique<FunctionToSubcolumnsPass>(/*only_filter_clauses=*/ true));
