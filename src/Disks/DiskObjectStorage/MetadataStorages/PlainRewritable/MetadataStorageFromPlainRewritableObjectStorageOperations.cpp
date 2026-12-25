@@ -55,6 +55,7 @@ namespace FailPoints
     extern const char plain_object_storage_pause_on_file_copy[];
     extern const char plain_object_storage_pause_before_unlink_file_finalize[];
     extern const char plain_object_storage_pause_before_remove_recursive_finalize[];
+    extern const char plain_object_storage_pause_after_remove_recursive_move[];
     extern const char plain_object_storage_pause_before_remove_recursive_metadata[];
     extern const char plain_object_storage_pause_before_conditional_file_list_write[];
     extern const char plain_object_storage_fail_on_finalize[];
@@ -1688,7 +1689,7 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
 }
 
 UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo>
-MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWithoutKeptBlobs() const
+MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWithoutKeptBlobs()
 {
     const auto subtree = fs_tree->getSubtreeRemoteInfo(pathToGenericString(path));
 
@@ -1714,7 +1715,10 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWitho
         std::erase_if(file_list.files, [&](const auto & file)
         {
             const auto blob_key = getBlobKey(remote_info.value(), file.first, file.second);
-            return fs_tree->getBlobLinkCount(blob_key) > links_in_subtree.at(blob_key);
+            if (fs_tree->getBlobLinkCount(blob_key) <= links_in_subtree.at(blob_key))
+                return false;
+            kept_blob_keys.insert(blob_key);
+            return true;
         });
 
         if (file_list.files.size() == remote_info->files.size())
@@ -1748,8 +1752,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
         move_tried = true;
         move_to_tmp_op->execute();
 
-        /// Only now the whole subtree is under the reserved name, and the removal can be reclaimed instead.
-        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
+        FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_after_remove_recursive_move);
 
         for (const auto & [subdir, remote_info] : fs_tree->getSubtreeRemoteInfo(pathToGenericString(tmp_path)))
         {
@@ -1774,6 +1777,16 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 
                 if (fs_tree->getBlobLinkCount(blob_key) == 1)
                 {
+                    /// The links outside of the subtree that made the leftovers keep the blob have been removed meanwhile,
+                    /// by the transactions on other paths (they lock only their own paths), so the blob is to be deleted
+                    /// by this removal, but its leftovers do not list it: if the removal were not finished, nobody would
+                    /// delete the blob (a server that finishes it does not know the links, see the constructor). The
+                    /// removal is not committed yet, so it is reversed instead, and the next one lists the blob.
+                    if (kept_blob_keys.contains(blob_key))
+                        throw Exception(ErrorCodes::ABORTED,
+                            "Cannot remove '{}': the links to the blob of the file '{}' outside of it have been removed concurrently, "
+                            "the removal has to be retried", pathToGenericString(path), pathToGenericString(path / subdir / filename));
+
                     LOG_TRACE(log, "Removing file '{}'", file_path);
                     data_objects_to_remove.emplace_back(layout->constructBlobObjectKey(blob_key), pathToGenericString(file_path));
                 }
@@ -1784,6 +1797,9 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
                 }
             }
         }
+
+        /// Only now the whole subtree is under the reserved name, and the removal can be reclaimed instead.
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
         fs_tree->removeDirectory(pathToGenericString(tmp_path));
     }

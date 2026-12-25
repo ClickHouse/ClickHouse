@@ -330,6 +330,7 @@ namespace DB
     REGULAR(plain_object_storage_write_fail_on_shared_directory_move_after_first) \
     PAUSEABLE(plain_object_storage_pause_before_unlink_file_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
+    PAUSEABLE(plain_object_storage_pause_after_remove_recursive_move) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
     PAUSEABLE(plain_object_storage_pause_before_conditional_file_list_write) \
     REGULAR(plain_object_storage_fail_on_finalize) \
