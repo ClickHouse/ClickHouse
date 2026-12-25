@@ -222,9 +222,9 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
-timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
-timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
+timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, stored_tags_scope = ..., keep_tags = ... | remove_tags = ...])
+timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, stored_tags_scope = ..., keep_tags = ... | remove_tags = ...])
+timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, stored_tags_scope = ..., keep_tags = ... | remove_tags = ...])
 ```
 
 ## Arguments {#arguments}
@@ -237,12 +237,15 @@ timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ..
 - `max_time` - End timestamp, inclusive. Optional, the time range is unlimited to the end when it's omitted.
 - `return_columns` - The returned columns: `'samples'`, `'histograms'`, `'samples_and_histograms'`, `'timestamp_and_value'` or `'tags'`, see below. Optional, `'tags'` by default.
 - `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
+- `keep_tags`, `remove_tags` - An array with the names of the tags to register, or not to register. Only one of these arguments can be given.
+  Optional, all the tags are registered by default. Available since version 27.1.
+- `stored_tags_scope` - A `UInt64` number, required with `keep_tags` or `remove_tags` and only with them. Available since version 27.1.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
 
 The positional arguments are `table, selector` or `database, table, selector`. Every argument can be given by name (`name = value`)
-after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns` and `store_tags_in_context` are given by name only,
+after the positional ones, in any order; the arguments after `selector` are given by name only,
 e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')`
 or `timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
@@ -275,6 +278,10 @@ or the tags in the columns chosen by the argument `return_columns`:
 With `store_tags_in_context = true`, the tags of the time series are registered for `timeSeriesIdToTags`; with the default `false`, they
 are not. The returned rows don't depend on it. With `return_columns = 'tags'`, the tags are registered only if the query reads
 the column `id`.
+
+The arguments `keep_tags` and `remove_tags` require `store_tags_in_context = true` and a value of `return_columns` other than `'tags'`.
+The chosen tags are registered for the identifier `(toUInt64(stored_tags_scope), id)` instead of `id`.
+An identifier can have only one set of tags in a query, so different sets of tags need different scopes.
 
 For a table storing native histograms, `'tags'` returns the time series with samples of either kind.
 

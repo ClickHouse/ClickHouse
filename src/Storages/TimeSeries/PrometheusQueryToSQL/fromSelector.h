@@ -6,6 +6,9 @@
 namespace DB::PrometheusQueryToSQL
 {
 
+/// Returns whether the selector has a matcher `__name__="m"` with a non-empty name, so it selects the series of one metric.
+bool selectsSingleMetric(const PrometheusQueryTree::InstantSelector * instant_selector_node);
+
 /// Makes a SQL query to read from an instant selector, for example
 /// http_requests{job="prometheus"}
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context);
