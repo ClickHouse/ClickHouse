@@ -547,6 +547,11 @@ private:
     /// file is left to that leader.
     void confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch);
 
+    /// Under `leader_election`, after `KILL MUTATION` has removed the file of the mutation and before the cancellation
+    /// is reported, for the same reason as `confirmLeaseAfterMutationFilePublished`: a removal that reaches the
+    /// storage after the next leader has listed the mutations does not cancel the mutation on that leader.
+    void confirmLeaseAfterKilledMutationFileRemoved(const String & mutation_id, UInt64 epoch);
+
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);

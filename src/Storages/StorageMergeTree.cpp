@@ -151,6 +151,7 @@ namespace FailPoints
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
     extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_published[];
+    extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_killed[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
     extern const char kill_mutation_pause_after_transaction_resolve[];
@@ -3060,6 +3061,13 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         std::lock_guard lock(mutation_wait_mutex);
         mutation_wait_event.notify_all();
     }
+
+    /// The removal can reach the storage after the lease of this node has expired and the next leader has listed
+    /// the mutations of the table: that leader has the mutation and executes it, although the file is gone, and
+    /// it does not list the mutations again while it leads. So the cancellation is reported only after a renewal
+    /// of the lease that has started after the removal, as the acceptance of a mutation is
+    /// (`confirmLeaseAfterMutationFilePublished`).
+    confirmLeaseAfterKilledMutationFileRemoved(mutation_id, admission_epoch);
 
     /// Maybe there is another mutation that was blocked by the killed one. Try to execute it immediately.
     background_operations_assignee.trigger();
@@ -8140,6 +8148,27 @@ void StorageMergeTree::confirmLeaseAfterMutationFilePublished(const String & fil
             "before it could renew the lease after the file of the mutation was published, so it does not know whether "
             "the leader of the table has the mutation (leader_election)",
             file_name, epoch);
+}
+
+void StorageMergeTree::confirmLeaseAfterKilledMutationFileRemoved(const String & mutation_id, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    bool confirmed = leader_election_ptr->waitForLeaseRenewalStartedAfterNow(epoch);
+
+    /// For testing: as if this node has stopped being the leader while the file was being removed.
+    fiu_do_on(FailPoints::merge_tree_leader_election_no_lease_renewal_after_mutation_killed,
+    {
+        confirmed = false;
+    });
+
+    if (!confirmed)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The cancellation of the mutation {} is not confirmed: this node has stopped being the writable leader of the "
+            "leadership epoch {} before it could renew the lease after the file of the mutation was removed, so the "
+            "leader of the table may still execute the mutation (leader_election)",
+            mutation_id, epoch);
 }
 
 void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
