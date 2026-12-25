@@ -1129,8 +1129,8 @@ void loadStartupScripts(const Poco::Util::AbstractConfiguration & config, const 
 }
 
 void initializeAzureSDKLogger(
-    [[ maybe_unused ]] const ServerSettings & server_settings,
-    [[ maybe_unused ]] int server_logs_level)
+    const ServerSettings & server_settings,
+    int server_logs_level)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!server_settings[ServerSetting::enable_azure_sdk_logging])
@@ -1164,6 +1164,8 @@ void initializeAzureSDKLogger(
         auto [poco_level, db_level] = azure_to_server_mapping.at(level);
         LOG_IMPL(azure_sdk_logger, db_level, poco_level, fmt::runtime(message));
     });
+#else
+    UNUSED(server_settings, server_logs_level);
 #endif
 }
 

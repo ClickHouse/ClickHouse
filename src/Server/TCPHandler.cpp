@@ -1018,7 +1018,8 @@ void TCPHandler::runImpl()
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
 
-                /// See the comment above.
+                /// Send the remaining counters together with those added by `onFinish`. For short queries
+                /// with no interactive updates this is the only `ProfileEvents` packet.
                 std::lock_guard lock(*callback_mutex);
                 sendSelectProfileEvents(*query_state);
             }
@@ -1850,7 +1851,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
-        sendSelectProfileEvents(state);
 
         sendData(state, {});
 

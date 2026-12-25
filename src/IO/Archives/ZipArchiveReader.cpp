@@ -42,15 +42,35 @@ using namespace ZipFormat;
 namespace
 {
 
-/// The end of central directory record is at the end of the archive, only the comment of the archive is after it,
-/// which is 64 KiB at most. Some more is searched to open the archives that have garbage after them.
-/// The central directory is right before the record, so a small one gets here as well and takes no more reads.
+/// A small central directory usually fits in the first read together with the end record.
+/// Search further back for long archive comments (up to 65535 bytes) and archives with trailing garbage.
+constexpr size_t INITIAL_TAIL_SIZE = 8 << 10;
 constexpr size_t MAX_TAIL_SIZE = 1 << 20;
 
 template <typename T>
 T load(const char * data)
 {
     return unalignedLoadLittleEndian<T>(data);
+}
+
+/// Find the last end of central directory record whose comment fits into the archive.
+size_t findEndOfCentralDirectory(std::string_view tail)
+{
+    size_t pos = tail.size() - END_OF_CENTRAL_DIRECTORY_SIZE;
+    while (true)
+    {
+        pos = tail.rfind("PK\x05\x06", pos);
+        if (pos == std::string_view::npos)
+            return pos;
+
+        const size_t comment_size = load<UInt16>(tail.data() + pos + END_OF_CENTRAL_DIRECTORY_SIZE - 2);
+        if (comment_size <= tail.size() - pos - END_OF_CENTRAL_DIRECTORY_SIZE)
+            return pos;
+
+        if (!pos)
+            return std::string_view::npos;
+        --pos;
+    }
 }
 
 char normalizeSlash(char c)
@@ -560,12 +580,22 @@ void ZipArchiveReader::readCentralDirectory()
         if (archive_size < END_OF_CENTRAL_DIRECTORY_SIZE)
             showError("The file is too short to be a zip archive");
 
-        /// Read the end of the archive.
-        const size_t tail_size = std::min<UInt64>(archive_size, MAX_TAIL_SIZE);
-        const UInt64 tail_offset = archive_size - tail_size;
-        PODArray<char> tail(tail_size);
-        if (!stream.readAt(tail_offset, tail.data(), tail_size))
-            showError(fmt::format("Cannot read the last {} bytes: the archive is shorter than {} bytes", tail_size, archive_size));
+        PODArray<char> tail;
+        auto read_tail = [&](size_t size)
+        {
+            tail.resize(size);
+            if (!stream.readAt(archive_size - size, tail.data(), size))
+                showError(fmt::format("Cannot read the last {} bytes: the archive is shorter than {} bytes", size, archive_size));
+            return findEndOfCentralDirectory({tail.data(), size});
+        };
+
+        const size_t max_tail_size = std::min<UInt64>(archive_size, MAX_TAIL_SIZE);
+        size_t record_pos = read_tail(std::min(max_tail_size, INITIAL_TAIL_SIZE));
+        if (record_pos == std::string_view::npos && tail.size() < max_tail_size)
+            record_pos = read_tail(max_tail_size);
+        if (record_pos == std::string_view::npos)
+            showError("The end of central directory record is not found: the file is not a zip archive");
+        const UInt64 tail_offset = archive_size - tail.size();
 
         /// Reads a part of the archive that is most probably in the tail.
         auto read_at = [&](UInt64 offset, char * to, size_t size)
@@ -577,25 +607,6 @@ void ZipArchiveReader::readCentralDirectory()
             memcpy(to, tail.data() + (offset - tail_offset), size);
             return true;
         };
-
-        /// Find the end of central directory record: the last one whose comment fits into the archive.
-        const std::string_view tail_view(tail.data(), tail_size);
-        const std::string_view signature("PK\x05\x06", 4);
-        size_t record_pos = tail_size - END_OF_CENTRAL_DIRECTORY_SIZE;
-        while (true)
-        {
-            record_pos = tail_view.rfind(signature, record_pos);
-            if (record_pos == std::string_view::npos)
-                showError("The end of central directory record is not found: the file is not a zip archive");
-
-            const size_t comment_size = load<UInt16>(tail.data() + record_pos + END_OF_CENTRAL_DIRECTORY_SIZE - 2);
-            if (comment_size <= tail_size - record_pos - END_OF_CENTRAL_DIRECTORY_SIZE)
-                break;
-
-            if (!record_pos)
-                showError("The end of central directory record is not found: the file is not a zip archive");
-            --record_pos;
-        }
 
         const char * record = tail.data() + record_pos;
         UInt64 disk_number = load<UInt16>(record + 4);
