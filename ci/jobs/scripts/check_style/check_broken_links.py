@@ -45,7 +45,16 @@ USER_AGENT = (
 
 # Test data and third-party code are full of fake or placeholder URLs. Vendored copies of
 # third-party libraries are kept identical to upstream, so their links cannot be fixed here.
-EXCLUDED_PATH_PREFIXES = ("contrib/", "tests/", "programs/server/js/")
+# The changelog of a release is generated, and every entry of it links to a pull request and to
+# the profile of its author: hundreds of links to GitHub, thousands for the first release of a
+# version. It comes in a pull request of the release job (`ci/jobs/scripts/release_changelog.py`),
+# which nobody is there to fix when an author has deleted the account.
+EXCLUDED_PATH_PREFIXES = (
+    "contrib/",
+    "tests/",
+    "programs/server/js/",
+    "docs/changelogs/",
+)
 EXCLUDED_PATH_PATTERNS = ("/tests/", "/gtest", "/examples/", "/vendor/")
 
 # In documentation, bare URLs are mostly placeholders in code blocks; check only the actual links.
