@@ -18,3 +18,14 @@ SELECT arrayNormalizedGini([1, 1, 1], [1e16, -1e16, 1.]).3;
 SELECT arrayNormalizedGini([1, 1, 1], [1., -1e16, 1e16]).3;
 SELECT arrayNormalizedGini([1, 1, 1, 1, 1], [1e308, -1e308, 1e308, -1e308, 1e308]).3;
 SELECT arrayNormalizedGini([1, 1, 1, 1, 1], [-1e308, -1e308, 1e308, 1e308, 1e308]).3;
+
+-- Averaging the cumulative gains must stay finite when their unscaled sum overflows.
+WITH arrayNormalizedGini([0, 0, 1], [-1e308, 1., 1e308]) AS gini
+SELECT round(gini.1 / 1e307, 12), round(gini.2 / 1e307, 12), round(gini.3, 12);
+
+-- Two tie groups with a different order of labels within each group.
+SELECT round(gini.1 / 1e307, 12), round(gini.2 / 1e307, 12), round(gini.3, 12)
+FROM
+(
+    SELECT arrayNormalizedGini([0, 0, 1, 1], arrayJoin([[-1e308, 1., 1e308, 0.], [1., -1e308, 0., 1e308]])) AS gini
+);

@@ -145,7 +145,7 @@ private:
             sum = next;
         }
 
-        Float64 get() const { return sum + correction; }
+        [[nodiscard]] Float64 get() const { return sum + correction; }
 
         Float64 sum = 0;
         Float64 correction = 0;
@@ -168,6 +168,7 @@ private:
 
         Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
         Float64 label_scale = 1;
+        Float64 cumulative_gain_scale = 1;
         Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
         Float64 pred_gini = nan;
@@ -188,7 +189,11 @@ private:
                     /// Scaling all labels by the same power of two preserves the ratios and leaves room for the sum.
                     constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
                     if (max_abs_label > std::numeric_limits<Float64>::max() * scale)
+                    {
                         label_scale = scale;
+                        /// Average the cumulative gains before summing to leave room for large signed ratios.
+                        cumulative_gain_scale = 1.0 / static_cast<Float64>(array_size);
+                    }
 
                     /// Use the same summation order for every permutation of the tied labels.
                     CompensatedSum sum;
@@ -223,26 +228,28 @@ private:
 
                 /// The average rank of a tie group gives a linear segment of the cumulative gain curve.
                 const auto group_size = static_cast<Float64>(end - begin);
-                accumulate_pred_ratio += group_size * pred_cumsum + (group_size + 1) * 0.5 * group_ratio;
+                accumulate_pred_ratio += (group_size * cumulative_gain_scale) * pred_cumsum
+                    + ((group_size + 1) * 0.5 * cumulative_gain_scale) * group_ratio;
                 pred_cumsum += group_ratio;
                 begin = end;
             }
 
-            pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
+            pred_gini = (random_gain_cumsum_ratio * cumulative_gain_scale - accumulate_pred_ratio)
+                / (static_cast<Float64>(array_size) * cumulative_gain_scale);
         }
 
         pdqsort(array2.begin(), array2.end());
-        PODArrayWithStackMemory<Float64, 1024> ltv_cumsum_ratio(array_size);
+        Float64 accumulate_ltv_ratio = 0;
 
         Float64 ltv_cumsum = 0;
         for (size_t i = 0; i < array_size; ++i)
         {
             ltv_cumsum += (static_cast<Float64>(array2[i]) * label_scale) / total_sum;
-            ltv_cumsum_ratio[i] = ltv_cumsum;
+            accumulate_ltv_ratio += ltv_cumsum * cumulative_gain_scale;
         }
 
-        Float64 accumulate_ltv_ratio = std::accumulate(ltv_cumsum_ratio.begin(), ltv_cumsum_ratio.end(), 0.0);
-        Float64 gini_labels = (random_gain_cumsum_ratio - accumulate_ltv_ratio) / static_cast<Float64>(array_size);
+        Float64 gini_labels = (random_gain_cumsum_ratio * cumulative_gain_scale - accumulate_ltv_ratio)
+            / (static_cast<Float64>(array_size) * cumulative_gain_scale);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
     }
