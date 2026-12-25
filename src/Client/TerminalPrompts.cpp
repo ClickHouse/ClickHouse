@@ -100,12 +100,15 @@ HANDLE restore_console_handle = INVALID_HANDLE_VALUE;
 DWORD restore_console_mode = 0;
 bool restore_console_armed = false;
 bool restore_console_interrupted = false;
+bool restore_console_flush = false;
 
 BOOL WINAPI restoreConsoleModeHandler(DWORD /*type*/)
 {
     AcquireSRWLockExclusive(&restore_console_lock);
     if (restore_console_armed)
     {
+        if (restore_console_flush)
+            FlushConsoleInputBuffer(restore_console_handle);
         SetConsoleMode(restore_console_handle, restore_console_mode);
         restore_console_armed = false;
     }
@@ -117,8 +120,9 @@ BOOL WINAPI restoreConsoleModeHandler(DWORD /*type*/)
 class KeyByKeyMode
 {
 public:
-    explicit KeyByKeyMode(int fd_)
+    explicit KeyByKeyMode(int fd_, bool flush_on_restore_ = false)
         : fd(fd_)
+        , flush_on_restore(flush_on_restore_)
         , handle(toConsoleHandle(fd_))
     {
         if (!GetConsoleMode(handle, &original))
@@ -132,6 +136,7 @@ public:
         restore_console_mode = original;
         restore_console_armed = false;
         restore_console_interrupted = false;
+        restore_console_flush = flush_on_restore;
         ReleaseSRWLockExclusive(&restore_console_lock);
 
         handler_registered = (SetConsoleCtrlHandler(restoreConsoleModeHandler, 1) != 0);
@@ -141,10 +146,13 @@ public:
             AcquireSRWLockExclusive(&restore_console_lock);
             if (restore_console_armed)
             {
+                if (flush_on_restore)
+                    FlushConsoleInputBuffer(handle);
                 SetConsoleMode(handle, original);
                 restore_console_armed = false;
             }
             restore_console_handle = INVALID_HANDLE_VALUE;
+            restore_console_flush = false;
             ReleaseSRWLockExclusive(&restore_console_lock);
             if (handler_registered)
             {
@@ -160,6 +168,7 @@ public:
             if (!SetConsoleMode(handle, mode))
             {
                 restore_console_handle = INVALID_HANDLE_VALUE;
+                restore_console_flush = false;
                 ReleaseSRWLockExclusive(&restore_console_lock);
                 if (handler_registered)
                     SetConsoleCtrlHandler(restoreConsoleModeHandler, 0);
@@ -184,12 +193,20 @@ public:
         AcquireSRWLockExclusive(&restore_console_lock);
         if (restore_console_armed)
         {
+            if (flush_on_restore)
+                FlushConsoleInputBuffer(handle);
             /// A console that does not take back the mode it had is gone, and there is nobody to tell.
             SetConsoleMode(handle, original);
             restore_console_armed = false;
         }
         restore_console_handle = INVALID_HANDLE_VALUE;
+        restore_console_flush = false;
         ReleaseSRWLockExclusive(&restore_console_lock);
+        if (flush_on_restore)
+        {
+            console_pending_bytes.clear();
+            console_high_surrogate = 0;
+        }
         if (handler_registered)
             SetConsoleCtrlHandler(restoreConsoleModeHandler, 0);
     }
@@ -201,6 +218,7 @@ public:
 
 private:
     const int fd;
+    const bool flush_on_restore;
     HANDLE handle;
     DWORD original = 0;
     bool handler_registered = false;
@@ -212,15 +230,16 @@ private:
 /// and the keys that send signals (Ctrl+C, Ctrl+Z) are keys like the others: a signal would end
 /// the client with the terminal left in this mode.
 ///
-/// Signals that terminate or hang up the process (`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`) are
-/// caught while this mode is active so that the terminal settings are restored before the
-/// previous signal action (or default action) runs.
-constexpr size_t RESTORE_SIGNAL_COUNT = 4;
-constexpr int RESTORE_ON_SIGNALS[RESTORE_SIGNAL_COUNT] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+/// Signals that terminate or hang up the process (`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`,
+/// `SIGALRM`, `SIGPIPE`) are caught while this mode is active so that the terminal settings are
+/// restored before the previous signal action (or default action) runs.
+constexpr size_t RESTORE_SIGNAL_COUNT = 6;
+constexpr int RESTORE_ON_SIGNALS[RESTORE_SIGNAL_COUNT] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGPIPE};
 
 struct TerminalSignalState
 {
     volatile sig_atomic_t active = 0;
+    volatile sig_atomic_t flush_on_restore = 0;
     int fd = -1;
     struct termios original{};
     bool installed[RESTORE_SIGNAL_COUNT]{};
@@ -235,11 +254,15 @@ void restoreTerminalAndReraise(int signum)
 
     if (terminal_signal_state.active)
     {
+        const bool flush_input = terminal_signal_state.flush_on_restore != 0;
         terminal_signal_state.active = 0;
+        terminal_signal_state.flush_on_restore = 0;
         int result = 0;
         do
             result = tcsetattr(terminal_signal_state.fd, TCSANOW, &terminal_signal_state.original);
         while (result == -1 && errno == EINTR);
+        if (flush_input)
+            (void)tcflush(terminal_signal_state.fd, TCIFLUSH);
     }
 
     for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
@@ -311,8 +334,9 @@ struct termios makeCanonicalReadMode(const struct termios & key_by_key_mode)
 class KeyByKeyMode
 {
 public:
-    explicit KeyByKeyMode(int fd_)
+    explicit KeyByKeyMode(int fd_, bool flush_on_restore_ = false)
         : fd(fd_)
+        , flush_on_restore(flush_on_restore_)
     {
         if (0 != tcgetattr(fd, &original))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the settings of the terminal (tcgetattr)");
@@ -338,6 +362,7 @@ public:
         const auto restore_handlers_and_mask = [&]
         {
             terminal_signal_state.active = 0;
+            terminal_signal_state.flush_on_restore = 0;
             terminal_signal_state.fd = -1;
             for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
             {
@@ -351,6 +376,7 @@ public:
         };
 
         terminal_signal_state.fd = fd;
+        terminal_signal_state.flush_on_restore = flush_on_restore ? 1 : 0;
         terminal_signal_state.original = original;
         for (bool & installed : terminal_signal_state.installed)
             installed = false;
@@ -413,14 +439,17 @@ public:
         sigset_t saved_mask{};
         const bool masked = (0 == pthread_sigmask(SIG_BLOCK, &block_mask, &saved_mask));
 
-        /// With `TCSADRAIN`, what is typed ahead of the next prompt is kept. A terminal that does
-        /// not take back the settings it had is gone, and there is nobody to tell about it.
+        /// With `TCSAFLUSH`, unread input is discarded so trailing secret bytes cannot leak to the
+        /// caller; with `TCSADRAIN`, what is typed ahead of the next prompt (e.g. after a menu)
+        /// is kept. A terminal that does not take back the settings it had is gone, and there is
+        /// nobody to tell about it.
         int result = 0;
         do
-            result = tcsetattr(fd, TCSADRAIN, &original);
+            result = tcsetattr(fd, flush_on_restore ? TCSAFLUSH : TCSADRAIN, &original);
         while (result == -1 && errno == EINTR);
 
         terminal_signal_state.active = 0;
+        terminal_signal_state.flush_on_restore = 0;
         terminal_signal_state.fd = -1;
         for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
         {
@@ -487,6 +516,7 @@ private:
 #endif
 
     const int fd;
+    const bool flush_on_restore;
     struct termios original{};
     struct termios key_by_key_mode{};
 #if defined(OS_LINUX)
@@ -1278,7 +1308,7 @@ std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int
 {
     const std::string_view bullet = terminalShowsBulletInOneColumn() ? "●" : "*";
 
-    KeyByKeyMode mode(in_fd);
+    KeyByKeyMode mode(in_fd, /*flush_on_restore=*/ true);
     writeString(prompt, out);
     out.next();
 
@@ -1422,7 +1452,7 @@ std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const Termi
     if (menu.items.empty())
         return {};
 
-    KeyByKeyMode mode(in_fd);
+    KeyByKeyMode mode(in_fd, /*flush_on_restore=*/ false);
     MenuScreen screen(mode, out, menu);
     try
     {
