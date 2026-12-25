@@ -8951,14 +8951,6 @@ bool atomMayClaimNestedNullOrNaN(const KeyCondition::RPNElement & element)
             && (element.under_not || element.range.right.isPositiveInfinity()));
 }
 
-/// A float suffix open above can contain NaN even between finite marks. Check the
-/// original bound, since a decreasing function swaps the ends of the range.
-bool mayContainNaN(const Range & range, const DataTypes & types, size_t pos)
-{
-    return range.right.isPositiveInfinity() && !range.left.isPositiveInfinity() && pos < types.size() && types[pos]
-        && isFloat(removeNullable(removeLowCardinality(*types[pos])));
-}
-
 /// Whether the analysed range of a key column, read by `element`, may hold a NULL value. A NULL key
 /// value is analysed as the `+inf` stand-in of the `NULLS LAST` order, so every range that reaches
 /// `+inf` may hold one. A `NULL` or a `NaN` nested in a composite key value may sit anywhere inside the
@@ -9206,7 +9198,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             /// Avoid copying Range when there is no monotonic function chain (the common case).
-            const Range * key_range_ptr = &hyperrectangle[key_column];
+            const Range & raw = hyperrectangle[key_column];
+            const Range * key_range_ptr = &raw;
             std::optional<Range> key_range_storage;
 
             /// A NULL nested in a `Tuple` key value is stored above every value of its element, while
@@ -9255,6 +9248,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
             ///   so no comparison condition can be true.
             /// - If only right bound is NaN: the range extends into NaN territory,
             ///   so it cannot be fully contained (NaN values don't satisfy the condition).
+            /// - An unbounded float range can also include NaN. Check the original range since
+            ///   a decreasing function swaps the bounds. `Field` stores all floats as `Float64`.
             /// - A NaN or a NULL nested in a Tuple bound - the bound of a whole-tuple key comparison - is
             ///   invisible to `Field::isNaN` and `Field::isNull`, and key order does not reproduce the
             ///   row-level comparison for it either, so the containment claim is dropped.
@@ -9268,7 +9263,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 contains = false;
             }
             else if (unlikely(key_range.right.isNaN() || upper_bound_widened
-                || mayContainNaN(hyperrectangle[key_column], data_types, key_column)))
+                || (contains && raw.right.isPositiveInfinity() && raw.left.getType() == Field::Types::Float64)))
             {
                 contains = false;
             }
@@ -9730,7 +9725,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else
             {
                 /// The upper bound is widened when it holds a nested NULL, as in the overload above.
-                Range sparse_key_range = sparse_hyperrectangle[sparse_pos];
+                const Range & raw = sparse_hyperrectangle[sparse_pos];
+                Range sparse_key_range = raw;
                 const bool upper_bound_widened = fieldHasNullInside(sparse_key_range.right);
                 if (unlikely(upper_bound_widened))
                 {
@@ -9774,7 +9770,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
                         contains = false;
                     }
                     else if (unlikely(key_range.right.isNaN() || upper_bound_widened
-                        || mayContainNaN(sparse_hyperrectangle[sparse_pos], sparse_data_types, sparse_pos)))
+                        || (contains && raw.right.isPositiveInfinity() && raw.left.getType() == Field::Types::Float64)))
                     {
                         contains = false;
                     }
