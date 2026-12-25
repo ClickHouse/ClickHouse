@@ -165,7 +165,8 @@ bool DefinerDependencies::hasDependencies(const String & definer) const
 
 void DefinerHolds::hold(const String & definer)
 {
-    if (!definer.ends_with(":definer") || std::ranges::find(definers, definer) != definers.end())
+    /// Any definer is held: `releaseDefinerIfUnusedLocked` collects only the clones.
+    if (std::ranges::find(definers, definer) != definers.end())
         return;
     String name = definer;
     definers.reserve(definers.size() + 1);

@@ -98,7 +98,7 @@ public:
     DefinerHolds() = default;
     ~DefinerHolds();
 
-    /// Call before the statement reads or stores the clone. Names of other users are ignored.
+    /// Call before the statement reads or stores the clone.
     void hold(const String & definer);
 
     /// The statement is about to store the held clone `definer`, which does not exist.
