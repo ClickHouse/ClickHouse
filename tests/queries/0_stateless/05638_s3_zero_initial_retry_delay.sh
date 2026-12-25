@@ -25,3 +25,5 @@ $CLICKHOUSE_CLIENT -m -q "
     INSERT INTO data_disk SELECT * FROM numbers(10);
     SELECT count(), sum(key) FROM data_disk;
 "
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE data_disk SYNC; DROP TABLE data_restored; DROP TABLE data" -m
