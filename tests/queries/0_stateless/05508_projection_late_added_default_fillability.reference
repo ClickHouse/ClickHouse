@@ -134,3 +134,10 @@ shadowing-subcolumn-dep forced after merge	2	201
 materialize-default-drift forced	1	51
 materialize-default-drift parent	1	51
 materialize-default-drift forced	1	51
+whole-nested-dep read	1	2
+whole-nested-dep read	2	1
+whole-nested-dep forced after merge	1	2
+whole-nested-dep forced after merge	2	1
+whole-nested-dep subset read	1	[(7,3),(8,4)]
+whole-nested-dep stored forced	1	[(7,3),(8,4)]
+whole-nested-dep late array, same on both paths	1

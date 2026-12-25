@@ -1160,3 +1160,113 @@ SELECT 'materialize-default-drift forced', a, c FROM t_proj_materialize_default_
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_materialize_default_drift;
+
+-- a default over a whole Nested structure `n` reads all its arrays `n.*`, so the projection part must store each of them
+DROP TABLE IF EXISTS t_proj_whole_nested_dep;
+DROP TABLE IF EXISTS t_proj_whole_nested_dep_subset;
+DROP TABLE IF EXISTS t_proj_whole_nested_dep_stored;
+DROP TABLE IF EXISTS t_proj_whole_nested_dep_late;
+
+CREATE TABLE t_proj_whole_nested_dep
+(
+    a UInt64,
+    b UInt64,
+    n Nested(x UInt64),
+    c UInt64 ALIAS a + 1,
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, c, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b
+SETTINGS deduplicate_merge_projection_mode = 'ignore';
+
+INSERT INTO t_proj_whole_nested_dep (a, b, `n.x`) VALUES (1, 10, [7, 8]), (2, 20, [9]);
+
+ALTER TABLE t_proj_whole_nested_dep ADD COLUMN d UInt64 DEFAULT length(n);
+ALTER TABLE t_proj_whole_nested_dep MODIFY COLUMN c UInt64 ALIAS d;
+ALTER TABLE t_proj_whole_nested_dep MODIFY COLUMN e UInt64 ALIAS arraySum(n.x);
+
+-- the projection has `n.x`, but its part does not store it and would read an empty `n`
+SELECT a, c FROM t_proj_whole_nested_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+ALTER TABLE t_proj_whole_nested_dep MODIFY COLUMN e UInt64 ALIAS a + 2;
+
+-- the projection has no array of `n` at all
+SELECT a, c FROM t_proj_whole_nested_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+SELECT 'whole-nested-dep read', a, c FROM t_proj_whole_nested_dep ORDER BY a
+SETTINGS optimize_use_projections = 1;
+
+OPTIMIZE TABLE t_proj_whole_nested_dep FINAL;
+
+SELECT 'whole-nested-dep forced after merge', a, c FROM t_proj_whole_nested_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- a projection part with only some arrays of `n` would build a narrower tuple
+CREATE TABLE t_proj_whole_nested_dep_subset
+(
+    a UInt64,
+    b UInt64,
+    n Nested(x UInt64, y UInt64),
+    c String ALIAS toString(a),
+    PROJECTION p (SELECT a, n.x, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b;
+
+CREATE TABLE t_proj_whole_nested_dep_stored
+(
+    a UInt64,
+    b UInt64,
+    n Nested(x UInt64, y UInt64),
+    c String ALIAS toString(a),
+    PROJECTION p (SELECT a, n.x, n.y, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b;
+
+INSERT INTO t_proj_whole_nested_dep_subset (a, b, `n.x`, `n.y`) VALUES (1, 10, [7, 8], [3, 4]);
+INSERT INTO t_proj_whole_nested_dep_stored (a, b, `n.x`, `n.y`) VALUES (1, 10, [7, 8], [3, 4]);
+
+ALTER TABLE t_proj_whole_nested_dep_subset ADD COLUMN d String DEFAULT toString(n);
+ALTER TABLE t_proj_whole_nested_dep_stored ADD COLUMN d String DEFAULT toString(n);
+ALTER TABLE t_proj_whole_nested_dep_subset MODIFY COLUMN c String ALIAS d;
+ALTER TABLE t_proj_whole_nested_dep_stored MODIFY COLUMN c String ALIAS d;
+
+SELECT a, c FROM t_proj_whole_nested_dep_subset ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+SELECT 'whole-nested-dep subset read', a, c FROM t_proj_whole_nested_dep_subset ORDER BY a
+SETTINGS optimize_use_projections = 1;
+
+SELECT 'whole-nested-dep stored forced', a, c FROM t_proj_whole_nested_dep_stored ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- the projection lists the late-added `n.y` next to `n.x`, the table does not: a read of `d` alone builds `n` from
+-- different arrays there, so it must not depend on the projection
+CREATE TABLE t_proj_whole_nested_dep_late
+(
+    a UInt64,
+    n Nested(x UInt64),
+    b UInt64,
+    c String ALIAS toString(a),
+    e String ALIAS toString(b),
+    PROJECTION p (SELECT a, n.x, c, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b
+SETTINGS index_granularity = 8;
+
+INSERT INTO t_proj_whole_nested_dep_late (a, b, `n.x`) SELECT number, 1000 - number, [7, 8] FROM numbers(1000);
+
+ALTER TABLE t_proj_whole_nested_dep_late ADD COLUMN `n.y` Array(UInt64);
+ALTER TABLE t_proj_whole_nested_dep_late ADD COLUMN d String DEFAULT toString(n);
+ALTER TABLE t_proj_whole_nested_dep_late MODIFY COLUMN c String ALIAS d;
+ALTER TABLE t_proj_whole_nested_dep_late MODIFY COLUMN e String ALIAS toString(n.y);
+
+SELECT 'whole-nested-dep late array, same on both paths',
+    (SELECT any(c) FROM t_proj_whole_nested_dep_late WHERE a = 1 SETTINGS optimize_use_projections = 1)
+    = (SELECT any(c) FROM t_proj_whole_nested_dep_late WHERE a = 1 SETTINGS optimize_use_projections = 0);
+
+DROP TABLE t_proj_whole_nested_dep;
+DROP TABLE t_proj_whole_nested_dep_subset;
+DROP TABLE t_proj_whole_nested_dep_stored;
+DROP TABLE t_proj_whole_nested_dep_late;

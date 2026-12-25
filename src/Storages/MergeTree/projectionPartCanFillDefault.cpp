@@ -86,16 +86,29 @@ bool canFillDefault(
     RequiredSourceColumnsVisitor::Data columns_context;
     RequiredSourceColumnsVisitor(columns_context).visit(column_default->expression);
 
-    for (const auto & identifier : columns_context.requiredColumns())
+    const auto required_columns = columns_context.requiredColumns();
+    Names identifiers(required_columns.begin(), required_columns.end());
+
+    for (size_t i = 0; i < identifiers.size(); ++i)
     {
+        const String identifier = identifiers[i];
+
         if (projection_part.tryGetColumnForTable(identifier, parent_table_columns)
             && projection_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier))
             continue;
 
-        /// Not a column: a dictionary or `Join` table named by a bare identifier (`dictGet(dict, ...)`),
-        /// which the reader skips as well.
+        /// Not a column: a flattened Nested structure `n`, which the reader builds from all its arrays `n.*`, or a
+        /// dictionary or `Join` table named by a bare identifier (`dictGet(dict, ...)`), which the reader skips.
         if (!parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier))
+        {
+            const auto nested_arrays = parent_table_columns.getNested(identifier);
+            if (nested_arrays != projection_columns.getNested(identifier))
+                return false;
+
+            for (const auto & nested_array : nested_arrays)
+                identifiers.push_back(nested_array.name);
             continue;
+        }
 
         /// Otherwise fillable only as a late-add: a stored table column the parent part lacks too, still
         /// required by the projection, whose own default is fillable. A column the parent part stores
