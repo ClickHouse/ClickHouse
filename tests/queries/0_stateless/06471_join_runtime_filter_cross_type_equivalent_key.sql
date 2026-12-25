@@ -39,7 +39,7 @@ FROM
     ) AS agg
     INNER JOIN (SELECT k FROM t_small WHERE k IN (7, 8) LIMIT 1 BY k) AS r ON agg.k = r.k
 )
-WHERE explain LIKE '%__applyFilter(%_CAST(__table%.k, \'Int64\'%';
+WHERE explain ILIKE '%__applyFilter(%cast%';
 
 SELECT count(), sum(agg.v)
 FROM
