@@ -38,8 +38,11 @@
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
 #include <fmt/ranges.h>
@@ -91,6 +94,24 @@ namespace ErrorCodes
 
 namespace
 {
+    /// The `TimeSeries` tables of the server by the UUIDs of their inner target tables.
+    /// A `TimeSeries` table finds an inner target by its UUID (in a database which has UUIDs), so the target stays its target
+    /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
+    /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
+    /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
+    /// found here stay usable while the mutex is held. Only their names are taken under the mutex.
+    struct InnerTargetOwners
+    {
+        std::mutex mutex;
+        std::unordered_multimap<UUID, StorageTimeSeries *> owners TSA_GUARDED_BY(mutex);
+    };
+
+    InnerTargetOwners & getInnerTargetOwners()
+    {
+        [[clang::no_destroy]] static InnerTargetOwners inner_target_owners;
+        return inner_target_owners;
+    }
+
     /// Normalizes the create query.
     boost::intrusive_ptr<const ASTCreateQuery> makeNormalizedCreateQuery(
         const ASTCreateQuery & query, const ContextPtr & local_context, LoadingStrictnessLevel mode, bool is_restore_from_backup)
@@ -285,6 +306,9 @@ StorageTimeSeries::StorageTimeSeries(
         storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
+
+    /// It's the last step: the table is found by other threads from now on, and it must not fail after that.
+    registerInnerTargets();
 }
 
 
@@ -294,7 +318,51 @@ UInt64 StorageTimeSeries::getVersion() const
 }
 
 
-StorageTimeSeries::~StorageTimeSeries() = default;
+StorageTimeSeries::~StorageTimeSeries()
+{
+    unregisterInnerTargets();
+}
+
+
+void StorageTimeSeries::registerInnerTargets()
+{
+    try
+    {
+        auto & inner_target_owners = getInnerTargetOwners();
+        std::lock_guard lock{inner_target_owners.mutex};
+        for (const auto & target : targets)
+        {
+            if (target.is_inner_table && target.table_id.hasUUID())
+                inner_target_owners.owners.emplace(target.table_id.uuid, this);
+        }
+    }
+    catch (...)
+    {
+        /// The destructor isn't called for a table whose constructor failed.
+        unregisterInnerTargets();
+        throw;
+    }
+}
+
+void StorageTimeSeries::unregisterInnerTargets()
+{
+    auto & inner_target_owners = getInnerTargetOwners();
+    std::lock_guard lock{inner_target_owners.mutex};
+    for (const auto & target : targets)
+    {
+        if (!target.is_inner_table || !target.table_id.hasUUID())
+            continue;
+
+        auto [begin, end] = inner_target_owners.owners.equal_range(target.table_id.uuid);
+        for (auto it = begin; it != end;)
+        {
+            if (it->second == this)
+                it = inner_target_owners.owners.erase(it);
+            else
+                ++it;
+        }
+    }
+}
 
 
 const StorageTimeSeries::Target * StorageTimeSeries::tryGetTarget(ViewTarget::Kind target_kind) const
@@ -512,6 +580,65 @@ void StorageTimeSeries::clearCaches()
     createOrDropMetricFamiliesDeduplicationCache();
 }
 
+void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context)
+{
+    std::vector<StorageID> tables_to_visit{table_id};
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+
+    while (!tables_to_visit.empty())
+    {
+        auto id = std::move(tables_to_visit.back());
+        tables_to_visit.pop_back();
+
+        if (!visited.insert(id).second)
+            continue;
+
+        auto [database, table] = DatabaseCatalog::instance().tryGetDatabaseAndTable(id, local_context);
+        if (!table)
+            continue;
+
+        /// The casts don't load a table which is not loaded yet (see the `lazy_load_tables` database setting):
+        /// `TimeSeries` and `Alias` tables are never loaded lazily.
+        if (auto time_series = castStorage<StorageTimeSeries>(table, DeferredTable::Skip))
+        {
+            /// No grants are checked: clearing the caches removes nothing, the next inserts just write their rows again.
+            /// A table of an unsupported version has no caches, and `clearCaches` refuses it.
+            if (isTimeSeriesVersionSupported(time_series->getVersion()))
+                time_series->clearCaches();
+
+            /// The search goes on from this table as from any other one: a `TimeSeries` table can be a target
+            /// of another `TimeSeries` table, which then has the rows of this one in its caches too.
+        }
+
+        /// An inner target is written to by the table owning it. The owner knows the target by its UUID, whatever its name is now.
+        if (auto uuid = table->getStorageID().uuid; uuid != UUIDHelpers::Nil)
+        {
+            auto & inner_target_owners = getInnerTargetOwners();
+            std::lock_guard lock{inner_target_owners.mutex};
+            auto [begin, end] = inner_target_owners.owners.equal_range(uuid);
+            for (auto it = begin; it != end; ++it)
+                tables_to_visit.push_back(it->second->getStorageID());
+        }
+
+        /// The owner of an inner table is also found by the name of the table: this is how a `TimeSeries` table knows its
+        /// inner targets in a database without UUIDs. A materialized view found this way is followed too, it can be a target.
+        if (auto owner = tryGetOwnerStorage(database, id.table_name, local_context))
+            tables_to_visit.push_back(owner->getStorageID());
+
+        /// An `Alias` passes `TRUNCATE` on to its target, which can be a target of other `TimeSeries` tables.
+        if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Skip))
+        {
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                tables_to_visit.emplace_back(target_database, target_table);
+        }
+
+        /// A `TimeSeries` table refers to its external targets. Such a target can keep its rows in the table it refers to
+        /// (an `Alias` does), so the tables referring to this one are followed too, whatever they are: clearing the caches
+        /// of a table which doesn't write here costs only a repeated write of its rows.
+        insertAtEnd(tables_to_visit, DatabaseCatalog::instance().getReferentialDependents(id));
+    }
+}
+
 
 void StorageTimeSeries::drop()
 {
@@ -555,6 +682,11 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
         if (auto inner_table = tryGetTargetTable(target_kind, query_context))
             inner_table->checkTableSizeBelowDropLimit(query_context);
     }
+}
+
+bool StorageTimeSeries::supportsTruncate() const
+{
+    return hasInnerRequiredTables();
 }
 
 void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
