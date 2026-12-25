@@ -738,6 +738,8 @@ protected:
     /// True while building the plan with parallel replicas that `automatic_parallel_replicas_mode` costs against the
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
+    /// That plan can replace the single-node plan as a whole, so it keeps the query's settings, which `getSetting` and
+    /// the replicas see, and the code that must act differently for it asks this mark instead.
     bool is_automatic_parallel_replicas_probe = false;
     /// Set below a nested `SETTINGS` clause that changes a value; unlike a setting, no deeper `SETTINGS` clause can undo it.
     bool settings_differ_from_enclosing_scope = false;
@@ -2512,6 +2514,13 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
+    UInt64 getAutomaticParallelReplicasMode() const;
+    /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
+    /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
+    bool forcesPrimaryKey() const;
     bool canUseTaskBasedParallelReplicas() const;
     /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
     bool mayUseTaskBasedParallelReplicas() const;

@@ -74,6 +74,9 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
+#if USE_DELTA_KERNEL_RS
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#endif
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
@@ -371,6 +374,7 @@ namespace Setting
     extern const SettingsBool filesystem_cache_enable_background_download_during_fetch;
     extern const SettingsBool filesystem_cache_prefer_bigger_buffer_size;
     extern const SettingsBool filesystem_cache_verbose_logging;
+    extern const SettingsBool force_primary_key;
     extern const SettingsBool http_make_head_request;
     extern const SettingsUInt64 http_max_fields;
     extern const SettingsUInt64 http_max_field_name_size;
@@ -1348,6 +1352,11 @@ struct ContextSharedPart : boost::noncopyable
         delete_async_insert_queue.reset();
 
         TransactionManager::shutdownIfAny();
+
+#if USE_DELTA_KERNEL_RS
+        /// After the tables, whose DeltaLake engines run on this executor.
+        DeltaLake::shutdownKernelTaskExecutor();
+#endif
 
         // Workload entity storage must be destructed when no queries or merges are running because PipelineExecutor may access it.
         // Read the `shared_ptr` under the mutex, because `getWorkloadEntityStoragePtr` may concurrently
@@ -2334,7 +2343,7 @@ void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_s
     shared->temporary_volume_legacy = volume;
 }
 
-void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_size)
+void Context::setTemporaryStorageInDistributedCache(size_t max_size)
 {
 #if ENABLE_DISTRIBUTED_CACHE
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
@@ -2343,6 +2352,7 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
     std::lock_guard lock(shared->mutex);
     shared->root_temp_data_on_disk = std::move(temp_data);
 #else
+    UNUSED(max_size);
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Distributed cache for temporary files is not supported");
 #endif
 }
@@ -7814,7 +7824,7 @@ void Context::handleSystemZooKeeperConnectionLogAfterInitializationIfNeeded()
     }
 }
 
-void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) const
+void Context::initializeKeeperDispatcher(bool start_async) const
 {
 #if USE_NURAFT
     if (std::atomic_load_explicit(&shared->keeper_dispatcher, std::memory_order_relaxed))
@@ -7840,6 +7850,8 @@ void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) cons
         dispatcher->initialize(config, is_standalone_app, start_async, getMacros());
         std::atomic_store_explicit(&shared->keeper_dispatcher, dispatcher, std::memory_order_relaxed);
     }
+#else
+    UNUSED(start_async);
 #endif
 }
 
@@ -7880,7 +7892,7 @@ void Context::shutdownKeeperDispatcherBeforeConnectionsFinish() const
 #endif
 }
 
-void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bool closed_all_connections) const
+void Context::shutdownKeeperDispatcherAfterConnectionsFinish(bool closed_all_connections) const
 {
 #if USE_NURAFT
     if (auto dispatcher = tryGetKeeperDispatcher())
@@ -7888,11 +7900,13 @@ void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bo
         dispatcher->shutdownAfterConnectionsFinish(closed_all_connections);
         setKeeperDispatcher(nullptr);
     }
+#else
+    UNUSED(closed_all_connections);
 #endif
 }
 
 
-void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::AbstractConfiguration & config) const
+void Context::updateKeeperConfiguration(const Poco::Util::AbstractConfiguration & config) const
 {
 #if USE_NURAFT
     auto dispatcher = tryGetKeeperDispatcher();
@@ -7900,6 +7914,8 @@ void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::Abstr
         return;
 
     dispatcher->updateConfiguration(config, getMacros());
+#else
+    UNUSED(config);
 #endif
 }
 
@@ -10990,13 +11006,25 @@ UInt64 Context::getAutomaticParallelReplicasMode(const Settings & settings_ref)
     return settings_ref[Setting::automatic_parallel_replicas_mode];
 }
 
+UInt64 Context::getAutomaticParallelReplicasMode() const
+{
+    if (is_automatic_parallel_replicas_probe || getClientInfo().collaborate_with_initiator)
+        return 0;
+    return getAutomaticParallelReplicasMode(getSettingsRef());
+}
+
+bool Context::forcesPrimaryKey() const
+{
+    return getSettingsRef()[Setting::force_primary_key] && !is_automatic_parallel_replicas_probe;
+}
+
 bool Context::isParallelReplicasEnabled() const
 {
     const auto & settings_ref = getSettingsRef();
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && !(settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
              && !getClientInfo().collaborate_with_initiator
-             && getAutomaticParallelReplicasMode(settings_ref) != 0);
+             && getAutomaticParallelReplicasMode() != 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction) const
@@ -11009,7 +11037,7 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode() == 0)
         && (ignore_transaction || !merge_tree_transaction);
 }
 
