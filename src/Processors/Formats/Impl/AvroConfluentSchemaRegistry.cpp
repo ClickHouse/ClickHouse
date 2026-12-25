@@ -345,9 +345,7 @@ uint32_t ConfluentSchemaRegistry::registerSchema(
                 /// Build request body: {"schema": "<schema_json>"}
                 Poco::JSON::Object body;
                 body.set("schema", schema_json);
-                std::ostringstream body_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                body.stringify(body_stream);
-                std::string body_str = body_stream.str();
+                std::string body_str = body.stringify();
                 request.setContentLength(body_str.size());
 
                 auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, base_url, connection_timeouts);

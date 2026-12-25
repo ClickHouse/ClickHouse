@@ -32,88 +32,104 @@ run()
 # Prints the file that the source grant refused, relative to the test directory.
 denied_file() { $CLICKHOUSE_CLIENT "$@" 2>&1 | grep -m1 -oE "for the file '[^']*'" | sed "s#'.*$DIR/#'#"; }
 
+# Prints the latest metadata file of the table $1.
 latest_metadata()
 {
-    $CLICKHOUSE_CLIENT -q "SELECT _file FROM s3(s3_conn, filename = '$DIR/$1/metadata/*.metadata.json', format = One)
-        ORDER BY toUInt64(extract(_file, '^v(\\d+)\\.')) DESC LIMIT 1"
+    $CLICKHOUSE_CLIENT -q "SELECT * FROM s3(s3_conn, filename = '$DIR/$1/metadata/*.metadata.json', format = RawBLOB)
+        ORDER BY toUInt64(extract(_file, '^v(\\d+)\\.')) DESC LIMIT 1 FORMAT RawBLOB"
 }
-read_object() { $CLICKHOUSE_CLIENT -q "SELECT * FROM s3(s3_conn, filename = '$DIR/$1', format = RawBLOB) FORMAT RawBLOB"; }
 write_object()
 {
     $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION s3(s3_conn, filename = '$DIR/$1', format = RawBLOB)
         SETTINGS s3_truncate_on_insert = 1 FORMAT RawBLOB"
 }
-# Writes the metadata file $3 of the table $2: the latest one of the table $1, edited by the Python code $4 on `m`.
+# Prints the query that writes the result of `SELECT $2` to the object $1.
+write_query()
+{
+    echo "INSERT INTO FUNCTION s3(s3_conn, filename = '$DIR/$1', format = RawBLOB) SETTINGS s3_truncate_on_insert = 1 SELECT $2;"
+}
+# Writes the metadata file $3 of the table $2: the metadata $1, edited by the Python code $4 on `m`.
 edit_metadata()
 {
-    read_object "$1/metadata/$(latest_metadata "$1")" | python3 -c "
+    python3 -c "
 import json, sys
 m = json.load(sys.stdin)
 $4
-print(json.dumps(m))" | write_object "$2/metadata/$3"
+print(json.dumps(m))" <<< "$1" | write_object "$2/metadata/$3"
 }
+# Prints the queries that create the table t_$1 in the directory $2 and insert a row.
 create_table()
 {
-    $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
-        CREATE TABLE t_$1 (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/$2/');
+    echo "CREATE TABLE t_$1 (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/$2/');
         INSERT INTO t_$1 VALUES ('$1', length('$1'));"
 }
 
-create_table secret secret
-create_table own mine/own
-create_table wpath mine/wpath
-create_table def mine/def
-create_table vip mine/vip
-create_table whint mine/whint
-$CLICKHOUSE_CLIENT -q "CREATE TABLE t_empty (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/mine/empty/')"
+# The setup stops at its first failed step: the reads below would read the files that it did not write.
+set -e -o pipefail
+{
+    create_table secret secret
+    create_table own mine/own
+    create_table wpath mine/wpath
+    create_table def mine/def
+    create_table vip mine/vip
+    create_table whint mine/whint
+    echo "CREATE TABLE t_empty (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/mine/empty/');"
+} | $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1
+secret_metadata=$(latest_metadata secret)
 # Copies of `secret` inside the user's directory, which keep the files of `secret`.
-edit_metadata secret mine/escape v1.metadata.json "m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/escape')"
-edit_metadata secret mine/foreign v1.metadata.json "
+edit_metadata "$secret_metadata" mine/escape v1.metadata.json "m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/escape')"
+edit_metadata "$secret_metadata" mine/foreign v1.metadata.json "
 m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/foreign')
 for s in m['snapshots']:
     s['manifest-list'] = 's3://other-bucket-06074' + s['manifest-list'][s['manifest-list'].index('/$DIR/'):]"
 # The same, at a key whose separator is escaped, and at one that is not.
 for t in pct pctok; do
     sep=$([ "$t" = pct ] && echo '%2F' || echo '/')
-    edit_metadata secret "mine/$t" v1.metadata.json "
+    edit_metadata "$secret_metadata" "mine/$t" v1.metadata.json "
 m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/$t')
 for s in m['snapshots']:
     s['manifest-list'] = 's3://other-bucket-06074/$DIR/allowed$sep' + s['manifest-list'].rsplit('/', 1)[1]"
 done
-# The manifest list of `m` is inside, its manifests are not. Without the record counts in the summary, `count()` reads them.
-manifest_list=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "
+manifest_list=$(python3 -c "
 import json, sys
 m = json.load(sys.stdin)
-print([s for s in m['snapshots'] if s['snapshot-id'] == m['current-snapshot-id']][0]['manifest-list'].rsplit('/', 1)[1])")
-read_object "secret/metadata/$manifest_list" | write_object "mine/m/metadata/$manifest_list"
-edit_metadata secret mine/m v1.metadata.json "
+print([s for s in m['snapshots'] if s['snapshot-id'] == m['current-snapshot-id']][0]['manifest-list'].rsplit('/', 1)[1])" <<< "$secret_metadata")
+manifests=$($CLICKHOUSE_CLIENT -q "SELECT replaceRegexpOne(manifest_path, '.*/', '')
+    FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = Avro, structure = 'manifest_path String')")
+# The other files of the tables below: the manifest list of `secret`, files at the paths of its manifests, version hints.
+{
+    for t in m reloc uuid; do
+        write_query "mine/$t/metadata/$manifest_list" "* FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = RawBLOB)"
+    done
+    for manifest in $manifests; do
+        write_query "mine/reloc/metadata/$manifest" "'not a manifest\n'"
+    done
+    for t in vh vhgone; do
+        write_query "mine/$t/metadata/version-hint.text" "'2\n'"
+    done
+} | $CLICKHOUSE_CLIENT
+# The manifest list of `m` is inside, its manifests are not. Without the record counts in the summary, `count()` reads them.
+edit_metadata "$secret_metadata" mine/m v1.metadata.json "
 m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/m')
 for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/secret/', '/$DIR/mine/m/')
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
 # A copy that keeps the location, UUID and manifest list of `secret`, with that manifest list copied in: its paths
 # resolve inside its own directory, where the files that its manifest list names are not manifests.
-read_object "secret/metadata/$manifest_list" | write_object "mine/reloc/metadata/$manifest_list"
-for manifest in $($CLICKHOUSE_CLIENT -q "SELECT replaceRegexpOne(manifest_path, '.*/', '')
-    FROM s3(s3_conn, filename = '$DIR/secret/metadata/$manifest_list', format = Avro, structure = 'manifest_path String')"); do
-    echo 'not a manifest' | write_object "mine/reloc/metadata/$manifest"
-done
-edit_metadata secret mine/reloc v1.metadata.json "
+edit_metadata "$secret_metadata" mine/reloc v1.metadata.json "
 for s in m['snapshots']:
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
 # `mine/uuid` holds only the manifest list of `secret`.
-read_object "secret/metadata/$manifest_list" | write_object "mine/uuid/metadata/$manifest_list"
-uuid=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
+uuid=$(python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])" <<< "$secret_metadata")
 # `mine/vh` holds two metadata files of the empty table and a version hint that names the second one.
+empty_metadata=$(latest_metadata mine/empty)
 for v in 1 2; do
-    edit_metadata mine/empty mine/vh "v$v.metadata.json" "m['location'] = m['location'].replace('/$DIR/mine/empty', '/$DIR/mine/vh')"
+    edit_metadata "$empty_metadata" mine/vh "v$v.metadata.json" "m['location'] = m['location'].replace('/$DIR/mine/empty', '/$DIR/mine/vh')"
 done
-echo 2 | write_object mine/vh/metadata/version-hint.text
-echo 2 | write_object mine/vhgone/metadata/version-hint.text
-empty_uuid=$(read_object "mine/empty/metadata/$(latest_metadata mine/empty)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
+empty_uuid=$(python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])" <<< "$empty_metadata")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh, ${user}_rel"
 $CLICKHOUSE_CLIENT -q "
+    DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh, ${user}_rel;
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
     GRANT READ, WRITE ON S3('$URL/mine/.*') TO $user;
@@ -144,7 +160,17 @@ $CLICKHOUSE_CLIENT -q "
     GRANT READ ON S3('s3://other-bucket-06074/$DIR/allowed/.*') TO ${user}_pct;
     CREATE USER ${user}_rel;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_rel;
-    GRANT READ ON FILE('$DIR/mine/.*') TO ${user}_rel;"
+    GRANT READ ON FILE('$DIR/mine/.*') TO ${user}_rel;
+    CREATE USER ${user}_w;
+    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_w;
+    GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;
+    CREATE USER ${user}_r;
+    GRANT CREATE TEMPORARY TABLE ON *.*, WRITE ON S3 TO ${user}_r;
+    GRANT READ ON S3('$URL/mine/.*') TO ${user}_r;
+    CREATE USER ${user}_wh;
+    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_wh;
+    GRANT WRITE ON S3('$URL/mine/whint/(|metadata/|metadata/.*[.](json|avro)|data/.*)') TO ${user}_wh;"
+set +e +o pipefail
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 fs() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest', 'Parquet', 's String, n Int64')"; }
@@ -214,15 +240,11 @@ as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$
 as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/escape/', 'test', 'testtest')"
 
 echo '-- an insert into a table whose metadata names a data directory elsewhere'
-edit_metadata mine/wpath mine/wpath v100.metadata.json "
+edit_metadata "$(latest_metadata mine/wpath)" mine/wpath v100.metadata.json "
 m.setdefault('properties', {})['write.data.path'] = m['location'].replace('/$DIR/mine/wpath', '/$DIR/outside')"
 as_user --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f wpath) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
 echo '-- the same insert through viewIfPermitted, by a user whose READ grant has no filter'
-$CLICKHOUSE_CLIENT -q "
-    CREATE USER ${user}_w;
-    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_w;
-    GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;"
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f wpath)) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
 echo '-- the same insert into a table whose files are all in the directory: viewIfPermitted resolves the structure for a read, unless it is given'
@@ -230,26 +252,25 @@ run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION vi
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(fs vip)) VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/vip/')"
 echo '-- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere'
-$CLICKHOUSE_CLIENT -q "
-    CREATE USER ${user}_r;
-    GRANT CREATE TEMPORARY TABLE ON *.*, WRITE ON S3 TO ${user}_r;
-    GRANT READ ON S3('$URL/mine/.*') TO ${user}_r;"
 run --user "${user}_r" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION
     icebergS3('$URL/mine/escape/', 'test', 'testtest', 'Parquet', 's String, n Int64') VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/escape/')"
 echo '-- an insert by a user whose WRITE grant does not cover the version hint'
-$CLICKHOUSE_CLIENT -q "
-    CREATE USER ${user}_wh;
-    GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_wh;
-    GRANT WRITE ON S3('$URL/mine/whint/(|metadata/|metadata/.*[.](json|avro)|data/.*)') TO ${user}_wh;"
 denied_file --user "${user}_wh" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f whint) VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/whint/')"
 
 echo '-- local'
 mkdir -p "$USER_DIR"
+# `%41` is a part of the local path, not an escape.
 $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
     CREATE TABLE t_local (s String) ENGINE = IcebergLocal('$USER_DIR/secret/');
-    INSERT INTO t_local VALUES ('secret');"
+    INSERT INTO t_local VALUES ('secret');
+    CREATE TABLE t_local_own (s String) ENGINE = IcebergLocal('$USER_DIR/mine/o%41wn/');
+    INSERT INTO t_local_own VALUES ('own');
+    CREATE TABLE t_local_def (s String) ENGINE = IcebergLocal('$USER_DIR/mine/def/');
+    INSERT INTO t_local_def VALUES ('def');
+    CREATE TABLE t_local_rel (s String) ENGINE = IcebergLocal('$DIR/mine/rel/');
+    INSERT INTO t_local_rel VALUES ('rel');"
 mkdir -p "$USER_DIR/mine/escape/metadata"
 python3 -c "
 import glob, json, re
@@ -260,18 +281,9 @@ json.dump(m, open('$USER_DIR/mine/escape/metadata/v1.metadata.json', 'w'))"
 as_user -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 run -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 echo '-- local, the path of the table without the trailing slash'
-# `%41` is a part of the local path, not an escape.
-$CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
-    CREATE TABLE t_local_own (s String) ENGINE = IcebergLocal('$USER_DIR/mine/o%41wn/');
-    INSERT INTO t_local_own VALUES ('own');
-    CREATE TABLE t_local_def (s String) ENGINE = IcebergLocal('$USER_DIR/mine/def/');
-    INSERT INTO t_local_def VALUES ('def');"
 run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/o%41wn')"
 run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/def')"
 echo '-- local, a path relative to the user files'
-$CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
-    CREATE TABLE t_local_rel (s String) ENGINE = IcebergLocal('$DIR/mine/rel/');
-    INSERT INTO t_local_rel VALUES ('rel');"
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/rel/')"
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/escape/')"
 
@@ -279,7 +291,7 @@ echo '-- a table created from the function does not check the grant for its file
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_def_copy AS $(f def)"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_escape_copy AS $(f escape); SELECT 'created'"
-edit_metadata mine/def mine/def v100.metadata.json "
+edit_metadata "$(latest_metadata mine/def)" mine/def v100.metadata.json "
 for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
