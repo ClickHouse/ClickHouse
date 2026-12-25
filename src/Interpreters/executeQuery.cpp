@@ -3554,12 +3554,11 @@ static BlockIO executeQueryImpl(
         /// Put query to process list. But don't put SHOW PROCESSLIST query itself.
         if (!(out_ast && out_ast->as<ASTShowProcesslistQuery>()))
         {
-            /// The statement of `EXECUTE AS` runs in the threads of this query, so the query is admitted as that statement, in its workload.
+            /// The statement of `EXECUTE AS` runs in the threads of this query, so the query is admitted as that statement, with its scheduling settings.
             const auto * execute_as = out_ast && !internal ? out_ast->as<ASTExecuteAsQuery>() : nullptr;
             const IAST * admitted_ast = execute_as && execute_as->subquery ? execute_as->subquery.get() : out_ast.get();
             if (execute_as)
-                if (auto workload = InterpreterExecuteAsQuery::getImpersonatedWorkload(*execute_as, context))
-                    context->setSetting("workload", Field(*workload));
+                context->applySettingsChanges(InterpreterExecuteAsQuery::getImpersonatedSchedulingSettings(*execute_as, context));
             /// Before the workload classifier is acquired in insert: metadata queries are exempt from workload scheduling.
             if (admitted_ast && isMetadataQuery(*admitted_ast))
                 context->setMetadataQuery();

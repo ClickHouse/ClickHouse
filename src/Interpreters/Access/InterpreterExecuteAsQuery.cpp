@@ -16,10 +16,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsString workload;
-}
 
 namespace ErrorCodes
 {
@@ -117,7 +113,7 @@ namespace
 }
 
 
-std::optional<String> InterpreterExecuteAsQuery::getImpersonatedWorkload(const ASTExecuteAsQuery & query, ContextPtr outer_context)
+SettingsChanges InterpreterExecuteAsQuery::getImpersonatedSchedulingSettings(const ASTExecuteAsQuery & query, ContextPtr outer_context)
 {
     if (!query.subquery || !outer_context->getAccessControl().isImpersonateUserAllowed())
         return {};
@@ -130,11 +126,16 @@ std::optional<String> InterpreterExecuteAsQuery::getImpersonatedWorkload(const A
     /// A clone, because applying the settings of `CREATE` moves them out of the AST.
     auto subquery_context = impersonateQueryContext(outer_context, target_user_name);
     InterpreterSetQuery::applySettingsFromQuery(query.subquery->clone(), subquery_context);
-    String workload = subquery_context->getSettingsRef()[Setting::workload].value;
 
-    if (workload == outer_context->getSettingsRef()[Setting::workload].value)
-        return {};
-    return workload;
+    /// The settings that the admission of a query and the scheduling of its CPU and IO read
+    SettingsChanges changes;
+    for (const auto * name : {"workload", "workload_admission_timeout_ms", "reserve_memory", "min_bytes_to_spill"})
+    {
+        Field value = subquery_context->getSettingsRef().get(name);
+        if (value != outer_context->getSettingsRef().get(name))
+            changes.emplace_back(name, std::move(value));
+    }
+    return changes;
 }
 
 

@@ -6,5 +6,8 @@ query slot: 1, cpu: 1
 query slot: 1, cpu: 1
 --- a metadata statement is not admitted
 query slot: 0
---- KILL QUERY is not admitted while the workload is full
-holder running: 0
+--- the workload is full
+QUERY_SLOT_ACQUISITION_TIMEOUT
+running after KILL QUERY: 0
+--- the memory reservation of the statement
+100000000

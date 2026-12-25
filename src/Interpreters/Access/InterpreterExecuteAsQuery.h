@@ -1,9 +1,8 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
+#include <Common/SettingsChanges.h>
 #include <Parsers/IAST_fwd.h>
-
-#include <optional>
 
 
 namespace DB
@@ -17,9 +16,9 @@ public:
     InterpreterExecuteAsQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_) {}
     BlockIO execute() override;
 
-    /// The `workload` of the statement of `EXECUTE AS <user> <statement>`, if it differs from the one of `outer_context`
-    /// and the user can be impersonated.
-    static std::optional<String> getImpersonatedWorkload(const ASTExecuteAsQuery & query, ContextPtr outer_context);
+    /// The workload scheduling settings of the statement of `EXECUTE AS <user> <statement>` that differ from the ones
+    /// of `outer_context`. Empty if the user cannot be impersonated.
+    static SettingsChanges getImpersonatedSchedulingSettings(const ASTExecuteAsQuery & query, ContextPtr outer_context);
 
 private:
     ASTPtr query_ptr;

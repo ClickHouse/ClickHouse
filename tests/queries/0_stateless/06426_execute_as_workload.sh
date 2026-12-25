@@ -10,6 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CPU="cpu_06426"
 QUERY="query_06426"
+MEMORY="memory_06426"
 ALL="all_06426"
 LOW="low_06426"
 OUTER_USER="outer_${CLICKHOUSE_DATABASE}"
@@ -27,6 +28,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS $ALL"
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS $CPU"
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS $QUERY"
+    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS $MEMORY"
 }
 
 cleanup
@@ -45,6 +47,7 @@ $CLICKHOUSE_CLIENT -m -q "
     GRANT TABLE ENGINE ON Memory TO ${TARGET_USER};
     GRANT KILL QUERY ON *.* TO ${TARGET_USER};
     GRANT SELECT ON system.processes TO ${TARGET_USER};
+    GRANT SELECT ON system.scheduler TO ${TARGET_USER};
 "
 
 # The query slots admitted and the CPU slots granted in the workload `low`
@@ -81,7 +84,7 @@ $CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "EXECUTE AS ${TARGET_USER} CREATE T
 read -r slots_after _ <<< "$(low_requests)"
 echo "query slot: $((slots_after > slots_before))"
 
-echo "--- KILL QUERY is not admitted while the workload is full"
+echo "--- the workload is full"
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $LOW IN $ALL SETTINGS max_concurrent_queries = 1"
 $CLICKHOUSE_CLIENT --query_id "${HOLDER}" -q "SELECT sleepEachRow(1) FROM numbers(300) SETTINGS workload = '$LOW', max_block_size = 1, function_sleep_max_microseconds_per_block = 0, max_execution_time = 300" >/dev/null 2>&1 &
 for _ in {1..300}
@@ -89,5 +92,16 @@ do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")" -eq 1 ] && break
     sleep 0.1
 done
+timeout 60 $CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "EXECUTE AS ${TARGET_USER} SELECT 1 SETTINGS workload_admission_timeout_ms = 100" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
 $CLICKHOUSE_CLIENT --user "${OUTER_USER}" --workload_admission_timeout_ms 5000 -q "EXECUTE AS ${TARGET_USER} KILL QUERY WHERE query_id = '${HOLDER}' SYNC FORMAT Null" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
-echo "holder running: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")"
+echo "running after KILL QUERY: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")"
+
+echo "--- the memory reservation of the statement"
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE RESOURCE $MEMORY (MEMORY RESERVATION);
+    CREATE OR REPLACE WORKLOAD $LOW IN $ALL SETTINGS max_memory = 1000000000;
+"
+$CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "
+    EXECUTE AS ${TARGET_USER} SELECT sum(allocated) FROM system.scheduler
+    WHERE resource = '$MEMORY' AND type = 'allocation_queue' AND startsWith(path, '/$ALL/$LOW/')
+    SETTINGS reserve_memory = 100000000"
