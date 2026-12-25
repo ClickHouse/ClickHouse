@@ -58,7 +58,7 @@
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslFlatHashSet.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -969,7 +969,7 @@ static const ActionsDAG::Node & addCastImpl(
     ActionsDAG::NodeRawConstPtrs children = {&node_to_cast, cast_type_constant_node};
     auto func_base_cast = createInternalCast(ColumnWithTypeAndName{node_to_cast.result_type, node_to_cast.result_name}, cast_type, cast_kind, {}, context);
 
-    return dag.addFunction(func_base_cast, std::move(children), result_name);
+    return dag.addFunction(func_base_cast, std::move(children), std::move(result_name));
 }
 
 const ActionsDAG::Node & ActionsDAG::addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context)
@@ -2155,7 +2155,7 @@ Block ActionsDAG::updateHeader(const Block & header) const
     size_t num_input_positions = 0;
 
     {
-        using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+        using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
         AbslFlatHashMap<std::string_view, inline_vector> input_positions;
         input_positions.reserve(inputs.size());
 
@@ -2210,7 +2210,7 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
 {
     MatchedInputPositions result;
 
-    using inline_vector = absl::InlinedVector<size_t, 7>;
+    using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>;
     AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
@@ -3463,7 +3463,7 @@ void ActionsDAG::unite(ActionsDAG && second)
     outputs.append_range(second.outputs);
 }
 
-ActionsDAG::SplitResult ActionsDAG::split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
+ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
 {
     /// Split DAG into two parts.
     /// (first_nodes, first_outputs) is a part which will have split_nodes in result.

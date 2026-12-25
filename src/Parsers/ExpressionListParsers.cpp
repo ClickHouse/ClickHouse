@@ -1154,7 +1154,7 @@ class FunctionLayer : public Layer
 {
 public:
     explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
-        : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
+        : function_name(std::move(function_name_)), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
@@ -3194,6 +3194,7 @@ public:
             select_expected.failed_keyword_readings = nullptr;
             select_expected.failed_subquery_readings = nullptr;
             select_expected.failed_literal_readings = nullptr;
+            select_expected.failed_data_type_readings = nullptr;
 
             if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
                 && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
@@ -3202,6 +3203,7 @@ public:
                 select_expected.failed_keyword_readings = expected.failed_keyword_readings;
                 select_expected.failed_subquery_readings = expected.failed_subquery_readings;
                 select_expected.failed_literal_readings = expected.failed_literal_readings;
+                select_expected.failed_data_type_readings = expected.failed_data_type_readings;
                 expected = select_expected;
                 elements = {make_intrusive<ASTSubquery>(std::move(query))};
                 finished = true;

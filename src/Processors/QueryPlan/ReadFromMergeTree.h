@@ -28,6 +28,7 @@ namespace DB
 
 class Pipe;
 class ParallelReadingExtension;
+class DistributedExecutionFormatsVersion;
 
 using MergeTreeReadTaskCallback = std::function<std::optional<ParallelReadResponse>(ParallelReadRequest)>;
 
@@ -700,7 +701,7 @@ public:
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-        [[maybe_unused]] std::optional<TopKFilterInfo> top_k_filter_info,
+        [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,
         const SelectQueryInfo & query_info_,
         const StorageMetadataPtr & metadata_snapshot,
@@ -772,7 +773,7 @@ public:
     size_t setupDistributedReadBuckets(size_t target_buckets, size_t max_total_buckets);
     /// Serializes each bucket (its marks, the merge flag, and a merge layer's borders + index) into a
     /// per-bucket blob shipped as the per-read bucket task parameter; empty unless this is a distributed read.
-    VectorWithMemoryTracking<String> serializeDistributedReadBuckets() const;
+    VectorWithMemoryTracking<String> serializeDistributedReadBuckets(const DistributedExecutionFormatsVersion & formats) const;
     /// Makes a list of shards to read in parallel in distributed query plan
     Strings getShardsForDistributedRead() const;
 
