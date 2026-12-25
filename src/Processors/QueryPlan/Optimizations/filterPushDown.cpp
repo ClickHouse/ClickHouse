@@ -826,24 +826,18 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
       */
 
     const auto & join_header = child->getOutputHeader();
-    JoinKind join_kind;
-    JoinStrictness join_strictness;
-    if (logical_join)
+    const auto [join_kind, join_strictness] = [&]() -> std::pair<JoinKind, JoinStrictness>
     {
-        join_kind = logical_join->getJoinOperator().kind;
-        join_strictness = logical_join->getJoinOperator().strictness;
-    }
-    else if (join)
-    {
+        if (logical_join)
+            return {logical_join->getJoinOperator().kind, logical_join->getJoinOperator().strictness};
+
         /// The joins are logical in this pass, unless the plan was already optimized, like the one of a sealed view.
-        join_kind = join->getDescription().getKind();
-        join_strictness = join->getDescription().getStrictness();
-    }
-    else
-    {
-        join_kind = filled_join->getJoin()->getTableJoin().kind();
-        join_strictness = filled_join->getJoin()->getTableJoin().strictness();
-    }
+        if (join)
+            return {join->getDescription().getKind(), join->getDescription().getStrictness()};
+
+        const auto & table_join = filled_join->getJoin()->getTableJoin();
+        return {table_join.kind(), table_join.strictness()};
+    }();
 
     const auto & left_stream_input_header = child->getInputHeaders().front();
     const auto & right_stream_input_header = child->getInputHeaders().back();

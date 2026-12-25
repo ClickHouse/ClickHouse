@@ -1245,7 +1245,7 @@ static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & 
             auto [lhs_null, lhs_value] = splitNullSafeKey(lhs);
             auto [rhs_null, rhs_value] = splitNullSafeKey(rhs);
             /// The value key goes first: merge joins skip runs of rows only by the first key, and `isNull` is constant on non-NULL rows.
-            clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe_comparison=*/ false);
+            clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe=*/ false);
             used_expressions.insert(used_expressions.end(), {lhs_value, rhs_value});
             lhs = std::move(lhs_null);
             rhs = std::move(rhs_null);
@@ -2343,7 +2343,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(rhs);
 
             description.asof_inequality = *asof_inequality_op;
-            clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
+            clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /*null_safe=*/ false);
         }
         if (found_asof_predicate_it == join_expression.end())
         {
