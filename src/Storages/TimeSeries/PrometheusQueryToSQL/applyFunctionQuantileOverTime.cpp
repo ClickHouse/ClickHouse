@@ -112,7 +112,7 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     if (from_scalar)
         res.metric_name_count = MetricNameCount::ZERO;
     else if (res.metric_name_count != MetricNameCount::ZERO)
-        res = dropMetricName(std::move(res), context);
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 
     return res;
 }
