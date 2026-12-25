@@ -1,3 +1,6 @@
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnArray.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -7,6 +10,29 @@
 
 namespace DB::QueryPlanOptimizations
 {
+
+static bool canLiftWholeProjection(const ArrayJoinStep & step, const ActionsDAG & dag)
+{
+    if (step.getElementFilter() || step.getColumns().size() != 1)
+        return false;
+
+    /// Every source row produces at least one result, so evaluating the projection
+    /// before the join cannot introduce an exception on a discarded row.
+    const auto & name = step.getColumns().front();
+    const auto & input = step.getInputHeaders().front()->getByName(name);
+    const auto * constant = input.column ? typeid_cast<const ColumnConst *>(input.column.get()) : nullptr;
+    const auto * array = constant ? typeid_cast<const ColumnArray *>(&constant->getDataColumn()) : nullptr;
+    if (!array || array->getData().empty() || dag.hasArrayJoin() || dag.hasStatefulFunctions() || dagContainsNonDeterministicFunction(dag))
+        return false;
+
+    /// A joined element must not guard a throwing branch. Move the entire
+    /// independent projection, preserving short-circuit dependencies.
+    for (const auto & node : dag.getNodes())
+        for (const auto * child : node.children)
+            if (child->type == ActionsDAG::ActionType::INPUT && child->result_name == name)
+                return false;
+    return true;
+}
 
 size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
@@ -32,7 +58,17 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     const auto & expression = expression_step ? expression_step->getExpression()
                                               : filter_step->getExpression();
 
-    auto split_actions = expression.splitActionsBeforeArrayJoin(pinned_columns);
+    auto split_actions = [&]
+    {
+        if (!expression_step || !canLiftWholeProjection(*array_join_step, expression))
+            return expression.splitActionsBeforeArrayJoin(pinned_columns);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> split_nodes;
+        for (const auto & node : expression.getNodes())
+            if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != pinned_columns.front())
+                split_nodes.insert(&node);
+        return expression.split(std::move(split_nodes), /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
+    }();
 
     /// No actions can be moved before ARRAY JOIN.
     if (split_actions.first.trivial())

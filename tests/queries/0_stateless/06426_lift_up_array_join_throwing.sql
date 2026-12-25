@@ -61,3 +61,19 @@ WHERE NOT (arrayMax(items) > 0 AND item = 1)
 SETTINGS serialize_query_plan = 1, query_plan_filter_push_down = 0, max_memory_usage = '100Mi';
 
 DROP TABLE aj_short_circuit_06426;
+
+-- Move an independent projection as a unit, including its short-circuit mask.
+SELECT sum(if(number = 0, 0, intDiv(1, number))) FROM numbers(2) ARRAY JOIN [1, 2] AS y
+SETTINGS query_plan_lift_up_array_join = 1, short_circuit_function_evaluation = 'force_enable';
+
+-- A constant element can itself guard the division. An empty array discards every row.
+SELECT sum(if(y = 0, 0, intDiv(1, number))) FROM numbers(2) ARRAY JOIN [0] AS y
+SETTINGS query_plan_lift_up_array_join = 1, short_circuit_function_evaluation = 'force_enable';
+SELECT sum(intDiv(1, number)) FROM numbers(2) ARRAY JOIN CAST([], 'Array(UInt8)') AS y
+SETTINGS query_plan_lift_up_array_join = 1;
+
+-- The independent lambda should capture the large string before expansion.
+SELECT sum(length(arrayMap(x -> substring(s, x, 1), range(10))))
+FROM (SELECT materialize(randomString(10000)) AS s, range(100) AS r FROM numbers(20))
+ARRAY JOIN r
+SETTINGS query_plan_lift_up_array_join = 1, enable_lazy_columns_replication = 0, max_memory_usage = '100Mi';
