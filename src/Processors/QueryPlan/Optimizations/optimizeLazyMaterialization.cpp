@@ -900,7 +900,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         {
             size_t output = 0;
             for (size_t input : array_join_step->getInputPositionsOfOutputs())
-                required_columns[output++] = required_columns[input];
+            {
+                required_columns[output] = required_columns[input];
+                ++output;
+            }
             required_columns.resize(output);
             main_steps.push_back(array_join_step->clone());
             lazy_steps.push_back(std::nullopt);
