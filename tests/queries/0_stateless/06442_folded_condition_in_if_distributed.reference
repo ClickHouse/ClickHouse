@@ -34,6 +34,10 @@ SELECT if(c >= 0 AND c <= 255, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote
 -- A shard does not return a key that it folds to a constant.
 SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
 2	6
+SELECT if(c = 2 AND c = 3, 1, 2) AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+2	6
+SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+0	6
 -- The condition is also a key, and also a part of the filter.
 WITH (ID = 'b' AND ID = 'a') AS f SELECT f, if(f, 'a', 'x') IN ('a', 'z') AS r, count() FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY f, r;
 0	0	6
@@ -66,6 +70,11 @@ ORDER BY r SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
 SELECT DISTINCT if(c = 2 AND c = 3, 'a', if(c = 4 AND c = 5, 'b', 'x')) AS r FROM folded_condition ORDER BY r
 SETTINGS optimize_if_chain_to_multiif = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
 x
+SELECT DISTINCT if(c = 2, 'a', if(c = 0, 'b', NULL)) AS r FROM folded_condition ORDER BY r
+SETTINGS optimize_if_transform_strings_to_enum = 1, optimize_if_chain_to_multiif = 1, optimize_if_transform_const_strings_to_lowcardinality = 1,
+    make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
+b
+\N
 SELECT DISTINCT c FROM folded_condition WHERE toString(multiIf(c >= 0 AND c <= 255, 'a', c = 0, 'b', 'x')) != 'q' ORDER BY c
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable_parallel_replicas = 0;
 0
@@ -74,7 +83,3 @@ SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, enable
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 WITH (ID = 'b' AND ID = 'a') AS f SELECT if(f, 'a', 'x') FROM folded_condition WHERE f)
 WHERE explain ILIKE '%if(materialize(0)%WHERE 0%';
 1
--- The constant stays where the type does not depend on it.
-SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') FROM folded_condition SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0)
-WHERE explain ILIKE '%materialize%';
-0

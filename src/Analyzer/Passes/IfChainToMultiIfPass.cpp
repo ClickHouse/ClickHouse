@@ -19,6 +19,7 @@ namespace Setting
     extern const SettingsBool allow_execute_multiif_columnar;
     extern const SettingsBool optimize_if_chain_to_multiif;
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
+    extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
 }
@@ -124,11 +125,14 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
 
         const auto & settings = getSettings();
+        /// As in `FunctionMultiIf::create`, because a receiver of a serialized plan builds the function there and compares the types.
+        const bool use_low_cardinality_optimisation = settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]
+            && !settings[Setting::optimize_if_transform_strings_to_enum];
         auto multi_if_resolver = createInternalMultiIfOverloadResolver(
             settings[Setting::allow_execute_multiif_columnar],
             settings[Setting::use_variant_as_common_type],
             settings[Setting::allow_lossy_numeric_supertype],
-            settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]);
+            use_low_cardinality_optimisation);
         multi_if_function->resolveAsFunction(multi_if_resolver->build(multi_if_function->getArgumentColumns()));
 
         /// Ignore if returned type changed.

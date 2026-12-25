@@ -47,7 +47,6 @@ namespace Setting
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
-    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -2336,7 +2335,7 @@ public:
             filled_in_expressions_have_and.push_back(
                 outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
             nodes_keeping_constness.emplace_back();
-            if (mode == Mode::OTHER_REWRITES && getSettings()[Setting::optimize_if_transform_const_strings_to_lowcardinality])
+            if (mode == Mode::OTHER_REWRITES)
                 nodes_keeping_constness.back() = collectNodesKeepingConstness(*query_node);
         }
 
