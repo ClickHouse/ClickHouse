@@ -496,20 +496,25 @@ static Float64 maxValueCombinations(const DistributionColumns & distribution_col
 /// The count of the nodes that can get input rows. Rows with equal values in the distribution columns are on one
 /// node, so columns with a few values use only a few nodes. The inputs of a join can have different values, and the
 /// input with the most values decides. The output does not count: a selective join reads rows with many values and
-/// emits only a few of them.
-static Float64 estimateNodesWithRows(const DistributionDescription & distribution, const CostInputs & inputs)
+/// emits only a few of them, and an outer join does not name the keys of both inputs in its output distribution.
+static Float64 estimateNodesWithRows(const GroupExpression & expression, const CostInputs & inputs)
 {
-    if (distribution.columns.empty() || inputs.input_stats.empty())
-        return inputs.node_count;
-
-    Float64 value_combinations = 1;
-    for (const auto * input_statistics : inputs.input_stats)
+    std::optional<Float64> value_combinations;
+    for (size_t i = 0; i < expression.inputs.size(); ++i)
     {
-        if (!input_statistics)
+        const auto & input_distribution = expression.inputs[i].required_properties.distribution;
+        /// Each node gets all rows of a replicated input, so the other input decides which nodes have work.
+        if (input_distribution.is_replicated)
+            continue;
+
+        /// The input of a shuffle has no distribution columns yet: the shuffle distributes the rows by its own.
+        const auto & distribution_columns
+            = input_distribution.columns.empty() ? expression.properties.distribution.columns : input_distribution.columns;
+        if (distribution_columns.empty() || !inputs.input_stats[i])
             return inputs.node_count;
-        value_combinations = std::max(value_combinations, maxValueCombinations(distribution.columns, *input_statistics));
+        value_combinations = std::max(value_combinations.value_or(1), maxValueCombinations(distribution_columns, *inputs.input_stats[i]));
     }
-    return std::min(inputs.node_count, value_combinations);
+    return std::min(inputs.node_count, value_combinations.value_or(inputs.node_count));
 }
 
 String Cost::dump(const CostConfig & config) const
@@ -576,7 +581,7 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
 
     /// Partitioned = 1/N per node with rows; replicated = full work per node.
     if (!expression->properties.distribution.is_replicated)
-        inputs.parallelism = estimateNodesWithRows(expression->properties.distribution, inputs);
+        inputs.parallelism = estimateNodesWithRows(*expression, inputs);
 
     /// A partial top-N emits at most L rows on each of its nodes, while the group statistics are
     /// trimmed to the final L. Record the physical output for parents; the input statistics are

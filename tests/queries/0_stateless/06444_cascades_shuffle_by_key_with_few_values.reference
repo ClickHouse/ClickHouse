@@ -78,7 +78,45 @@ Exchanges:
   exchange_1: hash(a), streaming, F1 -> F2, buckets 8 -> 8
   exchange_2: gather, streaming, F2 -> F3, buckets 8 -> 1
 Levels: [F0, F1] -> [F2] -> [F3]
+-- outer joins by a key with two values on both sides: a shuffle would use only two nodes
+Query fragment 0 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    Aggregating
+      Expression (Before GROUP BY)
+        JoinLogical (Local HashJoin  swapped)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values_right)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values)
+
+Levels: [F0]
+Query fragment 0 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    Aggregating
+      Expression (Before GROUP BY)
+        JoinLogical (Local HashJoin )
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values_right)
+
+Levels: [F0]
+Query fragment 0 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    Aggregating
+      Expression (Before GROUP BY)
+        JoinLogical (Local HashJoin )
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.t_few_values_right)
+
+Levels: [F0]
 -- the results
 0	998
 1	999
 500	499500
+499999	499500

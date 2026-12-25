@@ -3,8 +3,9 @@
 
 DROP TABLE IF EXISTS t_few_values;
 DROP TABLE IF EXISTS t_few_values_right;
-CREATE TABLE t_few_values (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '';
-CREATE TABLE t_few_values_right (a UInt64, w UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '';
+-- A sparse column has another size, and the expected plans depend on the row width.
+CREATE TABLE t_few_values (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1;
+CREATE TABLE t_few_values_right (a UInt64, w UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1;
 INSERT INTO t_few_values SELECT number, number % 2, number FROM numbers(1000);
 INSERT INTO t_few_values_right SELECT number % 2, number FROM numbers(1000);
 
@@ -32,9 +33,18 @@ SELECT '-- a join key with two values on one side: the rows of the other side ar
 SET param__internal_join_table_stat_hints = '{"t_few_values": {"cardinality": 1000000000, "distinct_keys": {"a": 500000000}}, "t_few_values_right": {"cardinality": 500000000, "distinct_keys": {"a": 2}}}';
 EXPLAIN fragments = 1 SELECT sum(v), sum(w) FROM t_few_values AS l JOIN t_few_values_right AS r ON l.a = r.a;
 
+SELECT '-- outer joins by a key with two values on both sides: a shuffle would use only two nodes';
+SET param__internal_join_table_stat_hints = '{"t_few_values": {"cardinality": 1000000000, "distinct_keys": {"a": 2}}, "t_few_values_right": {"cardinality": 3500000000, "distinct_keys": {"a": 2}}}';
+EXPLAIN fragments = 1 SELECT sum(v), sum(w) FROM t_few_values AS l ANY LEFT JOIN t_few_values_right AS r ON l.a = r.a SETTINGS query_plan_join_swap_table = 'false';
+SET param__internal_join_table_stat_hints = '{"t_few_values": {"cardinality": 1000000000, "distinct_keys": {"a": 2}}, "t_few_values_right": {"cardinality": 280000000, "distinct_keys": {"a": 2}}}';
+EXPLAIN fragments = 1 SELECT sum(v), sum(w) FROM t_few_values AS l ANY RIGHT JOIN t_few_values_right AS r ON l.a = r.a SETTINGS query_plan_join_swap_table = 'false';
+SET param__internal_join_table_stat_hints = '{"t_few_values": {"cardinality": 12000000, "distinct_keys": {"a": 2}}, "t_few_values_right": {"cardinality": 2, "distinct_keys": {"a": 2}}}';
+EXPLAIN fragments = 1 SELECT sum(v), sum(w) FROM t_few_values AS l FULL JOIN t_few_values_right AS r ON l.a = r.a SETTINGS query_plan_join_swap_table = 'false';
+
 SELECT '-- the results';
 SELECT b, max(s) FROM (SELECT a, b, sum(v) AS s FROM t_few_values GROUP BY a, b) GROUP BY b ORDER BY b;
 SELECT sum(v), sum(w) FROM t_few_values AS l JOIN t_few_values_right AS r ON l.a = r.a;
+SELECT sum(v), sum(w) FROM t_few_values AS l FULL JOIN t_few_values_right AS r ON l.a = r.a;
 
 DROP TABLE t_few_values;
 DROP TABLE t_few_values_right;
