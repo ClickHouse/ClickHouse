@@ -22,7 +22,8 @@ static ColumnPtr castColumn(
     const ColumnWithTypeAndName & arg,
     const DataTypePtr & type,
     InternalCastFunctionCache * cache = nullptr,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default)
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default,
+    const FormatSettings * reader_format_settings = nullptr)
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -46,9 +47,10 @@ static ColumnPtr castColumn(
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type, tuple_elements_matching]
+    auto get_cast_func = [from = arg, to = type, cast_type, tuple_elements_matching, reader_format_settings]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr, tuple_elements_matching);
+        return createInternalCast(
+            from, to, cast_type, {}, nullptr, tuple_elements_matching, /*nulls_from_source_only=*/false, reader_format_settings);
     };
 
     FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
@@ -63,10 +65,16 @@ ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type
     return castColumn(CastType::nonAccurate, arg, type, cache);
 }
 
-ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive)
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const FormatSettings & reader_format_settings)
+{
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, TupleElementsMatching::Default, &reader_format_settings);
+}
+
+ColumnPtr castColumnMatchingTupleElementsByName(
+    const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive, const FormatSettings * reader_format_settings)
 {
     const auto matching = case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;
-    return castColumn(CastType::nonAccurate, arg, type, nullptr, matching);
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, matching, reader_format_settings);
 }
 
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
