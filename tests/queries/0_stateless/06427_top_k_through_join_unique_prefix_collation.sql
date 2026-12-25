@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- Reason: COLLATE needs ICU
--- 'a' and 'A' are two groups but tie under the case-insensitive collation, so a collated key does not prove the prefix unique
+-- a and A are two groups but tie under the collation, so a collated key proves nothing
 
 SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0, query_plan_max_limit_for_top_k_optimization = 0;
 

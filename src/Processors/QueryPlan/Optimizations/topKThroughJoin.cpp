@@ -59,7 +59,7 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     return {};
 }
 
-/// sort columns whose ties are equal values, only these can prove a prefix unique
+/// collated and float columns tie on different values, so they prove nothing here
 NameSet getExactSortColumns(const SortDescription & description, const Block & header)
 {
     NameSet columns;
@@ -76,7 +76,7 @@ struct PreservedInput
     JoinSemantics semantics;
 };
 
-/// the join below node that keeps every row of one side, description is cut to the leading sort columns of that side
+/// find the join under node, cut description to the leading sort columns of its kept side
 std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, SortDescription & description, size_t & depth)
 {
     /// an `arrayJoin` above the join changes the row count of the preserved side, so its top-n is not the result's (#82279)
@@ -116,7 +116,7 @@ std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, SortDes
     const auto & other_input_header = node->step->getInputHeaders().at(1 - idx);
     const auto & join_output_header = node->step->getOutputHeader();
 
-    /// a column of both inputs is ambiguous, the analyzer would have renamed one
+    /// a name that both inputs have is ambiguous, stop there
     const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_col)
     {
         const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
@@ -265,9 +265,7 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 /// the preserved side based on match/non-match against the other side, so truncating
 /// to top-n by K may drop rows that actually survive the join.
 ///
-/// a leading part of K, or a limit with ties, needs that part to be unique at the input, also below a chain of such joins
-///
-/// a limit that reads till the end (with totals, exact_rows_before_limit) is skipped, it needs every row
+/// a prefix of K is also enough when it is unique in L, same for LIMIT WITH TIES
 ///
 /// Pattern matched: `LimitStep -> SortingStep -> [ExpressionStep] -> JoinStep`.
 /// The optional ExpressionStep is allowed only when every sort key column passes
@@ -304,26 +302,26 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (sort_node->children.size() != 1)
         return 0;
 
-    /// the ties must be those of the whole sort key
+    /// ties on another key than the sort key are not handled
     if (limit_step->withTies() && limit_step->getTiesDescription() != sort_step->getSortDescription())
         return 0;
 
     SortDescription description = sort_step->getSortDescription();
     const size_t sort_key_size = description.size();
-    /// the outer limit and sort
+    /// the limit and the sort
     size_t depth = 2;
     bool requires_unique_prefix = false;
     auto input = findPreservedInput(sort_node->children.front(), description, depth);
     while (input)
     {
-        /// a cut inside a tie of the prefix may drop a row the result needs
+        /// a cut between rows with equal prefixes could drop one that the result needs
         requires_unique_prefix = limit_step->withTies() || description.size() < sort_key_size;
         auto * preserved = input->join_node->children.at(input->idx);
         if (!requires_unique_prefix
             || isUniqueByColumns(*preserved, getExactSortColumns(description, *input->join_node->step->getInputHeaders().at(input->idx))))
             break;
 
-        /// a join below that keeps every row may have an input where the prefix is unique
+        /// not unique here, but maybe below the next join of the chain
         input = findPreservedInput(preserved, description, depth);
     }
     if (!input)
