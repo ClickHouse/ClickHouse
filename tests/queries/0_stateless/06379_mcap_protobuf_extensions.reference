@@ -1,0 +1,26 @@
+=== the extensions of a proto2 schema as text ===
+{"name":"none"}
+{"name":"all","part":{"a":1,"[ext.ratio]":0.5},"[ext.number]":7,"[ext.tags]":["x","y"],"[ext.detail]":{"a":2},"[ext.parts]":[{"a":3},{"a":4,"[ext.ratio]":1.5}]}
+{"name":"tags","[ext.tags]":["z"]}
+=== the extensions as paths of the JSON type ===
+0	none	\N	\N	\N	\N
+1	all	7	['x','y']	2	0.5
+2	tags	\N	['z']	\N	\N
+=== the extensions as columns with types ===
+Tuple(name Nullable(String), part Tuple(a Nullable(Int32), `[ext.ratio]` Nullable(Float64)), `[ext.number]` Nullable(Int32), `[ext.tags]` Array(String), `[ext.detail]` Tuple(a Nullable(Int32), `[ext.ratio]` Nullable(Float64)), `[ext.parts]` Array(Tuple(a Nullable(Int32), `[ext.ratio]` Nullable(Float64))))
+('none',(NULL,NULL),NULL,[],(NULL,NULL),[])
+('all',(1,0.5),7,['x','y'],(2,NULL),[(3,NULL),(4,1.5)])
+('tags',(NULL,NULL),NULL,['z'],(NULL,NULL),[])
+\N	[]	\N	[]	\N
+7	['x','y']	2	[NULL,1.5]	0.5
+\N	['z']	\N	[]	\N
+('','none',0,[])
+('7','all',0,[(3),(4)])
+('','tags',0,[])
+0
+7
+0
+=== the limit of the size of an array is also the limit of a repeated extension ===
+{"name":"all","part":{"a":1,"[ext.ratio]":0.5},"[ext.number]":7,"[ext.tags]":null,"[ext.detail]":{"a":2},"[ext.parts]":null}
+=== a chain of message types from the type of an extension that is too long ===
+TOO_DEEP_RECURSION

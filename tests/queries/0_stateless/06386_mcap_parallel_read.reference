@@ -1,0 +1,24 @@
+=== max_parsing_threads = 1 ===
+1280	11177215420823053050
+31	106	886	7535824401415369870
+300	299
+1280	15127936856265874922
+[0,1000000,2000000,3000000,4000000]
+1280	1
+801
+chunks read	51	pruned	29
+=== max_parsing_threads = 4 ===
+1280	11177215420823053050
+31	106	886	7535824401415369870
+300	299
+1280	15127936856265874922
+[0,1000000,2000000,3000000,4000000]
+1280	1
+801
+chunks read	51	pruned	29
+=== the summary section does not have the first chunk ===
+its index of chunks does not match its records
+[0,1000000,2000000,3000000,4000000]
+=== a damaged chunk after the first parts of the file ===
+ZSTD_DECODER_FAILED
+200	199
