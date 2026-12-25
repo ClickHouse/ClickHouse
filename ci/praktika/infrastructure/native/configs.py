@@ -56,7 +56,15 @@ ORCHESTRATOR_ROLE_NAME = "workflow-orchestrator-role"
 ORCHESTRATOR_INSTANCE_PROFILE_NAME = "workflow-orchestrator-profile"
 
 report_page_config = ReportPage.Config(
-    path=str(Path(__file__).parent.parent.parent / "praktika.html"),
+    # Prefer the project's configured report page (Settings.HTML_PAGE_FILE — e.g.
+    # a copy kept outside the vendored ci/praktika so it can diverge); fall back
+    # to the praktika.html bundled with the package when that path is absent
+    # (install mode with no vendored/custom page).
+    path=(
+        Settings.HTML_PAGE_FILE
+        if os.path.isfile(Settings.HTML_PAGE_FILE)
+        else str(Path(__file__).parent.parent.parent / "praktika.html")
+    ),
 )
 
 GH_TRIGGER_ROLE_NAME = "gh-trigger-role"
