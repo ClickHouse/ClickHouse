@@ -38,6 +38,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
+    extern const int TOO_DEEP_AST;
     extern const int TYPE_MISMATCH;
 }
 
@@ -3950,9 +3951,11 @@ ColumnPtr convertObjectViaFormatParse(
     }
     write_helper.finalize();
 
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
+    /// The text holds stored values, not user input, so a date/time is read back in its type's zone, and the text
+    /// is parsed with the settings it was written with, not with those an input format reader parses strings with.
     FunctionConvertSettings parse_settings = cast_settings;
     parse_settings.format_settings.session_time_zone = nullptr;
+    parse_settings.reader_format_settings.reset();
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
@@ -4509,6 +4512,15 @@ FunctionCast::WrapperType FunctionCast::createStringToDynamicThroughParsingWrapp
 
 FunctionCast::WrapperType FunctionCast::createVariantToDynamicWrapper(const DataTypeVariant & from_variant_type, const DataTypeDynamic & dynamic_type) const
 {
+    for (const auto & variant : from_variant_type.getVariants())
+    {
+        if (DataTypeFactory::isTypeNameTooDeep(variant->getName()))
+            throw Exception(
+                ErrorCodes::TOO_DEEP_AST,
+                "Cannot convert a value to Dynamic: its type is nested too deep, the data type parser would not read its name back (maximum depth {})",
+                DataTypeFactory::data_type_max_parse_depth);
+    }
+
     /// First create extended Variant with shared variant type and cast this Variant to it.
     auto variants_for_dynamic = from_variant_type.getVariants();
     size_t number_of_variants = variants_for_dynamic.size();
