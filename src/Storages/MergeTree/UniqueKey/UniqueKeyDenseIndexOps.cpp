@@ -24,7 +24,6 @@
 #include <Common/logger_useful.h>
 
 #if USE_ROCKSDB
-#include <rocksdb/status.h>
 #include <rocksdb/table_properties.h>
 #endif
 
@@ -64,16 +63,17 @@ namespace
 /// Outcome of validating an existing `unique_key_index.sst`.
 enum class DenseIndexSSTStatus
 {
-    Valid,      /// opens, checksums verify, entry count matches the part → trust it
-    Corrupt,    /// damage that survives the size check (bad block / stale index) → remove + rebuild
+    Valid,      /// opens, entry count matches the part → trust it
+    Corrupt,    /// damage found by the open, or a stale index → remove + rebuild
     Transient,  /// could not determine (I/O error / exception) → leave file, fail the load
 };
 
 /// Validate an existing `unique_key_index.sst`. Presence is not trust.
 /// A missing or wrongly-sized file never reaches here: the SST is recorded in
 /// `checksums.txt`, so `checkConsistencyBase` rejects the part first. What is
-/// left for this function is damage that keeps the size intact - flipped bytes
-/// inside a block, or a stale index that still checksum-verifies.
+/// left for this function is damage that keeps the size intact, or a stale index.
+/// The open verifies the footer, index and properties blocks. A damaged data block
+/// fails the INSERT or merge that reads it; a damaged bloom filter only costs reads.
 /// `num_entries == rows_count` holds because `SSTIndexWriter` does one `Put` per
 /// row and rejects Nullable UK columns, so an entry-count mismatch flags exactly
 /// that stale case.
@@ -84,15 +84,7 @@ DenseIndexSSTStatus classifyDenseIndexSST(const DataPartStoragePtr & storage, UI
     {
         auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
 
-        auto verify_status = reader->verifyChecksum();
-        if (!verify_status.ok())
-        {
-            reason = "checksum verify failed: " + verify_status.ToString();
-            return verify_status.IsCorruption() ? DenseIndexSSTStatus::Corrupt : DenseIndexSSTStatus::Transient;
-        }
-
-        /// Table properties are read during `Open`; after a successful open +
-        /// verify they are populated without an extra read.
+        /// Table properties are read during `Open`.
         auto props = reader->getProperties();
         if (!props)
         {
@@ -147,21 +139,6 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
     if (storage.existsFile(SSTIndexWriter::FILE_NAME))
     {
 #if USE_ROCKSDB
-        /// An existing SST is not trusted on presence alone: validate the RocksDB
-        /// block checksums and the entry count, then branch on the outcome.
-        ///
-        /// The SST is recorded in `checksums.txt`, so a missing or wrongly-sized
-        /// file has already failed `checkConsistencyBase` and the part was
-        /// detached as broken before reaching this point. Only size-preserving
-        /// damage is left to detect here.
-        ///
-        /// Cost: `classifyDenseIndexSST` runs `VerifyChecksum`, which re-reads
-        /// every block, so this is O(index-size) per part on every load / ATTACH
-        /// - the inherent price of the corruption guarantee for this experimental
-        /// feature.
-        /// TODO(unique-key): skip re-verification for a known-good SST via a
-        /// validity/generation marker written alongside it, so an unchanged file
-        /// loads without a full re-read.
         String reason;
         switch (classifyDenseIndexSST(part->getDataPartStoragePtr(), part->rows_count, reason))
         {

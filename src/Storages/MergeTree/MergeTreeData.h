@@ -47,7 +47,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
@@ -83,6 +83,10 @@ using BackupEntries = std::vector<std::pair<String, std::shared_ptr<const IBacku
 
 class MergeTreeTransaction;
 using MergeTreeTransactionPtr = std::shared_ptr<MergeTreeTransaction>;
+
+class TemporaryDataOnDiskScope;
+using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
+struct TemporaryDataOnDiskSettings;
 
 struct MergeTreeSettings;
 struct WriteSettings;
@@ -697,6 +701,8 @@ public:
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
             bool has_lightweight_delete_parts = false;
+            /// `max_mutation_versions` are the block numbers that the query (a lightweight update) holds locked while it runs.
+            bool max_mutation_versions_are_locked_by_query = false;
         };
 
         static Int64 getMinPartDataVersionForPartition(const Params & params, const String & partition_id);
@@ -888,6 +894,9 @@ public:
 
     /// Prewarm mark cache, index mark cache, primary index cache and statistics cache for the most recent data parts.
     void prewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches);
+
+    /// An empty `index_name` selects all vector similarity indexes.
+    void prewarmVectorSimilarityIndexCache(ThreadPool & pool, const ContextPtr & query_context, const String & index_name);
 
     String getLogName() const { return log.loadName(); }
 
@@ -1343,7 +1352,7 @@ public:
 
     /// the half of checkAlterIsPossible that depends only on metadata and settings, without the
     /// transient guards. lets a caller ask whether a command is eligible at all
-    void checkAlterEligibility(const AlterCommands & commands, ContextPtr context) const;
+    void checkAlterEligibility(const AlterCommands & commands, ContextPtr context, bool check_unfinished_mutation_reads = false) const;
 
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);
@@ -1376,6 +1385,14 @@ public:
     /// and we have unfinished mutation which need this column to finish.
     void checkDropOrRenameCommandDoesntAffectInProgressMutations(
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
+
+    /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
+    void checkAlterDoesntReorderInProgressMutationReads(
+        const AlterCommands & commands,
+        const std::map<std::string, MutationCommands> & unfinished_mutations,
+        const StorageInMemoryMetadata & old_metadata,
+        const StorageInMemoryMetadata & new_metadata,
+        ContextPtr context) const;
 
     /// Return mapping unfinished mutation name -> Mutation command
     virtual std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const = 0;
@@ -1934,6 +1951,11 @@ public:
     /// leftover, and returns the guard releasing the claim. Callers that know the name is collision-free
     /// (e.g. from a Keeper-allocated block number) pass `may_have_leftover = false` to skip the probe.
     scope_guard claimTemporaryPartDirectory(const DiskPtr & disk, const String & part_dir_name, bool may_have_leftover = true) const;
+
+    /// A root scope of temporary data of a part write on `disk`, in a directory of its own in the table's data directory,
+    /// beside the parts rather than inside one. The directory is claimed as a temporary one, so that the cleanup of old
+    /// temporary directories skips it while it is in use, and the scope removes it when destroyed.
+    TemporaryDataOnDiskScopePtr createPartDiskTemporaryDataScope(const DiskPtr & disk, const TemporaryDataOnDiskSettings & settings) const;
 
     /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForOutdatedPartsToBeLoaded() const;
@@ -2636,6 +2658,13 @@ protected:
 private:
     DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(CSN snapshot_csn) const;
     DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(const MergeTreeTransactionPtr & txn) const;
+
+    /// Storage names of the columns a mutation command reads when it is executed with `metadata`.
+    /// default_sources caches the source columns of the defaults of metadata. Writing a column of
+    /// recalculated_columns from its default reads nothing.
+    NameSet getColumnsReadByMutationCommand(
+        const MutationCommand & command, const StorageInMemoryMetadata & metadata,
+        std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr context) const;
 
     /// A writable `table_disk` disk holds the data of one table, which owns its root until the instance is destroyed.
     void acquireTableDiskRoots();

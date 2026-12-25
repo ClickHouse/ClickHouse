@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -1249,6 +1251,27 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+void IMergeTreeDataPart::registerMarkCacheKey(UInt128 key) const
+{
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        registered_mark_cache_keys = makeServerOwned<MarkCacheKeys>();
+    registered_mark_cache_keys->insert(key);
+}
+
+void IMergeTreeDataPart::removeRegisteredMarksFromCache(MarkCache * mark_cache) const
+{
+    if (!mark_cache)
+        return;
+
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        return;
+    for (const auto & key : *registered_mark_cache_keys)
+        mark_cache->remove(key);
+    registered_mark_cache_keys->clear();
+}
+
 #if USE_ROCKSDB
 namespace
 {
@@ -1581,6 +1604,19 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
         storage.getContext()->getReadSettings());
 
     return statistics_reader.get();
+}
+
+const PackedFilesReader * IMergeTreeDataPart::getDeleteBitmapsPackReader() const
+{
+    std::lock_guard lock(delete_bitmaps_pack_mutex);
+    if (!delete_bitmaps_pack_reader && checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        /// Part-lifetime metadata: not charged to the query that reads it first, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        delete_bitmaps_pack_reader = std::make_unique<PackedFilesReader>(PackedFilesReader::readIndex(*getDataPartStorage().readFile(
+            DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}.adjustBufferSize(4096), /*read_hint=*/{})));
+    }
+    return delete_bitmaps_pack_reader.get();
 }
 
 static const ColumnDescription * getColumnForStatisticsFile(const String & filename, const ColumnsDescription & all_columns)
@@ -2194,6 +2230,8 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
+
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
@@ -2912,6 +2950,7 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     /// An existing but empty checksums.txt is treated like an absent one (recalculated from the
     /// data files), not as fatal: a zero-byte file left by an interrupted repair would otherwise
     /// brick an intact part, which is strictly worse than the missing-file state that self-heals.
+    /// Except in a UNIQUE KEY part, see below.
     if (buf && !buf->eof())
     {
         if (checksums.read(*buf))
@@ -2927,6 +2966,12 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     {
         if (require)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No checksums.txt in part {}", name);
+
+        /// Not calculated for a UNIQUE KEY part, which fails to load instead: the power loss that emptied `checksums.txt`
+        /// can have lost a delete bitmap too, and checksums of the files that are left would not show it.
+        if (storage.hasUniqueKey())
+            throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
+                "checksums.txt of part {} is missing or empty, and a UNIQUE KEY part does not calculate it from the files on disk", name);
 
         /// If the checksums file is not present (or empty), calculate the checksums and write
         /// them to disk. Check the data while we are at it.
@@ -3262,7 +3307,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     if (columns_file && !columns_file_is_empty)
     {
-        loaded_columns.readText(*columns_file);
+        String columns_text;
+        readStringUntilEOF(columns_text, *columns_file);
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            loaded_columns.readText(columns_buf);
+        }
+
+        /// The file stays as it is, and so does its hash published in ZooKeeper, see `ReplicatedMergeTreePartHeader::fromPart`.
+        legacy_columns_hash.reset();
+        if (columns_text.contains("SimpleAggregateFunction"))
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            if (NamesAndTypesList::hasRewrittenStoredDataTypes(columns_buf))
+                legacy_columns_hash = ReplicatedMergeTreePartHeader::getColumnsHash(columns_text);
+        }
 
         for (auto & column : loaded_columns)
             setVersionToAggregateFunctions(column.type, true);
@@ -4202,23 +4261,40 @@ IMergeTreeDataPart::ColumnSizeByNameConstPtr IMergeTreeDataPart::getColumnSizes(
 
 ColumnSize IMergeTreeDataPart::getSubcolumnSize(const String & subcolumn_name) const
 {
-    /// First, check if we already calculated the size of this subcolumn and have it in cache.
-    if (auto size = subcolumns_sizes_cache.get(subcolumn_name))
-        return *size;
+    /// First, check if we already listed the streams of this subcolumn and have them in cache.
+    if (auto streams = tryGetCachedSubcolumnStreams(subcolumn_name))
+        return streams->size;
 
-    /// If not, calculate the size of the subcolumn on disk and put it to cache.
-    auto size = calculateSubcolumnSizes(NamesAndTypesList{getColumn(subcolumn_name)}).front();
-    subcolumns_sizes_cache.set(subcolumn_name, std::make_shared<ColumnSize>(size));
-    return size;
+    /// If not, list the streams of the subcolumn on disk and put them to cache.
+    auto streams = calculateSubcolumnStreams(NamesAndTypesList{getColumn(subcolumn_name)}).front();
+    subcolumns_streams_cache.set(subcolumn_name, std::make_shared<SubcolumnStreamsPtr>(streams));
+    return streams->size;
 }
 
 std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndTypesList & subcolumns) const
 {
-    auto sizes = calculateSubcolumnSizes(subcolumns);
+    auto streams = calculateSubcolumnStreams(subcolumns);
+    std::vector<ColumnSize> sizes;
+    sizes.reserve(streams.size());
     size_t i = 0;
     for (const auto & subcolumn : subcolumns)
-        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    {
+        sizes.push_back(streams[i]->size);
+        subcolumns_streams_cache.set(subcolumn.name, std::make_shared<SubcolumnStreamsPtr>(streams[i++]));
+    }
     return sizes;
+}
+
+SubcolumnStreamsPtr IMergeTreeDataPart::tryGetCachedSubcolumnStreams(const String & subcolumn_name) const
+{
+    if (auto streams = subcolumns_streams_cache.get(subcolumn_name))
+        return *streams;
+    return nullptr;
+}
+
+std::vector<SubcolumnStreamsPtr> IMergeTreeDataPart::calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const
+{
+    return std::vector<SubcolumnStreamsPtr>(subcolumns.size(), std::make_shared<SubcolumnStreams>());
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
@@ -4247,9 +4323,9 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
             continue;
         }
 
-        if (auto size = subcolumns_sizes_cache.get(column_name))
+        if (auto streams = tryGetCachedSubcolumnStreams(column_name))
         {
-            sizes.emplace_back(column_name, *size);
+            sizes.emplace_back(column_name, streams->size);
             continue;
         }
 
@@ -4534,6 +4610,25 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     if (it == projection_parts.end())
         return false;
     return it->second->is_broken;
+}
+
+bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    auto it = projection_parts.find(projection.name);
+    if (it == projection_parts.end())
+        return false;
+
+    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+    {
+        if (it->second->tryGetColumnForTable(column.name, table_columns))
+            return false;   /// the projection part has it
+        if (tryGetColumnForTable(column.name, table_columns))
+            return true;    /// the parent part has it, the projection part does not
+        if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+        return true;        /// not a table column, e.g. `sum(plus(d, 1))`
+    });
 }
 
 String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
