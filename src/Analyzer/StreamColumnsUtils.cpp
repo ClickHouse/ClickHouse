@@ -75,25 +75,48 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfFirst(const QueryTreeNo
     return std::nullopt;
 }
 
-WindowSettingsPtr tryGetWindowSettingsOfTable(const TableExpressionNodePtr & table_expression)
+std::optional<StreamSettings> tryGetStreamSettingsOfTable(const TableExpressionNodePtr & table_expression)
 {
     const auto * table_node = table_expression->as<TableNode>();
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
     const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-    if (modifiers && modifiers->hasStream())
-        return modifiers->getStreamSettings()->window;
+    if (modifiers)
+        return modifiers->getStreamSettings();
 
-    return nullptr;
+    return std::nullopt;
 }
 
-WindowSettingsPtr tryGetWindowSettingsOfFirst(const QueryTreeNodes & table_expressions)
+std::optional<StreamSettings> tryGetStreamSettingsOfFirst(const QueryTreeNodes & table_expressions)
 {
     for (const auto & table_expression : table_expressions)
-        if (auto window = tryGetWindowSettings(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
-            return window;
+        if (auto stream_settings = tryGetStreamSettings(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
+            return stream_settings;
 
-    return nullptr;
+    return std::nullopt;
+}
+
+bool isUnboundedStreamOfTable(const TableExpressionNodePtr & table_expression)
+{
+    const auto stream_settings = tryGetStreamSettingsOfTable(table_expression);
+    return stream_settings && stream_settings->subscribe_for_updates;
+}
+
+bool isUnboundedStreamOfQuery(const QueryNode & query_node)
+{
+    if (query_node.getJoinTreeNode())
+        return isUnboundedStream(query_node.getJoinTreeNodeTyped());
+
+    return false;
+}
+
+bool isUnboundedStreamOfAny(const QueryTreeNodes & table_expressions)
+{
+    for (const auto & table_expression : table_expressions)
+        if (isUnboundedStream(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
+            return true;
+
+    return false;
 }
 
 }
@@ -115,7 +138,6 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
         return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
     else if (table_expression->as<TableFunctionNode>())
         return tryGetStreamColumnSourceOfTableFunction(table_expression, stream_column);
-    /// A subquery that is not resolved yet comes later in FROM than the expression being resolved, so its rows are not visible there.
     else if (const auto * query_node = table_expression->as<QueryNode>())
         return query_node->isResolved() ? tryGetStreamColumnSourceOfQuery(*query_node, stream_column) : std::nullopt;
     else if (const auto * union_node = table_expression->as<UnionNode>())
@@ -136,18 +158,36 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
             table_expression->formatASTForErrorMessage());
 }
 
-WindowSettingsPtr tryGetWindowSettings(const TableExpressionNodePtr & table_expression)
+std::optional<StreamSettings> tryGetStreamSettings(const TableExpressionNodePtr & table_expression)
 {
     if (table_expression->as<TableNode>() || table_expression->as<TableFunctionNode>())
-        return tryGetWindowSettingsOfTable(table_expression);
+        return tryGetStreamSettingsOfTable(table_expression);
     else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
-        return tryGetWindowSettings(array_join_node->getTableExpressionNodeTyped());
+        return tryGetStreamSettings(array_join_node->getTableExpressionNodeTyped());
     else if (const auto * join_node = table_expression->as<JoinNode>())
-        return tryGetWindowSettingsOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
+        return tryGetStreamSettingsOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
     else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
-        return tryGetWindowSettingsOfFirst(cross_join_node->getTableExpressions());
+        return tryGetStreamSettingsOfFirst(cross_join_node->getTableExpressions());
 
-    return nullptr;
+    return std::nullopt;
+}
+
+bool isUnboundedStream(const TableExpressionNodePtr & table_expression)
+{
+    if (table_expression->as<TableNode>() || table_expression->as<TableFunctionNode>())
+        return isUnboundedStreamOfTable(table_expression);
+    else if (const auto * query_node = table_expression->as<QueryNode>())
+        return isUnboundedStreamOfQuery(*query_node);
+    else if (const auto * union_node = table_expression->as<UnionNode>())
+        return isUnboundedStreamOfAny(union_node->getQueries().getNodes());
+    else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
+        return isUnboundedStream(array_join_node->getTableExpressionNodeTyped());
+    else if (const auto * join_node = table_expression->as<JoinNode>())
+        return isUnboundedStreamOfAny({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
+    else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
+        return isUnboundedStreamOfAny(cross_join_node->getTableExpressions());
+
+    return false;
 }
 
 void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns)
