@@ -21,12 +21,12 @@ pending mutations	2
 Wide, vertical = 0: CLEAR COLUMN `n.a`
 parts	1
 pending mutations	1
-1	[]
+1	[0,0]
 3	[8]
 Wide, vertical = 1: CLEAR COLUMN `n.a`
 parts	1
 pending mutations	1
-1	[]
+1	[0,0]
 3	[8]
 Compact, vertical = 0: DELETE WHERE length(`n.b`) = 0, MODIFY COLUMN `n.a` String
 parts	1
@@ -38,3 +38,15 @@ parts	1
 pending mutations	2
 1	[0,0]
 3	[8]
+Wide: two replicas
+1	1	[0,0]
+1	2	[8]
+2	1	[0,0]
+2	2	[8]
+merges with another result	0
+Compact: two replicas
+1	1	[0,0]
+1	2	[8]
+2	1	[0,0]
+2	2	[8]
+merges with another result	0

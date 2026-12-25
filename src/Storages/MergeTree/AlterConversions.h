@@ -79,7 +79,8 @@ public:
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
-    /// Whether a data mutation may use the values read, now or, after a merge, later. It may be older than a pending ALTER.
+    /// Whether a data mutation, maybe older than a pending ALTER, may use the values read. True for every merge and mutation task:
+    /// replicas that run the same one must write the same data, whatever mutations are in their queues.
     [[nodiscard]] bool mayServeDataMutation() const { return may_serve_data_mutation || hasMutations(); }
     [[nodiscard]] bool hasLightweightDelete() const;
     /// True if a pending ALTER DELETE filters out rows on read without touching any column.

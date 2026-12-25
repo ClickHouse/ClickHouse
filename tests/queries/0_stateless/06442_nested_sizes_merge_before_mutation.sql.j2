@@ -1,5 +1,6 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-replicated-database
 -- Tag no-shared-merge-tree: `max_replicated_mutations_in_queue` holds the mutations back until the merge is done.
+-- Tag no-replicated-database: two replicas of one table on the same server.
 -- A merge that runs before the queued mutations applies the later ALTER to the part that it writes. All members of the `Nested`
 -- share the sizes in that part, so they must get the same ones, and a queued DELETE still sees the sizes that it had.
 
@@ -39,4 +40,44 @@ SELECT id, `n.b` FROM t_sizes_merge ORDER BY id;
 DROP TABLE t_sizes_merge SYNC;
 {% endfor %}
 {% endfor %}
+{% endfor %}
+
+-- Two replicas run the same merge, the second one after an unrelated mutation is queued. They must write the same data.
+{% for part_type, part_settings in [('Wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'), ('Compact', 'min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000')] %}
+SELECT '{{ part_type }}: two replicas';
+
+{% for replica in [1, 2] %}
+DROP TABLE IF EXISTS t_sizes_replica_{{ replica }} SYNC;
+CREATE TABLE t_sizes_replica_{{ replica }} (id UInt64, x UInt64, `n.a` Array(UInt32))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_sizes_replica', '{{ replica }}') ORDER BY id
+SETTINGS {{ part_settings }}, share_nested_offsets = 1, max_replicated_mutations_in_queue = 0;
+SYSTEM STOP MERGES t_sizes_replica_{{ replica }};
+{% endfor %}
+
+INSERT INTO t_sizes_replica_1 VALUES (1, 0, [10, 20]);
+ALTER TABLE t_sizes_replica_1 ADD COLUMN `n.b` Array(UInt32) SETTINGS alter_sync = 2;
+INSERT INTO t_sizes_replica_1 VALUES (2, 0, [7], [8]);
+ALTER TABLE t_sizes_replica_1 MODIFY COLUMN `n.a` String;
+SYSTEM SYNC REPLICA t_sizes_replica_1;
+SYSTEM SYNC REPLICA t_sizes_replica_2;
+
+SYSTEM STOP REPLICATION QUEUES t_sizes_replica_2;
+SYSTEM START MERGES t_sizes_replica_1;
+OPTIMIZE TABLE t_sizes_replica_1 FINAL SETTINGS optimize_throw_if_noop = 1, alter_sync = 1;
+ALTER TABLE t_sizes_replica_1 UPDATE x = 1 WHERE 1;
+SYSTEM SYNC REPLICA t_sizes_replica_2 PULL;
+SYSTEM START MERGES t_sizes_replica_2;
+SYSTEM START REPLICATION QUEUES t_sizes_replica_2;
+SYSTEM SYNC REPLICA t_sizes_replica_2;
+
+SELECT 1, id, `n.b` FROM t_sizes_replica_1 ORDER BY id;
+SELECT 2, id, `n.b` FROM t_sizes_replica_2 ORDER BY id;
+
+SYSTEM FLUSH LOGS part_log;
+SELECT 'merges with another result', count() FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_sizes_replica_2' AND event_type = 'MergeParts' AND errorCodeToName(error) = 'CHECKSUM_DOESNT_MATCH'
+    AND table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_sizes_replica_2');
+
+DROP TABLE t_sizes_replica_1 SYNC;
+DROP TABLE t_sizes_replica_2 SYNC;
 {% endfor %}
