@@ -96,28 +96,42 @@ void CheckSortedTransform::transform(Chunk & chunk)
     for (const auto & elem : sort_description_map)
         key_columns.push_back({chunk_columns[elem.column_number].get(), elem.base.direction, elem.base.nulls_direction});
 
-    for (size_t i = 1; i < num_rows; ++i)
+    /// Nothing to validate when there is no sorting key (e.g. `ORDER BY tuple()`): skip the row
+    /// loop entirely so a mutation over a large part pays nothing for this transform.
+    if (!key_columns.empty())
     {
-        /// Poll cancellation periodically rather than on every row: `isCancelled` is an atomic
-        /// load, and the row loop can run over millions of rows (e.g. a mutation on a table with
-        /// an empty sorting key, where `key_columns` is empty). Checking per row shows up as a
-        /// measurable slowdown, while polling every 4096 rows keeps a long chunk interruptible.
-        if ((i & 0xFFF) == 0 && isCancelled())
+        constexpr size_t cancellation_poll_interval = 4096;
+        for (size_t block_begin = 1; block_begin < num_rows; block_begin += cancellation_poll_interval)
         {
-            LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled during row processing");
-            stopReading();
-            chunk.clear();
-            return;
-        }
-        for (const auto & key : key_columns)
-        {
-            int res = key.direction * key.column->compareAt(i - 1, i, *key.column, key.nulls_direction);
-            if (res < 0)
-                break;
-            if (res > 0)
+            /// Poll cancellation once per block instead of on every row: a per-row condition
+            /// prevents the compiler from eliminating the row loop when `key_columns` is empty
+            /// (e.g. a mutation on a table with an empty sorting key) and shows up as a measurable
+            /// slowdown on large mutations.
+            if (isCancelled())
             {
-                rows_read += i;
-                check(chunk_columns, i - 1, chunk_columns, i);
+                LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled during row processing");
+                stopReading();
+                chunk.clear();
+                return;
+            }
+
+            size_t block_end = block_begin + cancellation_poll_interval;
+            if (block_end > num_rows)
+                block_end = num_rows;
+
+            for (size_t i = block_begin; i < block_end; ++i)
+            {
+                for (const auto & key : key_columns)
+                {
+                    int res = key.direction * key.column->compareAt(i - 1, i, *key.column, key.nulls_direction);
+                    if (res < 0)
+                        break;
+                    if (res > 0)
+                    {
+                        rows_read += i;
+                        check(chunk_columns, i - 1, chunk_columns, i);
+                    }
+                }
             }
         }
     }
