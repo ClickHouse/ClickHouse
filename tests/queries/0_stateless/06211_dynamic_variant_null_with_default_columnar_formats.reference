@@ -1,6 +1,6 @@
-Native	0	0	Int64	s	String	0	l	String	l	String
+Native	0	0	Int64	s	String	0	l	LowCardinality(String)	l	String
 Native	1	\N	None	\N	None	7	\N	None	\N	None
-Native	2	2	Int64	s	String	2	l	String	l	String
+Native	2	2	Int64	s	String	2	l	LowCardinality(String)	l	String
 Native null_as_default = 0	0	0	Int64	s	String
 Native null_as_default = 0	1	\N	None	\N	None
 Native null_as_default = 0	2	2	Int64	s	String
@@ -34,9 +34,9 @@ ORC nested	2	[2]	(2)	{'k':2}
 ORC nested null_as_default = 0	0	[0]	(0)	{'k':0}
 ORC nested null_as_default = 0	1	[NULL,1]	(NULL)	{'k':NULL}
 ORC nested null_as_default = 0	2	[2]	(2)	{'k':2}
-Arrow	0	0	Int64	s	String	0	l	String	l	String
+Arrow	0	0	Int64	s	String	0	l	LowCardinality(String)	l	String
 Arrow	1	\N	None	\N	None	7	\N	None	\N	None
-Arrow	2	2	Int64	s	String	2	l	String	l	String
+Arrow	2	2	Int64	s	String	2	l	LowCardinality(String)	l	String
 Arrow null_as_default = 0	0	0	Int64	s	String
 Arrow null_as_default = 0	1	\N	None	\N	None
 Arrow null_as_default = 0	2	2	Int64	s	String
@@ -46,9 +46,9 @@ Arrow nested	2	[2]	(2)	{'k':2}
 Arrow nested null_as_default = 0	0	[0]	(0)	{'k':0}
 Arrow nested null_as_default = 0	1	[NULL,1]	(NULL)	{'k':NULL}
 Arrow nested null_as_default = 0	2	[2]	(2)	{'k':2}
-ArrowStream	0	0	Int64	s	String	0	l	String	l	String
+ArrowStream	0	0	Int64	s	String	0	l	LowCardinality(String)	l	String
 ArrowStream	1	\N	None	\N	None	7	\N	None	\N	None
-ArrowStream	2	2	Int64	s	String	2	l	String	l	String
+ArrowStream	2	2	Int64	s	String	2	l	LowCardinality(String)	l	String
 ArrowStream null_as_default = 0	0	0	Int64	s	String
 ArrowStream null_as_default = 0	1	\N	None	\N	None
 ArrowStream null_as_default = 0	2	2	Int64	s	String
@@ -58,9 +58,9 @@ ArrowStream nested	2	[2]	(2)	{'k':2}
 ArrowStream nested null_as_default = 0	0	[0]	(0)	{'k':0}
 ArrowStream nested null_as_default = 0	1	[NULL,1]	(NULL)	{'k':NULL}
 ArrowStream nested null_as_default = 0	2	[2]	(2)	{'k':2}
-ORC dictionary	0	l	String	l	String
+ORC dictionary	0	l	LowCardinality(String)	l	String
 ORC dictionary	1	\N	None	\N	None
-ORC dictionary	2	l	String	l	String
+ORC dictionary	2	l	LowCardinality(String)	l	String
 Parquet IS NULL	1
 Parquet IS NULL without push-down	1
 Parquet no NULLs	0	Int64	0	Int64

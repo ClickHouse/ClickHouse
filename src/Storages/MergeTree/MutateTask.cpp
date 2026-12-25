@@ -5696,8 +5696,11 @@ bool MutateTask::prepare()
 
         /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
-                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+        {
+            const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+            DeleteBitmapFileOps::removeClonedBitmaps(*part, sync);
+            ctx->hardlinked_files.hardlinks_from_source_part.erase(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
@@ -6113,8 +6116,7 @@ bool MutateTask::prepare()
 
         /// The UNIQUE KEY commit writes the result's bitmaps.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
-                ctx->files_to_rename.emplace_back(file.fileName(), "");
+            ctx->files_to_rename.emplace_back(DeleteBitmapFileOps::PACKED_FILE_NAME, "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state

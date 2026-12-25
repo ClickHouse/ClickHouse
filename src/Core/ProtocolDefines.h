@@ -265,9 +265,4 @@ static constexpr auto DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO = 54513;
 /// for simplicity (sometimes it may be more convenient in some use cases).
 static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54513;
 
-/// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
-/// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules of
-/// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` in `Core/QueryPlanProtocolDefines.h`.
-static constexpr auto DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION = 54498;
-static_assert(DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION <= DBMS_TCP_PROTOCOL_VERSION);
 }
