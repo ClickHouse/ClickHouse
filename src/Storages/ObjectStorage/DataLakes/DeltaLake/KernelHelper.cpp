@@ -10,6 +10,8 @@
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
 
+#include <Poco/URI.h>
+
 namespace DB::ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
@@ -67,6 +69,15 @@ public:
 private:
     ffi::EngineBuilder * builder = nullptr;
 };
+
+/// The kernel parses the location as a URL, where `#` would start a fragment.
+std::string escapeForKernelUrl(std::string path)
+{
+    /// It also decodes `%XX`, drops tabs and newlines and, in a `file` URL, splits at `\`.
+    std::string escaped;
+    Poco::URI::encode(path, "?#", escaped);
+    return escaped;
+}
 
 }
 
@@ -200,7 +211,7 @@ private:
 
     static std::string getTableLocation(const DB::S3::URI & url)
     {
-        return "s3://" + url.bucket + "/" + url.key;
+        return "s3://" + url.bucket + "/" + escapeForKernelUrl(url.key);
     }
 };
 
@@ -231,7 +242,7 @@ private:
 
     static std::string getTableLocation(const std::string & path)
     {
-        return "file://" + path + "/";
+        return "file://" + escapeForKernelUrl(path) + "/";
     }
 };
 }
