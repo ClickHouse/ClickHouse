@@ -76,12 +76,11 @@ SELECT a FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE (a != 0 OR rand() < 0) 
 ORDER BY a SETTINGS short_circuit_function_evaluation = 'enable';
 
 SELECT '-- a function with side effects above must see all the rows: no fusion';
--- the argument of sleepEachRow must be constant: ignore returns a constant and still depends on the element
-SELECT count() FROM (EXPLAIN SELECT a FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE sleepEachRow(toFloat64(ignore(a)) + 0.01) + rand() % 1 = 0 AND a = 1)
+SELECT count() FROM (EXPLAIN SELECT a FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE sleepEachRow(toFloat64(randConstant(a) % 1) + 0.01) + rand() % 1 = 0 AND a = 1)
 WHERE explain LIKE '%Element filter column%';
 -- sleepEachRow asks for 40 ms for the four rows of the block, and the limit is 20 ms
-SELECT count() FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE sleepEachRow(toFloat64(ignore(a)) + 0.01) + rand() % 1 = 0 AND a = 1
+SELECT count() FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE sleepEachRow(toFloat64(randConstant(a) % 1) + 0.01) + rand() % 1 = 0 AND a = 1
 SETTINGS function_sleep_max_microseconds_per_block = 20000, max_block_size = 65505; -- { serverError TOO_SLOW }
-SELECT count() FROM (EXPLAIN SELECT a FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE a = 1 AND arrayExists(x -> sleepEachRow(toFloat64(ignore(x)) + 0.001) + rand() % 1 = 0, [a]))
+SELECT count() FROM (EXPLAIN SELECT a FROM t_aj_partial_throw ARRAY JOIN A AS a WHERE a = 1 AND arrayExists(x -> sleepEachRow(toFloat64(randConstant(x) % 1) + 0.001) + rand() % 1 = 0, [a]))
 WHERE explain LIKE '%Element filter column%';
 DROP TABLE t_aj_partial_throw;

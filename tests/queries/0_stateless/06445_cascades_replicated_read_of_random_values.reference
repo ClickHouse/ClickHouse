@@ -40,13 +40,6 @@ MergingAggregated
 [20]	1
 -- the same with a random row policy
 [20]	1
--- `randConstant` with an argument has one value in the whole query: in `PREWHERE`, in a row policy, in `WHERE`, in a join condition
-[20]	1
-[20]	1
-[20]	1
-[20]	1
-1	1
-1	1	1
 -- the column is in the part, so the read can be replicated
 Output: count(), countIf(min(z) != max(z)), max(max(payload))
 

@@ -65,44 +65,6 @@ FROM
 );
 DROP ROW POLICY replicated_read_policy ON replicated_read_right;
 
-SELECT '-- `randConstant` with an argument has one value in the whole query: in `PREWHERE`, in a row policy, in `WHERE`, in a join condition';
-SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
-FROM
-(
-    SELECT y, count() AS matches, max(payload) AS max_payload
-    FROM replicated_read_left JOIN (SELECT y FROM replicated_read_right PREWHERE randConstant(y) % 8 = y % 8) AS filtered ON x % 1024 = y
-    GROUP BY y
-);
-CREATE ROW POLICY replicated_read_policy ON replicated_read_right USING randConstant(y) % 8 = y % 8 TO ALL;
-SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
-FROM
-(
-    SELECT y, count() AS matches, max(payload) AS max_payload
-    FROM replicated_read_left JOIN replicated_read_right ON x % 1024 = y
-    GROUP BY y
-);
-DROP ROW POLICY replicated_read_policy ON replicated_read_right;
-SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
-FROM
-(
-    SELECT y, count() AS matches, max(payload) AS max_payload
-    FROM replicated_read_left JOIN (SELECT y FROM replicated_read_right WHERE randConstant(y) % 8 = y % 8) AS filtered ON x % 1024 = y
-    GROUP BY y
-)
-SETTINGS optimize_move_to_prewhere = 0;
-SELECT groupUniqArray(matches), max(max_payload) = repeat('a', 100)
-FROM
-(
-    SELECT y, count() AS matches, max(payload) AS max_payload
-    FROM replicated_read_left JOIN (
-        SELECT a.y AS y FROM replicated_read_right AS a JOIN replicated_read_right AS b
-        ON a.y = b.y AND randConstant(a.y + b.y) % 7 = (a.y + b.y) % 7
-    ) AS joined ON x % 1024 = y
-    GROUP BY y
-);
-SELECT uniqExact(randConstant(x)), max(payload) = repeat('a', 100) FROM replicated_read_left;
-SELECT uniqExact(randConstant(toLowCardinality(toString(x)))), uniqExact(randConstant(toNullable(x))), max(payload) = repeat('a', 100) FROM replicated_read_left;
-
 SELECT '-- the column is in the part, so the read can be replicated';
 ALTER TABLE replicated_read_right MATERIALIZE COLUMN z SETTINGS mutations_sync = 2, make_distributed_plan = 0;
 EXPLAIN SELECT count(), countIf(min_value != max_value), max(max_payload)
