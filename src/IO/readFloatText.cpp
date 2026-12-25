@@ -410,7 +410,7 @@ ALWAYS_INLINE inline T withSign(T value, bool negative)
 /// `padded` means at least 15 bytes after `last` are readable (ReadBuffer::isPadded), as in column data.
 template <typename T>
 ALWAYS_INLINE inline fast_float::from_chars_result_t<char>
-parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[maybe_unused]] bool padded)
+parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, bool padded)
 {
 #if CH_SIMD_X86 || CH_SIMD_ARM
     /// The byte masks assume little-endian lane order.
@@ -457,6 +457,7 @@ parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[may
     x = static_cast<T>(static_cast<int64_t>(mantissa)) / static_cast<T>(common::exp10_i64(frac_len));
     return {end, std::errc()};
 #else
+    UNUSED(padded);
     /// The vector path is tested only on x86 and AArch64.
     return parseFloatFromRange(x, first, last);
 #endif
