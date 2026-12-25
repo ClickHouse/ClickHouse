@@ -1,0 +1,84 @@
+-- `b` has two values: the shuffle is not by `b` alone
+Query fragment 2 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    Aggregating
+      Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+        MergingAggregated
+          GatherReceive (exchange_1)
+
+Query fragment 1 (stage_1) · tasks=8
+GatherSend (exchange_1)
+  Aggregating
+    Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+      Aggregating
+        Expression ((Before GROUP BY + Change column names to column identifiers))
+          ShuffleReceive (exchange_0)
+
+Query fragment 0 (stage_0) · tasks=8
+ShuffleSend (exchange_0)
+  ReadFromMergeTree (ParallelRead default.t_few_values)
+
+Exchanges:
+  exchange_0: hash(a, b), streaming, F0 -> F1, buckets 8 -> 8
+  exchange_1: gather, streaming, F1 -> F2, buckets 8 -> 1
+Levels: [F0] -> [F1] -> [F2]
+-- `b` has many values: one shuffle by `b` is enough for both aggregations
+Query fragment 2 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    MergingAggregated
+      GatherReceive (exchange_1)
+
+Query fragment 1 (stage_1) · tasks=8
+GatherSend (exchange_1)
+  Aggregating
+    Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + Change column names to column identifiers))
+              ShuffleReceive (exchange_0)
+
+Query fragment 0 (stage_0) · tasks=8
+ShuffleSend (exchange_0)
+  ReadFromMergeTree (ParallelRead default.t_few_values)
+
+Exchanges:
+  exchange_0: hash(b), streaming, F0 -> F1, buckets 8 -> 8
+  exchange_1: gather, streaming, F1 -> F2, buckets 8 -> 1
+Levels: [F0] -> [F1] -> [F2]
+-- a join key with two values on one side: the rows of the other side are on all nodes
+Query fragment 3 (main) · tasks=1
+GatherSend (final_result)
+  Expression ((Project names + Projection))
+    MergingAggregated
+      GatherReceive (exchange_2)
+
+Query fragment 2 (stage_2) · tasks=8
+GatherSend (exchange_2)
+  Aggregating
+    Expression (Before GROUP BY)
+      JoinLogical (Shuffle HashJoin )
+        Expression (Change column names to column identifiers)
+          ShuffleReceive (exchange_0)
+        Expression (Change column names to column identifiers)
+          ShuffleReceive (exchange_1)
+
+Query fragment 1 (stage_1) · tasks=8
+ShuffleSend (exchange_1)
+  ReadFromMergeTree (ParallelRead default.t_few_values_right)
+
+Query fragment 0 (stage_0) · tasks=8
+ShuffleSend (exchange_0)
+  ReadFromMergeTree (ParallelRead default.t_few_values)
+
+Exchanges:
+  exchange_0: hash(a), streaming, F0 -> F2, buckets 8 -> 8
+  exchange_1: hash(a), streaming, F1 -> F2, buckets 8 -> 8
+  exchange_2: gather, streaming, F2 -> F3, buckets 8 -> 1
+Levels: [F0, F1] -> [F2] -> [F3]
+-- the results
+0	998
+1	999
+500	499500

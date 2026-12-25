@@ -27,6 +27,7 @@
 #include <base/types.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -338,12 +339,12 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
     /// The network term is wall-clock per node, like the work term. A shuffle (N->N) moves
     /// 1/N of the data per node, all nodes concurrently; without the division one node
     /// scanning the whole table is priced the same as the cluster shuffling it, and the
-    /// optimizer keeps big scans on a single node.
+    /// optimizer keeps big scans on a single node. If only some nodes get rows, each of them gets a larger part.
     /// The row width has the distinct values in `uniqExact` states. The exchange sends and reads such a state
     /// value by value, so a value has the price of a row in the funnel below.
     Float64 network_bytes = rows * inputs.output_stats.estimated_bytes_per_row;
     if (dynamic_cast<const ShuffleExchangeStep *>(&step))
-        network_bytes /= std::max(1.0, inputs.node_count);
+        network_bytes /= inputs.parallelism;
     cost.network += network_bytes;
     cost.sequential += exchangeFixedCost(inputs);
     /// Gather (N->1) and Scatter (1->N) funnel every row through a single node that
@@ -473,6 +474,44 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
     return {};
 }
 
+/// The count of the value combinations that the rows of an input can have in the distribution columns: at most the
+/// product of the counts of the columns. Infinity if the count of a column is not known.
+static Float64 maxValueCombinations(const DistributionColumns & distribution_columns, const ExpressionStatistics & input_statistics)
+{
+    Float64 value_combinations = 1;
+    for (const auto & equivalent_columns : distribution_columns)
+    {
+        Float64 distinct_values = std::numeric_limits<Float64>::infinity();
+        for (const auto & column : equivalent_columns)
+        {
+            auto column_statistics = input_statistics.column_statistics.find(column);
+            if (column_statistics != input_statistics.column_statistics.end() && column_statistics->second.num_distinct_values > 0)
+                distinct_values = std::min(distinct_values, static_cast<Float64>(column_statistics->second.num_distinct_values));
+        }
+        value_combinations *= distinct_values;
+    }
+    return value_combinations;
+}
+
+/// The count of the nodes that can get input rows. Rows with equal values in the distribution columns are on one
+/// node, so columns with a few values use only a few nodes. The inputs of a join can have different values, and the
+/// input with the most values decides. The output does not count: a selective join reads rows with many values and
+/// emits only a few of them.
+static Float64 estimateNodesWithRows(const DistributionDescription & distribution, const CostInputs & inputs)
+{
+    if (distribution.columns.empty() || inputs.input_stats.empty())
+        return inputs.node_count;
+
+    Float64 value_combinations = 1;
+    for (const auto * input_statistics : inputs.input_stats)
+    {
+        if (!input_statistics)
+            return inputs.node_count;
+        value_combinations = std::max(value_combinations, maxValueCombinations(distribution.columns, *input_statistics));
+    }
+    return std::min(inputs.node_count, value_combinations);
+}
+
 String Cost::dump(const CostConfig & config) const
 {
     return fmt::format("work={} network={} sequential={} total={}", work, network, sequential, total(config));
@@ -490,11 +529,6 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
             expression->group_id, expression->getDescription(), group->dump(memo.getContext().cost_config));
 
     const Float64 distribution_node_count = static_cast<Float64>(std::max<size_t>(expression->properties.distribution.node_count, 1));
-    /// Partitioned = 1/N per node; replicated = full work per node.
-    const Float64 parallelism = expression->properties.distribution.is_replicated
-        ? 1.0
-        : distribution_node_count;
-
     /// Select the best implementation of each input first: the subtree cost accumulates over
     /// them, and an exchange prices its transfer on the selected child's physical output rows.
     VectorWithMemoryTracking<ExpressionWithCost> selected_inputs;
@@ -526,7 +560,6 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         .step = step,
         .output_stats = *group->statistics,
         .input_stats = {},
-        .parallelism = parallelism,
         .node_count = distribution_node_count,
         .input_physical_rows = input_physical_rows,
         .first_input_properties = selected_inputs.empty() || !selected_inputs[0].expression
@@ -540,6 +573,10 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         auto input_group = memo.getGroup(input.group_id);
         inputs.input_stats.push_back(input_group->statistics ? &*input_group->statistics : nullptr);
     }
+
+    /// Partitioned = 1/N per node with rows; replicated = full work per node.
+    if (!expression->properties.distribution.is_replicated)
+        inputs.parallelism = estimateNodesWithRows(expression->properties.distribution, inputs);
 
     /// A partial top-N emits at most L rows on each of its nodes, while the group statistics are
     /// trimmed to the final L. Record the physical output for parents; the input statistics are
