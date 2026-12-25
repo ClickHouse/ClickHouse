@@ -1,6 +1,7 @@
 -- `uniq` over rows that are distinct by its arguments is replaced with `count` in the query plan.
 
 SET optimize_uniq_to_count = 1;
+SET explain_query_plan_default = 'legacy';
 
 -- The rows of a view are distinct too.
 CREATE VIEW v_uniq_to_count_in_plan AS SELECT number % 3 AS a FROM numbers(6) GROUP BY a;

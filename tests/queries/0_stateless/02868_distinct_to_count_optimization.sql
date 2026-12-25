@@ -16,6 +16,7 @@ INSERT INTO test_rewrite_uniq_to_count values ('2', '2', '2'), ('2', '2', '2');
 INSERT INTO test_rewrite_uniq_to_count values ('3', '3', '3'), ('3', '3', '3');
 
 set optimize_uniq_to_count=true;
+set explain_query_plan_default='legacy';
 
 
 SELECT '1. test simple distinct';

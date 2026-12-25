@@ -2,6 +2,7 @@
 -- Cases where `uniq` over a subquery with `GROUP BY` or `DISTINCT` cannot be replaced with `count`.
 
 SET optimize_uniq_to_count = 1;
+SET explain_query_plan_default = 'legacy';
 
 SELECT 'repeated argument';
 SELECT uniqExact(x, x) FROM (SELECT number % 3 AS x, number + 0 AS y FROM numbers(6) GROUP BY x, y) WHERE y < 10;

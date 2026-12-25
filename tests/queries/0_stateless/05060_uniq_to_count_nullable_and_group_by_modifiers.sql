@@ -5,6 +5,7 @@
 -- `WITH ROLLUP`/`WITH CUBE` break the first (they emit extra super-aggregate rows).
 
 SET optimize_uniq_to_count = 1;
+SET explain_query_plan_default = 'legacy';
 
 SELECT 'nullable distinct';
 SELECT uniq(x) FROM (SELECT DISTINCT x FROM values('x Nullable(Int64)', (1), (NULL), (2)));
