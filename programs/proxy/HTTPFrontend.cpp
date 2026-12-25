@@ -54,21 +54,25 @@ void sendResponse(FiberSocket & client, int code, const String & reason, const S
 }
 
 /// Returns the received bytes with the `Connection` headers of the request head `[0, head_end)` removed
-/// and `Connection: close` added after the request line. The bytes after the head (the body) are kept as is.
-String forceConnectionClose(const String & received, size_t head_end)
+/// and `Connection: close` added after the request line. @p extra_headers (complete lines, each ending with CRLF)
+/// are added after all the headers of the client, just before the empty line that ends the head. The bytes after
+/// the head (the body) are kept as is. The head has been read by `readStrictLine`, so every line of it, including
+/// the final empty one, ends with CRLF.
+String forceConnectionClose(const String & received, size_t head_end, const String & extra_headers)
 {
     const size_t request_line_end = received.find('\n');
-    if (request_line_end == String::npos || request_line_end >= head_end)
-        return received;
+    chassert(request_line_end != String::npos && request_line_end + 3 <= head_end);
+    chassert(std::string_view(received).substr(head_end - 2, 2) == "\r\n");
 
     String result = received.substr(0, request_line_end + 1);
     result += "Connection: close\r\n";
+    /// The headers are the lines between the request line and the final empty line.
+    const size_t headers_end = head_end - 2;
     size_t line_begin = request_line_end + 1;
-    while (line_begin < head_end)
+    while (line_begin < headers_end)
     {
-        size_t line_end = received.find('\n', line_begin);
-        if (line_end == String::npos || line_end >= head_end)
-            line_end = head_end - 1;
+        const size_t line_end = received.find('\n', line_begin);
+        chassert(line_end != String::npos && line_end < headers_end);
         const std::string_view line(received.data() + line_begin, line_end + 1 - line_begin);
         const size_t colon = line.find(':');
         const bool is_connection = colon != std::string_view::npos
@@ -77,6 +81,8 @@ String forceConnectionClose(const String & received, size_t head_end)
             result.append(line);
         line_begin = line_end + 1;
     }
+    result += extra_headers;
+    result += "\r\n";
     result.append(received, head_end, String::npos);
     return result;
 }
@@ -648,13 +654,15 @@ void handleHTTP(FiberSocket & client, const FrontendContext & ctx)
     /// So the client's `Connection` headers are replaced by `Connection: close`: the backend closes
     /// the connection after the response (and tells the client so), and the client opens a new
     /// connection, which is routed again, for its next request.
-    String initial = forceConnectionClose(reader.received(), request_head_end);
+    ///
+    /// The server joins all `X-Forwarded-For` headers in order, and with `auth_use_forwarded_address` authenticates
+    /// the user by the last address (`ClientInfo::getLastForwardedFor`). So the address of the client is added after
+    /// any `X-Forwarded-For` headers the client sent: otherwise the client could choose the address it is
+    /// authenticated by.
+    String extra_headers;
     if (ctx.config.http.add_x_forwarded_for && !attributes.peer_address.empty())
-    {
-        const size_t line_end = initial.find('\n');
-        if (line_end != String::npos)
-            initial.insert(line_end + 1, "X-Forwarded-For: " + attributes.peer_address + "\r\n");
-    }
+        extra_headers = "X-Forwarded-For: " + attributes.peer_address + "\r\n";
+    const String initial = forceConnectionClose(reader.received(), request_head_end, extra_headers);
 
     LOG_DEBUG(ctx.log, "Routing HTTP {} {} (host='{}', user='{}', database='{}') to backend {}",
         method, path, attributes.host, attributes.user, attributes.database, backend.name());
