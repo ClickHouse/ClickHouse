@@ -146,6 +146,9 @@ public:
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
+    bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
+
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
         return function->isShortCircuitForArgumentTypes(settings, arguments);
@@ -159,6 +162,12 @@ public:
     bool canThrow(const DataTypesWithConstInfo & args) const override { return function->canThrowIfKnown(args).value_or(true); }
 
     bool isNameInsensitive() const override { return function->isNameInsensitive(); }
+
+    bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments_, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const override
+    {
+        return function->hasSameResultFor(arguments_, result_type, other_arguments, other_result_type);
+    }
 
     bool hasInformationAboutMonotonicity() const override { return function->hasInformationAboutMonotonicity(); }
 
