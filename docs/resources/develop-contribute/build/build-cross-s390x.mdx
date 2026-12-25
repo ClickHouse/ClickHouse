@@ -7,6 +7,22 @@ doc_type: 'guide'
 
 ClickHouse has experimental support for s390x.
 
+## Upgrading an existing s390x installation {#upgrading-an-existing-s390x-installation}
+
+### Migrating older `T64` parts {#migrating-older-t64-parts}
+
+Older s390x builds stored `T64`, `T64('byte')` and `T64('bit')` blocks in a machine-specific layout. New builds use the same little-endian layout as x86 and ARM. The block header cannot reliably distinguish the two layouts. Reading a block with the wrong layout can silently return incorrect values.
+
+Before upgrading, export affected tables with the old s390x binary and reload the rows with the new binary. Include tables where adaptive codec selection can choose `T64`. Keep a backup until you have verified the imported rows.
+
+If the old binary is unavailable, use `CLICKHOUSE_T64_READ_LEGACY_BIG_ENDIAN=1` with `clickhouse local` on s390x to export an isolated copy of the old data. This selects the old layout for every min/max `T64` block in the process and prevents writing such blocks. Never use it with mixed or newly written parts. Unset it before importing the rows. The `byte_mask` and `bit_mask` variants are unaffected.
+
+### Hashes and statistics {#s390x-hashes-and-statistics}
+
+The per-value hashes of `String` and `IPv6` on s390x now match those on little-endian hosts. Rebuild affected multi-argument `uniqExact` states from the original rows before combining them with new states. The old hashes cannot be converted back to their inputs. Finish pending insert retries before upgrading, since block IDs can change for `LowCardinality(String)` and `LowCardinality(IPv6)`, including nested values.
+
+The s390x reader checks all buckets for affected `Map` keys because older parts can store them in a different bucket. Rewrite old parts on s390x before moving them to another architecture. To replace legacy big-endian column statistics that the new reader ignores, run `ALTER TABLE db.table MATERIALIZE STATISTICS ALL`.
+
 ## Building ClickHouse for s390x {#building-clickhouse-for-s390x}
 
 s390x, as other platforms, builds OpenSSL as a static library. If you want to build with dynamic OpenSSL, you need to pass `-DENABLE_OPENSSL_DYNAMIC=1` to CMake.
