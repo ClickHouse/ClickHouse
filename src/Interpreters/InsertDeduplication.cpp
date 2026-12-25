@@ -1261,12 +1261,21 @@ void DeduplicationInfo::TokenDefinition::doExtend(const TokenDefinition & right)
     /// So when both sides carry the same cached hash, it is still valid for the merged token — and it
     /// must be kept: after the merge the info may be re-anchored to a block whose rows no longer
     /// match the offsets (e.g. the nested INSERT behind an Alias hop), and recomputing would read
-    /// out of the block's bounds. For any other extension the token covers new data — invalidate.
+    /// out of the block's bounds. For any other extension the token covers new data — combine or invalidate.
     const bool keep_cached_hash = left_last_extra.type == Extra::Type::VIEW_NUMBER
         && data_hash_batch.has_value()
         && right.data_hash_batch == data_hash_batch;
 
-    if (!keep_cached_hash)
+    /// A SOURCE_NUMBER extension merges consecutive source blocks. Combine their cached hashes: the merged
+    /// block can hold computed values that differ in a retried INSERT.
+    if (left_last_extra.type == Extra::Type::SOURCE_NUMBER && data_hash_batch.has_value() && right.data_hash_batch.has_value())
+    {
+        SipHash hash;
+        hash.update(*data_hash_batch);
+        hash.update(*right.data_hash_batch);
+        data_hash_batch = hash.get128();
+    }
+    else if (!keep_cached_hash)
         data_hash_batch.reset(); // invalidate cached data hash as the token's data has changed
 
     // type is equal but values are different

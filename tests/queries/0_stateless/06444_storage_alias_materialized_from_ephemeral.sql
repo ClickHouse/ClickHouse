@@ -4,8 +4,8 @@
 -- Every case writes the same rows into the target directly and through the alias.
 
 DROP TABLE IF EXISTS mv_alias, mv_direct, rmv_alias, rmv_direct, src;
-DROP TABLE IF EXISTS a_t, a_a_t, a_only, a_nested, a_check, a_dedup;
-DROP TABLE IF EXISTS t, t_only, t_nested, t_check, t_dedup;
+DROP TABLE IF EXISTS a_t, a_a_t, a_only, a_nested, a_check, a_dedup, a_merged, a_merged_m;
+DROP TABLE IF EXISTS t, t_only, t_nested, t_check, t_dedup, t_merged, t_merged_m;
 
 CREATE TABLE t (id UInt32, e String EPHEMERAL, d UInt32 DEFAULT length(e), m UInt32 MATERIALIZED length(e)) ENGINE = MergeTree ORDER BY id;
 -- `a_a_t` is created before `a_t`, because an Alias of an existing Alias is refused.
@@ -89,5 +89,29 @@ INSERT INTO a_dedup (id) VALUES (1);
 INSERT INTO a_dedup (id) VALUES (1);
 SELECT count() FROM t_dedup;
 
-DROP TABLE a_a_t, a_t, a_only, a_nested, a_check, a_dedup;
-DROP TABLE t, t_only, t_nested, t_check, t_dedup;
+-- The INSERT makes 4 blocks of 1 MB. They are small without the EPHEMERAL column, so the nested INSERT merges them into one.
+SET max_block_size = 1000, max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 1000000,
+    max_insert_block_size = 1000000000, max_insert_block_size_bytes = 0, insert_squashing_max_memory_ratio = 0, use_strict_insert_block_limits = 0,
+    async_insert = 0, optimize_trivial_insert_select = 0, enable_parallel_replicas = 0, parallel_distributed_insert_select = 0,
+    insert_deduplicate = 1, deduplicate_insert = 'enable', deduplicate_insert_select = 'enable_even_for_bad_queries';
+
+SELECT 'a retry of merged blocks is deduplicated';
+CREATE TABLE t_merged (id UInt64, e String EPHEMERAL, x DateTime64(9) MATERIALIZED now64(9)) ENGINE = MergeTree ORDER BY id SETTINGS non_replicated_deduplication_window = 100;
+CREATE TABLE a_merged ENGINE = Alias('t_merged');
+SYSTEM STOP MERGES t_merged;
+INSERT INTO a_merged (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
+SELECT 'parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merged' AND active;
+INSERT INTO a_merged (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
+SELECT count() FROM t_merged;
+
+SELECT 'merged blocks with another EPHEMERAL value are not duplicates';
+CREATE TABLE t_merged_m (id UInt64, e String EPHEMERAL, m UInt32 MATERIALIZED length(e)) ENGINE = MergeTree ORDER BY id SETTINGS non_replicated_deduplication_window = 100;
+CREATE TABLE a_merged_m ENGINE = Alias('t_merged_m');
+SYSTEM STOP MERGES t_merged_m;
+INSERT INTO a_merged_m (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
+SELECT 'parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_merged_m' AND active;
+INSERT INTO a_merged_m (id, e) SELECT number, repeat('y', 1000) FROM numbers(4000) ORDER BY ALL;
+SELECT count() FROM t_merged_m;
+
+DROP TABLE a_a_t, a_t, a_only, a_nested, a_check, a_dedup, a_merged, a_merged_m;
+DROP TABLE t, t_only, t_nested, t_check, t_dedup, t_merged, t_merged_m;

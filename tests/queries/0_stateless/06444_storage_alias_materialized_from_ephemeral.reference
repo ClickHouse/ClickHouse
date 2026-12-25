@@ -32,3 +32,9 @@ constraint on a MATERIALIZED column
 2	5
 a retry is deduplicated
 1
+a retry of merged blocks is deduplicated
+parts	1
+4000
+merged blocks with another EPHEMERAL value are not duplicates
+parts	1
+8000
