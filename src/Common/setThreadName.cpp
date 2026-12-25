@@ -231,24 +231,28 @@ constexpr size_t THREAD_COMM_SIZE = THREAD_NAME_SIZE;
 
 /// Reads the OS-level name; false where it cannot be read.
 /// Into a buffer of the caller: getThreadName is called while an allocation is sampled, so it must not allocate.
-static bool readThreadComm([[maybe_unused]] char (&comm)[THREAD_COMM_SIZE])
+static bool readThreadComm(char (&comm)[THREAD_COMM_SIZE])
 {
 #if defined(OS_DARWIN)
     if (pthread_getname_np(pthread_self(), comm, THREAD_COMM_SIZE))
         throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_getname_np()");
     return true;
 #elif defined(OS_SUNOS)
+    UNUSED(comm);
     // Skip os-level thread name lookup on illumos, since we skip thread renames in setThreadName.
     return false;
 #elif defined(OS_WINDOWS)
+    UNUSED(comm);
     // `GetThreadDescription` exists, but the name we would read back is the one `setThreadName`
     // just wrote, and it is already cached. A thread that was never named has no name to
     // report either way.
     return false;
 #elif defined(OS_WASM)
+    UNUSED(comm);
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
     return false;
 #elif defined(OS_FREEBSD)
+    UNUSED(comm);
     // TODO: use `pthread_get_name_np` when FreeBSD has it: https://freshbsd.org/commit/freebsd/r337983
     return false;
 #else

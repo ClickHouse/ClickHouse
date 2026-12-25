@@ -995,10 +995,10 @@ bool hasAzureServerCredentialsMarker(const Poco::Util::AbstractConfiguration & c
 }
 
 void validateResolvedAzureDiskCredentials(
-    [[maybe_unused]] Poco::Util::AbstractConfiguration & config,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] bool is_loading_from_existing_metadata,
-    [[maybe_unused]] bool for_system_database)
+    Poco::Util::AbstractConfiguration & config,
+    ContextPtr context,
+    bool is_loading_from_existing_metadata,
+    bool for_system_database)
 {
 #if USE_AZURE_BLOB_STORAGE
     /// A `system` table disk is server-internal infrastructure, exempt like an S3 one.
@@ -1024,6 +1024,8 @@ void validateResolvedAzureDiskCredentials(
         && context->getGlobalContext()->getServerSettings()[ServerSetting::s3_load_table_anonymously_if_credentials_restricted];
     for (const auto & prefix : prefixes)
         getAzureDiskConnectionParams(config, prefix, anonymous_fallback).checkOrDropServerManagedCredentials();
+#else
+    UNUSED(config, context, is_loading_from_existing_metadata, for_system_database);
 #endif
 }
 

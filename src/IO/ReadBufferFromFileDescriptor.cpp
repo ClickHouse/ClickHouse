@@ -342,9 +342,10 @@ namespace
 {
 
 /// Not inside the `fiu_do_on` below, because a preprocessor directive cannot be among the arguments of a macro.
-[[maybe_unused]] bool isOpenedForDirectIO([[maybe_unused]] int fd)
+[[maybe_unused]] bool isOpenedForDirectIO(int fd)
 {
 #if defined(OS_WINDOWS)
+    UNUSED(fd);
     /// There is no `fcntl` to ask, and no descriptor is opened for direct IO on Windows.
     return false;
 #else

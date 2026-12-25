@@ -424,7 +424,8 @@ public:
         size_t max_threads_count,
         bool is_archive_,
         ObjectStoragePtr object_storage_,
-        ContextPtr context_);
+        ContextPtr context_,
+        bool list_archive_only_ = false);
 
     ObjectInfoPtr next(size_t) override;
 
@@ -442,6 +443,7 @@ private:
     ObjectInfos buffer;
     std::atomic_size_t index = 0;
     bool is_archive;
+    const bool list_archive_only;
     ObjectStoragePtr object_storage;
     /// path_to_archive -> archive reader.
     std::unordered_map<std::string, std::shared_ptr<IArchiveReader>> archive_readers;
@@ -643,6 +645,7 @@ private:
 
     const ObjectStoragePtr object_storage;
     const bool is_path_in_archive_with_globs;
+    const bool list_archive_only;
     /// Iterator which iterates through different archives.
     const std::unique_ptr<IObjectIterator> archives_iterator;
     /// Used when files inside archive are defined with a glob

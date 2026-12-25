@@ -65,7 +65,7 @@ namespace
 /// metadata, so only allocation-side blocks need scoping.
 /// The binary is built with branch protection (`-mbranch-protection`, see `ENABLE_BTI`): generate the JIT code the same
 /// way, and guard its pages with BTI, as `ld.so` does for the binary.
-void setBranchProtectionAttributes([[maybe_unused]] llvm::Module & module)
+void setBranchProtectionAttributes(llvm::Module & module)
 {
 #if defined(__aarch64__) && (defined(__ARM_FEATURE_BTI_DEFAULT) || defined(__ARM_FEATURE_PAC_DEFAULT))
     for (auto & function : module)
@@ -88,6 +88,8 @@ void setBranchProtectionAttributes([[maybe_unused]] llvm::Module & module)
 #        endif
 #    endif
     }
+#else
+    UNUSED(module);
 #endif
 }
 

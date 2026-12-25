@@ -473,7 +473,7 @@ private:
 }
 
 
-String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, [[maybe_unused]] const String & ticket_cache_path)
+String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path)
 {
 #if USE_KRB5
     gss_cred_id_t credentials = acquireCredentials(principal, ticket_cache_path);
@@ -494,6 +494,7 @@ String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, 
         throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
     return String(static_cast<const char *>(buffer.value), buffer.length);
 #else
+    UNUSED(principal, ticket_cache_path);
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
 #endif
 }
