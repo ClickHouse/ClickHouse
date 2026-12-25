@@ -553,8 +553,7 @@ void listFilesWithRegexpMatchingImpl(
     if (depth % 16 == 0)
         checkStackSize();
 
-    /// With `timeout_overflow_mode = 'break'` an exceeded limit does not throw and the walk goes on:
-    /// the paths found so far would pass for the complete list.
+    /// In `break` mode this does not throw, and the walk goes on: a partial list would pass for the complete one.
     if (query_status)
         query_status->checkTimeLimit();
 
@@ -870,7 +869,6 @@ void listFilesWithRegexpMatchingImpl(
             break;
         }
 
-        /// Listing a cached entry takes a fraction of a microsecond, so not for each one.
         if (query_status && ++num_entries % 128 == 0)
             query_status->checkTimeLimit();
 
