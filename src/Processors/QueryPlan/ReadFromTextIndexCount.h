@@ -10,10 +10,10 @@ namespace DB
 {
 
 /// Source step created by the `optimizeTrivialCountFromTextIndex` pass.
-/// Reads the dictionaries of the parts while the pipeline is built, because they give most of the counts. The rows of the
-/// other parts are divided into slices claimed by up to `num_streams` sources, so a large part is counted in parallel, and
-/// the reads are cancellable between posting blocks and windows. Emits `count()` aggregate states, which the
-/// `AggregatingStep` above merges into the final count.
+/// Reads the dictionaries of the parts while the pipeline is built, because they give most of the counts, but only until each
+/// stream has work. The rows of the other parts are divided into slices claimed by up to `num_streams` sources, so a large
+/// part is counted in parallel, and the reads are cancellable between posting blocks and windows. Emits `count()` aggregate
+/// states, which the `AggregatingStep` above merges into the final count.
 class ReadFromTextIndexCount : public ISourceStep
 {
 public:

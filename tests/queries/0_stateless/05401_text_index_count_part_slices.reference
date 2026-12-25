@@ -55,6 +55,16 @@ all three	14286
 all three, one stream	14286
 normal read all three	14286
 any	128572
+many parts
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+all, one stream	18340
+all	18340
+any, one stream	73340
+any	73340
+normal read all	18340
+normal read any	73340
+[200000]	4
 codec none
 (ReadFromTextIndexCount)
 TextIndexCount 0 → 1

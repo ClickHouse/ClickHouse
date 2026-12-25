@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromTextIndexCount.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
@@ -26,7 +27,6 @@
 #include <Storages/MergeTree/TextIndexUtils.h>
 
 #include <algorithm>
-#include <atomic>
 #include <mutex>
 
 namespace DB
@@ -589,30 +589,139 @@ VectorWithMemoryTracking<TextIndexCountSlice> splitPart(
     return slices;
 }
 
-/// Emits one chunk with a single `count()` aggregate state for all parts counted by the analysis and one per slice
-/// of the other parts, claiming the slices from a shared queue.
+/// The parts to count, shared by all sources: the parts that are not analyzed yet and the slices of the analyzed ones.
+/// A part is analyzed only while fewer slices than streams are queued, because an analyzed part holds the postings
+/// folded for the whole part until its last slice is counted. So there are less than two such parts per stream.
+class TextIndexCountQueue
+{
+public:
+    TextIndexCountQueue(
+        const RangesInDataParts & parts_,
+        std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved_,
+        const MergeTreeReaderSettings & reader_settings_,
+        size_t max_streams_)
+        : parts(parts_)
+        , resolved(std::move(resolved_))
+        , reader_settings(reader_settings_)
+        , max_streams(max_streams_)
+    {
+        for (const auto & part : parts)
+            rows_of_all_parts += part.data_part->rows_count;
+    }
+
+    struct Item
+    {
+        /// Nothing if all parts are analyzed and all slices are taken.
+        std::optional<TextIndexCountSlice> slice;
+        /// The count and the selected rows of the parts counted by the analysis since the previous item.
+        UInt64 analyzed_count = 0;
+        size_t analyzed_rows = 0;
+    };
+
+    /// Returns false if there is a slice for each stream or no part is left.
+    template <typename CheckCancelledCallback>
+    bool analyzeNextPart(const CheckCancelledCallback & check_cancelled)
+    {
+        const RangesInDataPart * part = nullptr;
+        {
+            std::lock_guard lock(mutex);
+            part = takePartToAnalyze();
+        }
+        if (part)
+            analyzePart(*part, check_cancelled);
+        return part != nullptr;
+    }
+
+    template <typename CheckCancelledCallback>
+    Item getNextItem(const CheckCancelledCallback & check_cancelled)
+    {
+        while (true)
+        {
+            const RangesInDataPart * part = nullptr;
+            {
+                std::lock_guard lock(mutex);
+                part = takePartToAnalyze();
+                if (!part)
+                    return takeItem();
+            }
+            analyzePart(*part, check_cancelled);
+        }
+    }
+
+    size_t getNumSlices() const
+    {
+        std::lock_guard lock(mutex);
+        return slices.size();
+    }
+
+private:
+    const RangesInDataPart * takePartToAnalyze() TSA_REQUIRES(mutex)
+    {
+        return slices.size() < max_streams && next_part < parts.size() ? &parts[next_part++] : nullptr;
+    }
+
+    Item takeItem() TSA_REQUIRES(mutex)
+    {
+        Item item;
+        item.analyzed_count = std::exchange(analyzed_count, 0);
+        item.analyzed_rows = std::exchange(analyzed_rows, 0);
+        if (!slices.empty())
+        {
+            item.slice = std::move(slices.front());
+            slices.pop_front();
+        }
+        return item;
+    }
+
+    template <typename CheckCancelledCallback>
+    void analyzePart(const RangesInDataPart & part, const CheckCancelledCallback & check_cancelled)
+    {
+        check_cancelled();
+
+        UInt64 count = 0;
+        VectorWithMemoryTracking<TextIndexCountSlice> part_slices;
+        if (const size_t part_rows = part.data_part->rows_count)
+        {
+            const bool is_phrase = resolved->query->getSearchMode() == TextSearchMode::Phrase;
+            auto analyzed_part = std::make_shared<const AnalyzedPart>(part.data_part, *resolved, reader_settings);
+            if (auto rows = getRowsToCount(*analyzed_part->granule, *resolved->query))
+                part_slices = splitPart(part, analyzed_part, *rows, is_phrase, max_streams, rows_of_all_parts);
+            else
+                count = countInSlice(*analyzed_part, RowsRange(0, part_rows - 1), *resolved, reader_settings, check_cancelled);
+        }
+
+        std::lock_guard lock(mutex);
+        analyzed_count += count;
+        if (part_slices.empty())
+            analyzed_rows += part.getRowsCount();
+        std::ranges::move(part_slices, std::back_inserter(slices));
+    }
+
+    const RangesInDataParts parts;
+    const std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved;
+    const MergeTreeReaderSettings reader_settings;
+    const size_t max_streams;
+    size_t rows_of_all_parts = 0;
+
+    mutable std::mutex mutex;
+    size_t next_part TSA_GUARDED_BY(mutex) = 0;
+    DequeWithMemoryTracking<TextIndexCountSlice> slices TSA_GUARDED_BY(mutex);
+    UInt64 analyzed_count TSA_GUARDED_BY(mutex) = 0;
+    size_t analyzed_rows TSA_GUARDED_BY(mutex) = 0;
+};
+
+/// Emits a chunk with a single `count()` aggregate state for each item of the queue.
 class TextIndexCountSource : public ISource
 {
 public:
-    struct State
-    {
-        /// The count and the selected rows of the parts counted by the analysis.
-        UInt64 analyzed_count = 0;
-        size_t analyzed_rows = 0;
-        VectorWithMemoryTracking<TextIndexCountSlice> slices;
-        /// The first item of the queue is `analyzed_count`, the slices follow it.
-        std::atomic<size_t> next_item{0};
-    };
-    using StatePtr = std::shared_ptr<State>;
-
     TextIndexCountSource(
         SharedHeader header,
-        StatePtr state_,
+        std::shared_ptr<TextIndexCountQueue> queue_,
         std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved_,
         MergeTreeReaderSettings reader_settings_,
         QueryStatusPtr query_status_)
         : ISource(std::move(header), /*enable_auto_progress=*/ false)
-        , state(std::move(state_))
+        , queue(std::move(queue_))
         , resolved(std::move(resolved_))
         , reader_settings(std::move(reader_settings_))
         , query_status(std::move(query_status_))
@@ -624,29 +733,30 @@ public:
 protected:
     Chunk generate() override
     {
-        auto component_guard = Coordination::setCurrentComponent("TextIndexCountSource::generate");
-
-        const size_t item_idx = state->next_item.fetch_add(1);
-        if (item_idx > state->slices.size())
+        if (is_finished)
             return {};
 
-        UInt64 count = state->analyzed_count;
-        size_t selected_rows = state->analyzed_rows;
-
-        if (item_idx > 0)
+        auto component_guard = Coordination::setCurrentComponent("TextIndexCountSource::generate");
+        auto check_cancelled = [this]
         {
-            auto check_cancelled = [this]
-            {
-                if (isCancelled())
-                    throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
-                if (query_status)
-                    query_status->checkTimeLimit();
-            };
+            if (isCancelled())
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
+            if (query_status)
+                query_status->checkTimeLimit();
+        };
 
-            /// The last slice of a part releases the postings folded for the whole part.
-            const auto slice = std::move(state->slices[item_idx - 1]);
-            count = countInSlice(*slice.part, slice.rows, *resolved, reader_settings, check_cancelled);
-            selected_rows = slice.selected_rows;
+        const auto item = queue->getNextItem(check_cancelled);
+        UInt64 count = item.analyzed_count;
+        size_t selected_rows = item.analyzed_rows;
+
+        if (item.slice)
+        {
+            count += countInSlice(*item.slice->part, item.slice->rows, *resolved, reader_settings, check_cancelled);
+            selected_rows += item.slice->selected_rows;
+        }
+        else
+        {
+            is_finished = true;
         }
 
         /// Report the rows of the selected ranges as processed instead of the one-row output chunk,
@@ -657,10 +767,11 @@ protected:
     }
 
 private:
-    StatePtr state;
+    std::shared_ptr<TextIndexCountQueue> queue;
     std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved;
     MergeTreeReaderSettings reader_settings;
     QueryStatusPtr query_status;
+    bool is_finished = false;
 };
 
 SharedHeader makeCountHeader(const String & count_column_name)
@@ -689,63 +800,34 @@ ReadFromTextIndexCount::ReadFromTextIndexCount(
 void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto component_guard = Coordination::setCurrentComponent("ReadFromTextIndexCount::initializePipeline");
-    auto state = std::make_shared<TextIndexCountSource::State>();
-
     const size_t max_streams = std::max<size_t>(1, num_streams);
     const size_t total_rows = parts.getRowsCountAllParts();
-
-    size_t rows_of_all_parts = 0;
-    for (const auto & part : parts)
-        rows_of_all_parts += part.data_part->rows_count;
+    auto queue = std::make_shared<TextIndexCountQueue>(parts, resolved, reader_settings, max_streams);
 
     /// The dictionaries give most of the counts, and more streams than one only pay off if postings have to be read.
-    /// So the parts are analyzed before the pipeline is built, in parallel like in the analysis of the other indexes.
+    /// So the parts are analyzed before the pipeline is built until there is a slice for each stream, in parallel
+    /// like in the analysis of the other indexes. The sources analyze the rest.
     const auto & query_settings = resolved->condition->getContext()->getSettingsRef();
     size_t num_threads = std::min(max_streams, parts.size());
     if (query_settings[Setting::max_threads_for_indexes])
         num_threads = std::min<size_t>(num_threads, query_settings[Setting::max_threads_for_indexes]);
 
-    const bool is_phrase = resolved->query->getSearchMode() == TextSearchMode::Phrase;
-
-    std::mutex mutex;
-    const bool use_concurrency_control = query_settings[Setting::use_concurrency_control] && query_settings[Setting::use_concurrency_control_for_indexes];
-    MergeTreeDataSelectExecutor::processPartsInParallel(parts.size(), num_threads, use_concurrency_control, [&](size_t part_idx)
+    auto check_cancelled = [&]
     {
-        auto check_cancelled = [&]
-        {
-            if (settings.process_list_element)
-                settings.process_list_element->checkTimeLimit();
-        };
-        check_cancelled();
+        if (settings.process_list_element)
+            settings.process_list_element->checkTimeLimit();
+    };
 
-        const auto & part = parts[part_idx];
-        const size_t part_rows = part.data_part->rows_count;
-        UInt64 count = 0;
-        VectorWithMemoryTracking<TextIndexCountSlice> slices;
+    const bool use_concurrency_control = query_settings[Setting::use_concurrency_control] && query_settings[Setting::use_concurrency_control_for_indexes];
+    MergeTreeDataSelectExecutor::processPartsInParallel(
+        parts.size(), num_threads, use_concurrency_control, [&](size_t) { return queue->analyzeNextPart(check_cancelled); });
 
-        if (part_rows > 0)
-        {
-            auto analyzed_part = std::make_shared<const AnalyzedPart>(part.data_part, *resolved, reader_settings);
-            if (auto rows = getRowsToCount(*analyzed_part->granule, *resolved->query))
-                slices = splitPart(part, analyzed_part, *rows, is_phrase, max_streams, rows_of_all_parts);
-            else
-                count = countInSlice(*analyzed_part, RowsRange(0, part_rows - 1), *resolved, reader_settings, check_cancelled);
-        }
-
-        std::lock_guard lock(mutex);
-        state->analyzed_count += count;
-        if (slices.empty())
-            state->analyzed_rows += part.getRowsCount();
-        std::ranges::move(slices, std::back_inserter(state->slices));
-        return true;
-    });
-
-    const size_t streams = std::clamp<size_t>(state->slices.size(), 1, max_streams);
+    const size_t streams = std::clamp<size_t>(queue->getNumSlices(), 1, max_streams);
 
     Pipes pipes;
     for (size_t i = 0; i < streams; ++i)
     {
-        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), state, resolved, reader_settings, settings.process_list_element);
+        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), queue, resolved, reader_settings, settings.process_list_element);
 
         if (i == 0)
             source->addTotalRowsApprox(total_rows);

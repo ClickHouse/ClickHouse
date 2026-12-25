@@ -22,6 +22,7 @@ SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_none;
+DROP TABLE IF EXISTS tab_many_parts;
 DROP TABLE IF EXISTS tab_phrase;
 DROP TABLE IF EXISTS tab_phrase_one_block;
 
@@ -147,6 +148,42 @@ SELECT 'all three, one stream', count() FROM tab WHERE hasAllTokens(text, ['half
 SELECT 'normal read all three', count() FROM tab WHERE hasAllTokens(text, ['half', 'third', 'seventh']) SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
 
+-- The parts are analyzed while the pipeline is built only until each stream has a slice, and the sources analyze the rest.
+-- `half` and `third` have many blocks of postings in the even partitions and one block in each of the odd ones, so the
+-- odd parts are counted by the analysis.
+CREATE TABLE tab_many_parts
+(
+    p UInt64,
+    id UInt64,
+    text String,
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'pfor', posting_list_block_size = 1000) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id PARTITION BY p
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+SYSTEM STOP MERGES tab_many_parts;
+
+INSERT INTO tab_many_parts SELECT number % 20 AS p, number, concat(
+    'every',
+    if(p % 2 = 0 ? intDiv(number, 20) % 2 = 0 : intDiv(number, 20) % 20 = 0, ' half', ''),
+    if(p % 2 = 0 ? intDiv(number, 20) % 3 = 0 : intDiv(number, 20) % 30 = 0, ' third', ''))
+FROM numbers(200000);
+
+SELECT 'many parts';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_many_parts WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'all, one stream', count() FROM tab_many_parts WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_many_parts';
+SELECT 'all', count() FROM tab_many_parts WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_many_parts';
+SELECT 'any, one stream', count() FROM tab_many_parts WHERE hasAnyTokens(text, ['half', 'third']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_many_parts';
+SELECT 'any', count() FROM tab_many_parts WHERE hasAnyTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_many_parts';
+SELECT 'normal read all', count() FROM tab_many_parts WHERE hasAllTokens(text, ['half', 'third']) SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT 'normal read any', count() FROM tab_many_parts WHERE hasAnyTokens(text, ['half', 'third']) SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+-- The rows of each part are reported once.
+SYSTEM FLUSH LOGS query_log;
+SELECT groupUniqArray(read_rows), count() FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05401_many_parts';
+
 CREATE TABLE tab_none
 (
     id UInt64,
@@ -231,5 +268,6 @@ SELECT 'normal read repeated token', count() FROM tab_phrase_one_block WHERE has
 
 DROP TABLE tab;
 DROP TABLE tab_none;
+DROP TABLE tab_many_parts;
 DROP TABLE tab_phrase;
 DROP TABLE tab_phrase_one_block;
