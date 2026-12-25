@@ -2166,15 +2166,18 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
     {
         case TypeIndex::Nullable:
         {
+            /// Older servers, such as 26.10, cannot cast a literal that mixes tuples with NULL to `Array(Nullable(Tuple(...)))`.
+            const auto & nested_type = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+            if (!isDecimal(nested_type))
+                return false;
+
             const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
             if (nullable_column.isNullAt(row))
             {
                 result = Field();
                 return true;
             }
-            return tryGetFieldWithDecimalsAsText(
-                nullable_column.getNestedColumnPtr(), row, assert_cast<const DataTypeNullable &>(*type).getNestedType(),
-                date_time_as_numbers, result);
+            return tryGetFieldWithDecimalsAsText(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
         }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
