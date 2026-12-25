@@ -74,8 +74,7 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///  17 - The inner "samples" and "recent samples" tables have the setting `min_bytes_for_declared_zstd_tail`: their parts smaller
-///       than 1 GiB are written with `LZ4` in place of the final `ZSTD` of the declared codecs.
+///  17 - The inner "samples" and "recent samples" tables have the setting `min_bytes_for_declared_zstd_tail`, 1 GiB by default.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -155,8 +154,7 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
-    /// The first version setting `min_bytes_for_declared_zstd_tail` for the inner "samples" and "recent samples" tables
-    /// (see the version history above).
+    /// The first version with `min_bytes_for_declared_zstd_tail` in the inner "samples" and "recent samples" tables.
     constexpr UInt64 MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS = 17;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.

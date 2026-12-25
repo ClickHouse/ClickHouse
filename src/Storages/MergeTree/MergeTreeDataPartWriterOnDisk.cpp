@@ -786,8 +786,7 @@ void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
     }
 }
 
-/// The declared codec with `LZ4` in place of its last stage if that is `ZSTD`, also inside `FirstApplicable` and `Multiple`.
-/// `FirstApplicable` still selects the same alternative: both codecs are applicable to every data type.
+/// `LZ4` and `ZSTD` are applicable to every data type, so `FirstApplicable` selects the same alternative after the replacement.
 static ASTPtr replaceZSTDTailWithLZ4(const ASTPtr & element)
 {
     const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);

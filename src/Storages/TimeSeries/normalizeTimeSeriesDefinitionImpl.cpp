@@ -649,8 +649,7 @@ namespace
         return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level)));
     }
 
-    /// The value of `min_bytes_for_declared_zstd_tail` generated for the inner samples tables: a smaller part is likely
-    /// to be merged again soon.
+    /// For the inner samples tables: a smaller part is likely to be merged again soon.
     constexpr UInt64 MIN_BYTES_FOR_DECLARED_ZSTD_TAIL = 1024 * 1024 * 1024;
 
     /// Parses a codec written as `CODEC(...)`, e.g. `CODEC(ALP, ZSTD(3))`: the form the registry of the histogram elements uses.

@@ -245,7 +245,6 @@ struct MergeTreeWriterSettings
     float max_memory_ratio_to_activate_adaptive_write_buffer{};
     bool compress_per_column_in_compact_parts{};
     bool compress_per_substream_in_compact_parts{};
-    /// See `IMergeTreeDataPart::declared_zstd_tail_is_lz4`.
     bool write_declared_zstd_tail_as_lz4 = false;
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;

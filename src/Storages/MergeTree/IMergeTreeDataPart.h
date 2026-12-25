@@ -779,7 +779,6 @@ public:
     /// The optional second line of `default_compression_codec.txt`, see `declared_zstd_tail_is_lz4`.
     static constexpr auto DECLARED_ZSTD_TAIL_IS_LZ4 = "DECLARED_ZSTD_TAIL_IS_LZ4";
 
-    /// Writes the content of `default_compression_codec.txt`.
     void writeDefaultCompressionCodec(WriteBuffer & out, const CompressionCodecPtr & codec) const;
 
     /// "delete-on-destroy.txt" is deprecated. It is no longer being created, only is removed.
