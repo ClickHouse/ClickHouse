@@ -574,13 +574,13 @@ struct SettingFieldMultiEnum final
     ValueType value;
     bool changed = false;
 
-    explicit SettingFieldMultiEnum(ValueType v = ValueType{}) : value{v} {}
+    explicit SettingFieldMultiEnum(ValueType v = ValueType{}) : value{std::move(v)} {}
     explicit SettingFieldMultiEnum(EnumType e) : value{e} {}
     explicit SettingFieldMultiEnum(const Field & f) : value(parseValueFromString(f.safeGet<String>())) {}
     SettingFieldMultiEnum(const SettingFieldMultiEnum &) = default;
     SettingFieldMultiEnum & operator=(const SettingFieldMultiEnum &) = default;
 
-    SettingFieldMultiEnum & operator= (ValueType x) { changed = true; value = x; return *this; }
+    SettingFieldMultiEnum & operator= (ValueType x) { changed = true; value = std::move(x); return *this; }
     SettingFieldMultiEnum & operator= (const Field & x) { parseFromString(x.safeGet<String>()); return *this; }
 
     [[nodiscard]] bool isChanged() const { return changed; }
@@ -661,9 +661,9 @@ struct SettingFieldTimezone final
     explicit SettingFieldTimezone(const char * str) : value(validatedTimezone(str)) {}
     explicit SettingFieldTimezone(const Field & f) : value(validatedTimezone(f.safeGet<String>())) {}
     SettingFieldTimezone(const SettingFieldTimezone &) = default;
-    SettingFieldTimezone & operator=(const SettingFieldTimezone &) = default;
+    SettingFieldTimezone & operator=(const SettingFieldTimezone & other);
 
-    SettingFieldTimezone & operator =(std::string_view str) { value = validatedTimezone(str); changed = true; return *this; }
+    SettingFieldTimezone & operator =(std::string_view str) { assignValue(validatedTimezone(str)); changed = true; return *this; }
     SettingFieldTimezone & operator =(const String & str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const char * str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
@@ -680,7 +680,12 @@ struct SettingFieldTimezone final
     void writeBinary(WriteBuffer & out) const;
     void readBinary(ReadBuffer & in);
 
+    /// Incremented after the value of any `SettingFieldTimezone` changes.
+    static UInt64 getValueVersion();
+
 private:
+    void assignValue(std::string_view new_value);
+
     /// The canonical name of the time zone, or an exception if there is no such time zone.
     /// An empty name stays empty: it stands for the time zone of the server.
     static String validatedTimezone(std::string_view tz_str);
