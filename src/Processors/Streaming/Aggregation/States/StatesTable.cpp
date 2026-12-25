@@ -12,6 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Common/ColumnsHashing.h>
+#include <Common/HashTable/HashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -148,6 +149,28 @@ void mergeRowsIntoStates(const StreamingAggregationParams & params, const Column
     }
 }
 
+Chunk finalizeUpdatedStates(const StreamingAggregationParams & params, const Columns & columns, const RowStates & row_states, Arena & arena)
+{
+    const auto [key_columns, raw_key_columns] = materializeColumns(columns, params.key_positions, materializeKeyColumn);
+    auto result_columns = params.finalized_header.cloneEmptyColumns();
+    HashSet<UInt64> seen_states;
+
+    for (size_t row = 0; row < row_states.size(); ++row)
+    {
+        const bool is_first_row_of_key = seen_states.insert(reinterpret_cast<UInt64>(row_states[row])).second;
+        if (!is_first_row_of_key)
+            continue;
+
+        for (size_t i = 0; i < params.keys.size(); ++i)
+            result_columns[i]->insertFrom(*raw_key_columns[i], row);
+
+        for (size_t i = 0; i < params.aggregates.size(); ++i)
+            params.aggregates[i].function->insertMergeResultInto(row_states[row] + params.states_layout.state_offsets[i], *result_columns[params.keys.size() + i], &arena);
+    }
+
+    return Chunk(std::move(result_columns), seen_states.size());
+}
+
 MutableColumns makeStatesColumns(const StreamingAggregationParams & params, const ArenaPtr & arena, size_t rows)
 {
     auto columns = params.states_header.cloneEmptyColumns();
@@ -267,7 +290,16 @@ void StatesTable::addStates(const Columns & columns, size_t rows)
     mergeRowsIntoStates(params, columns, row_states_buffer, *arena);
 }
 
-Chunks StatesTable::convertToChunks()
+Chunk StatesTable::updateStatesAndFinalize(const Columns & columns, size_t rows)
+{
+    if (rows == 0)
+        return Chunk(params.finalized_header.cloneEmptyColumns(), 0);
+
+    addRows(columns, rows);
+    return finalizeUpdatedStates(params, columns, row_states_buffer, *arena);
+}
+
+Chunks StatesTable::convertToStatesChunks()
 {
     chassert(arena);
     keys_counter->decrement(per_key_groups.size());
