@@ -1,6 +1,8 @@
--- The fast `MODIFY TTL` path must not shift valid positive TTL bounds into a range entirely before the
--- epoch: a full recalculation stores `max = 0` for such a range, while the shifted bounds would keep a
--- negative `max`, which makes a subsequent TTL extension drop the whole part before evaluating the new TTL.
+-- The fast `MODIFY TTL` path does not shift valid positive TTL bounds into a range entirely before the
+-- epoch: such a part is recalculated in full, so its stored bounds are exactly what the new expression produces
+-- (a negative `max`, as it is stored for TTL times before 1970).
+-- Those bounds are expired, so a subsequent TTL extension drops the whole part before evaluating the new TTL,
+-- the same as it does for a part whose expired bounds are after 1970.
 
 SET alter_sync = 2, mutations_sync = 2;
 

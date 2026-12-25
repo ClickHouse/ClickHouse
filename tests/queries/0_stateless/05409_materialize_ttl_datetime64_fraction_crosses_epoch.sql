@@ -2,6 +2,9 @@
 -- offsets. A fractional `DateTime64` is truncated toward zero when it is converted to those bounds, so the
 -- shift is not exact when the value crosses the epoch: an expiry of `-1.5` seconds is stored as `-1`, but
 -- adding two seconds gives `0.5`, which is stored as `0` (the non-expiring sentinel), not `1`.
+-- A part whose stored `max` is not positive is not eligible for the shift. With
+-- `materialize_ttl_recalculate_only = 0` its old bounds (`max = -1`) are already expired, so the part is dropped
+-- before the new TTL is evaluated, the same as any part whose old bounds are expired.
 
 SET alter_sync = 2, mutations_sync = 2;
 
