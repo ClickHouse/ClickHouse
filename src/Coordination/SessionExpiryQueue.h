@@ -34,7 +34,7 @@ private:
     static int64_t getNowMilliseconds()
     {
         using namespace std::chrono;
-        return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
     }
 
     /// Round time to the next expiration interval. The result used as a key for
