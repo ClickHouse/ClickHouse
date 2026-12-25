@@ -7336,7 +7336,8 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
     }
 
     for (const auto & projection : metadata.projections)
-        ProjectionDescription::getProjectionFromAST(projection.definition_ast, columns, &metadata.partition_key, context);
+        ProjectionDescription::getProjectionFromAST(
+            projection.definition_ast, columns, &metadata.partition_key, context, LoadingStrictnessLevel::ATTACH, &metadata);
 }
 
 }
