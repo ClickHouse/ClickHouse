@@ -126,6 +126,6 @@ SELECT
         = anyIf(ProfileEvents['FunctionExecute'], endsWith(log_comment, '_1')) AS same_function_executions,
     anyIf(ProfileEvents['ShortCircuitArgumentsReordered'], endsWith(log_comment, '_1')) > 0 AS reordered
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05401_%'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND match(log_comment, '^05401_[a-z_]+_[01]$')
 GROUP BY name
 ORDER BY name;
