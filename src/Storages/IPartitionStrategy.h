@@ -23,15 +23,11 @@ struct IPartitionStrategy
         std::string column_name;
     };
 
-    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    IPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_);
 
     virtual ~IPartitionStrategy() = default;
 
-    /// Rebuilt on every call if non-deterministic. A sink calls it once and reuses the result for all its chunks,
-    /// so a stateful function keeps its state across the chunks of one INSERT.
-    [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions() const = 0;
-
-    [[nodiscard]] ColumnPtr computePartitionKey(const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const;
+    virtual ColumnPtr computePartitionKey(const Chunk & chunk) const = 0;
 
     virtual std::string getPathForRead(const std::string & prefix) = 0;
     virtual std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) = 0;
@@ -50,8 +46,8 @@ struct IPartitionStrategy
 
     virtual Block getFormatHeader() { return sample_block; }
 
-    [[nodiscard]] NamesAndTypesList getPartitionColumns() const;
-    [[nodiscard]] const KeyDescription & getPartitionKeyDescription() const;
+    NamesAndTypesList getPartitionColumns() const;
+    const KeyDescription & getPartitionKeyDescription() const;
 
     PartitionExpressionActionsAndColumnName getPartitionExpressionActions(ASTPtr & expression_ast) const;
 
@@ -96,9 +92,9 @@ struct PartitionStrategyFactory
  */
 struct WildcardPartitionStrategy : IPartitionStrategy
 {
-    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    WildcardPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    ColumnPtr computePartitionKey(const Chunk & chunk) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 };
@@ -111,14 +107,14 @@ struct WildcardPartitionStrategy : IPartitionStrategy
 struct HiveStylePartitionStrategy : IPartitionStrategy
 {
     HiveStylePartitionStrategy(
-        const KeyDescription & partition_key_description_,
+        KeyDescription partition_key_description_,
         const Block & sample_block_,
         ContextPtr context_,
         const std::string & file_format_,
         bool partition_columns_in_data_file_,
         const std::string & compression_method_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    ColumnPtr computePartitionKey(const Chunk & chunk) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 

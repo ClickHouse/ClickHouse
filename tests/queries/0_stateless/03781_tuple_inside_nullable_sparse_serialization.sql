@@ -2,9 +2,6 @@
 
 SET enable_multiple_prewhere_read_steps = 0;
 
--- `ColumnsCache` creates the null maps of the columns it stores, which is visible in `dumpColumnStructure`.
-SET use_columns_cache = 0;
-
 SET enable_nullable_tuple_type = 1;
 
 DROP TABLE IF EXISTS nullable_tuple_sparse;
@@ -58,7 +55,7 @@ CREATE TABLE test_structure (
     t Nullable(Tuple(x UInt32, y UInt64)),
     PRIMARY KEY ()
 ) ENGINE = MergeTree
-SETTINGS ratio_of_defaults_for_sparse_serialization = 0, nullable_serialization_version = 'allow_sparse', min_bytes_for_wide_part = 0, index_granularity = 8192;
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0, nullable_serialization_version = 'allow_sparse', min_bytes_for_wide_part = 0;
 
 INSERT INTO test_structure
 SELECT number % 3 == 0 ? (number, number * 123456789) : NULL
@@ -72,7 +69,7 @@ CREATE TABLE test_structure_2 (
     t Nullable(Tuple(x UInt32, y UInt64)),
     PRIMARY KEY ()
 ) ENGINE = MergeTree
-SETTINGS ratio_of_defaults_for_sparse_serialization = 0, nullable_serialization_version = 'allow_sparse', min_bytes_for_wide_part = 0, index_granularity = 8192;
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0, nullable_serialization_version = 'allow_sparse', min_bytes_for_wide_part = 0;
 
 INSERT INTO test_structure_2
 SELECT number % 3 == 0 ? (number, number * 123456789) : (0, 0)

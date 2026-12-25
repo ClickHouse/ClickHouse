@@ -111,8 +111,8 @@ done
 echo "$PRESIGNED_LOGGED"
 
 # A setting that is not in the list is left alone, even when its value looks like a presigned URL.
-$CLICKHOUSE_CLIENT -q "SELECT value FROM system.settings WHERE name = 'query_cache_tag'
-    SETTINGS query_cache_tag = 'https://h/f?X-Amz-Signature=$PRESIGNED_CANARY'"
+$CLICKHOUSE_CLIENT -q "SELECT value FROM system.settings WHERE name = 'log_comment'
+    SETTINGS log_comment = 'https://h/f?X-Amz-Signature=$PRESIGNED_CANARY'"
 
 # `getSetting` reads the same value as `system.settings`, so it must hide the same secret. A setting
 # profile is what makes this matter: the secret is put there by an administrator, and the user the
@@ -134,6 +134,3 @@ $CLICKHOUSE_CLIENT -q "SELECT getSetting('s3_base') SETTINGS s3_base = 's3://buc
 
 $CLICKHOUSE_CLIENT -q "DROP USER $GS_USER"
 $CLICKHOUSE_CLIENT -q "DROP SETTINGS PROFILE $GS_PROFILE"
-
-# `sig` is the signature of an Azure SAS, also when its name is percent-encoded; the other SAS fields stay visible.
-$CLICKHOUSE_CLIENT -q "SELECT getSetting('url_base') SETTINGS url_base = 'https://a.blob.core.windows.net/c/d?sp=r&sig=c05056sas&%73ig=c05056sas&design=x'"

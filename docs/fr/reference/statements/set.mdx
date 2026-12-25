@@ -28,14 +28,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-La valeur d’un paramètre de type `Map`, tel que [additional&#95;table&#95;filters](/fr/reference/settings/session-settings/additional#additional_table_filters), s’écrit soit entre accolades, soit sous la forme d’un appel à la fonction [map](/fr/reference/functions/regular-functions/tuple-map-functions#map). Dans les deux cas, les clés et les valeurs sont des littéraux de chaîne.
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

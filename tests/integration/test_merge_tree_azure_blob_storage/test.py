@@ -46,7 +46,6 @@ def generate_cluster_def(port):
                 <min_upload_part_size>100000</min_upload_part_size>
                 <max_single_download_retries>10</max_single_download_retries>
                 <max_single_read_retries>10</max_single_read_retries>
-                <persistent_removal_log>true</persistent_removal_log>
             </blob_storage_disk>
             <hdd>
                 <type>local</type>
@@ -85,7 +84,6 @@ def cluster():
                 path,
             ],
             with_azurite=True,
-            stay_alive=True,
         )
         logging.info("Starting cluster...")
         cluster.start()
@@ -162,9 +160,7 @@ def test_read_after_cache_is_wiped(cluster):
 
 def test_simple_insert_select(cluster):
     node = cluster.instances[NODE_NAME]
-    # The test counts the blobs of the separate files of a part. On object storage a small part
-    # would otherwise be written in packed storage, as a single blob.
-    create_table(node, TABLE_NAME, min_bytes_for_full_part_storage=0)
+    create_table(node, TABLE_NAME)
 
     values = "('2021-11-13',3,'hello')"
     azure_query(node, f"INSERT INTO {TABLE_NAME} VALUES {values}")
@@ -677,70 +673,6 @@ def test_endpoint_new_container(cluster):
     assert 10 == int(node.query("SELECT count() FROM test"))
 
 
-def test_endpoint_host_filter_on_restart(cluster):
-    # A query-created disk is checked against `remote_url_allow_hosts`. As for S3, a table loaded from
-    # existing metadata is kept with a warning when its host is no longer allowed; a new one is rejected.
-    node = cluster.instances[NODE_NAME]
-    port = cluster.azurite_port
-    allow_hosts_config = "/etc/clickhouse-server/config.d/remote_url_allow_hosts.xml"
-
-    def azure_disk(container):
-        return f"""disk(
-    type = azure_blob_storage,
-    endpoint = 'http://azurite1:{port}/devstoreaccount1/{container}/data_prefix',
-    endpoint_contains_account_name = 'true',
-    account_name = 'devstoreaccount1',
-    account_key = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==')"""
-
-    azure_query(
-        node,
-        f"""
-    DROP TABLE IF EXISTS test_host_filter SYNC;
-
-    CREATE TABLE test_host_filter (a Int32)
-    ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = {azure_disk('cont4')};
-
-    INSERT INTO test_host_filter SELECT number FROM numbers(10);
-    """,
-    )
-
-    try:
-        node.replace_config(
-            allow_hosts_config,
-            "<clickhouse><remote_url_allow_hosts><host>blocked.invalid</host></remote_url_allow_hosts></clickhouse>",
-        )
-        node.restart_clickhouse()
-        assert 10 == int(node.query("SELECT count() FROM test_host_filter"))
-        assert node.contains_in_log("is not allowed by `remote_url_allow_hosts`")
-        assert 1 == int(
-            node.query(
-                f"SELECT count() FROM system.warnings WHERE message LIKE '%remote_url_allow_hosts%' AND message LIKE '%azurite1:{port}%'"
-            )
-        )
-        error = node.query_and_get_error(
-            f"CREATE TABLE test_host_filter_new (a Int32) ENGINE = MergeTree() ORDER BY tuple() SETTINGS disk = {azure_disk('cont5')}"
-        )
-        assert "UNACCEPTABLE_URL" in error, error
-
-        # An identical definition reuses the disk loaded from metadata with only a warning, so it is checked.
-        error = node.query_and_get_error(
-            f"CREATE TABLE test_host_filter_reuse (a Int32) ENGINE = MergeTree() ORDER BY tuple() SETTINGS disk = {azure_disk('cont4')}"
-        )
-        assert "UNACCEPTABLE_URL" in error, error
-
-        # A short ATTACH reuses the disk of its stored definition, so it is not checked.
-        node.query("DETACH TABLE test_host_filter")
-        node.query("ATTACH TABLE test_host_filter")
-        assert 10 == int(node.query("SELECT count() FROM test_host_filter"))
-    finally:
-        node.exec_in_container(["rm", "-f", allow_hosts_config])
-        node.restart_clickhouse()
-
-    assert 10 == int(node.query("SELECT count() FROM test_host_filter"))
-    node.query("DROP TABLE test_host_filter SYNC")
-
-
 def test_reject_zero_min_upload_part_size_in_disk_config(cluster):
     # Regression test for https://github.com/ClickHouse/ClickHouse/issues/81282:
     # an Azure disk with min_upload_part_size = 0 used to reach BufferAllocationPolicy
@@ -868,9 +800,6 @@ def get_azure_client(container_name, port):
     return blob_service_client.get_container_client(container_name)
 
 
-BROKEN_PART_ERROR = "is broken and needs manual correction"
-
-
 def test_azure_broken_parts(cluster):
     node = cluster.instances[NODE_NAME]
     account_name = "devstoreaccount1"
@@ -918,10 +847,6 @@ def test_azure_broken_parts(cluster):
     client = get_azure_client(container_name, port)
     client.delete_blob(remote_path)
 
-    try_0_before = int(node.count_in_log("at try 0 with retryable error"))
-    try_1_before = int(node.count_in_log("at try 1 with retryable error"))
-    broken_before = int(node.count_in_log(BROKEN_PART_ERROR))
-
     azure_query(node, "DETACH TABLE t_azure_broken_parts")
     azure_query(node, "ATTACH TABLE t_azure_broken_parts")
 
@@ -934,10 +859,3 @@ def test_azure_broken_parts(cluster):
     ).strip()
 
     assert int(result) == 1
-
-    # A deleted blob answers 404, so both attempts before the part is given up on are
-    # absorbed and logged; these deltas fail if the Azure not-found arm stops matching.
-    # The part is reported through the detach path only, not as needing correction.
-    assert int(node.count_in_log("at try 0 with retryable error")) > try_0_before
-    assert int(node.count_in_log("at try 1 with retryable error")) > try_1_before
-    assert int(node.count_in_log(BROKEN_PART_ERROR)) == broken_before

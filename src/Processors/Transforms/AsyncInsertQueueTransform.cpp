@@ -153,9 +153,7 @@ AsyncInsertQueueTransform::~AsyncInsertQueueTransform()
         }
         catch (...)
         {
-            /// A killed query reports its own exception, which the fallback pipeline only repeats.
-            const auto process_list_elem = context->getProcessListElementSafe();
-            tryLogCurrentException(logger, "", process_list_elem && process_list_elem->isKilled() ? LogsLevel::debug : LogsLevel::error);
+            tryLogCurrentException(logger);
         }
     }
 }
@@ -176,7 +174,7 @@ void AsyncInsertQueueTransform::startFallback()
     fallback_executor->start();
 }
 
-void AsyncInsertQueueTransform::fallBack()
+void AsyncInsertQueueTransform::disqualify(Chunk chunk)
 {
     queued_eligible = false;
     held = nullptr;
@@ -188,11 +186,6 @@ void AsyncInsertQueueTransform::fallBack()
         fallback_executor->push(std::move(pending.front()));
         pending.pop_front();
     }
-}
-
-void AsyncInsertQueueTransform::disqualify(Chunk chunk)
-{
-    fallBack();
     fallback_executor->push(std::move(chunk));
 }
 
@@ -218,6 +211,7 @@ void AsyncInsertQueueTransform::onConsume(Chunk chunk)
         const size_t estimated_bytes = estimateMaterializedBytes(chunk.getColumns(), chunk.getNumRows());
         if (estimated_bytes > max_data_size)
         {
+            /// Logged apart from the reasons below: only this one rejects before the expansion.
             LOG_DEBUG(
                 logger,
                 "INSERT ... SELECT will be executed synchronously (reason: estimated block size {} exceeds "
@@ -227,9 +221,28 @@ void AsyncInsertQueueTransform::onConsume(Chunk chunk)
             return;
         }
 
-        /// Held as is: only a diverted block is materialized, so a fallback receives the chunks unchanged.
-        pending.push_back(std::move(chunk));
-        held = &pending.back();
+        /// Preserve chunk info across materialization, same as the pass-through chunks above and below.
+        auto chunk_infos = std::move(chunk.getChunkInfos());
+        auto block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
+        materializeBlockInplace(block);
+        Chunk materialized(block.getColumns(), block.rows());
+        materialized.setChunkInfos(std::move(chunk_infos));
+
+        /// The estimate is per value, so a column of varying-width values can still overshoot.
+        if (const size_t materialized_bytes = block.bytes(); materialized_bytes > max_data_size)
+        {
+            LOG_DEBUG(
+                logger,
+                "INSERT ... SELECT will be executed synchronously (reason: materialized block size {} exceeds "
+                "async_insert_max_data_size {}, estimated {})",
+                materialized_bytes, max_data_size, estimated_bytes);
+            disqualify(std::move(materialized));
+        }
+        else
+        {
+            pending.push_back(std::move(materialized));
+            held = &pending.back();
+        }
         return;
     }
 
@@ -255,13 +268,13 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
 {
     if (held)
     {
-        auto block = getInputPort().getHeader().cloneWithColumns(held->getColumns());
-        materializeBlockInplace(block);
+        auto block = getInputPort().getHeader().cloneWithColumns(held->detachColumns());
+        held = nullptr;
+        pending.clear();
 
         /// Defensive: a killed or timed-out SELECT is normally cancelled before this runs, so its
-        /// buffered block is never written. Guard anyway, and never write a result the SELECT
+        /// buffered block never reaches the queue. Guard anyway, and never divert a result the SELECT
         /// did not finish (a `break`-mode timeout ends it cleanly, unlike a KILL or `throw`).
-        /// Checked after the expansion, so nothing slow runs between the check and either write.
         if (auto process_list_elem = context->getProcessListElement())
         {
             process_list_elem->throwIfKilled();
@@ -271,23 +284,6 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
         if (isCancelled())
             return {};
 
-        /// The estimate is per value, so a column of varying-width values can still overshoot.
-        if (const size_t materialized_bytes = block.bytes(); materialized_bytes > max_data_size)
-        {
-            LOG_DEBUG(
-                logger,
-                "INSERT ... SELECT will be executed synchronously (reason: materialized block size {} exceeds "
-                "async_insert_max_data_size {})",
-                materialized_bytes, max_data_size);
-            block.clear();
-            fallBack();
-            fallback_executor->finish();
-            return {};
-        }
-
-        held = nullptr;
-        pending.clear();
-
         auto async_query = query_ast->clone();
         auto & async_insert_query = async_query->as<ASTInsertQuery &>();
         /// `preprocessInsertQuery` rejects an empty format and a plain `INSERT ... SELECT` carries none.
@@ -296,14 +292,6 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
         for (const auto & name : insert_column_names)
             async_insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(name));
         auto result = queue->pushQueryWithBlock(async_query, std::move(block), context);
-
-        /// Report the queued size in `X-ClickHouse-Summary`, as an insert with inlined data does.
-        if (auto progress_callback = context->getProgressCallback())
-        {
-            Progress accepted_progress;
-            accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
-            progress_callback(accepted_progress);
-        }
 
         /// The queue owns the block, and the flush relocks the table under a fresh query id, so it
         /// cannot join the reader group of this query: a share lock kept across the wait below lets an

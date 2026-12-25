@@ -1,6 +1,0 @@
-without NAMED COLLECTION
-local: the grant NAMED COLLECTION ON s3_conn
-on cluster: the grant NAMED COLLECTION ON s3_conn
-with NAMED COLLECTION
-local: 42
-on cluster: 42

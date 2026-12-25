@@ -81,7 +81,7 @@ AggregateFunctionPtr createAggregateFunctionTimeseriesWithValueType(const std::s
 
     if (isDateTime64(timestamp_type))
     {
-        const UInt32 column_timestamp_scale = boost::dynamic_pointer_cast<const DataTypeDateTime64>(timestamp_type)->getScale();
+        const UInt32 column_timestamp_scale = std::dynamic_pointer_cast<const DataTypeDateTime64>(timestamp_type)->getScale();
         return createAggregateFunctionTimeseriesWithTypes<DateTime64, ValueType>(
             name, parameters, std::max(column_timestamp_scale, parameters_scale), column_timestamp_scale, make_function);
     }

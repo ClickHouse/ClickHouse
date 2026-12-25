@@ -1,6 +1,5 @@
 #pragma once
 #include <Processors/IAccumulatingTransform.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 
@@ -16,7 +15,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class MergingAggregatedTransform final : public IAccumulatingTransform
 {
 public:
-    MergingAggregatedTransform(SharedHeader header_, const Aggregator::Params & params_, bool final_, const GroupingSetsParamsList & grouping_sets_params, size_t output_streams_ = 1);
+    MergingAggregatedTransform(SharedHeader header_, Aggregator::Params params_, bool final_, GroupingSetsParamsList grouping_sets_params, size_t output_streams_ = 1);
 
     ~MergingAggregatedTransform() override;
 
@@ -37,10 +36,9 @@ private:
         ExpressionActionsPtr reordering_key_columns_actions;
         ExpressionActionsPtr creating_missing_keys_actions;
         AggregatingTransformParamsPtr params;
-        bool has_nullable_keys = false;
     };
 
-    using GroupingSets = VectorWithMemoryTracking<GroupingSet>;
+    using GroupingSets = std::vector<GroupingSet>;
     GroupingSets grouping_sets;
 
     UInt64 total_input_rows = 0;

@@ -7,7 +7,6 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/AutoUpgrade.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/BasicBlock.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/BuiltinGCs.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/BundleAttributes.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Comdat.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ConstantFold.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ConstantFPRange.cpp
@@ -15,6 +14,7 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/ConstantRangeList.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Constants.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ConvergenceVerifier.cpp
+    ${LLVM_SOURCE_DIR}/lib/IR/Core.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/CycleInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DataLayout.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DebugInfo.cpp
@@ -28,6 +28,7 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/DIExpressionOptimizer.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Dominators.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DroppedVariableStats.cpp
+    ${LLVM_SOURCE_DIR}/lib/IR/DroppedVariableStatsIR.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/EHPersonalities.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/FPEnv.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Function.cpp
@@ -59,7 +60,6 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/PassManager.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/PassRegistry.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/PassTimingInfo.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/PatternMatch.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/PrintPasses.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ProfDataUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ProfileSummary.cpp
@@ -71,6 +71,7 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/Statepoint.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/StructuralHash.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Type.cpp
+    ${LLVM_SOURCE_DIR}/lib/IR/TypedPointerType.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/TypeFinder.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Use.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/User.cpp
@@ -78,6 +79,5 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/ValueSymbolTable.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/VectorTypeUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Verifier.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/VerifierAMDGPU.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/VFABIDemangler.cpp
 )

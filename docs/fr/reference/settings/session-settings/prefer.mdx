@@ -80,9 +80,9 @@ Résultat :
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.5"},{"label": "16744704"},{"label": "Préférer des blocs de taille maximale pour le tri externe afin de réduire l’utilisation mémoire lors de la fusion."}]}]} />
 
-Taille de bloc préférée, en octets, pour les fichiers de déversement des opérations externes `ORDER BY`, `DISTINCT` et `LIMIT BY`, ainsi que pour les blocs renvoyés par la fusion de ces fichiers. Des blocs plus petits réduisent l’utilisation mémoire lors de la fusion des fichiers de déversement.
+Taille de bloc préférée, en octets, pour les fichiers de déversement utilisés par les opérations externes `ORDER BY` et `DISTINCT`. Des blocs plus petits réduisent l’utilisation mémoire lors de la fusion des fichiers de déversement.
 
-La taille de bloc est estimée à partir de la taille moyenne des lignes, et un bloc conserve au moins 128 lignes : les blocs contenant des lignes volumineuses peuvent donc dépasser cette cible. Définissez ce paramètre sur `0` pour dimensionner les blocs uniquement en fonction de la limite de lignes.
+La taille de bloc est estimée à partir de la taille moyenne des lignes : les blocs contenant des lignes exceptionnellement volumineuses peuvent donc dépasser cette cible. Définissez ce paramètre sur `0` pour dimensionner les blocs uniquement en fonction de la limite de lignes.
 
 ## prefer_global_in_and_join {#prefer_global_in_and_join}
 
