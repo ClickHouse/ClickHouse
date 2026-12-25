@@ -394,6 +394,11 @@ UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, 
     SipHash hash;
 
     hash.update(join_step.getSerializationName());
+    /// Runtime filters can reduce the same scan to a few build rows in an `ALL` join while a
+    /// `SEMI` join needs the whole input. Sharing that estimate can reverse the build side of
+    /// the latter. Keep the statistics separate without changing how Auto-PR matches plans.
+    if (!for_autopr_plan_matching)
+        hash.update(join_step.getJoinOperator().strictness);
     for (const auto & condition : join_step.getJoinOperator().expression)
     {
         auto [op, lhs, rhs] = condition.asBinaryPredicate();
