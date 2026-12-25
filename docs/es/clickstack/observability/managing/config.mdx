@@ -82,6 +82,8 @@ Las credenciales de API son independientes de la clave de API de ingesta disponi
 
 **Exportar a Terraform** está marcado como **Experimental**. Seleccione los tipos de recurso que desea incluir y utilice **Download import file** para añadirlos a un proyecto de Terraform. La interfaz de usuario muestra el comando para generar la configuración de los recursos con el provider de ClickHouse. Las conexiones gestionadas por la plataforma se exportan como locals de solo referencia.
 
+Se exportan las alertas de las búsquedas guardadas y de los paneles del panel de control. Los archivos que contengan una alerta de panel requieren la versión 3.28.0 o posterior del Proveedor de Terraform de ClickHouse. No se exportan las alertas del Explorador de Gráficos, ni tampoco las alertas de panel cuyo panel no tenga un nombre único y no vacío dentro de su panel de control. La configuración generada para una alerta de panel asigna valores literales a `dashboard_id` y `tile_id`: reemplácelos por referencias al recurso `clickhouse_clickstack_dashboard` antes de aplicarla.
+
 ### Configurar IA generativa {#generative-ai}
 
 Use **Configurar IA generativa** para activar o desactivar las funcionalidades de IA generativa del servicio, entre ellas el Asistente de IA para gráficos del Explorador de Gráficos y los [Cuadernos con IA](/es/clickstack/observability/notebooks).
@@ -99,7 +101,7 @@ Abra **configuración del equipo → ajuste de consulta** para ajustar cómo con
 | **Search Row Limit**                  | Limita el número de filas devueltas por consulta en la página Búsqueda y en los paneles del cuadro de mando de búsqueda.                      |
 | **Query Timeout (seconds)**           | Establece el tiempo máximo de ejecución de una consulta.                                                                                      |
 | **Max Rows to Read (METADATA ONLY)**  | Limita el número de filas de la tabla que escanean las consultas de metadata.                                                                 |
-| **Filter Keys Fetch Limit**           | Controla cuántas claves de filtro se recuperan al seleccionar **More filters** en la página Búsqueda.                                         |
+| **Filter Keys Fetch Limit**           | Establece cuántas claves recupera la barra lateral de filtros de la página Búsqueda para cada columna `Map`. El valor predeterminado es 100.  |
 | **Field Metadata Queries**            | Controla si la aplicación recupera de ClickHouse la metadata de los campos.                                                                   |
 | **Parallelize Queries When Possible** | Permite que las consultas por ventanas que cumplan los requisitos se ejecuten en paralelo. Esto puede aumentar la carga máxima en ClickHouse. |
 

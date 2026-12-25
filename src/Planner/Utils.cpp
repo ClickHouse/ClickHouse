@@ -10,6 +10,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/transformTypesRecursively.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -48,6 +51,7 @@
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -58,6 +62,9 @@
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <deque>
+#include <unordered_map>
 
 namespace DB
 {
@@ -150,6 +157,83 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
     return common_header;
 }
 
+namespace
+{
+
+/// `equals` ignores a `Decimal` precision and a captured time zone, which a CAST between `equals` types only relabels;
+/// a leaf that differs in anything else, `JSON` included (its CAST can re-parse the values), keeps the branch's type
+/// for the whole column.
+DataTypePtr adoptCommonLeaf(const DataTypePtr & left, const DataTypePtr & right)
+{
+    if (WhichDataType(left).isDateTimeOrDateTime64())
+    {
+        const auto * left_zone = dynamic_cast<const TimezoneMixin *>(left.get());
+        const auto * right_zone = dynamic_cast<const TimezoneMixin *>(right.get());
+        if (left->getName() == right->getName() && left_zone && right_zone
+            && left_zone->getTimeZone().getTimeZone() == right_zone->getTimeZone().getTimeZone())
+            return left;
+        return right->equals(*left) ? right : nullptr;
+    }
+    if (isDecimal(left))
+        return left->getName() == right->getName() ? left : (right->equals(*left) ? right : nullptr);
+    return left->getName() == right->getName() ? left : nullptr;
+}
+
+/// A CAST between two `Variant` types matches their alternatives by name.
+bool changesVariant(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    if (branch_type.get() == target_type.get())
+        return false;
+    if (isVariant(branch_type))
+        return true;
+    for (size_t i = 0; i < branch_type->getNumberOfChildren(); ++i)
+        if (changesVariant(branch_type->getChild(i), target_type->getChild(i)))
+            return true;
+    return false;
+}
+
+DataTypePtr getBranchTargetType(const DataTypePtr & branch_type, const DataTypePtr & common_type)
+{
+    auto target = replaceNestedTypesInPair(branch_type, common_type, adoptCommonLeaf);
+    return target && !changesVariant(branch_type, target) ? target : branch_type;
+}
+
+/// Collect a type together with all its nested types, in pre-order.
+DataTypes flattenTypeTree(const DataTypePtr & type)
+{
+    DataTypes result;
+    forEachInTypeTree(*type, [&](const IDataType & node) { result.push_back(node.getPtr()); });
+    return result;
+}
+
+/// IDataType::equals() ignores the canUnsignedBeSigned flag of DataTypeUInt64. A CAST converts a whole
+/// column, so it cannot drop the flag on one nested type and add it on another.
+bool convertingToCommonHeaderOnlyStripsSupertypeFlags(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    /// Anything equals() can see is already converted by makeConvertingActions.
+    if (!branch_type->equals(*target_type))
+        return false;
+
+    DataTypes branch_types = flattenTypeTree(branch_type);
+    DataTypes target_types = flattenTypeTree(target_type);
+    if (branch_types.size() != target_types.size())
+        return false;
+
+    bool strips = false;
+    bool adds = false;
+    for (size_t i = 0; i < branch_types.size(); ++i)
+    {
+        const bool branch_flagged = isUInt64ThatCanBeInt64(branch_types[i]);
+        const bool target_flagged = isUInt64ThatCanBeInt64(target_types[i]);
+        strips |= branch_flagged && !target_flagged;
+        adds |= target_flagged && !branch_flagged;
+    }
+
+    return strips && !adds;
+}
+
+}
+
 void addConvertingToCommonHeaderActionsIfNeeded(
     VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> & query_plans,
     const Block & union_common_header,
@@ -160,17 +244,61 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     for (size_t i = 0; i < queries_size; ++i)
     {
         auto & query_node_plan = query_plans[i];
-        if (blocksHaveEqualStructure(*query_node_plan->getCurrentHeader(), union_common_header))
+        const auto & plan_header = *query_node_plan->getCurrentHeader();
+
+        Block target_header = union_common_header;
+        VectorWithMemoryTracking<size_t> positions_to_cast;
+        if (plan_header.columns() == target_header.columns())
+        {
+            for (size_t position = 0; position < target_header.columns(); ++position)
+            {
+                const auto & branch = plan_header.getByPosition(position);
+                auto & target = target_header.getByPosition(position);
+                if (branch.type.get() == target.type.get() || !branch.type->equals(*target.type))
+                    continue;
+
+                /// `blocksHaveEqualStructure` and `makeConvertingActions` do not see the canUnsignedBeSigned flag.
+                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(branch.type, target.type))
+                {
+                    positions_to_cast.push_back(position);
+                    continue;
+                }
+
+                auto adopted = getBranchTargetType(branch.type, target.type);
+                if (adopted.get() != branch.type.get())
+                {
+                    target.type = adopted;
+                    positions_to_cast.push_back(position);
+                }
+                else
+                {
+                    target.type = branch.type;
+                }
+            }
+        }
+
+        if (blocksHaveEqualStructure(plan_header, target_header) && positions_to_cast.empty())
             continue;
 
         auto actions_dag = ActionsDAG::makeConvertingActions(
-            query_node_plan->getCurrentHeader()->getColumnsWithTypeAndName(),
-            union_common_header.getColumnsWithTypeAndName(),
+            plan_header.getColumnsWithTypeAndName(),
+            target_header.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
             context,
             false /*ignore_constant_values*/,
             false /*add_cast_columns*/,
             nullptr /*new_names*/);
+
+        auto & outputs = actions_dag.getOutputs();
+        for (size_t position : positions_to_cast)
+        {
+            const auto & target = target_header.getByPosition(position);
+            if (outputs[position]->result_type.get() == target.type.get())
+                continue;
+            const auto & cast_node = actions_dag.addCast(*outputs[position], target.type, {}, context);
+            outputs[position] = &actions_dag.addAlias(cast_node, target.name);
+        }
+
         auto converting_step = std::make_unique<ExpressionStep>(query_node_plan->getCurrentHeader(), std::move(actions_dag));
         converting_step->setStepDescription("Conversion before UNION");
         query_node_plan->addStep(std::move(converting_step));
@@ -347,7 +475,7 @@ std::pair<ActionsDAG, CorrelatedSubtrees> buildActionsDAGFromExpressionNode(
     const QueryTreeNodePtr & expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     bool use_column_identifier_as_action_node_name)
 {
     ActionsDAG action_dag(input_columns);
@@ -831,12 +959,12 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         table_expression_required_names_without_filter.insert(table_expression_names.begin(), table_expression_names.end());
     }
 
-    collectSourceColumns(filter_query_tree, planner_context, false /*keep_alias_columns*/);
+    collectSourceColumns(filter_query_tree, planner_context, /*keep_alias_columns=*/ false, /*select_added_columns=*/ false);
     collectSets(filter_query_tree, *planner_context);
 
     ActionsDAG filter_actions_dag;
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
     auto [expression_nodes, correlated_subtrees] = actions_visitor.visit(filter_actions_dag, filter_query_tree);
     correlated_subtrees.assertEmpty("in row-policy and additional table filters");
@@ -874,6 +1002,55 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
     return additional_result_filter_ast;
+}
+
+bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)
+{
+    /// Inputs are matched to the header columns by name and position, as `ActionsDAG::updateHeader` does,
+    /// so a header with duplicate names gets one input per column.
+    std::unordered_map<std::string_view, std::deque<const ActionsDAG::Node *>> inputs_by_name;
+    for (const auto * input : dag.getInputs())
+        inputs_by_name[input->result_name].push_back(input);
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    outputs.reserve(header.columns() + 1);
+    bool filter_node_is_header_column = false;
+    for (const auto & column : header)
+    {
+        auto & inputs = inputs_by_name[column.name];
+        const ActionsDAG::Node * input = nullptr;
+        if (inputs.empty())
+        {
+            input = &dag.addInput(column.name, column.type);
+        }
+        else
+        {
+            input = inputs.front();
+            inputs.pop_front();
+        }
+
+        filter_node_is_header_column |= input == filter_node;
+        outputs.push_back(input);
+    }
+
+    if (!filter_node_is_header_column)
+    {
+        /// `FilterStep` finds the filter column by name, so a computed filter must not share its name
+        /// with a header column, e.g. a column aliased `greater(a, b)` next to the filter `a > b`.
+        if (header.has(filter_node->result_name))
+        {
+            size_t suffix = 0;
+            String unique_name = "__filter_0";
+            while (header.has(unique_name))
+                unique_name = "__filter_" + std::to_string(++suffix);
+            filter_node = &dag.addAlias(*filter_node, std::move(unique_name));
+        }
+        outputs.push_back(filter_node);
+    }
+
+    filter_column_name = filter_node->result_name;
+    dag.getOutputs() = std::move(outputs);
+    return !filter_node_is_header_column;
 }
 
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets)
@@ -940,6 +1117,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
     auto * node = query_plan.getRootNode();
     /// `arrayJoin` can make the result empty, so the plan is kept from the topmost such step.
     QueryPlan::Node * changes_number_of_rows = nullptr;
+    bool ignored_changes_number_of_rows = false;
     while (true)
     {
         if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
@@ -952,11 +1130,21 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
             const auto & params = aggregation->getParams();
-            bool always_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (always_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            {
+                ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
+            }
+            /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
+            /// but an ignored step above could have removed that row.
+            bool always_one_row = keyless_one_row
+                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                    && std::ranges::any_of(
+                        aggregation->getGroupingSetsParamsList(),
+                        [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
             if (always_one_row)
             {
                 /// Subquery will always produce at least one row.

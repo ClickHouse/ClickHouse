@@ -69,6 +69,12 @@ public:
 
     String getName() const override { return nested_func_name + "Tuple"; }
 
+    void checkAllowedBySettings(const Settings & settings) const override
+    {
+        for (const auto & nested : nested_functions)
+            nested->checkAllowedBySettings(settings);
+    }
+
     bool isVersioned() const override;
     size_t getDefaultVersion() const override;
     size_t getVersionFromRevision(size_t revision) const override;
@@ -114,6 +120,8 @@ public:
         const UInt8 * null_map,
         Arena * arena,
         ssize_t if_argument_pos = -1) const override;
+    /// Only if all nested functions have it: they are called with the same lookup table.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override;
     void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,
