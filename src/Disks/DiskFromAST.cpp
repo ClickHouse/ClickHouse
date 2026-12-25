@@ -675,6 +675,8 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
             return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::None:
         case ObjectStorageType::Local:
+        /// Keeps its data in a local filesystem cache, there is no remote source.
+        case ObjectStorageType::BorrowFromCache:
         case ObjectStorageType::Max:
             break;
     }

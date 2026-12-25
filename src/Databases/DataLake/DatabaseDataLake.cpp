@@ -1085,6 +1085,7 @@ static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type)
         case ObjectStorageType::None:
         case ObjectStorageType::Web:
         case ObjectStorageType::SFTP:
+        case ObjectStorageType::BorrowFromCache:
         case ObjectStorageType::Max:
             return DatabaseDataLakeStorageType::Other;
     }
