@@ -1520,8 +1520,16 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
         case TypeIndex::Float64:
             return "double";
         case TypeIndex::String:
-        case TypeIndex::UUID:
             return "string";
+        case TypeIndex::UUID:
+        {
+            Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
+            uuid_type->set("type", "fixed");
+            uuid_type->set("size", 16);
+            uuid_type->set("name", fmt::format("uuid_{}", field_id));
+            uuid_type->set("logicalType", "uuid");
+            return uuid_type;
+        }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
@@ -1853,7 +1861,7 @@ static std::vector<std::pair<String, String>> parseTransformAndColumnPairs(ASTPt
 }
 
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,

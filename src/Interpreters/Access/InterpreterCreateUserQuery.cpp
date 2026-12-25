@@ -8,6 +8,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Access/ReplicatedAccessStorage.h>
+#include <Access/Role.h>
 #include <Access/User.h>
 #include <Common/logger_useful.h>
 #include <Core/ServerSettings.h>
@@ -42,7 +43,7 @@ namespace
     void updateUserFromQueryImpl(
         User & user,
         const ASTCreateUserQuery & query,
-        const std::vector<AuthenticationData> authentication_methods,
+        const std::vector<AuthenticationData> & authentication_methods,
         const boost::intrusive_ptr<ASTUserNameWithHost> & override_name,
         const std::optional<RolesOrUsersSet> & override_roles,
         const std::optional<RolesOrUsersSet> & override_default_roles,
@@ -515,6 +516,22 @@ BlockIO InterpreterCreateUserQuery::execute()
 
         if (query.grantees)
             RolesOrUsersSet::throwIfAmbiguousNames(*query.grantees, access_control, names);
+
+        /// `GRANTEES` can name the users being created, so it is resolved after the insertion.
+        /// Check the other names here, otherwise an unknown name leaves the users created.
+        if (query.grantees && !query.grantees->id_mode)
+        {
+            for (const auto & grantee_names : {query.grantees->names, query.grantees->except_names})
+            {
+                if (!grantee_names)
+                    continue;
+                for (const auto & grantee_name : grantee_names->toStrings())
+                {
+                    if (std::find(names.begin(), names.end(), grantee_name) == names.end() && !access_control.find<User>(grantee_name))
+                        access_control.getID<Role>(grantee_name);
+                }
+            }
+        }
 
         std::vector<UUID> ids;
         if (query.or_replace)
