@@ -718,7 +718,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         result.sample_block.erase("_part_offset");
         result.sample_block.insert(std::move(new_column));
         result.with_parent_part_offset = true;
-        std::erase_if(result.required_columns, [](const String & s) { return s.contains("_part_offset"); });
+        std::erase(result.required_columns, "_part_offset");
     }
 
     /// Track whether projection stores _block_number/_block_offset from the parent table.
