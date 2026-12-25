@@ -1900,6 +1900,10 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
             {
                 ReadBufferFromMemory value_buf(value);
                 default_path_values_serialization->deserializeBinary(*shared_data_values, value_buf, getDefaultFormatSettings());
+                if (!value_buf.eof())
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The value of path '{}' in a serialized value of JSON column consumed {} bytes, but its size is {}",
+                        path, value_buf.count(), value_size);
             }
             else
             {
@@ -3340,6 +3344,8 @@ void ColumnObject::SortedPathsIterator::serializeCurrentValueBinary(
     if (column_object.default_path_values_serialization && current_path_type != PathType::TYPED)
     {
         auto [column, n] = getCurrentPathColumnAndRow();
+        if (!column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected NULL column in SortedPathsIterator for path '{}'", getCurrentPath());
         column_object.default_path_values_serialization->serializeBinary(*column, n, buf, getDefaultFormatSettings());
         return;
     }

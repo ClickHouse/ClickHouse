@@ -232,3 +232,19 @@ JSON(DEFAULT PATH TYPE Bool)	{'a':'Bool'}	1
 5
 {'k':'{"a":"1","b":"2"}'}
 (1,'{"a":"1","b":"2"}')
+[(1,1)]
+1	1
+1	1
+Array(JSON(DEFAULT PATH TYPE UInt64))
+hello	String
+{"a":true}	JSON(DEFAULT PATH TYPE Bool)
+{"a":true}	JSON(DEFAULT PATH TYPE Bool)
+{"a":"2024-01-01 00:00:00"}
+[1]
+{"a":true,"b":1}	{"a":1,"b":1}
+Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool))	1
+5	UInt64
+false
+true
+{"ab":2}
+['{"ab":2}','{}']

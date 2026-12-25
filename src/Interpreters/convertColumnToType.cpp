@@ -669,8 +669,7 @@ void normalizeBoolBytesInColumn(IColumn & column, const IDataType & type)
     {
         auto & data = assert_cast<ColumnUInt8 &>(column).getData();
         for (auto & v : data)
-            if (v > 1)
-                v = 1;
+            v = std::min<UInt8>(v, 1);
         return;
     }
 
@@ -755,9 +754,10 @@ ColumnPtr castSingleRowColumn(
     return castColumn(arg, to, InternalCastSettings{.format_settings = &format_settings})->convertToFullColumnIfConst();
 }
 
-/// Schema-aware column-native conversion for `JSON` (`DataTypeObject`) targets and containers holding them.
+/// Schema-aware column-native conversion for `JSON` (`DataTypeObject`) targets, `Dynamic` targets holding `JSON`,
+/// and structural containers (`Array`/`Tuple`/`Map`/`Variant`/`Nullable`) containing them.
 /// Going through an untyped `Field::Types::Object` loses per-path source types, `SKIP` policies, and
-/// `DEFAULT PATH TYPE` range/coercion checks, so delegate `Object` targets to column `CAST` instead.
+/// `DEFAULT PATH TYPE` range/coercion checks, so delegate `Object` conversions to column `CAST` / text parsing instead.
 std::optional<ColumnPtr> tryConvertObjectColumnNative(
     const ColumnPtr & full,
     const DataTypePtr & from,
@@ -767,7 +767,8 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
     bool convert_inexact_floats,
     const ContextPtr & context)
 {
-    if (!anyInTypeTree(*to, [](const IDataType & t) { return isObject(t); }))
+    auto has_object = [](const IDataType & t) { return isObject(t); };
+    if (!anyInTypeTree(*to, has_object) && !anyInTypeTree(*from, has_object))
         return std::nullopt;
 
     if (full->isNullAt(0))
@@ -792,12 +793,12 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
         if (!nested)
             return ColumnPtr{};
         auto null_map = ColumnUInt8::create(1, UInt8{0});
-        return ColumnNullable::create(std::move(nested), std::move(null_map));
+        return ColumnNullable::create(nested, std::move(null_map));
     }
 
     /// Unwrap `Nullable`/`Dynamic`/`Variant` sources to their active runtime type so direct `Object`
     /// targets and containers holding `Object` match consistently while non-`Object` sources (such as
-    /// `String` or scalars) keep the existing `Field` conversion & `TYPE_MISMATCH` diagnostics.
+    /// scalars) keep the existing `Field` conversion & `TYPE_MISMATCH` diagnostics.
     ColumnPtr active_col = full;
     DataTypePtr active_from = from;
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(active_col.get()))
@@ -811,22 +812,43 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
         active_from = std::move(unwrapped_from);
     }
 
+    auto normalize_bools = [](const ColumnPtr & col, const DataTypePtr & type) -> ColumnPtr
+    {
+        if (!hasRawBoolBytes(*col, *type))
+            return col;
+        auto mutable_res = type->createColumn();
+        mutable_res->insertFrom(*col, 0);
+        normalizeBoolBytesInColumn(*mutable_res, *type);
+        return mutable_res;
+    };
+
     if (isObject(to))
     {
-        if (!isObject(active_from))
-            return std::nullopt;
-
-        ColumnPtr res = (active_from->equals(*to) && active_from->getName() == to->getName())
-            ? active_col
-            : castSingleRowColumn(active_col, active_from, to, format_settings, context);
-        if (hasRawBoolBytes(*res, *to))
+        if (isObject(active_from))
         {
-            auto mutable_res = to->createColumn();
-            mutable_res->insertFrom(*res, 0);
-            normalizeBoolBytesInColumn(*mutable_res, *to);
-            res = std::move(mutable_res);
+            ColumnPtr res = (active_from->equals(*to) && active_from->getName() == to->getName())
+                ? active_col
+                : castSingleRowColumn(active_col, active_from, to, format_settings, context);
+            return normalize_bools(res, to);
         }
-        return res;
+
+        if (isStringOrFixedString(removeLowCardinality(active_from)))
+        {
+            auto parsed = parseStringForConversion(active_col->getDataAt(0), *to, format_settings);
+            if (!parsed)
+                return ColumnPtr{};
+            return ColumnPtr(std::move(parsed->column));
+        }
+
+        return std::nullopt;
+    }
+
+    if (isDynamic(to))
+    {
+        if (!anyInTypeTree(*active_from, has_object))
+            return std::nullopt;
+        ColumnPtr normalized = normalize_bools(active_col, active_from);
+        return castColumn({normalized, active_from, ""}, to)->convertToFullColumnIfConst();
     }
 
     if (const auto * to_array = typeid_cast<const DataTypeArray *>(to.get()))
@@ -896,8 +918,11 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
         return ColumnMap::create(std::move(conv));
     }
 
-    if (const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get()); to_variant && isObject(active_from))
+    if (const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get()))
     {
+        if (!anyInTypeTree(*active_from, has_object))
+            return std::nullopt;
+
         const auto & variants = to_variant->getVariants();
         auto wrap_in_variant = [&](size_t discr, const ColumnPtr & converted) -> ColumnPtr
         {
@@ -906,7 +931,14 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
             return res;
         };
 
-        /// Prefer exact type match first, then first convertible `Object` alternative.
+        auto is_object_or_dynamic_variant = [&](const DataTypePtr & variant_type)
+        {
+            return anyInTypeTree(*variant_type, has_object) || isDynamic(variant_type);
+        };
+
+        /// Match exact type first, then strict (lossless) conversion across Object/Dynamic alternatives,
+        /// then lossy conversion when `!strict` (prioritizing Object/Dynamic alternatives so e.g. `String`
+        /// sorting before `Tuple(..., JSON)` does not stringify a `Tuple(..., JSON)` source).
         for (size_t i = 0; i < variants.size(); ++i)
         {
             if (active_from->equals(*variants[i]) && active_from->getName() == variants[i]->getName())
@@ -917,10 +949,20 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
         }
         for (size_t i = 0; i < variants.size(); ++i)
         {
-            if (!isObject(variants[i]))
+            if (!is_object_or_dynamic_variant(variants[i]))
                 continue;
-            if (auto conv = tryConvertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, strict, convert_inexact_floats, context))
+            if (auto conv = tryConvertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, /*strict=*/true, /*convert_inexact_floats=*/false, context))
                 return wrap_in_variant(i, conv);
+        }
+        if (!strict)
+        {
+            for (size_t i = 0; i < variants.size(); ++i)
+            {
+                if (!is_object_or_dynamic_variant(variants[i]))
+                    continue;
+                if (auto conv = tryConvertColumnToTypeOrNull(*active_col, active_from, variants[i], format_settings, /*strict=*/false, convert_inexact_floats, context))
+                    return wrap_in_variant(i, conv);
+            }
         }
         return ColumnPtr{};
     }

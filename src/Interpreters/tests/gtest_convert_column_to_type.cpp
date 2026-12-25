@@ -5,6 +5,7 @@
 
 #include <Core/Field.h>
 #include <Columns/IColumn.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
@@ -13,6 +14,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
@@ -700,5 +702,56 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         const ColumnPtr conv_num = convertColumnToTypeOrThrow(*src_num, int64_type, variant_type);
         ASSERT_NE(conv_num, nullptr);
         EXPECT_EQ((*conv_num)[0], Field(UInt64(5)));
+    }
+
+    /// Variant(Array(JSON(DEFAULT PATH TYPE Bool)), UInt8) normalizes underlying Bool byte to 1
+    /// both from Array(JSON(DEFAULT PATH TYPE UInt8)) and from Array(JSON(DEFAULT PATH TYPE Bool)) with raw byte 2.
+    {
+        const auto arr_json_u8 = type_factory.get("Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))");
+        const auto arr_json_bool = type_factory.get("Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))");
+        const auto var_arr_bool = type_factory.get("Variant(Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)");
+
+        for (const auto & src_type : {arr_json_u8, arr_json_bool})
+        {
+            auto src = src_type->createColumn();
+            src->insert(Array{Object{{"a", UInt64(2)}, {"b", UInt64(2)}}});
+            const ColumnPtr converted = convertColumnToTypeOrThrow(*src, src_type, var_arr_bool);
+            ASSERT_NE(converted, nullptr);
+            const auto & var_col = assert_cast<const ColumnVariant &>(*converted);
+            const auto discr = var_col.globalDiscriminatorAt(0);
+            const auto & arr_col = assert_cast<const ColumnArray &>(var_col.getVariantByGlobalDiscriminator(discr));
+            const auto & obj_col = assert_cast<const ColumnObject &>(arr_col.getData());
+            EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*ColumnObject::getDefaultTypeDynamicPathValuesColumn(*obj_col.getDefaultTypeDynamicPathsPtrs().at("a"))).getData()[0], 1);
+            EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*obj_col.getSharedDataPathsAndDefaultTypeValues().second).getData()[0], 1);
+        }
+    }
+
+    /// Dynamic target preserves JSON(DEFAULT PATH TYPE Bool) schema and normalizes raw byte 2 to 1.
+    {
+        const auto dynamic_type = type_factory.get("Dynamic");
+        auto raw = json_bool->createColumn();
+        raw->insert(Object{{"a", UInt64(2)}, {"b", UInt64(2)}});
+        const ColumnPtr converted = convertColumnToTypeOrThrow(*raw, json_bool, dynamic_type);
+        ASSERT_NE(converted, nullptr);
+        const auto & dyn_col = assert_cast<const ColumnDynamic &>(*converted);
+        const auto discr = dyn_col.getVariantColumn().globalDiscriminatorAt(0);
+        EXPECT_EQ(dyn_col.getVariantInfo().variant_names[discr], json_bool->getName());
+        const auto & obj_col = assert_cast<const ColumnObject &>(dyn_col.getVariantColumn().getVariantByGlobalDiscriminator(discr));
+        EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*ColumnObject::getDefaultTypeDynamicPathValuesColumn(*obj_col.getDefaultTypeDynamicPathsPtrs().at("a"))).getData()[0], 1);
+        EXPECT_EQ(assert_cast<const ColumnUInt8 &>(*obj_col.getSharedDataPathsAndDefaultTypeValues().second).getData()[0], 1);
+    }
+
+    /// convertFieldToType honors type_json_use_partial_match_to_skip_paths_by_regexp for DPT JSON.
+    {
+        const auto json_skip_re = type_factory.get("JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP 'a')");
+        const Field src(Object{{"a", Int64(1)}, {"ab", Int64(2)}, {"c", Int64(3)}});
+
+        FormatSettings partial_settings;
+        partial_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp = true;
+        EXPECT_EQ(convertFieldToType(src, *json_skip_re, nullptr, partial_settings), Field(Object{{"c", Int64(3)}}));
+
+        FormatSettings full_settings;
+        full_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp = false;
+        EXPECT_EQ(convertFieldToType(src, *json_skip_re, nullptr, full_settings), Field(Object{{"ab", Int64(2)}, {"c", Int64(3)}}));
     }
 }

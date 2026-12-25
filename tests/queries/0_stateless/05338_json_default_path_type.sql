@@ -475,7 +475,51 @@ select j from values('j JSON(DEFAULT PATH TYPE UInt8)', 1); -- { serverError TYP
 select j from values('j JSON(DEFAULT PATH TYPE String)', CAST(CAST('{"a":1}' as JSON) as Dynamic));
 select j from values('j JSON(DEFAULT PATH TYPE UInt8)', CAST(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)) as Dynamic)); -- { serverError INCORRECT_DATA }
 select v from values('v Variant(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), UInt8)', CAST('{"a":1,"b":2}' as JSON), 5);
-select v from values('v Variant(JSON(DEFAULT PATH TYPE UInt8), UInt8)', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))); -- { serverError ARGUMENT_OUT_OF_BOUND }
+select v from values('v Variant(JSON(DEFAULT PATH TYPE UInt8), UInt8)', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))); -- { serverError TYPE_MISMATCH }
 select m from values('m Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', map('k', CAST('{"a":1,"b":2}' as JSON)));
 select m from values('m Map(String, JSON(DEFAULT PATH TYPE UInt8))', map('k', CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))); -- { serverError INCORRECT_DATA }
 select t from values('t Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String))', (1, CAST('{"a":1,"b":2}' as JSON)));
+-- Variant containing nested JSON containers must apply schema-aware conversion and Bool normalization.
+select arrayMap(x -> (toUInt8(x.a), toUInt8(x.b)), variantElement(v, 'Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')) from values('v Variant(Array(JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', [CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))]);
+select toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))'), 2).a), toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))'), 2).b) from values('v Variant(Tuple(UInt8, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', (1, CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))));
+select toUInt8(variantElement(v, 'Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')['k'].a), toUInt8(variantElement(v, 'Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool))')['k'].b) from values('v Variant(Map(String, JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Bool)), UInt8)', map('k', CAST('{"a":2,"b":2}' as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE UInt8))));
+select v from values('v Variant(Array(JSON(DEFAULT PATH TYPE UInt8)), UInt8)', [CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64))]); -- { serverError TYPE_MISMATCH }
+select variantType(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE UInt8)), Array(JSON(DEFAULT PATH TYPE UInt64)))', [CAST('{"a":1}' as JSON(DEFAULT PATH TYPE UInt64))]) settings allow_suspicious_variant_types = 1;
+select v, variantType(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), String)', 'hello', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8)));
+-- Dynamic target preserves JSON(DEFAULT PATH TYPE ...) schema.
+select d, dynamicType(d) from values('d Dynamic', CAST('{"a":true}' as JSON(DEFAULT PATH TYPE Bool)));
+-- INSERT VALUES with expression template deduction disabled preserves dynamic-path types (e.g. Date32) and Variant(Array(JSON)) Bool normalization.
+drop table if exists test_dpt_values_dyn;
+create table test_dpt_values_dyn (j JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=Memory;
+insert into test_dpt_values_dyn settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST(CAST('{"a":"2024-01-01"}' as JSON(a Date32)) as JSON));
+select j from test_dpt_values_dyn;
+drop table test_dpt_values_dyn;
+drop table if exists test_dpt_values_var;
+create table test_dpt_values_var (v Variant(Array(JSON(DEFAULT PATH TYPE Bool)), UInt8)) engine=Memory;
+insert into test_dpt_values_var settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values ([CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))]);
+select arrayMap(x -> toUInt8(x.a), variantElement(v, 'Array(JSON(DEFAULT PATH TYPE Bool))')) from test_dpt_values_var;
+drop table test_dpt_values_var;
+-- Field-only callers such as groupArrayInsertAt reject out-of-range DEFAULT PATH TYPE values.
+select groupArrayInsertAt(CAST('{"a":256}' as JSON(DEFAULT PATH TYPE UInt64)))(CAST('{"a":1}' as JSON(DEFAULT PATH TYPE UInt8)), 1); -- { serverError CANNOT_CONVERT_TYPE }
+-- replaceNestedTypesInPair preserves DEFAULT PATH TYPE across JOIN bool-key normalization and UNION ALL timezone adoption.
+drop table if exists test_dpt_join_bool1;
+drop table if exists test_dpt_join_bool2;
+create table test_dpt_join_bool1 (j JSON(a Bool, DEFAULT PATH TYPE UInt8)) engine=Memory;
+create table test_dpt_join_bool2 (j JSON(a UInt8, DEFAULT PATH TYPE UInt8)) engine=Memory;
+insert into test_dpt_join_bool1 values ('{"a":true,"b":1}');
+insert into test_dpt_join_bool2 values ('{"a":1,"b":1}'), ('{"a":2,"b":1}');
+select l.j, r.j from test_dpt_join_bool1 as l join test_dpt_join_bool2 as r on l.j = r.j;
+drop table test_dpt_join_bool1;
+drop table test_dpt_join_bool2;
+-- Variant with String sorting before Tuple(..., JSON) must pick Tuple(..., JSON), and non-Object scalar into Variant(JSON, String, UInt64) must pick UInt64.
+select variantType(v), toUInt8(tupleElement(variantElement(v, 'Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool))'), 2).a) from values('v Variant(String, Tuple(UInt8, JSON(DEFAULT PATH TYPE Bool)))', (1, CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))));
+select v, variantType(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), String, UInt64)', toUInt16(5));
+-- Non-Object INSERT VALUES preserves Bool literal tags into String columns.
+drop table if exists test_dpt_values_bool_str;
+create table test_dpt_values_bool_str (s String) engine=Memory;
+insert into test_dpt_values_bool_str settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (true), (false);
+select s from test_dpt_values_bool_str order by s;
+drop table test_dpt_values_bool_str;
+-- SKIP REGEXP honors type_json_use_partial_match_to_skip_paths_by_regexp = 0 in values() and anchors in Field-only callers.
+select j from values('j JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP \'a\')', CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64))) settings type_json_use_partial_match_to_skip_paths_by_regexp = 0;
+select groupArrayInsertAt(CAST('{"a":1,"ab":2}' as JSON(DEFAULT PATH TYPE Int64)))(CAST('{"a":3}' as JSON(DEFAULT PATH TYPE Int64, SKIP REGEXP '^a$')), 1);

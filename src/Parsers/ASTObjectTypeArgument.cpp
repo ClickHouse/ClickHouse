@@ -95,7 +95,8 @@ void ASTObjectTypeArgument::formatImpl(WriteBuffer & ostr, const FormatSettings 
     }
     else if (default_path_type)
     {
-        ostr << "DEFAULT PATH TYPE" << ' ';
+        std::string indent_str = settings.one_line ? "" : std::string(4 * frame.indent, ' ');
+        ostr << indent_str << "DEFAULT PATH TYPE" << ' ';
         default_path_type->format(ostr, settings, state, frame);
     }
 }
