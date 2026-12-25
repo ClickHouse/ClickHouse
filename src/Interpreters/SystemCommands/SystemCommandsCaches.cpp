@@ -292,6 +292,18 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     });
 #endif
 
+#if USE_DELTA_KERNEL_RS
+    factory.registerSimpleCommand(Type::CLEAR_DELTA_LAKE_METADATA_CACHE, AccessType::SYSTEM_DROP_DELTA_LAKE_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.system_context->clearDeltaLakeMetadataCache();
+    });
+#else
+    factory.registerCommand(Type::CLEAR_DELTA_LAKE_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_DELTA_LAKE_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Delta Lake");
+    });
+#endif
+
 #if USE_PARQUET
     factory.registerSimpleCommand(Type::CLEAR_PARQUET_METADATA_CACHE, AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
