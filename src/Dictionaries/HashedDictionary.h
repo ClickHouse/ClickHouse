@@ -1087,6 +1087,10 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
                 for (size_t i = 0; i < configuration.shards; ++i)
                     shards.emplace_back(dictionary_attribute);
             }
+
+            LOG_TRACE(log, "Using {} for {} attribute of {}",
+                HashedDictionaryMapType<dictionary_key_type, sparse, KeyType, MappedType<ValueType>, StoredType<ValueType>>::name,
+                dictionary_attribute.name, dictionary_name);
         };
 
         callOnDictionaryAttributeType(dictionary_attribute.underlying_type, type_call);

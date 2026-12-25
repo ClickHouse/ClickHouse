@@ -7,6 +7,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/PackedHashMap.h>
 
+#include <string_view>
 #include <type_traits>
 #include <variant>
 
@@ -147,6 +148,11 @@ struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Va
             PackedHashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
             HashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>,
         HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
+
+    /// For the log.
+    static constexpr std::string_view name = dictionary_key_type == DictionaryKeyType::Simple
+        ? (sizeof(Stored) < 8 ? "PackedHashMap" : "HashMap")
+        : "HashMapWithSavedHash";
 };
 
 /// The grower of the hash tables of SPARSE_HASHED.
@@ -174,6 +180,11 @@ struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Val
             PackedHashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>,
             HashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>>,
         HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashedDictionarySparseGrower>>;
+
+    /// For the log.
+    static constexpr std::string_view name = dictionary_key_type == DictionaryKeyType::Simple
+        ? (sizeof(Stored) <= 8 ? "PackedHashMap in the Robin Hood mode" : "HashMap in the Robin Hood mode")
+        : "HashMapWithSavedHash in the Robin Hood mode";
 };
 
 /// Unsigned integer of the given size in bytes.
