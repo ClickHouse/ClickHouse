@@ -1085,8 +1085,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
                 const bool interrupted = stream_control.isCancelRequested(cycle_epoch);
                 const bool after_interrupted = std::exchange(task.interrupted, interrupted);
 
-                /// An interrupted cycle says nothing about whether there are new files. Neither does the next one:
-                /// it can continue the old listing, from which the interrupted files are already taken.
+                /// The cycle after an interrupted one can continue the old listing, which does not return the interrupted files again.
                 if (has_new_files || interrupted || after_interrupted)
                 {
                     /// Reset the reschedule interval.
