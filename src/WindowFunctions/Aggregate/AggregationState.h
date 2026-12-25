@@ -6,7 +6,7 @@
 
 #include <WindowFunctions/Common/WindowArguments.h>
 
-#include <Columns/IColumn_fwd.h>
+#include <Columns/IColumn.h>
 
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
@@ -78,6 +78,23 @@ public:
             function_.insertMergeResultInto(place.data(), result, arena.get());
         else
             function_.insertResultInto(place.data(), result, arena.get());
+    }
+
+    /// Appends `rows` copies of the last value of `result`.
+    ALWAYS_INLINE void repeatLastResult(IColumn & result, Int64 rows)
+    {
+        if (rows <= 0)
+            return;
+
+        /// The size of a variable-size value, e.g. an aggregate function state, is not known here and can be megabytes.
+        const size_t units_per_copy = result.valuesHaveFixedSize()
+            ? 1 + result.sizeOfValueIfFixed() / CancellationBudget::bytes_per_unit
+            : CancellationBudget::units_per_check / 512;
+        for (Int64 row = 0; row < rows; ++row)
+        {
+            budget.chargeUnits(units_per_copy);
+            result.insertRangeFrom(result, result.size() - 1, 1);
+        }
     }
 
     [[nodiscard]] ConstAggregateDataPtr getData() const
