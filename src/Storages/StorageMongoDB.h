@@ -65,6 +65,7 @@ public:
     std::string getName() const override { return "MongoDB"; }
     bool isRemote() const override { return true; }
     bool isExternalDatabase() const override { return true; }
+    bool supportsColumnsWithDynamicStructure() const override { return true; }
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -80,6 +81,9 @@ public:
         size_t num_streams) override;
 
 private:
+    /// Whether MongoDB compares the stored values of the column as ClickHouse compares the values it reads.
+    bool isComparedByMongoDB(const ContextPtr & context, const ColumnNode & column) const;
+
     std::optional<BSON::Document> visitWhereConstant(
         const ContextPtr & context,
         const ConstantNode * const_node,

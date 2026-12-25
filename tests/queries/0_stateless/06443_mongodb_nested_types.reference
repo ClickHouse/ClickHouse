@@ -1,0 +1,149 @@
+--- The query of the issue 51929
+Row 1:
+──────
+name:          Riviera Caterer
+restaurant_id: 40356018
+cuisine:       American
+borough:       Brooklyn
+address:       ('2780',[-73.98242,40.579506],'Stillwell Avenue','11224')
+--- Tuple and Array(Tuple)
+1	('2780',[-73.98241999999999,40.579505],'Stillwell Avenue','11224')	[('2014-06-10 00:00:00','A',5),('2013-06-05 00:00:00','B',7)]
+2	('',[],NULL,'')	[]
+3	('',[],NULL,'')	[]
+4	('1007',[0,40.8],NULL,'')	[('1970-01-01 00:00:00','',0),('1970-01-01 00:00:00','',0),('1970-01-01 00:00:00','',2)]
+5	('469',[],NULL,'11225')	[]
+2780	-73.98241999999999	[5,7]	2780
+	0	[]	
+	0	[]	
+1007	0	[0,0,2]	1007
+469	0	[]	469
+--- LowCardinality, FixedString, IPv4, IPv6, Enum, Map
+1	a	['a']	616200	9.0.0.1	9.0.0.1	::1	b	{'a':1,'b':2}
+2	9	[]	616263	10.0.0.1	\N	2001:db8::1	a	{}
+3	10	['b','','9']	000000	10.0.0.2	\N	::ffff:1.2.3.4	a	{'a':0}
+4		[]	000000	0.0.0.0	\N	::	a	{}
+5		[]	000000	0.0.0.0	\N	::	a	{}
+--- Tuples in tuples and in arrays, tuples without names
+(1,('x',[1,2],0))
+[[(1,''),(0,'x')],[],[]]
+('1','x')
+(1,NULL,'x')	[(1.5,2.5),(0,0)]	(1,'2')
+--- Map
+{'x':[1,2],'y':[],'z':[]}
+{'x':(1,''),'y':(0,'z')}
+{'x':'{"a":1}','y':'{"b":"z"}'}
+[{'a':1,'b':2},{},{}]
+--- Other types
+-12345678901234567890123456789012345678901234567890	hello	\N	5\0\0
+--- JSON
+('array','Array(Nullable(Int64))')
+('bool','Bool')
+('date','DateTime64(9)')
+('document.a.b','String')
+('documents','Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))')
+('double','Float64')
+('far_date','String')
+('int32','Int64')
+('int64','Int64')
+('old_date','DateTime64(9)')
+('string','String')
+('timestamp','DateTime64(9)')
+2020-01-01 00:00:00.123000000	1969-12-31 23:59:58.500000000	2290-01-01T00:00:00.000Z	2020-01-01 00:00:00.000000000	4000000000	[1,2]	c
+['{"a":1}','{}','{}']	{"a":1,"b":{"c":"x","d":[1,2]}}	\N
+2020-01-01 00:00:00.123	1969-12-31T23:59:58.500Z
+DateTime64(9)	2020-01-01 00:00:00.123
+DateTime64(9)	2020-01-01 00:00:00.123
+{"a":1}
+--- Values that do not fit the type
+--- Filters: the rows from MongoDB and from a copy of the table
+address = ('2780', [-73.98241999999999, 40.579505], 'Stillwell Avenue', '11224')	[1]	[1]
+address != ('2780', [-73.98241999999999, 40.579505], 'Stillwell Avenue', '11224')	[2,3,4,5]	[2,3,4,5]
+address IN (('2780', [-73.98241999999999, 40.579505], 'Stillwell Avenue', '11224'))	[1]	[1]
+address.building = '2780'	[1]	[1]
+address.building IN ('2780', '469')	[1,5]	[1,5]
+empty(address.building)	[2,3]	[2,3]
+building = '2780'	[1]	[1]
+'2780' = building	[1]	[1]
+building IN ('2780', '469')	[1,5]	[1,5]
+building != '2780'	[2,3,4,5]	[2,3,4,5]
+notEmpty(building)	[1,4,5]	[1,4,5]
+length(grades) = 2	[1]	[1]
+lc = 'a'	[1]	[1]
+lc = '9'	[2]	[2]
+lc IN ('a', '9')	[1,2]	[1,2]
+lc NOT IN ('a', '9')	[3,4,5]	[3,4,5]
+lc != 'a'	[2,3,4,5]	[2,3,4,5]
+lc = ''	[4,5]	[4,5]
+lc > '10'	[1,2]	[1,2]
+empty(lc)	[4,5]	[4,5]
+upper_lc = 'A'	[1]	[1]
+notEmpty(upper_lc)	[1,2,3]	[1,2,3]
+alc = ['a']	[1]	[1]
+empty(alc)	[2,4,5]	[2,4,5]
+notEmpty(alc)	[1,3]	[1,3]
+fs = 'ab'	[1]	[1]
+fs != 'ab'	[2,3,4,5]	[2,3,4,5]
+ip = '10.0.0.1'	[2]	[2]
+'9.0.0.1' >= ip	[1,4,5]	[1,4,5]
+ip IN ('9.0.0.1', '10.0.0.1')	[1,2]	[1,2]
+isNull(n_ip)	[2,3,4,5]	[2,3,4,5]
+isNotNull(n_ip)	[1]	[1]
+ip6 = '::1'	[1]	[1]
+e = 'a'	[2,3,4,5]	[2,3,4,5]
+e IN ('b')	[1]	[1]
+m = map('a', 1, 'b', 2)	[1]	[1]
+m['a'] = 1	[1]	[1]
+empty(m)	[2,4,5]	[2,4,5]
+notEmpty(m)	[1,3]	[1,3]
+empty(j)	[2,3,4,5]	[2,3,4,5]
+notEmpty(j)	[1]	[1]
+j.a = 1	[1]	[1]
+_table = '{table}'	[1,2,3,4,5]	[1,2,3,4,5]
+_table != '{table}'	[]	[]
+_table IN ('{table}', 'x')	[1,2,3,4,5]	[1,2,3,4,5]
+notEmpty(_table)	[1,2,3,4,5]	[1,2,3,4,5]
+id = 1 AND ip = '9.0.0.1'	[1]	[1]
+id = 1 OR lc = '9'	[1,2]	[1,2]
+--- What was sent
+SELECT x FROM mongodb('127.0.0.1:PORT', 'db', 'numbers', '', '', 'x Int32, s String') WHERE s = 'row 3' LIMIT 1
+3
+{'filter': {'s': {'$eq': 'row 3'}}, 'limit': {'$numberLong': '1'}}
+SELECT x FROM mongodb('127.0.0.1:PORT', 'db', 'numbers', '', '', 'x Int32, s String') ORDER BY s DESC LIMIT 1
+9
+{'sort': {'s': -1}, 'limit': {'$numberLong': '1'}}
+SELECT id FROM texts WHERE lc = 'a' LIMIT 1 SETTINGS mongodb_throw_on_unsupported_query = 0
+1
+{}
+SELECT id FROM texts WHERE ip = '10.0.0.1' LIMIT 1 SETTINGS mongodb_throw_on_unsupported_query = 0
+2
+{}
+SELECT id FROM texts ORDER BY ip DESC LIMIT 1
+3
+{}
+SELECT id FROM texts ORDER BY lc DESC LIMIT 1 OFFSET 1
+2
+{}
+SELECT id FROM texts ORDER BY id DESC, ip LIMIT 1
+5
+{}
+SELECT id FROM texts ORDER BY upper_lc DESC LIMIT 1
+1
+{}
+SELECT id FROM texts ORDER BY _table, id LIMIT 1
+1
+{}
+SELECT id FROM restaurants ORDER BY address DESC LIMIT 1
+5
+{}
+SELECT id FROM restaurants ORDER BY building DESC LIMIT 1
+5
+{}
+SELECT id FROM restaurants ORDER BY address.building DESC LIMIT 1 SETTINGS mongodb_throw_on_unsupported_query = 0
+5
+{}
+--- Dictionary
+1	({'a':'1','b':'2'},'9.0.0.1')
+2	({},'10.0.0.1')
+3	({'a':''},'10.0.0.2')
+4	({},'0.0.0.0')
+5	({},'0.0.0.0')

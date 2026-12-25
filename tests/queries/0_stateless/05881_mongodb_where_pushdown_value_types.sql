@@ -16,7 +16,7 @@
 -- that a conversion happened. The column names carry the test number, so the logged query is found
 -- whatever else runs at the same time.
 
--- One conjunct per integer / float / date / tuple / null constant type. The casts keep each constant at
+-- One conjunct per integer / float / date / null constant type. The casts keep each constant at
 -- its column's own type, otherwise the comparison is rewritten before the storage sees it. The two
 -- values outside the Int32 range pin the width of the BSON number as well as its value.
 -- The two columns named `...lossy_05881` carry the types whose conversion is lossy today: UInt64 and
@@ -27,17 +27,16 @@
 SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c',
     'u16_05881 UInt16, u32_05881 UInt32, i8_05881 Int8, i16_05881 Int16, i64_05881 Int64,
      u64lossy_05881 UInt64, f32lossy_05881 Float32, d32_05881 Date32,
-     t_05881 Tuple(Int32, String), n_05881 Nullable(Int32)')
+     n_05881 Nullable(Int32)')
 WHERE u16_05881 = 7::UInt16 AND u32_05881 = 4000000000::UInt32
   AND i8_05881 = -1::Int8 AND i16_05881 = -2::Int16 AND i64_05881 = -3000000000::Int64
   AND u64lossy_05881 = 9::UInt64 AND f32lossy_05881 = 1.5::Float32
-  AND d32_05881 = '2020-01-01'::Date32 AND t_05881 = (1, 'a')
+  AND d32_05881 = '2020-01-01'::Date32
   AND n_05881 IN (CAST(NULL, 'Nullable(Int32)'), 1::Nullable(Int32))
 SETTINGS mongodb_throw_on_unsupported_query = 1; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 
 -- The MongoDB query the statement above produced: a 32 bit integer for UInt16 / Int8 / Int16, a 64 bit
--- integer for UInt32 / Int64, a date for Date32, an array for the tuple and the null value for the NULL
--- member of the IN list.
+-- integer for UInt32 / Int64, a date for Date32 and the null value for the NULL member of the IN list.
 SYSTEM FLUSH LOGS text_log;
 SELECT DISTINCT replaceRegexpAll(extract(message, '\\{.*\\}'),
     '("[a-z0-9]+lossy_05881" : \\{ "\\$eq" : )[-0-9.e+]+', '\\1<pushed down>')
@@ -54,3 +53,13 @@ SETTINGS mongodb_throw_on_unsupported_query = 1; -- { serverError NOT_IMPLEMENTE
 SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 'dec_05881 Decimal32(2)')
 WHERE dec_05881 = 1.5::Decimal32(2)
 SETTINGS mongodb_throw_on_unsupported_query = 0; -- { serverError NOT_IMPLEMENTED }
+
+-- A comparison with a `Tuple` column is not translated, because MongoDB does not compare a document as a
+-- tuple: the storage refuses it, or reads the whole collection when the restriction is switched off.
+SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 't_05881 Tuple(Int32, String)')
+WHERE t_05881 = (1, 'a')
+SETTINGS mongodb_throw_on_unsupported_query = 1; -- { serverError NOT_IMPLEMENTED }
+
+SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 't_05881 Tuple(Int32, String)')
+WHERE t_05881 = (1, 'a')
+SETTINGS mongodb_throw_on_unsupported_query = 0; -- { serverError ALL_CONNECTION_TRIES_FAILED }

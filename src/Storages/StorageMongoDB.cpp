@@ -26,7 +26,9 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <Formats/BSONTypes.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/convertFieldToType.h>
@@ -195,7 +197,7 @@ Pipe StorageMongoDB::read(
     /// The remote host filter lives as long as the server, so the source can keep a pointer to it.
     return Pipe(std::make_shared<MongoDBSource>(
         configuration.uri, configuration.collection, std::move(mongo_query), std::move(options),
-        std::make_shared<const Block>(std::move(sample_block)), max_block_size, &context->getRemoteHostFilter()));
+        std::make_shared<const Block>(std::move(sample_block)), max_block_size, &context->getRemoteHostFilter(), getFormatSettings(context)));
 }
 
 static String encodeString(const String & str)
@@ -503,6 +505,22 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
     return column;
 }
 
+bool StorageMongoDB::isComparedByMongoDB(const ContextPtr & context, const ColumnNode & column) const
+{
+    /// The documents do not have the virtual and the `ALIAS` columns.
+    const auto metadata = getInMemoryMetadataPtr(context, false);
+    if (getLocalOnlyColumnNames(metadata).contains(column.getColumnName()))
+        return false;
+
+    /// The value that is read from a document or converted from text is not the value that MongoDB compares.
+    return !anyInTypeTree(*column.getResultType(), [](const IDataType & type)
+    {
+        const WhichDataType which(type);
+        return which.isTuple() || which.isMap() || which.isObject() || which.isFixedString() || which.isIPv4() || which.isIPv6()
+            || which.isEnum() || which.isLowCardinality();
+    });
+}
+
 std::optional<BSON::Document> StorageMongoDB::visitWhereConstant(
     const ContextPtr & context,
     const ConstantNode * const_node,
@@ -646,7 +664,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
     if (argumnet_nodes.size() == 1)
     {
         const auto * column = getColumnNode(func->getArguments().getNodes().at(0), join_node, this->getStorageID());
-        if (!column)
+        if (!column || !isComparedByMongoDB(context, *column))
             return {};
 
         // Only these function can have exactly one argument and be passed to MongoDB.
@@ -675,7 +693,11 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_const = func->getArguments().getNodes().at(1)->as<ConstantNode>();
 
         if (left_column && right_const)
+        {
+            if (!isComparedByMongoDB(context, *left_column))
+                return {};
             return visitWhereFunctionArguments(left_column, right_const, func, false);
+        }
 
         /// We cannot invert "in" and "notIn" functions.
         if (func->getFunctionName() == "in" || func->getFunctionName() == "notIn")
@@ -685,7 +707,11 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_column = getColumnNode(func->getArguments().getNodes().at(1), join_node, getStorageID());
 
         if (left_const && right_column)
+        {
+            if (!isComparedByMongoDB(context, *right_column))
+                return {};
             return visitWhereFunctionArguments(right_column, left_const, func, true);
+        }
     }
 
     auto func_name = mongoFuncName(func->getFunctionName());
@@ -810,6 +836,7 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
     if (query_tree.hasOrderBy())
     {
         BSON::DocumentBuilder sort;
+        bool sorted_by_mongodb = true;
         for (const auto & child : query_tree.getOrderByNode()->getChildren())
         {
             if (const auto * sort_node = child->as<SortNode>())
@@ -818,7 +845,10 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
                     on_error(sort_node);
 
                 if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
+                {
+                    sorted_by_mongodb &= isComparedByMongoDB(context, *column);
                     sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
+                }
                 else
                     on_error(sort_node);
             }
@@ -826,7 +856,12 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
                 on_error(sort_node);
         }
 
-        if (!sort.empty())
+        if (!sorted_by_mongodb)
+        {
+            /// The first rows in the order of MongoDB are not the first rows of the result.
+            options.limit = 0;
+        }
+        else if (!sort.empty())
         {
             options.sort = sort.build();
             LOG_DEBUG(log, "MongoDB sort has built: '{}'", options.sort.toJSON());
@@ -1102,15 +1137,48 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 | bool, int32, int64      | *any numeric type except Decimals*, Boolean, String                   |
 | double                  | Float64, String                                                       |
 | date                    | Date, Date32, DateTime, DateTime64, String                            |
-| string                  | String, *any numeric type(except Decimals) if formatted correctly*    |
-| document                | String(as JSON)                                                       |
-| array                   | Array, String(as JSON)                                                |
+| string                  | String, FixedString, IPv4, IPv6, Enum, *any numeric type(except Decimals) if formatted correctly* |
+| document                | Tuple, Map, JSON, String(as JSON)                                     |
+| array                   | Array, Tuple without element names, String(as JSON)                   |
 | oid                     | String                                                                |
 | binary                  | String if in column, base64 encoded string if in an array or document |
 | uuid (binary subtype 4) | UUID                                                                  |
 | *any other*             | String                                                                |
 
 If key is not found in MongoDB document (for example, column name doesn't match), default value or `NULL` (if the column is nullable) will be inserted.
+
+### Documents {#documents}
+
+Since version 27.1, a document can be read into these columns:
+
+- `Tuple` with element names. Fields are matched by name. A missing or null field gets the default value. Other fields are ignored.
+- `Map`. The field names are the keys.
+- `JSON`. Dates become `DateTime64(9)`, or `String` outside the range of this type. Doubles without a fraction become `Int64`.
+
+Use `Array(Tuple(...))`, `Array(Map(...))` or `Array(JSON)` for an array of documents.
+
+`FixedString`, `IPv4`, `IPv6`, `Enum` and `LowCardinality` columns are also supported since version 27.1.
+
+For example, this is a document of the collection `restaurants`:
+
+```javascript
+db.restaurants.insertOne({
+    "name": "Riviera Caterer",
+    "address": {"building": "2780", "coord": [-73.98241999999999, 40.579505], "street": "Stillwell Avenue", "zipcode": "11224"},
+    "grades": [{"date": new Date("2014-06-10"), "grade": "A", "score": 5}]
+});
+```
+
+```sql
+CREATE TABLE restaurants
+(
+    name String,
+    address Tuple(building String, coord Array(Float64), street String, zipcode String),
+    grades Array(Tuple(date DateTime, grade String, score Int32))
+) ENGINE = MongoDB('mongodb://user:pass@host/db', 'restaurants');
+
+SELECT name, address.street, grades.score FROM restaurants;
+```
 
 ### OID {#oid}
 
@@ -1171,6 +1239,15 @@ Only queries with simple expressions are supported (for example, `WHERE field = 
 Such expressions are translated to MongoDB query language and executed on the server side.
 You can disable all these restriction, using [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query).
 In that case ClickHouse tries to convert query on best effort basis, but it can lead to full table scan and processing on ClickHouse side.
+
+Filters on these columns are not sent to MongoDB:
+
+- `Tuple`, `Map`, `JSON`, `LowCardinality`, `FixedString`, `IPv4`, `IPv6` and `Enum` columns, and arrays of these types.
+- Fields of a nested column, for example `address.building`.
+- `ALIAS` and virtual columns.
+
+Such filters need `mongodb_throw_on_unsupported_query = 0`, and ClickHouse reads the whole collection.
+`ORDER BY` such a column is done by ClickHouse. `ORDER BY` a field of a nested column needs this setting too.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\

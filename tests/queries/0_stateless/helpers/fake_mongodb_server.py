@@ -7,7 +7,7 @@ and the `find`, `getMore` and `killCursors` commands.
 
 The collection name of the `find` command selects the reply, see `find`. Some collections make the server
 misbehave in a way that a real server never does: this is what the tests of malformed replies need.
-The filter of `find` is applied only to the collection `dictionary`, the other collections are returned whole.
+The filter of `find` is applied only to the collections of `FILTERED_COLLECTIONS`, the other ones are returned whole.
 
 Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
 together with the role of the server that received it, so that a test can show what the client has sent.
@@ -363,7 +363,115 @@ COLLECTIONS = {
     # Numbers that only the wide integer types can hold.
     "large_double": ([{"x": 1e30, "y": -1e30, "a": [1e30, 2.5]}], 100),
     "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
+    # Documents with nested documents. The first one is the document of https://github.com/ClickHouse/ClickHouse/issues/51929
+    "restaurants": (
+        [
+            {
+                "id": 1,
+                "name": "Riviera Caterer",
+                "address": {
+                    "building": "2780",
+                    "coord": [-73.98241999999999, 40.579505],
+                    "street": "Stillwell Avenue",
+                    "zipcode": "11224",
+                },
+                "grades": [
+                    {"date": DateTime(1402358400000), "grade": "A", "score": 5},
+                    {"date": DateTime(1370390400000), "grade": "B", "score": 7},
+                ],
+                "borough": "Brooklyn",
+                "cuisine": "American",
+                "restaurant_id": "40356018",
+            },
+            {"id": 2, "name": "No address"},
+            {"id": 3, "name": "Null address", "address": None, "grades": None},
+            # A null, a missing, an unknown and a repeated field, and another order of the fields.
+            {
+                "id": 4,
+                "name": "Morris Park Bake Shop",
+                "address": Pairs(
+                    ("street", None), ("floor", 2), ("coord", [None, 40.8]), ("building", "1007"), ("building", "ignored")
+                ),
+                "grades": [None, {}, {"score": 2, "inspector": "x"}],
+            },
+            {"id": 5, "name": "Wendy's", "address": {"zipcode": "11225", "building": "469"}, "grades": []},
+        ],
+        2,
+    ),
+    # Strings, and values that are not strings, for the columns that are parsed from text.
+    "texts": (
+        [
+            {
+                "id": 1,
+                "lc": "a",
+                "alc": ["a"],
+                "fs": "ab",
+                "ip": "9.0.0.1",
+                "n_ip": "9.0.0.1",
+                "ip6": "::1",
+                "e": "b",
+                "m": {"a": 1, "b": 2},
+                "j": {"a": 1, "b": 2},
+            },
+            {
+                "id": 2,
+                "lc": 9,
+                "alc": [],
+                "fs": "abc",
+                "ip": "10.0.0.1",
+                "ip6": "2001:db8::1",
+                "e": "a",
+                "m": {},
+                "j": {},
+            },
+            {"id": 3, "lc": 10, "alc": ["b", None, 9], "fs": "", "ip": "10.0.0.2", "ip6": "::ffff:1.2.3.4", "m": {"a": None}},
+            {"id": 4, "lc": None, "alc": None, "fs": None, "ip": None, "ip6": None, "e": None, "m": None},
+            {"id": 5},
+        ],
+        2,
+    ),
+    "nested": (
+        [
+            {
+                "json": {
+                    "int32": 1,
+                    "int64": Int64(4000000000),
+                    "double": 1.5,
+                    "bool": True,
+                    "string": "x",
+                    "date": DateTime(1577836800123),
+                    "old_date": DateTime(-1500),
+                    "far_date": DateTime(10098259200000),
+                    "timestamp": Timestamp(1577836800, 3),
+                    "nothing": None,
+                    "array": [1, 2],
+                    "documents": [{"a": 1}, {"a": 2}],
+                    "document": {"a": {"b": "c"}},
+                },
+                "json_array": [{"a": 1}, None, {}],
+                "repeated": Pairs(("a", 1), ("a", 2)),
+                "tuples": {"b": {"d": [1, 2], "c": "x"}, "a": 1},
+                "tuple_matrix": [[{"a": 1}, {"b": "x"}], [], None],
+                "positions": [1, None, "x"],
+                "points": [[1.5, 2.5], None],
+                "map_of_arrays": {"x": [1, 2], "y": [], "z": None},
+                "map_of_documents": {"x": {"a": 1}, "y": {"b": "z"}},
+                "maps": [{"a": 1, "b": 2}, {}, None],
+                "wide": "-12345678901234567890123456789012345678901234567890",
+                "string": "hello",
+                "number": 5,
+                "array": [1, 2],
+                "wrong_element": [{"a": 1, "b": 2}, {"a": 3, "b": {}}],
+                "wrong_value": {"a": 1, "b": []},
+            }
+        ],
+        100,
+    ),
 }
+
+# The collections whose filter is applied, as a real server does it. The filters of the other collections are only logged.
+# A dictionary with the `DIRECT` layout asks the source for certain keys and expects only those back.
+FILTERED_COLLECTIONS = ("dictionary", "restaurants", "texts")
 
 
 class BadValue(Exception):
@@ -385,7 +493,8 @@ def same_value(left, right):
 
 def matches(document, query_filter):
     """Whether a document satisfies a filter of `find`. It knows what the dictionary source sends: the equality,
-    `$in`, `$and` and `$or`. Every part of the filter is looked at, so that another operator is always noticed."""
+    `$in`, `$and` and `$or`. Every part of the filter is looked at, so that another operator is always noticed.
+    `WHERE column = value` is sent with `$eq`, so it is always an error here."""
     results = [matches_condition(document, name, condition) for name, condition in query_filter.items()]
     return all(results)
 
@@ -652,10 +761,7 @@ class Handler(socketserver.StreamRequestHandler):
     def find(self, collection, query_filter, request_id, operation):
         if collection in COLLECTIONS:
             documents = COLLECTIONS[collection][0]
-            if collection == "dictionary":
-                # A dictionary with the `DIRECT` layout asks the source for certain keys and expects only those back,
-                # so this collection is filtered as a real server does it. The filters of the other collections
-                # are only logged.
+            if collection in FILTERED_COLLECTIONS:
                 try:
                     documents = [document for document in documents if matches(document, query_filter)]
                 except BadValue as e:
