@@ -1302,11 +1302,7 @@ bool Aggregator::shouldAggregateDictionaryByValue(const ColumnLowCardinality & c
         grower.increaseSize();
     const size_t estimated_table_bytes = grower.bufSize() * sizeof(AggregatedDataWithUInt64Key::cell_type);
     const size_t producers = std::max<size_t>(params.max_threads, 1);
-    return worthConvertToTwoLevel(
-        params.group_by_two_level_threshold,
-        dictionary_size,
-        params.group_by_two_level_threshold_bytes,
-        static_cast<Int64>(estimated_table_bytes * producers));
+    return params.reachesTwoLevelThreshold(dictionary_size, estimated_table_bytes * producers);
 }
 
 ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
