@@ -50,6 +50,15 @@ struct LikePatternTokensTraits
 
 std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & arguments, std::string_view function_name)
 {
+    if (arguments.size() > arg_tokenizer && arguments[arg_tokenizer].column && arguments[arg_tokenizer].column->onlyNull())
+    {
+        /// A literal `NULL` short-circuits execution. For a typed null, `Array(String)` cannot be made nullable.
+        if (arguments[arg_tokenizer].type->onlyNull())
+            return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tokenizer argument of function {} cannot be NULL", function_name);
+    }
+
     const auto tokenizer_str = arguments.size() < 2 || !arguments[arg_tokenizer].column
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);
@@ -95,6 +104,15 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
     }
 
     return TokenizerFactory::instance().get(tokenizer_str, params);
+}
+
+/// Appends a token for which the chars of the result have to grow first.
+NO_INLINE void appendTokenAfterGrowing(ColumnString::Chars & chars, ColumnString::Offsets & offsets, const char * token_start, size_t token_len)
+{
+    const size_t new_size = chars.size() + token_len;
+    chars.resize(new_size);
+    memcpy(chars.data() + new_size - token_len, token_start, token_len);
+    offsets.push_back(new_size);
 }
 
 template <typename TokensTraits>
@@ -175,28 +193,45 @@ private:
                 size_t cur = 0;
                 const char * data = input.data();
                 size_t length = input.size();
-                String token;
+                String token_buffer;
+                std::string_view token;
 
-                while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
+                while (cur < length && tokenizer_.nextInStringLikeView(data, length, cur, token_buffer, token))
                 {
-                    column_result.insertData(token.data(), token.size());
+                    if (token.size() <= 16 && token.data() != token_buffer.data())
+                    {
+                        /// The token is a slice of the input column, which has 15 bytes of right padding.
+                        const size_t new_size = result_chars.size() + token.size();
+                        result_chars.resize(new_size);
+                        memcpySmallAllowReadWriteOverflow15(result_chars.data() + new_size - token.size(), token.data(), token.size());
+                        result_offsets.push_back(new_size);
+                    }
+                    else
+                        column_result.insertData(token.data(), token.size());
                 }
             }
             else
             {
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len) ALWAYS_INLINE
                 {
-                    if (token_len <= 16)
+                    /// The chars of the result end at its last offset (`offsets[-1]` is 0 before the first token).
+                    const size_t new_size = result_offsets.back() + token_len;
+                    if (token_len <= 16) [[likely]]
                     {
                         /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
-                        const size_t new_size = result_chars.size() + token_len;
                         result_chars.resize(new_size);
                         if (token_len)
                             memcpySmallAllowReadWriteOverflow15(result_chars.data() + new_size - token_len, token_start, token_len);
                         result_offsets.push_back(new_size);
                     }
+                    else if (new_size > result_chars.capacity()) [[unlikely]]
+                        appendTokenAfterGrowing(result_chars, result_offsets, token_start, token_len);
                     else
-                        column_result.insertData(token_start, token_len);
+                    {
+                        result_chars.resize_assume_reserved(new_size);
+                        memcpy(result_chars.data() + new_size - token_len, token_start, token_len);
+                        result_offsets.push_back(new_size);
+                    }
                     return false;
                 });
             }
