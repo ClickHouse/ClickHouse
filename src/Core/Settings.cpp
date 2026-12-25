@@ -3928,7 +3928,7 @@ If a table has a space-filling curve in its index, e.g. `ORDER BY mortonEncode(x
 )", 0) \
     DECLARE(Bool, allow_key_condition_coalesce_rewrite, true, R"(
 Rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into the disjunction `(a_1 <op> const) OR (a_1 IS NULL AND a_2 <op> const) OR ... OR (a_1 IS NULL AND ... AND a_{N-1} IS NULL AND a_N <op> const)` before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are handled: the argument list is normalized like `coalesce` itself (`NULL` literals dropped, arguments after the first non-`Nullable` one dropped), and a trailing non-`NULL` constant, if any, is emitted as the final branch. The rewrite is strictly additive for index pruning; runtime filtering still uses the original predicate.
-When a condition cannot use the primary key, the partition key or a `minmax` index as it is, index analysis also tries it with `ifNull(x, ...)` and `coalesce(x, ...)` replaced by `x` when `x` cannot be `NULL`, so that `sipHash64(ifNull(p, 0)) = ...` can use `PARTITION BY sipHash64(p)`.
+When a condition cannot use the primary key, the partition key or a `minmax` index as it is, index analysis also tries it with `ifNull(x, ...)` and `coalesce(x, ...)` replaced by `x` when `x` cannot be `NULL`, and with `toString(x)` replaced by `x` when `x` is a string, so that `sipHash64(ifNull(p, 0)) = ...` can use `PARTITION BY sipHash64(p)`, and `toString(s) = ...` can use `ORDER BY s`.
 Additionally, exact equality predicates of the form `nullIf(key, sentinel) = const` (where `sentinel != const` and types match exactly) are rewritten to `key = const` so primary key, partition, and skip indexes on `key` can prune granules directly. Range and disjunctive nullIf pruning is not supported.
 )", 0, \
         {"26.5", false, true, "New setting to rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into a disjunction before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are also handled."}) \
@@ -8166,10 +8166,6 @@ Rewrite `has` functions to `IN` when the first argument is a constant array. For
 Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('dict', 'b', key)` to avoid fetching unnecessary dictionary attributes. Supports positional (`.1`, `.2`, ...) and named (`.b`) access, and also applies to `dictGetOrDefault` when the default argument is a constant tuple or a `tuple(...)` of constants.
 )", 0, \
         {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
-    DECLARE(Bool, optimize_redundant_conversions, true, R"(
-Remove the conversions that do nothing, so that the optimizations of the value itself apply: `toString(x)` if `x` is a string.
-)", 0, \
-        {"27.1", false, true, "New setting"}) \
     DECLARE(Bool, optimize_rewrite_like_perfect_affix, true, R"(
 Rewrite LIKE expressions with perfect prefix or suffix (e.g. `col LIKE 'ClickHouse%'`) to startsWith or endsWith functions (e.g. `startsWith(col, 'ClickHouse')`).
 )", 0, \

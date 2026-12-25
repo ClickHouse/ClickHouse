@@ -5744,21 +5744,31 @@ bool hasNaNInside(const Field & field)
     return anyFieldBelowTuplesSatisfies(field, isNaNField);
 }
 
-/// `ifNull(x, ...)` or `coalesce(x, ...)` that returns `x` as is: `x` cannot be NULL and has the result type.
-bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node)
+/// A function that returns its first argument `x` as is:
+///   - `ifNull(x, ...)` or `coalesce(x, ...)`, where `x` cannot be NULL and has the result type;
+///   - `toString(x)`, where `x` is a string and has the result type.
+/// Such functions are left in the query itself (removing them there would change which expressions are equal, e.g. merge
+/// `arrayJoin([s])` and `arrayJoin([toString(s)])` into one expansion, or stop matching a key that contains the same
+/// function), and are looked through only here.
+bool isRedundantConversion(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.empty())
         return false;
 
     const auto & name = node.function_base->getName();
+    const auto & first_argument = *node.children.front();
+
+    if (name == "toString")
+        return node.children.size() == 1 && isString(removeLowCardinalityAndNullable(first_argument.result_type))
+            && node.result_type->equals(*first_argument.result_type);
+
     if (name != "ifNull" && name != "coalesce")
         return false;
 
-    const auto & first_argument = *node.children.front();
     return !canContainNull(*first_argument.result_type) && node.result_type->equals(*first_argument.result_type);
 }
 
-bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
+bool hasRedundantConversionBelow(const ActionsDAG::Node & node)
 {
     std::unordered_set<const ActionsDAG::Node *> visited;
     std::vector<const ActionsDAG::Node *> stack(node.children.begin(), node.children.end());
@@ -5769,7 +5779,7 @@ bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
         if (!visited.insert(current).second)
             continue;
 
-        if (isRedundantIfNullOrCoalesce(*current))
+        if (isRedundantConversion(*current))
             return true;
 
         stack.insert(stack.end(), current->children.begin(), current->children.end());
@@ -5779,8 +5789,8 @@ bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
 
 using CopiedNodes = std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
-/// Copies `node` to `dag`, replacing every function below it that `isRedundantIfNullOrCoalesce` accepts with its first argument.
-const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
+/// Copies `node` to `dag`, replacing every function below it that `isRedundantConversion` accepts with its first argument.
+const ActionsDAG::Node & copyWithoutRedundantConversions(
     const ActionsDAG::Node & node, ActionsDAG & dag, CopiedNodes & copies, bool keep_node = false)
 {
     if (!keep_node)
@@ -5788,9 +5798,9 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
         if (auto it = copies.find(&node); it != copies.end())
             return *it->second;
 
-        if (isRedundantIfNullOrCoalesce(node))
+        if (isRedundantConversion(node))
         {
-            const auto & copy = copyWithoutRedundantIfNullOrCoalesce(*node.children.front(), dag, copies);
+            const auto & copy = copyWithoutRedundantConversions(*node.children.front(), dag, copies);
             copies.emplace(&node, &copy);
             return copy;
         }
@@ -5799,7 +5809,7 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
     ActionsDAG::NodeRawConstPtrs children;
     children.reserve(node.children.size());
     for (const auto * child : node.children)
-        children.push_back(&copyWithoutRedundantIfNullOrCoalesce(*child, dag, copies));
+        children.push_back(&copyWithoutRedundantConversions(*child, dag, copies));
 
     const ActionsDAG::Node * copy = nullptr;
     switch (node.type)
@@ -5835,14 +5845,14 @@ bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const Bu
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
 
-    /// A leaf that does not match the key as it is can match it without `ifNull` and `coalesce` that return their first
-    /// argument as is, e.g. `sipHash64(ifNull(p, 0)) = c` and the key `sipHash64(p)`.
+    /// A leaf that does not match the key as it is can match it without `ifNull`, `coalesce` and `toString` that return
+    /// their first argument as is, e.g. `sipHash64(ifNull(p, 0)) = c` and the key `sipHash64(p)`.
     if (group.atoms.empty() && node.getContext()->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite]
-        && hasRedundantIfNullOrCoalesceBelow(*node.getDAGNode()))
+        && hasRedundantConversionBelow(*node.getDAGNode()))
     {
         ActionsDAG dag;
         CopiedNodes copies;
-        const auto & leaf = copyWithoutRedundantIfNullOrCoalesce(*node.getDAGNode(), dag, copies, /* keep_node */ true);
+        const auto & leaf = copyWithoutRedundantConversions(*node.getDAGNode(), dag, copies, /* keep_node */ true);
         extractAtomsFromTree(RPNBuilderTreeNode(&leaf, node.getContext()), info, group);
     }
 

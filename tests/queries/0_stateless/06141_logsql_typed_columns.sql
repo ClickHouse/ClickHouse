@@ -1,7 +1,7 @@
 -- The LogsQL dialect is translated without the knowledge of the column types. The translation
 -- chooses the form of a numeric comparison and of a numeric value by the type of the column
 -- during the analysis of the query: an integer column is compared as it is, so that
--- the primary key is used. The conversions of a `String` column to a string do nothing and are removed.
+-- the primary key is used. The conversions of a `String` column to a string do nothing, and the analysis of indexes looks through them.
 
 DROP TABLE IF EXISTS logs_typed;
 CREATE TABLE logs_typed

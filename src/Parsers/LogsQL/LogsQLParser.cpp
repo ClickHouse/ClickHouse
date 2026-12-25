@@ -282,9 +282,8 @@ ASTPtr LogsQLParser::stringValueExpr(const String & field_name) const
 {
     /// LogsQL fields are strings. Convert typed ClickHouse columns before applying text
     /// operations, and map a missing Nullable value to the empty LogsQL field value.
-    /// Both conversions do nothing for a `String` column, and `RemoveRedundantConversionsPass` removes them.
-    /// What remains is the column itself, so a filter on it is visible to the analysis of indexes,
-    /// and the checks for emptiness read only the sizes of the strings.
+    /// Both conversions do nothing for a `String` column, and the analysis of indexes looks through them
+    /// (see `allow_key_condition_coalesce_rewrite`), so a filter on the column can use the primary key.
     return makeASTFunction("ifNull", makeASTFunction("toString", columnExpr(field_name)), make_intrusive<ASTLiteral>(Field(String(""))));
 }
 
@@ -1735,7 +1734,7 @@ ASTPtr LogsQLParser::makeNumericComparison(const String & field_name, const Stri
     /// The plain comparison is the one that the primary key and the other indexes can use,
     /// and it does not convert every value to text and to `Decimal256`.
     /// Both arguments of `if` are `UInt8`, so `IfConstantConditionPass` replaces `if` by the chosen one, and
-    /// `RemoveRedundantConversionsPass` removes `ifNull` around the comparison of a column that is not `Nullable`.
+    /// the analysis of indexes looks through `ifNull` around the comparison of a column that is not `Nullable`.
     /// For a column of another type the comparison can be invalid, which the analyzer allows in an argument
     /// of `if` that is not chosen.
     if (literal_value.getType() == Field::Types::Int64 || literal_value.getType() == Field::Types::UInt64)
