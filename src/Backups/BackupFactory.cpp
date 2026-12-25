@@ -1,6 +1,7 @@
 #include <Backups/BackupFactory.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Common/Exception.h>
 
@@ -40,7 +41,7 @@ BackupFactory::CreateParams BackupFactory::CreateParams::getCreateParamsForBaseB
     read_params.use_same_s3_credentials_for_base_backup = use_same_s3_credentials_for_base_backup;
     read_params.use_same_password_for_base_backup = use_same_password_for_base_backup;
     if (read_params.use_same_password_for_base_backup)
-        read_params.password = old_password;
+        read_params.password = std::move(old_password);
     return read_params;
 }
 
@@ -62,6 +63,26 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 
     if (auto target = it->second.source_access(backup_info, context, open_mode))
         ITableFunction::checkSourceAccessForURI(context, target->flags, target->source, target->uri);
+}
+
+void BackupFactory::checkSourceAccessForMetadataLocation(
+    const ContextPtr & context,
+    AccessTypeObjects::Source source,
+    const NamedCollectionPtr & collection,
+    const Strings & location_keys,
+    const SecretArgumentsSpec & spec)
+{
+    if (collection)
+    {
+        for (const auto & key : location_keys)
+        {
+            if (context->getUserID())
+                checkNamedCollectionOverride(*collection, key, context, spec);
+            else
+                checkNamedCollectionOverrideLock(*collection, key);
+        }
+    }
+    ITableFunction::checkSourceAccessForURI(context, AccessType::READ, source, "");
 }
 
 BackupMutablePtr BackupFactory::createBackup(const CreateParams & params) const
