@@ -13,3 +13,7 @@ Tuple(a UInt8, dt DateTime(\'Asia/Tokyo\'))
 DateTime(\'Asia/Tokyo\')
 map key	1
 map values	Map(DateTime(\'Asia/Tokyo\'), UInt64)
+t_nested_other_member	n.dt	Array(DateTime(\'Asia/Tokyo\'))
+t_nested_whole	n.dt	Array(DateTime(\'Asia/Tokyo\'))
+t_tuple_of_columns	dt	DateTime(\'Asia/Tokyo\')
+t_tuple_other_element	t	Tuple(a UInt8, dt DateTime(\'Asia/Tokyo\'))

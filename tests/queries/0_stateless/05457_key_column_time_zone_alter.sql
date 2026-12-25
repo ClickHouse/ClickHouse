@@ -35,6 +35,18 @@ DROP TABLE IF EXISTS t_map_array_key;
 DROP TABLE IF EXISTS t_map_values_key;
 DROP TABLE IF EXISTS t_map_transfer_src;
 DROP TABLE IF EXISTS t_map_transfer_dst;
+DROP TABLE IF EXISTS t_map_bare_key;
+DROP TABLE IF EXISTS t_map_bare_transfer_src;
+DROP TABLE IF EXISTS t_map_bare_transfer_dst;
+DROP TABLE IF EXISTS t_nested_key;
+DROP TABLE IF EXISTS t_nested_transfer_src;
+DROP TABLE IF EXISTS t_nested_transfer_dst;
+DROP TABLE IF EXISTS t_nested_other_member;
+DROP TABLE IF EXISTS t_nested_whole;
+DROP TABLE IF EXISTS t_tuple_of_columns;
+DROP TABLE IF EXISTS t_tuple_other_element;
+DROP TABLE IF EXISTS t_reverse_key;
+DROP TABLE IF EXISTS t_tuple_grown;
 
 CREATE TABLE t_sorting_key (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toHour(dt);
 INSERT INTO t_sorting_key SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(24);
@@ -165,6 +177,42 @@ CREATE TABLE t_map_transfer_dst (id UInt64, m Map(DateTime('Asia/Tokyo'), UInt64
 INSERT INTO t_map_transfer_src VALUES (1, {'2026-01-01 00:00:00': 7});
 ALTER TABLE t_map_transfer_dst ATTACH PARTITION 7 FROM t_map_transfer_src; -- { serverError INCOMPATIBLE_COLUMNS }
 
+-- Such a subcolumn changes its values also when it is an element of the key as is.
+CREATE TABLE t_map_bare_key (id UInt64, m Map(DateTime('UTC'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` ORDER BY id;
+INSERT INTO t_map_bare_key VALUES (1, {'2026-01-01 00:00:00': 7});
+ALTER TABLE t_map_bare_key MODIFY COLUMN m Map(DateTime('Asia/Tokyo'), UInt64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_map_bare_transfer_src (id UInt64, m Map(DateTime('UTC'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` ORDER BY id;
+CREATE TABLE t_map_bare_transfer_dst (id UInt64, m Map(DateTime('Asia/Tokyo'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` ORDER BY id;
+INSERT INTO t_map_bare_transfer_src VALUES (1, {'2026-01-01 00:00:00': 7});
+ALTER TABLE t_map_bare_transfer_dst ATTACH PARTITION 7 FROM t_map_bare_transfer_src; -- { serverError INCOMPATIBLE_COLUMNS }
+
+-- A `Nested` table read by its name reads its columns.
+CREATE TABLE t_nested_key (id UInt64, n Nested(dt DateTime('UTC'))) ENGINE = MergeTree PARTITION BY toHour(n[1].dt) ORDER BY id;
+INSERT INTO t_nested_key VALUES (1, ['2026-01-01 00:00:00']);
+ALTER TABLE t_nested_key MODIFY COLUMN `n.dt` Array(DateTime('Asia/Tokyo')); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_nested_transfer_src (id UInt64, n Nested(dt DateTime('UTC'))) ENGINE = MergeTree PARTITION BY toHour(n[1].dt) ORDER BY id;
+CREATE TABLE t_nested_transfer_dst (id UInt64, n Nested(dt DateTime('Asia/Tokyo'))) ENGINE = MergeTree PARTITION BY toHour(n[1].dt) ORDER BY id;
+INSERT INTO t_nested_transfer_src VALUES (1, ['2026-01-01 00:00:00']);
+ALTER TABLE t_nested_transfer_dst ATTACH PARTITION 0 FROM t_nested_transfer_src; -- { serverError INCOMPATIBLE_COLUMNS }
+
+CREATE TABLE t_reverse_key (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY (id, toHour(dt) DESC) SETTINGS allow_experimental_reverse_key = 1;
+ALTER TABLE t_reverse_key MODIFY COLUMN dt DateTime('Asia/Tokyo'); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_tuple_grown (id UInt64, t Tuple(dt DateTime('UTC'))) ENGINE = MergeTree ORDER BY toHour(t.dt);
+ALTER TABLE t_tuple_grown MODIFY COLUMN t Tuple(dt DateTime('Asia/Tokyo'), added DateTime('UTC')); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- A function that only passes the stored values on, and another element of the same column, do not depend on the time zone.
+CREATE TABLE t_nested_other_member (id UInt64, n Nested(dt DateTime('UTC'), a UInt8)) ENGINE = MergeTree ORDER BY n[1].a + 1;
+ALTER TABLE t_nested_other_member MODIFY COLUMN `n.dt` Array(DateTime('Asia/Tokyo'));
+CREATE TABLE t_nested_whole (id UInt64, n Nested(dt DateTime('UTC'))) ENGINE = MergeTree ORDER BY n;
+ALTER TABLE t_nested_whole MODIFY COLUMN `n.dt` Array(DateTime('Asia/Tokyo'));
+CREATE TABLE t_tuple_of_columns (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY (id, (dt, id));
+ALTER TABLE t_tuple_of_columns MODIFY COLUMN dt DateTime('Asia/Tokyo');
+CREATE TABLE t_tuple_other_element (id UInt64, t Tuple(a UInt8, dt DateTime('UTC'))) ENGINE = MergeTree ORDER BY tupleElement(t, 'a') + 1;
+ALTER TABLE t_tuple_other_element MODIFY COLUMN t Tuple(a UInt8, dt DateTime('Asia/Tokyo'));
+SELECT table, name, type FROM system.columns WHERE database = currentDatabase() AND type LIKE '%Tokyo%'
+    AND table IN ('t_nested_other_member', 't_nested_whole', 't_tuple_of_columns', 't_tuple_other_element') ORDER BY table, name;
+
 DROP TABLE t_sorting_key;
 DROP TABLE t_partition_key;
 DROP TABLE t_nullable_key;
@@ -198,3 +246,15 @@ DROP TABLE t_map_array_key;
 DROP TABLE t_map_values_key;
 DROP TABLE t_map_transfer_src;
 DROP TABLE t_map_transfer_dst;
+DROP TABLE t_map_bare_key;
+DROP TABLE t_map_bare_transfer_src;
+DROP TABLE t_map_bare_transfer_dst;
+DROP TABLE t_nested_key;
+DROP TABLE t_nested_transfer_src;
+DROP TABLE t_nested_transfer_dst;
+DROP TABLE t_nested_other_member;
+DROP TABLE t_nested_whole;
+DROP TABLE t_tuple_of_columns;
+DROP TABLE t_tuple_other_element;
+DROP TABLE t_reverse_key;
+DROP TABLE t_tuple_grown;
