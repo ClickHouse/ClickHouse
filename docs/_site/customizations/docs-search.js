@@ -120,6 +120,7 @@
     const status = panel.querySelector('[role=status]');
     const fullSearch = panel.querySelector('.ch-search-footer a');
     let active, timer, pending;
+    let mouseMoved = false;
     let nextSearch = 0;
 
     // Mintlify can navigate in place, leaving the dialog over the destination.
@@ -213,6 +214,12 @@
       const controller = new AbortController();
       active = controller;
       const { signal } = controller;
+      // A result can appear under a cursor parked before this search.
+      mouseMoved = false;
+      document.addEventListener('pointermove', event => {
+        if (event.pointerType === 'mouse' && !event.buttons && (event.movementX || event.movementY))
+          mouseMoved = true;
+      }, { signal });
       try {
         // `EventSource` hides the HTTP status and `Retry-After` header.
         const response = await fetch(`${api}/search?${new URLSearchParams({ q, lang })}`, { signal });
@@ -292,7 +299,9 @@
     input.addEventListener('input', event => event.isComposing ? cancel() : edit());
     input.addEventListener('compositionend', () => edit());
     function release() {
-      if (pending && !body.querySelector('a:hover, a:focus')) render(pending);
+      if (!pending || body.querySelector('a:focus')) return;
+      if (mouseMoved && body.querySelector('a:hover')) return;
+      render(pending);
     }
     body.addEventListener('pointermove', release);
     body.addEventListener('pointerleave', release);
