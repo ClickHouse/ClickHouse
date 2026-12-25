@@ -2,7 +2,6 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFileView.h>
-#include <IO/ReadPipeline.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -167,12 +166,8 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// ReadBufferFromFileView doesn't support reading with mmap and direct io methods, because
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
-    ReadPipeline pipeline;
-    disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
-    /// The view sets no cache bounds: the cache aligns the reads of the file as for any file, so that it also caches the
-    /// small files next to it in the archive for their reads.
-    pipeline.boundEncryptionHeaderRead();
-    return viewMember(pipeline.build(), file_name, offset, size);
+    auto in = disk->readFile(data_file_name, patchSettings(settings, size), read_hint);
+    return viewMember(std::move(in), file_name, offset, size);
 }
 
 std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::viewMember(

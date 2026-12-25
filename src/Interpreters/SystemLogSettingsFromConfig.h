@@ -46,6 +46,7 @@ struct SystemLogQueueDefaults
 {
     size_t flush_interval_milliseconds = 0;
     size_t max_size_rows = 0;
+    size_t reserved_size_rows = 0;
     bool notify_flush_on_crash = false;
 
     template <typename TSystemLog>
@@ -55,6 +56,7 @@ struct SystemLogQueueDefaults
         {
             .flush_interval_milliseconds = TSystemLog::getDefaultFlushIntervalMilliseconds(),
             .max_size_rows = TSystemLog::getDefaultMaxSize(),
+            .reserved_size_rows = TSystemLog::getDefaultReservedSize(),
             .notify_flush_on_crash = TSystemLog::shouldNotifyFlushOnCrash(),
         };
     }
@@ -74,6 +76,16 @@ inline void readSystemLogQueueSettingsFromConfig(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "max_size_rows for {} is {} should be 1 at least",
                         config_prefix,
                         queue_settings.max_size_rows);
+
+    queue_settings.reserved_size_rows = getSystemTableOption<size_t>("reserved_size_rows", config, config_prefix).value_or(defaults.reserved_size_rows);
+    if (queue_settings.max_size_rows < queue_settings.reserved_size_rows)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "max_size_rows for {} is {} should be >= reserved_size_rows ({})",
+                        config_prefix,
+                        queue_settings.max_size_rows,
+                        queue_settings.reserved_size_rows);
+    }
 
     queue_settings.buffer_size_rows_flush_threshold = getSystemTableOption<size_t>("buffer_size_rows_flush_threshold", config, config_prefix).value_or(queue_settings.max_size_rows / 2);
 

@@ -165,7 +165,7 @@ protected:
     /// the real `SSTIndexWriter`), with `dead_rows` marked dead in the part's
     /// delete bitmap.
     ProbeTargetPartPtr makeTarget(
-        std::vector<std::pair<UInt64, UInt32>> kv, const std::vector<UInt64> & dead_rows = {})
+        std::vector<std::pair<UInt64, UInt32>> kv, std::vector<UInt64> dead_rows = {})
     {
         auto reader = makeReader("part_" + std::to_string(counter++), std::move(kv));
         auto bitmap = std::make_shared<DeleteBitmap>();
@@ -224,7 +224,7 @@ protected:
         return {std::move(storage), std::move(part)};
     }
 
-    UniqueKeyProbeSimple probeOver(const ProbeTargetsSnapshot & snapshot)
+    UniqueKeyProbeSimple probeOver(ProbeTargetsSnapshot snapshot)
     {
         return UniqueKeyProbeSimple(
             [snapshot](const String &) { return snapshot; }, Names{"key"}, MAX_ENC);
@@ -643,7 +643,7 @@ TEST_F(UniqueKeyProbeDeathTest, DuplicateLiveKeyAcrossPartsIsRejected)
     /// regular expressions or with its own simple engine depending on the platform.
     EXPECT_DEATH(
         {
-            Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+            Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
             Poco::Logger::root().setChannel(channel);
             Poco::Logger::root().setLevel("fatal");
             probeKey(probe, 5);

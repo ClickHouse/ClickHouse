@@ -17,7 +17,4 @@ CompressionCodecPtr getCompressionCodecForFile(const IDataPartStorage & data_par
 CompressionCodecPtr
 getCompressionCodecForFile(ReadBuffer & read_buffer, UInt32 & size_compressed, UInt32 & size_decompressed, bool skip_to_next_block);
 
-/// The codec families of `codec` without arguments, e.g. `Delta, ZSTD`. The arguments of a codec recovered above are defaults.
-String getCodecFamilyChain(const CompressionCodecPtr & codec);
-
 }

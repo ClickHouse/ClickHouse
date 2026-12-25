@@ -156,9 +156,8 @@ AIAgent::AIAgent(
     std::unique_ptr<IAIAgentTransport> transport_,
     const AIAgentHooks & hooks_,
     std::shared_ptr<QueryContextBuffer> query_context_,
-    WriteBuffer & output_stream,
-    bool use_colors,
-    int terminal_fd)
+    std::ostream & output_stream,
+    bool use_colors)
     : config(config_)
     , transport(std::move(transport_))
     , hooks(hooks_)
@@ -166,7 +165,7 @@ AIAgent::AIAgent(
     /// (which requires a query to the server) is known.
     , tools(buildAIAgentToolSet(hooks, config_.enable_schema_access, /*enable_query_log_access=*/ true))
     , query_context(std::move(query_context_))
-    , display(output_stream, use_colors, terminal_fd)
+    , display(output_stream, use_colors)
 {
 }
 

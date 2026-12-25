@@ -21,8 +21,8 @@
 #include <Poco/UUIDGenerator.h>
 #include <base/insertAtEnd.h>
 
-#include <ranges>
-#include <algorithm>
+#include <boost/range/adaptor/map.hpp>
+#include <boost/range/algorithm/copy.hpp>
 #include <Core/UUID.h>
 
 
@@ -662,10 +662,10 @@ void restoreAccessEntitiesFromBackup(
     {
         std::vector<UUID> ids_to_update;
         ids_to_update.reserve(restored_ids.size());
-        std::ranges::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
+        boost::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
 
         std::unordered_set<UUID> new_ids;
-        std::ranges::copy(new_to_existing_ids | std::views::keys, std::inserter(new_ids, new_ids.end()));
+        boost::copy(new_to_existing_ids | boost::adaptors::map_keys, std::inserter(new_ids, new_ids.end()));
 
         /// If new entities restored from backup have dependencies on other entities from backup which were not restored because they existed,
         /// then we should correct those dependencies.

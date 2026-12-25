@@ -69,31 +69,6 @@ namespace common
             return -x;
     }
 
-    namespace detail
-    {
-        /// Only the most significant limbs hold the signs. An addition overflows iff both operands have the sign the result
-        /// lacks; a subtraction iff the operands' signs differ and the result lacks the sign of the minuend.
-        template <typename T>
-        inline Int64 signedHighLimb(const T & x)
-        {
-            return static_cast<Int64>(x.items[T::_impl::big(0)]);
-        }
-
-        template <typename T>
-        inline bool addOverflowBySigns(T x, T y, T & res)
-        {
-            res = addIgnoreOverflow(x, y);
-            return ((signedHighLimb(x) ^ signedHighLimb(res)) & (signedHighLimb(y) ^ signedHighLimb(res))) < 0;
-        }
-
-        template <typename T>
-        inline bool subOverflowBySigns(T x, T y, T & res)
-        {
-            res = subIgnoreOverflow(x, y);
-            return ((signedHighLimb(x) ^ signedHighLimb(y)) & (signedHighLimb(x) ^ signedHighLimb(res))) < 0;
-        }
-    }
-
     template <typename T>
     inline bool addOverflow(T x, T y, T & res)
     {
@@ -121,7 +96,9 @@ namespace common
     template <>
     inline bool addOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        return detail::addOverflowBySigns(x, y, res);
+        res = addIgnoreOverflow(x, y);
+        return (y > 0 && x > std::numeric_limits<Int128>::max() - y) ||
+            (y < 0 && x < std::numeric_limits<Int128>::min() - y);
     }
 
     template <>
@@ -134,7 +111,9 @@ namespace common
     template <>
     inline bool addOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        return detail::addOverflowBySigns(x, y, res);
+        res = addIgnoreOverflow(x, y);
+        return (y > 0 && x > std::numeric_limits<Int256>::max() - y) ||
+            (y < 0 && x < std::numeric_limits<Int256>::min() - y);
     }
 
     template <>
@@ -147,7 +126,9 @@ namespace common
     template <>
     inline bool addOverflow(Int512 x, Int512 y, Int512 & res)
     {
-        return detail::addOverflowBySigns(x, y, res);
+        res = addIgnoreOverflow(x, y);
+        return (y > 0 && x > std::numeric_limits<Int512>::max() - y) ||
+            (y < 0 && x < std::numeric_limits<Int512>::min() - y);
     }
 
     template <>
@@ -184,7 +165,9 @@ namespace common
     template <>
     inline bool subOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        return detail::subOverflowBySigns(x, y, res);
+        res = subIgnoreOverflow(x, y);
+        return (y < 0 && x > std::numeric_limits<Int128>::max() + y) ||
+            (y > 0 && x < std::numeric_limits<Int128>::min() + y);
     }
 
     template <>
@@ -197,7 +180,9 @@ namespace common
     template <>
     inline bool subOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        return detail::subOverflowBySigns(x, y, res);
+        res = subIgnoreOverflow(x, y);
+        return (y < 0 && x > std::numeric_limits<Int256>::max() + y) ||
+            (y > 0 && x < std::numeric_limits<Int256>::min() + y);
     }
 
     template <>
@@ -210,7 +195,9 @@ namespace common
     template <>
     inline bool subOverflow(Int512 x, Int512 y, Int512 & res)
     {
-        return detail::subOverflowBySigns(x, y, res);
+        res = subIgnoreOverflow(x, y);
+        return (y < 0 && x > std::numeric_limits<Int512>::max() + y) ||
+            (y > 0 && x < std::numeric_limits<Int512>::min() + y);
     }
 
     template <>

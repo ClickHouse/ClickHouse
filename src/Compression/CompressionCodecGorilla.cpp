@@ -276,7 +276,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     const char * const original_dest = dest;
     const char * const source_end = source + source_size;
 
-    if (static_cast<size_t>(source_end - source) < sizeof(UInt32))
+    if (source + sizeof(UInt32) > source_end)
         return 0;
 
     const UInt32 items_count = unalignedLoadLittleEndian<UInt32>(source);
@@ -285,7 +285,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     T prev_value = 0;
 
     // decoding first item
-    if (static_cast<size_t>(source_end - source) < sizeof(T) || items_count < 1)
+    if (source + sizeof(T) > source_end || items_count < 1)
         return 0;
 
     if (static_cast<UInt64>(items_count) * sizeof(T) > dest_size)

@@ -5,25 +5,24 @@
 namespace DB
 {
 
-void AdaptiveTopKNullKey::offerBeforeMerge(AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks)
+void AdaptiveTopKNullKey::offerBeforeMerge(
+    AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks, bool every_producer_finished)
 {
     ascending = ascending_;
-    if (!ranks.held)
+    if (!held)
         return;
-    if (exact_ranks)
-        offered = upperBound();
-    else if (!ascending)
-        offered = ranks.max;
+    if (!ascending)
+        offered = exact_ranks ? rank_sum : rank_max;
+    else if (exact_ranks && every_producer_finished)
+        offered = rank_sum;
     if (offered)
         threshold.offer({&*offered, 1});
 }
 
 bool AdaptiveTopKNullKey::canReachTop(const AdaptiveTopKThreshold & threshold, bool pruned) const
 {
-    if (!ranks.held)
-        return false;
     if (pruned)
-        return upperBound() >= threshold.current();
+        return rank_sum >= threshold.current();
     if (ascending && offered)
         return *offered <= threshold.current();
     return !threshold.settled();

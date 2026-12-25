@@ -374,13 +374,14 @@ ObjectStorageQueueMetadata::tryAcquireBucket(const Bucket & bucket)
 
 void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, const ContextPtr & context)
 {
-    const bool is_secondary_replay = isSecondaryDDLReplay(context);
+    bool is_initial_query = !context->isDDLOrOnClusterInternal() ||
+                            (context->getZooKeeperMetadataTransaction() && context->getZooKeeperMetadataTransaction()->isInitialQuery());
 
     const auto alter_settings_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "alter_settings_lock");
     zkutil::EphemeralNodeHolder::Ptr alter_settings_lock;
     auto zookeeper = getZooKeeper();
 
-    if (!is_secondary_replay)
+    if (is_initial_query)
     {
         /// We will retry taking alter_settings_lock for the duration of 5 seconds.
         /// Do we need to add a setting for this?
@@ -528,7 +529,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     /// Here we intentionally do not add zk retries,
     /// because we modify metadata under ephemeral metadata lock,
     /// so we do not want to retry if it expires.
-    if (!is_secondary_replay)
+    if (is_initial_query)
         zookeeper->set(table_metadata_path, new_metadata_str, stat.version);
 
     NameSet changed_names;
@@ -1210,7 +1211,7 @@ public:
     [[nodiscard]] size_t size() const { return nodes_num; }
 
     template<typename... Args>
-    static UInt128 hash(const Args &... args)
+    static UInt128 hash(Args... args)
     {
         auto hash = SipHash();
         (hash.update(args), ...);

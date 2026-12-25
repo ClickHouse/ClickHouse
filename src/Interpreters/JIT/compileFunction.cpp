@@ -353,18 +353,9 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
     counter_phi->addIncoming(row_start_arg, entry);
 
     llvm::Value * aggregation_place = nullptr;
-    llvm::BasicBlock * next = nullptr;
 
     if (places_argument_type == AddIntoAggregateStatesPlacesArgumentType::MultiplePlaces)
-    {
         aggregation_place = b.CreateLoad(b.getInt8Ty()->getPointerTo(), b.CreateGEP(b.getInt8Ty()->getPointerTo(), places_arg, counter_phi));
-
-        /// A row with a null place is not aggregated.
-        auto * add = llvm::BasicBlock::Create(b.getContext(), "add", add_into_aggregate_states_func);
-        next = llvm::BasicBlock::Create(b.getContext(), "next", add_into_aggregate_states_func);
-        b.CreateCondBr(b.CreateIsNull(aggregation_place), next, add);
-        b.SetInsertPoint(add);
-    }
     else
         aggregation_place = places_arg;
 
@@ -409,12 +400,6 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
     }
 
     /// End of loop
-
-    if (next)
-    {
-        b.CreateBr(next);
-        b.SetInsertPoint(next);
-    }
 
     auto * current_block = b.GetInsertBlock();
     auto * value = b.CreateAdd(counter_phi, llvm::ConstantInt::get(size_type, 1));
@@ -571,7 +556,7 @@ static void compileInsertAggregatesIntoResultColumns(llvm::Module & module, cons
     b.CreateRetVoid();
 }
 
-CompiledAggregateFunctions compileAggregateFunctions(CHJIT & jit, const std::vector<AggregateFunctionWithOffset> & functions, const std::string & functions_dump_name)
+CompiledAggregateFunctions compileAggregateFunctions(CHJIT & jit, const std::vector<AggregateFunctionWithOffset> & functions, std::string functions_dump_name)
 {
     Stopwatch watch;
 

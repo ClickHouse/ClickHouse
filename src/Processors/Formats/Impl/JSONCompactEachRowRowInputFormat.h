@@ -27,7 +27,7 @@ public:
     JSONCompactEachRowRowInputFormat(
         SharedHeader header_,
         ReadBuffer & in_,
-        const Params & params_,
+        Params params_,
         bool with_names_,
         bool with_types_,
         bool yield_strings_,

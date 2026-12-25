@@ -44,8 +44,7 @@ TEST(CascadesOperatorCost, BroadcastJoinBuildsFullTablePerNode)
 
     EXPECT_GT(broadcast.work, shuffle.work);
     /// The build parts differ exactly by the node count; the probe and output parts are equal.
-    const Float64 probe_and_output
-        = config.row_cost * (left.estimated_row_count + output.estimated_row_count) / inputs.parallelism;
+    const Float64 probe_and_output = (left.estimated_row_count + output.estimated_row_count) / inputs.parallelism;
     EXPECT_DOUBLE_EQ(broadcast.work - probe_and_output, (shuffle.work - probe_and_output) * inputs.parallelism);
     /// The build is not a serial phase: `parallel_hash` shards it across threads.
     EXPECT_DOUBLE_EQ(broadcast.sequential, 0.0);

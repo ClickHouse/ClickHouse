@@ -231,7 +231,8 @@ std::unique_ptr<ReadBufferFromFileBase> WebObjectStorage::readObject( /// NOLINT
     /// The async reader (`AsynchronousBoundedReadBuffer` -> `ThreadPoolRemoteFSReader`) reads into an
     /// external buffer regardless of the number of failover URLs, and asserts that the wrapped reader
     /// honors it. The caller (`ReadPipeline`) passes `use_external_buffer` accordingly even when
-    /// `urls.size() > 1`; `ReadBufferFromWebServer` selects the URL with the first range read.
+    /// `urls.size() > 1`; `ReadBufferFromWebServer` selects a working failover URL with a separate
+    /// connectivity probe in that case.
     return std::make_unique<ReadBufferFromWebServer>(
         std::move(urls),
         getRequestContext(),

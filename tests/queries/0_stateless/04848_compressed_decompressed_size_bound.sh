@@ -37,8 +37,7 @@ sys.stdout.buffer.write(bytes([int(sys.argv[1])]) + struct.pack('<I', 9 + len(pa
 " "$1" "$2" "$3" | xxd -p | tr -d '\n')"
 }
 
-# Quantized is a gated codec, so its frames are accepted from a client only with `allow_experimental_codecs_in_received_data`.
-post() { ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&decompress=1&allow_experimental_codecs_in_received_data=1" --data-binary @-; }
+post() { ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&decompress=1" --data-binary @-; }
 
 echo '-- a valid frame still executes (proves the arms below fail for the intended reason)'
 frame 2 8 'SELECT 1' | post
@@ -46,8 +45,7 @@ frame 2 8 'SELECT 1' | post
 echo '-- a codec that stores data uncompressed must not lie about the uncompressed size'
 frame 2 999 'SELECT 1' | post 2>&1 | grep -c '(8) does not match size_decompressed (999)'
 # Quantized is the other codec reporting isNone(), so it takes the same shortcut. The read path
-# builds it from the method byte alone, without the enable_quantized_codec setting its DDL requires
-# (the `allow_experimental_codecs_in_received_data` setting of `post` lets it in).
+# builds it from the method byte alone, without the enable_quantized_codec setting its DDL requires.
 echo '-- and neither may the other verbatim codec'
 frame 158 999 'SELECT 1' | post 2>&1 | grep -c '(8) does not match size_decompressed (999)'
 

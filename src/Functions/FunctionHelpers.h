@@ -239,25 +239,14 @@ void checkFunctionArgumentSizes(const ColumnsWithTypeAndName & arguments, size_t
 /// `NULL`, which can be invalid, e.g. `0` for an `Enum` without such an element.
 ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName & argument, const DataTypePtr & result_type);
 
-/// Throws VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE if an integer argument holds a value outside the Int64 range, which
-/// `IColumn::getInt` would narrow: a UInt64 of 2^63 or more would be read as negative, a wider integer would lose its
-/// upper bits. Accepts a constant, an ordinary or a `Nullable` column (whose NULL rows it ignores).
+/// Throws VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE if a UInt64 argument holds 2^63 or more, which `IColumn::getInt`
+/// would read as negative. Accepts a constant or an ordinary column.
 void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name);
 
 /// Whether a UInt64 argument may hold values that are not the input of any row with a computed result, which
 /// `checkIntegerArgumentFitsInt64` must not reject: the value of a row whose result is NULL, because some argument
 /// (the same or another one) is Nullable, or a dictionary entry of a `LowCardinality` argument that no row references.
-/// Only a value outside the Int64 range counts, so an argument that holds none, even behind a NULL, keeps the regular path.
-/// A wider integer argument counts too: `clampIntegerColumnToInt64` turns such a value into a bound that a range check rejects.
+/// Only a value of 2^63 or more counts, so a UInt64 argument that holds none, even behind a NULL, keeps the regular path.
 /// A function returns the negation from `canBeExecutedOnDefaultArguments`, so that the framework drops such values.
-bool integerArgumentMayHoldUnusedValuesOutsideInt64(const ColumnsWithTypeAndName & arguments);
-
-/// Returns an integer argument column (or a constant of one) that `IColumn::getInt` reads without wrapping around: a
-/// wider integer column, or a UInt64 column with a value of 2^63 or more, becomes an Int64 column, each value outside
-/// the Int64 range replaced by the nearest bound. Any other column is returned as is.
-ColumnPtr clampIntegerColumnToInt64(const ColumnPtr & column);
-
-/// The same for `IColumn::getUInt`: an unsigned integer column wider than UInt64 becomes a UInt64 column, each value
-/// above the UInt64 maximum replaced by it.
-ColumnPtr clampUnsignedIntegerColumnToUInt64(const ColumnPtr & column);
+bool uint64ArgumentMayHoldUnusedValues(const ColumnsWithTypeAndName & arguments);
 }
