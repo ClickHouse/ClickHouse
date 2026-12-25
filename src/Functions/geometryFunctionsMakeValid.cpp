@@ -1,5 +1,6 @@
 #include <Functions/geometryFunctions.h>
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/MakeValid.h>
 
 namespace DB
@@ -27,7 +28,7 @@ void makeValid(const Geo::GeometryView & geometry, MakeValidState & state, Geo::
 void makeValidWithParameters(
     const Geo::GeometryView & geometry, std::string_view parameters, MakeValidState & state, Geo::Geometry & result)
 {
-    if (!state.has_options || state.parameters != parameters)
+    if (!state.has_options || !Geo::equalsWithInterrupt(state.parameters, parameters))
     {
         /// The parameters are remembered only if they are correct: a wrong string throws for every row.
         state.has_options = false;

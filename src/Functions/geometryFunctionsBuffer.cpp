@@ -1,6 +1,7 @@
 #include <Functions/geometryFunctions.h>
 
 #include <Common/Geometry/Buffer.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <limits>
@@ -26,7 +27,7 @@ public:
 
     const Geo::BufferParameters & parameters(std::string_view text, Parse parse)
     {
-        if (!has_parameters || parameters_text != text)
+        if (!has_parameters || !Geo::equalsWithInterrupt(parameters_text, text))
         {
             /// The parameters are remembered only if they are correct: a wrong text throws for every row.
             has_parameters = false;

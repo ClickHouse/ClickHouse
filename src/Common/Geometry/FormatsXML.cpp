@@ -525,9 +525,9 @@ private:
         std::string_view value;
         if (!readPseudoAttribute("version", true, value))
             fail("the XML declaration has no version");
-        bool is_version = value.size() >= 2 && value[0] == '1' && value[1] == '.';
-        for (size_t i = 2; i < value.size(); ++i)
-            is_version = is_version && isDigit(value[i]);
+        /// The digits of the version can be all of a text of gigabytes: see `skipWithInterrupt`.
+        const bool is_version = value.size() >= 2 && value[0] == '1' && value[1] == '.'
+            && skipWithInterrupt(value, 2, [](char c) { return isDigit(c); }) == value.size();
         if (!is_version)
             fail("the version of XML is not supported");
 
@@ -599,8 +599,14 @@ private:
         const char quote = *pos;
         ++pos;
         const char * const value_begin = pos;
-        while (pos < end && *pos != quote)
+        /// The value can be all of a text of gigabytes: see `scanTokenWithInterrupt`.
+        scanTokenWithInterrupt(pos, end, [&]
+        {
+            if (*pos == quote)
+                return false;
             ++pos;
+            return true;
+        });
         if (pos == end)
             fail("the XML declaration is not valid");
         value = std::string_view(value_begin, static_cast<size_t>(pos - value_begin));

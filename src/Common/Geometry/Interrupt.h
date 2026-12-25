@@ -171,6 +171,24 @@ inline size_t findInTextWithInterrupt(std::string_view text, std::string_view pa
     }
 }
 
+/// `a == b` for strings that can be gigabytes: the text of the parameters of a function, which is compared with
+/// the one of the previous row for every row. The strings are compared in blocks of a megabyte, with a look at
+/// the query between them.
+inline bool equalsWithInterrupt(std::string_view a, std::string_view b)
+{
+    if (a.size() != b.size())
+        return false;
+    constexpr size_t text_block_size = 1 << 20;
+    for (size_t begin = 0; begin < a.size(); begin += text_block_size)
+    {
+        const size_t count = std::min(a.size() - begin, text_block_size);
+        if (a.substr(begin, count) != b.substr(begin, count))
+            return false;
+        checkInterruptAfterPass(count);
+    }
+    return true;
+}
+
 /// A pass over the elements of an array whose step is a few instructions: over the points of a geometry, which can be
 /// tens of millions, so that one pass is tenths of a second. The elements are gone through in blocks of
 /// `interrupt_period` with `checkInterruptAfterPass` after a block. The loop over a block has no call in it,

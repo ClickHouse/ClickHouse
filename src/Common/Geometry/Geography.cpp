@@ -167,13 +167,15 @@ void rebuildParts(const GeometryView & geometry, Geometry & result, F && add_par
 }
 
 /// Adds the points that divide the arc from `a` to `b` into 2^`depth` equal parts, without the ends.
-/// The depth of the recursion is `depth`, which is not more than 26.
+/// The depth of the recursion is `depth`, which is not more than 26. The points can be millions, so a point is a step
+/// of the count of `checkInterrupt`.
 void addArcPoints(const Vec3 & a, const Vec3 & b, size_t depth, Geometry & result)
 {
     if (depth == 0)
         return;
     const Vec3 middle = normalized(a + b);
     addArcPoints(a, middle, depth - 1, result);
+    checkInterrupt();
     const Point point = toPoint(middle);
     if (!(point == result.points.back()))
         result.add(point);
@@ -593,7 +595,6 @@ void segmentizeSphere(const GeometryView & geometry, Float64 max_segment_length,
                             "Too many points are needed to make the segments not longer than {}: the maximum is {}",
                             max_segment_length, max_geography_result_points);
                 }
-                checkInterrupt(count);
                 addArcPoints(previous, current, depth, result);
             }
 
