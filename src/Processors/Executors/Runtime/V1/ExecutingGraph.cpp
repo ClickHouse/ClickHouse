@@ -17,6 +17,8 @@
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 
+#include <Common/InlinedVector.h>
+
 #include <algorithm>
 #include <memory>
 #include <shared_mutex>
@@ -173,7 +175,8 @@ void ExecutingGraph::SpillState::unregisterSpillables(Node & node)
         auto it = spillable_owners.find(spillable);
         if (it == spillable_owners.end())
             continue;
-        absl::erase_if(it->second, [&](const auto & n) { return n == &node; });
+        auto & owners = it->second;
+        owners.erase(std::remove(owners.begin(), owners.end(), &node), owners.end());
         if (it->second.empty())
             spillable_owners.erase(it);
     }
@@ -196,18 +199,19 @@ void ExecutingGraph::SpillState::scheduleSpills(Queue & queue)
 {
     chassert(memory_reservation);
 
+    /// Not tracked: this runs under memory pressure to free memory, so it must not fail at the memory limit.
     struct Candidate
     {
         ISpillable * spillable;
         Int64 bytes;
-        absl::InlinedVector<Node *, 2> owners;
+        InlinedVector<Node *, 2> owners; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     };
-    absl::InlinedVector<Candidate, 8> candidates;
+    InlinedVector<Candidate, 8> candidates; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     {
         std::lock_guard lock(spillables_mutex);
         for (const auto & [spillable, owners] : spillable_owners)
             if (auto bytes = memory_reservation->getSpillCandidateBytes(spillable); bytes > 0)
-                candidates.push_back({spillable, bytes, owners});
+                candidates.push_back({spillable, bytes, {owners.begin(), owners.end()}});
     }
     std::ranges::sort(candidates, std::greater{}, &Candidate::bytes);
     for (const auto & candidate : candidates)
