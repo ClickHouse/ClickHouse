@@ -365,12 +365,32 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
             /// `ZooKeeperMultiRequest::getPath()` returns an empty string, so the sub-requests
             /// carry the actual paths and must be walked.
             const auto & multi = dynamic_cast<const Coordination::ZooKeeperMultiRequest &>(request);
+
+            /// A sub-request that follows an `Increment` with a placeholder can have the placeholder in its path. The node it
+            /// touches has the new value of the `Increment` there (see `IncrementedValueSubstitution` in KeeperStorageImpl.cpp),
+            /// which is not known here. The node is somewhere below the directory of the path component with the placeholder,
+            /// so the whole subtree of that directory is reported: it covers everything the sub-request can observe.
+            std::string_view placeholder;
             for (const auto & sub_request : multi.requests)
             {
                 if (!sub_request)
                     return false;
-                if (!forEachRequestPath(*sub_request, f))
+
+                const auto sub_path = sub_request->getPath();
+                const auto placeholder_pos = placeholder.empty() ? std::string::npos : sub_path.find(placeholder);
+                if (placeholder_pos != std::string::npos)
+                {
+                    const auto last_slash = std::string_view{sub_path}.substr(0, placeholder_pos).rfind('/');
+                    const std::string directory
+                        = (last_slash == std::string_view::npos || last_slash == 0) ? "/" : sub_path.substr(0, last_slash);
+                    f(directory, RequestPathKind::Subtree);
+                }
+                else if (!forEachRequestPath(*sub_request, f))
                     return false;
+
+                if (const auto * increment = dynamic_cast<const Coordination::ZooKeeperIncrementRequest *>(sub_request.get());
+                    increment != nullptr && !increment->placeholder.empty())
+                    placeholder = increment->placeholder;
             }
             return true;
         }
@@ -444,6 +464,7 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         case OpNum::TryRemove:
         case OpNum::RemoveRecursive:
         case OpNum::Set:
+        case OpNum::Increment:
         case OpNum::SetACL:
         case OpNum::GetACL:
         case OpNum::List:
@@ -534,6 +555,11 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
                 case OpNum::Remove:
                 case OpNum::TryRemove:
                 case OpNum::RemoveRecursive:
+                    f(Coordination::parentNodePath(path), RequestPathKind::ParentStats);
+                    break;
+                /// `Increment` creates the node if it does not exist, as `Create` does. If the node exists, it rewrites
+                /// only the data of the node, as `Set` does, and the caller drops this conflict as a false positive.
+                case OpNum::Increment:
                     f(Coordination::parentNodePath(path), RequestPathKind::ParentStats);
                     break;
                 default:
@@ -836,6 +862,9 @@ KeeperStateMachine::findOrphanConflictInLogTail(uint64_t start_idx, uint64_t end
                                         return;
 
                                     if ((op == Coordination::OpNum::TryRemove || op == Coordination::OpNum::Remove) && !target_exists)
+                                        return;
+
+                                    if (op == Coordination::OpNum::Increment && target_exists)
                                         return;
                                 }
 
