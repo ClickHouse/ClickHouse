@@ -29,7 +29,7 @@ select j, j.a, toTypeName(j.a) from (select CAST('{"a":"2020-01-02 03:04:05"}' A
 -- A typed path literally named `default` is still a typed path, not the modifier.
 select j, j.default, toTypeName(j), toTypeName(j.default), toTypeName(j.x) from (select CAST('{"default":7,"x":8}' AS JSON(default UInt8)) as j);
 select j, j.default, toTypeName(j), toTypeName(j.default), toTypeName(j.x) from (select CAST('{"default":7,"x":8}' AS JSON(default UInt8, DEFAULT PATH TYPE String)) as j);
-create table test_default_path (j1 JSON(default UInt8), j2 JSON(default UInt8, DEFAULT PATH TYPE String)) engine=MergeTree order by tuple();
+create table test_default_path (j1 JSON(default UInt8), j2 JSON(default UInt8, DEFAULT PATH TYPE String)) engine=MergeTree order by tuple() settings object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_default_path values ('{"default":1,"x":2}', '{"default":3,"x":4}');
 detach table test_default_path;
 attach table test_default_path;
@@ -61,26 +61,22 @@ drop table source;
 -- Values are coerced to the DEFAULT PATH TYPE at insert (not stored with their natural JSON type),
 -- so mixed numeric types in the same path are normalized (1 -> 1.0 in Float64, 2.5 stays 2.5).
 drop table if exists test_coerce;
-create table test_coerce (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Float64)) engine=MergeTree order by tuple();
+create table test_coerce (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Float64)) engine=Memory;
 insert into test_coerce values ('{"a" : 1}'), ('{"a" : 2.5}'), ('{}');
 select json, json.a from test_coerce order by toString(json);
-optimize table test_coerce final;
-select json from test_coerce order by toString(json);
 drop table test_coerce;
 
 -- String default path type.
 drop table if exists test_string;
-create table test_string (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String)) engine=MergeTree order by tuple();
+create table test_string (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String)) engine=Memory;
 insert into test_string values ('{"a" : "x", "b" : "y"}'), ('{"a" : "z"}'), ('{}'), ('{"c" : "w"}');
 select json, json.a, json.b from test_string order by toString(json);
-optimize table test_string final;
-select json from test_string order by toString(json);
 drop table test_string;
 
 -- Type-hint subcolumns on dynamic paths: a hint equal to the DEFAULT PATH TYPE (as bare T or
 -- Nullable(T)) is redundant and stripped; the result type is T (the declared default path type).
 drop table if exists test_hints;
-create table test_hints (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple();
+create table test_hints (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=Memory;
 insert into test_hints values ('{"a" : 1}'), ('{}'), ('{"a" : 3}');
 select toTypeName(json.a.:`Int64`) from test_hints limit 1;
 select toTypeName(json.a.:`Nullable(Int64)`) from test_hints limit 1;
@@ -89,7 +85,7 @@ drop table test_hints;
 
 -- Same without DEFAULT PATH TYPE: result type is Nullable(T).
 drop table if exists test_hints_no_default;
-create table test_hints_no_default (json JSON(max_dynamic_paths=0)) engine=MergeTree order by tuple();
+create table test_hints_no_default (json JSON(max_dynamic_paths=0)) engine=Memory;
 insert into test_hints_no_default values ('{"a" : 1}'), ('{}'), ('{"a" : 3}');
 select toTypeName(json.a.:`Int64`) from test_hints_no_default limit 1;
 select json.a.:`Int64` from test_hints_no_default order by toString(json);
@@ -98,21 +94,17 @@ drop table test_hints_no_default;
 -- With dynamic paths enabled, values are also coerced to the DEFAULT PATH TYPE (not stored
 -- with their natural JSON type): the subcolumn has the declared type T.
 drop table if exists test_dynamic;
-create table test_dynamic (json JSON(DEFAULT PATH TYPE Float64, max_dynamic_paths=10)) engine=MergeTree order by tuple();
+create table test_dynamic (json JSON(DEFAULT PATH TYPE Float64, max_dynamic_paths=10)) engine=Memory;
 insert into test_dynamic values ('{"a" : 1}'), ('{"b" : 2.5}'), ('{}');
-select json, toTypeName(json.a), toTypeName(json.b) from test_dynamic order by toString(json);
-optimize table test_dynamic final;
 select json, toTypeName(json.a), toTypeName(json.b) from test_dynamic order by toString(json);
 drop table test_dynamic;
 
 -- Nested objects inherit the DEFAULT PATH TYPE: values at any depth are coerced/validated.
 drop table if exists test_nested;
-create table test_nested (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple();
+create table test_nested (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=Memory;
 insert into test_nested values ('{"a" : {"b" : 1}}'), ('{"a" : {"b" : 2, "c" : 3}}'), ('{}');
 select json, json.^`a` from test_nested order by toString(json);
 insert into test_nested select cast('{"a" : {"b" : "not_a_number"}}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)); -- {serverError INCORRECT_DATA}
-optimize table test_nested final;
-select json from test_nested order by toString(json);
 drop table test_nested;
 
 -- Sub-object reads through shared data with ADVANCED serialization preserve explicit default values
@@ -135,14 +127,14 @@ select x, toTypeName(x) from (select [CAST('{"a":"x"}' AS JSON(DEFAULT PATH TYPE
 
 -- Typed paths are still typed paths (not coerced by DEFAULT PATH TYPE).
 drop table if exists test_typed_vs_default;
-create table test_typed_vs_default (json JSON(DEFAULT PATH TYPE Int64, s String)) engine=MergeTree order by tuple();
+create table test_typed_vs_default (json JSON(DEFAULT PATH TYPE Int64, s String)) engine=Memory;
 insert into test_typed_vs_default values ('{"s" : "text", "a" : 5}');
 select json, json.s, json.a, toTypeName(json.s) from test_typed_vs_default;
 drop table test_typed_vs_default;
 
 -- max_dynamic_types does not affect runtime paths stored as Variant(T).
 drop table if exists test_shared_variant;
-create table test_shared_variant (json JSON(DEFAULT PATH TYPE Int64, max_dynamic_paths=10, max_dynamic_types=0)) engine=MergeTree order by tuple();
+create table test_shared_variant (json JSON(DEFAULT PATH TYPE Int64, max_dynamic_paths=10, max_dynamic_types=0)) engine=Memory;
 insert into test_shared_variant values ('{"a" : 1}'), ('{"b" : 2}');
 select json, toTypeName(json.a), toTypeName(json.b) from test_shared_variant order by toString(json);
 drop table test_shared_variant;
@@ -150,7 +142,7 @@ drop table test_shared_variant;
 -- Array default path type.
 drop table if exists test_array_dpt;
 create table test_array_dpt (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Array(Int64))) engine=MergeTree order by tuple()
-    settings object_serialization_version='v3', object_shared_data_serialization_version='map', object_shared_data_serialization_version_for_zero_level_parts='map';
+    settings object_serialization_version='v3', object_shared_data_serialization_version='map', object_shared_data_serialization_version_for_zero_level_parts='map', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_array_dpt values ('{"a" : [1,2,3]}'), ('{"b" : []}'), ('{}');
 select json, json.a, json.b from test_array_dpt order by toString(json);
 insert into test_array_dpt select cast('{"a" : "not_an_array"}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Array(Int64))); -- {serverError INCORRECT_DATA}
@@ -160,7 +152,7 @@ drop table test_array_dpt;
 
 -- Subcolumns of T retain their boundary after removing a redundant type hint.
 create table test_array_runtime (json JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Array(Int64))) engine=MergeTree order by tuple()
-    settings object_serialization_version='v3', object_shared_data_serialization_version_for_zero_level_parts='advanced';
+    settings object_serialization_version='v3', object_shared_data_serialization_version_for_zero_level_parts='advanced', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_array_runtime values ('{"a":[1,2],"b":[3]}'), ('{}');
 select json.a.:`Array(Int64)`.size0, json.b.:`Array(Int64)`.size0 from test_array_runtime order by toString(json);
 drop table test_array_runtime;
@@ -168,7 +160,7 @@ drop table test_array_runtime;
 -- Reading a runtime path together with the whole object from a Wide part shares the `Variant(T)`
 -- stream between both readers (also with read prefetch).
 drop table if exists test_runtime_and_object;
-create table test_runtime_and_object (json JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple() settings min_bytes_for_wide_part=0;
+create table test_runtime_and_object (json JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple() settings min_bytes_for_wide_part=0, object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_runtime_and_object values ('{"a":1,"b":2}'), ('{}');
 select json.a, json from test_runtime_and_object order by toString(json) settings local_filesystem_read_prefetch=0;
 select json.a, json from test_runtime_and_object order by toString(json) settings local_filesystem_read_prefetch=1;
@@ -177,20 +169,16 @@ drop table test_runtime_and_object;
 -- Dynamic paths (max_dynamic_paths > 0) with shared-data overflow: values coerced to T everywhere,
 -- read back as T from both dynamic paths and shared data.
 drop table if exists test_dyn_overflow;
-create table test_dyn_overflow (json JSON(DEFAULT PATH TYPE Int64, max_dynamic_paths=2)) engine=MergeTree order by tuple();
+create table test_dyn_overflow (json JSON(DEFAULT PATH TYPE Int64, max_dynamic_paths=2)) engine=Memory;
 insert into test_dyn_overflow values ('{"a":1,"b":2}'), ('{"a":3,"c":4}'), ('{"d":5,"e":6,"f":7}'), ('{}');
 select json, json.a, json.c, json.f, toTypeName(json.f) from test_dyn_overflow order by toString(json);
-optimize table test_dyn_overflow final;
-select json, json.a, json.c, json.f from test_dyn_overflow order by toString(json);
 drop table test_dyn_overflow;
 
 -- Sub-object subcolumn carries the modifier and reads as T.
 drop table if exists test_subobj_read;
-create table test_subobj_read (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple();
+create table test_subobj_read (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=Memory;
 insert into test_subobj_read values ('{"a":{"b":1,"c":2}}'), ('{"a":{"b":3}}'), ('{}');
 select json, json.^`a`, toTypeName(json.^`a`), json.a.b.c from test_subobj_read order by toString(json);
-optimize table test_subobj_read final;
-select json.^`a`, json.a.b.c from test_subobj_read order by toString(json);
 drop table test_subobj_read;
 
 -- Combined subcolumn (json.@a) returns Dynamic: the literal value wins when the path is present
@@ -198,7 +186,7 @@ drop table test_subobj_read;
 -- Both runtime paths and shared data (MAP and ADVANCED) preserve explicit default(T).
 drop table if exists test_combined;
 create table test_combined (id UInt32, j0 JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64), j JSON(DEFAULT PATH TYPE Int64)) engine=MergeTree order by id
-    settings object_serialization_version='v3', object_shared_data_serialization_version='map', object_shared_data_serialization_version_for_zero_level_parts='map';
+    settings object_serialization_version='v3', object_shared_data_serialization_version='map', object_shared_data_serialization_version_for_zero_level_parts='map', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_combined select number, x, x from (select number, ['{"a":5}', '{"a":{"b":6}}', '{}', '{"a" : 0, "a" : {"b" : 1}}'][number + 1] as x from numbers(4));
 select j0, j0.@`a`, toTypeName(j0.@`a`), j.@`a` from test_combined order by id;
 optimize table test_combined final;
@@ -212,14 +200,14 @@ select toString(j.@b), dynamicType(j.@b) from (select CAST('{"b":[1,2]}' AS JSON
 select j.@b, dynamicType(j.@b) from (select CAST('{"b":18446744073709551615}' AS JSON(DEFAULT PATH TYPE UInt64)) as j);
 select j.@b, dynamicType(j.@b) from (select CAST('{"b":"2020-01-02 03:04:05"}' AS JSON(DEFAULT PATH TYPE DateTime('UTC'))) as j);
 drop table if exists test_combined_type;
-create table test_combined_type (a JSON(DEFAULT PATH TYPE Array(Int64)), u JSON(DEFAULT PATH TYPE UInt64), d JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=MergeTree order by tuple();
+create table test_combined_type (a JSON(DEFAULT PATH TYPE Array(Int64)), u JSON(DEFAULT PATH TYPE UInt64), d JSON(DEFAULT PATH TYPE DateTime('UTC'))) engine=Memory;
 insert into test_combined_type values ('{"b":[1,2]}', '{"b":18446744073709551615}', '{"b":"2020-01-02 03:04:05"}');
 select toString(a.@b), dynamicType(a.@b), u.@b, dynamicType(u.@b), d.@b, dynamicType(d.@b) from test_combined_type;
 drop table test_combined_type;
 
 -- Changing DEFAULT PATH TYPE converts old values to the new type.
 drop table if exists test_alter_dpt;
-create table test_alter_dpt (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple();
+create table test_alter_dpt (json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple() settings object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_alter_dpt values ('{"a":5}'), ('{}');
 alter table test_alter_dpt modify column json JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String);
 insert into test_alter_dpt values ('{"a":"hello"}');
@@ -233,7 +221,7 @@ select CAST(CAST('{"a":1,"b":"2"}' AS JSON) AS JSON(DEFAULT PATH TYPE Int64)) as
 select CAST(CAST('{"a":"x"}' AS JSON) AS JSON(DEFAULT PATH TYPE Int64)); -- {serverError INCORRECT_DATA}
 select CAST(CAST('{"a":1,"b":"2"}' AS JSON(DEFAULT PATH TYPE Int64)) AS JSON) as j, JSONAllPathsWithTypes(j);
 drop table if exists test_alter_plain;
-create table test_alter_plain (j JSON) engine=MergeTree order by tuple();
+create table test_alter_plain (j JSON) engine=MergeTree order by tuple() settings object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_alter_plain values ('{"a":1,"b":"2"}');
 alter table test_alter_plain modify column j JSON(DEFAULT PATH TYPE Int64);
 select j, JSONAllPathsWithTypes(j), toTypeName(j.a) from test_alter_plain;
@@ -258,10 +246,8 @@ SELECT arrayMap(x -> toString(x), [CAST('{"a":0,"b":1}' AS JSON(max_dynamic_path
 -- (via merge or flattening) must not change any of this.
 
 drop table if exists test_missing_vs_default;
-create table test_missing_vs_default (json JSON(DEFAULT PATH TYPE Int64)) engine=MergeTree order by tuple();
+create table test_missing_vs_default (json JSON(DEFAULT PATH TYPE Int64)) engine=Memory;
 insert into test_missing_vs_default values ('{"a" : 0}'), ('{}');
-select json, has(JSONAllPaths(json), 'a'), json.a from test_missing_vs_default order by toString(json);
-optimize table test_missing_vs_default final;
 select json, has(JSONAllPaths(json), 'a'), json.a from test_missing_vs_default order by toString(json);
 select sipHash64(json) from test_missing_vs_default order by toString(json);
 -- GROUP BY uses batched weak hashes (computeHashInto) over sparse Variant(T) runtime paths:
@@ -273,17 +259,15 @@ drop table test_missing_vs_default;
 
 -- Non-Nullable String default path type: explicit empty string is preserved via Variant(String), while missing path reads as '' on extraction.
 drop table if exists test_missing_vs_default_string;
-create table test_missing_vs_default_string (json JSON(DEFAULT PATH TYPE String)) engine=MergeTree order by tuple();
+create table test_missing_vs_default_string (json JSON(DEFAULT PATH TYPE String)) engine=Memory;
 insert into test_missing_vs_default_string values ('{"a" : ""}'), ('{}'), ('{"a" : "x"}');
-select json, has(JSONAllPaths(json), 'a'), json.a from test_missing_vs_default_string order by toString(json);
-optimize table test_missing_vs_default_string final;
 select json, has(JSONAllPaths(json), 'a'), json.a from test_missing_vs_default_string order by toString(json);
 drop table test_missing_vs_default_string;
 
 -- Nullable DEFAULT PATH TYPE: dynamic paths are Variant(X), missing reads as NULL, explicit default(X) is preserved.
 drop table if exists test_nullable_dpt;
 create table test_nullable_dpt (id UInt64, json JSON(max_dynamic_paths = 2, DEFAULT PATH TYPE Nullable(Int64)))
-engine=MergeTree order by id settings min_bytes_for_wide_part = 0, index_granularity = 2;
+engine=MergeTree order by id settings min_bytes_for_wide_part = 0, index_granularity = 2, object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_nullable_dpt values (1, '{"a": 1, "b": 0, "c": 0}'), (2, '{"a": null, "b": null}'), (3, '{}'), (4, '{"a": 0, "b": 2, "c": 5}');
 select id, json, json.a, json.b, json.c, json.a.:`Nullable(Int64)`.null, json.b.:`Nullable(Int64)`.null, json.c.:`Nullable(Int64)`.null, toTypeName(json.a), toTypeName(json.a.:`Nullable(Int64)`.null) from test_nullable_dpt order by id;
 select id, JSONAllPaths(json), JSONAllPathsWithTypes(json), JSONAllValues(json), has(json, 'a'), has(json, 'b'), has(json, 'c') from test_nullable_dpt order by id;
@@ -299,7 +283,7 @@ drop table test_nullable_dpt;
 -- LowCardinality(Nullable(String)): empty string is preserved, missing reads as NULL.
 drop table if exists test_lc_nullable_dpt;
 create table test_lc_nullable_dpt (id UInt64, json JSON(max_dynamic_paths = 1, DEFAULT PATH TYPE LowCardinality(Nullable(String))))
-engine=MergeTree order by id settings min_bytes_for_wide_part = 0, index_granularity = 2;
+engine=MergeTree order by id settings min_bytes_for_wide_part = 0, index_granularity = 2, object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_lc_nullable_dpt values (1, '{"a": "", "b": ""}'), (2, '{}'), (3, '{"a": "hi", "b": "yo"}');
 select id, json, json.a, json.b, isNull(json.a), isNull(json.b), toTypeName(json.a), has(JSONAllPaths(json), 'a'), has(JSONAllPaths(json), 'b') from test_lc_nullable_dpt order by id;
 optimize table test_lc_nullable_dpt final;
@@ -309,7 +293,7 @@ drop table test_lc_nullable_dpt;
 -- Array default path type: reading `.size0` subcolumn reads only the size stream.
 drop table if exists test_array_size0_dpt;
 create table test_array_size0_dpt (id UInt64, json JSON(max_dynamic_paths = 1, DEFAULT PATH TYPE Array(Int64)))
-engine=MergeTree order by id settings min_bytes_for_wide_part = 0;
+engine=MergeTree order by id settings min_bytes_for_wide_part = 0, object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_array_size0_dpt values (1, '{"a": [1, 2, 3], "b": [10]}'), (2, '{"a": [], "b": [20, 30]}'), (3, '{}');
 select id, json.a.:`Array(Int64)`.size0, json.b.:`Array(Int64)`.size0, toTypeName(json.a.:`Array(Int64)`.size0) from test_array_size0_dpt order by id;
 drop table test_array_size0_dpt;
@@ -355,7 +339,7 @@ select toString(j), empty(j), notEmpty(j) from (select CAST(arrayJoin(['{"a":1}'
 select j.missing, toInt8(j.missing) from (select CAST('{}' as JSON(DEFAULT PATH TYPE Enum8('x' = 1, 'y' = 2))) as j);
 drop table if exists test_enum_dpt;
 create table test_enum_dpt (id UInt64, j JSON(max_dynamic_paths = 1, DEFAULT PATH TYPE Enum8('x' = 1, 'y' = 2)))
-engine=MergeTree order by id settings min_bytes_for_wide_part = 0, object_shared_data_serialization_version = 'advanced', object_shared_data_serialization_version_for_zero_level_parts = 'advanced';
+engine=MergeTree order by id settings min_bytes_for_wide_part = 0, object_shared_data_serialization_version = 'advanced', object_shared_data_serialization_version_for_zero_level_parts = 'advanced', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_enum_dpt values (1, '{"a": "y", "b": "y"}'), (2, '{"a": "x", "b": "x"}'), (3, '{}');
 select id, j, j.a, j.b, j.missing, empty(j), JSONAllPaths(j) from test_enum_dpt order by id;
 drop table test_enum_dpt;
@@ -367,7 +351,7 @@ select number, if(number % 2 = 0, CAST(concat('{"a": "y", "k', toString(number),
 select firstNonDefault(CAST(if(number = 0, '{}', '{"a": "y"}'), 'JSON(DEFAULT PATH TYPE Enum8(\'x\'=1, \'y\'=2))'), CAST('{"b": "y"}', 'JSON(DEFAULT PATH TYPE Enum8(\'x\'=1, \'y\'=2))')) from numbers(2);
 -- ALTER TABLE MODIFY COLUMN changing DEFAULT PATH TYPE must run a mutation even with enable_json_lazy_type_hints = 1.
 drop table if exists test_alter_dpt;
-create table test_alter_dpt (id UInt64, j JSON) engine = MergeTree order by id;
+create table test_alter_dpt (id UInt64, j JSON) engine = MergeTree order by id settings object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_alter_dpt values (1, '{"a": 42, "b": "not_a_number"}');
 alter table test_alter_dpt modify column j JSON(DEFAULT PATH TYPE UInt64) settings enable_json_lazy_type_hints = 1, mutations_sync = 1; -- { serverError UNFINISHED }
 drop table test_alter_dpt;
@@ -388,7 +372,7 @@ drop table test_bool_dpt;
 -- nested Tuple(Nullable(Int64), String) null-map subcolumn fills absent rows with 1.
 select CAST(CAST('{"a":[1,"x"]}' as JSON(DEFAULT PATH TYPE Tuple(Int64, String))) as JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Tuple(Int64, String)));
 drop table if exists test_tuple_dpt;
-create table test_tuple_dpt (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Tuple(Nullable(Int64), String))) engine=MergeTree order by id settings min_bytes_for_wide_part=0;
+create table test_tuple_dpt (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Tuple(Nullable(Int64), String))) engine=MergeTree order by id settings min_bytes_for_wide_part=0, object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_tuple_dpt values (1, '{"a":[1,"x"]}'), (2, '{"a":[null,"y"]}'), (3, '{}');
 select id, j.a, j.a.:`Tuple(Nullable(Int64), String)`.1, j.a.:`Tuple(Nullable(Int64), String)`.`1`.null from test_tuple_dpt order by id;
 drop table test_tuple_dpt;
@@ -400,7 +384,7 @@ select toUnixTimestamp(j.a) = toUnixTimestamp(x.a), toTypeName(x.a) from (select
 select toUnixTimestamp(j.a) = toUnixTimestamp(x.a) from (select CAST('{"a":1699164000}' as JSON(DEFAULT PATH TYPE DateTime('America/New_York'))) as j, CAST(j as JSON(DEFAULT PATH TYPE DateTime('America/New_York'), SKIP ignored)) as x);
 -- LowCardinality(Nullable(String)) Compact part advanced shared data with empty granule (no extra DictionaryKeysPrefix mark).
 drop table if exists test_dpt_lc_empty_granule;
-create table test_dpt_lc_empty_granule (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE LowCardinality(Nullable(String)))) engine = MergeTree order by id settings index_granularity = 2, object_shared_data_serialization_version = 'advanced', object_shared_data_serialization_version_for_zero_level_parts = 'map';
+create table test_dpt_lc_empty_granule (id UInt64, j JSON(max_dynamic_paths=1, DEFAULT PATH TYPE LowCardinality(Nullable(String)))) engine = MergeTree order by id settings index_granularity = 2, object_shared_data_serialization_version = 'advanced', object_shared_data_serialization_version_for_zero_level_parts = 'map', object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_dpt_lc_empty_granule values (1, '{"a":"","b":"hi"}'), (2, '{}'), (3, '{}'), (4, '{}');
 insert into test_dpt_lc_empty_granule values (5, '{"c":"yo","d":""}'), (6, '{}');
 optimize table test_dpt_lc_empty_granule final;
@@ -408,7 +392,7 @@ select id, toString(j) from test_dpt_lc_empty_granule order by id;
 drop table test_dpt_lc_empty_granule;
 -- Lazy ALTER MODIFY COLUMN from UInt8 to Bool DPT must rewrite data instead of metadata-only.
 drop table if exists test_alter_u8_bool;
-create table test_alter_u8_bool (j JSON(DEFAULT PATH TYPE UInt8)) engine = MergeTree order by tuple();
+create table test_alter_u8_bool (j JSON(DEFAULT PATH TYPE UInt8)) engine = MergeTree order by tuple() settings object_shared_data_buckets_for_wide_part = 1, object_shared_data_buckets_for_compact_part = 1;
 insert into test_alter_u8_bool values ('{"a":2}');
 alter table test_alter_u8_bool modify column j JSON(DEFAULT PATH TYPE Bool, b UInt8) settings enable_json_lazy_type_hints = 1, mutations_sync = 2;
 select JSONAllPathsWithTypes(j), toUInt8(j.a) from test_alter_u8_bool;

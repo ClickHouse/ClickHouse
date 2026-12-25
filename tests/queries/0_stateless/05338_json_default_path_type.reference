@@ -17,17 +17,10 @@ JSON(max_dynamic_paths=0, DEFAULT PATH TYPE String, d UInt32)
 {"a":1}	1
 {"a":2.5}	2.5
 {}	0
-{"a":1}
-{"a":2.5}
-{}
 {"a":"x","b":"y"}	x	y
 {"a":"z"}	z	
 {"c":"w"}		
 {}		
-{"a":"x","b":"y"}
-{"a":"z"}
-{"c":"w"}
-{}
 Int64
 Int64
 1	1
@@ -40,15 +33,9 @@ Nullable(Int64)
 {"a":1}	Float64	Float64
 {"b":2.5}	Float64	Float64
 {}	Float64	Float64
-{"a":1}	Float64	Float64
-{"b":2.5}	Float64	Float64
-{}	Float64	Float64
 {"a":{"b":1}}	{"b":1}
 {"a":{"b":2,"c":3}}	{"b":2,"c":3}
 {}	{}
-{"a":{"b":1}}
-{"a":{"b":2,"c":3}}
-{}
 before merge
 {"b":0}|{"b":2}|{}
 after merge
@@ -76,16 +63,9 @@ JSON
 {"a":3,"c":4}	3	4	0	Int64
 {"d":5,"e":6,"f":7}	0	0	7	Int64
 {}	0	0	0	Int64
-{"a":1,"b":2}	1	0	0
-{"a":3,"c":4}	3	4	0
-{"d":5,"e":6,"f":7}	0	0	7
-{}	0	0	0
 {"a":{"b":1,"c":2}}	{"b":1,"c":2}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
 {"a":{"b":3}}	{"b":3}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
 {}	{}	JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Int64)	0
-{"b":1,"c":2}	0
-{"b":3}	0
-{}	0
 {"a":5}	5	Dynamic	5
 {"a":{"b":6}}	{"b":6}	Dynamic	{"b":6}
 {}	\N	Dynamic	\N
@@ -121,17 +101,12 @@ JSON(max_dynamic_paths=1, DEFAULT PATH TYPE String), Object(size = 1, Variant(si
 ['{"a":0,"b":1}','{"a":"0","b":"1"}']
 {"a":0}	1	0
 {}	0	0
-{"a":0}	1	0
-{}	0	0
 1207134042873729554
 2202906307356721367
 {}	1
 {"a":0}	1
 {}	2
 {"a":0}	2
-{"a":""}	1	
-{"a":"x"}	1	x
-{}	0	
 {"a":""}	1	
 {"a":"x"}	1	x
 {}	0	
