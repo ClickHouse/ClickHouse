@@ -150,6 +150,13 @@ public:
                 {
                     const auto & column_node = node->as<ColumnNode &>();
                     result = column_node.getColumnName();
+
+                    /// A shard does not read a column that is only in a folded expression, but the initiator expects the expression
+                    /// to be named with the identifier of the column.
+                    const auto column_source = column_node.getColumnSourceOrNull();
+                    if (in_source_expression && use_column_identifier_as_action_node_name && column_source
+                        && planner_context.getTableExpressionDataOrNull(column_source))
+                        result = buildColumnIdentifier(column_node.getColumn(), column_source);
                 }
 
                 break;
@@ -203,7 +210,7 @@ public:
                         if (constant_node.receivedFromInitiatorServer())
                             result = calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context.getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
                         else
-                            result = calculateActionNodeName(constant_node.getSourceExpression());
+                            result = calculateSourceExpressionName(constant_node.getSourceExpression());
                     }
                     else if (!constant_node.hasSourceExpression())
                     {
@@ -541,9 +548,22 @@ public:
         return buffer.str();
     }
 private:
+    String calculateSourceExpressionName(const QueryTreeNodePtr & source_expression)
+    {
+        if (in_source_expression)
+            return calculateActionNodeName(source_expression);
+
+        /// `indexHint` needs the plain names of the columns, and its arguments can share nodes with the source expression.
+        QueryTreeNodeToName source_node_to_name;
+        ActionNodeNameHelper helper(source_node_to_name, planner_context, use_column_identifier_as_action_node_name);
+        helper.in_source_expression = true;
+        return helper.calculateActionNodeName(source_expression);
+    }
+
     std::unordered_map<QueryTreeNodePtr, std::string> & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
+    bool in_source_expression = false;
 };
 
 class ActionsScopeNode

@@ -34,6 +34,9 @@ using PlannerContextPtr = std::shared_ptr<PlannerContext>;
 
 using RawTableExpressionDataMap = std::unordered_map<QueryTreeNodePtr, TableExpressionData *>;
 
+/// The identifier that `GlobalPlannerContext::createColumnIdentifier` creates for the column.
+ColumnIdentifier buildColumnIdentifier(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node);
+
 class GlobalPlannerContext
 {
 public:

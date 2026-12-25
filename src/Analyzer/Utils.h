@@ -83,6 +83,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
 
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries. If `kept` is set, the subqueries and the
+/// lambda arguments are added to it.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * kept = nullptr);
+
 /// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
 /// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
 /// With `keep_subqueries`, the copy shares the subqueries and the lambda arguments of the filter with the original.

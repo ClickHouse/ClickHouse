@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/IfChainToMultiIfPass.h>
 
 
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
@@ -8,6 +9,7 @@
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -143,9 +145,13 @@ public:
             return;
 
         /// A shard resolves `multiIf` again from the text of the query, so the type of the chain has to be in that text.
+        /// Not `_CAST`: over a constant, it would be taken for a constant from the initiator, see `receivedFromInitiatorServer`.
         QueryTreeNodePtr new_node = multi_if_function;
         if (!multi_if_function->getResultType()->equals(*chain_type))
-            new_node = createCastFunction(std::move(new_node), chain_type, getContext());
+        {
+            auto type_name = std::make_shared<ConstantNode>(chain_type->getName(), make_intrusive<DataTypeString>());
+            new_node = createResolvedFunction(getContext(), "CAST", {std::move(new_node), std::move(type_name)});
+        }
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
         if (function_node->isConvertedToNullable())

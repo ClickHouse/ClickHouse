@@ -14,6 +14,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
@@ -35,7 +36,6 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
-#include <array>
 #include <base/sanitizer_defs.h>
 
 
@@ -45,6 +45,8 @@ namespace Setting
 {
     extern const SettingsUInt64 optimize_min_equality_disjunction_chain_length;
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool make_distributed_plan;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
@@ -193,63 +195,6 @@ static bool filledInExpressionsHaveAnd(QueryNode & query_node)
     return false;
 }
 
-/// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on which
-/// arguments are constants, and a shard resolves these types again from the text of the query.
-static void collectAndsThatTypesDependOn(const QueryTreeNodePtr & root, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & result)
-{
-    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_process{{root.get(), false}};
-    std::array<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>, 2> visited;
-    while (!nodes_to_process.empty())
-    {
-        auto [node, is_inside] = nodes_to_process.back();
-        nodes_to_process.pop_back();
-        if (!visited[is_inside].insert(node).second || isQueryOrUnionNode(node))
-            continue;
-
-        if (const auto * function_node = node->as<FunctionNode>())
-        {
-            const auto & name = function_node->getFunctionName();
-            if (is_inside && name == "and")
-                result.insert(node);
-
-            if (name == "if" || name == "multiIf" || name == "transform")
-            {
-                /// A condition matters only if all branches are constants: then the type is `LowCardinality`. A branch always does.
-                const auto type = function_node->getResultType();
-                const bool is_string = isString(removeLowCardinalityAndNullable(type));
-                const auto & arguments = function_node->getArguments().getNodes();
-                for (size_t i = 0; i < arguments.size(); ++i)
-                {
-                    const bool is_condition = name == "multiIf" ? i % 2 == 0 && i + 1 != arguments.size() : i == 0;
-                    nodes_to_process.emplace_back(arguments[i].get(), is_inside || (is_condition ? type->lowCardinality() : is_string));
-                }
-                continue;
-            }
-        }
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.emplace_back(child.get(), is_inside);
-    }
-}
-
-/// An expression and its copy in GROUP BY have to stay equal, so one such `and` counts for all clauses but FROM and the filters.
-static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesKeepingConstness(QueryNode & query_node)
-{
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> ands;
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode())
-            collectAndsThatTypesDependOn(child, ands);
-    if (ands.empty())
-        return {};
-
-    /// This can copy the filters, so their nodes are collected after it.
-    auto result = copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
-    for (const auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
-        if (*filter)
-            collectAndsThatTypesDependOn(*filter, result);
-    return result;
-}
 
 static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
 {
@@ -2218,7 +2163,8 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_constness;
+    /// The constants that the `and` functions were replaced with, by address.
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> folded_ands;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
@@ -2343,11 +2289,6 @@ public:
             nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
             filled_in_expressions_have_and.push_back(
                 outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
-            nodes_keeping_constness.emplace_back();
-            const auto & settings = getSettings();
-            if (mode == Mode::OTHER_REWRITES && settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]
-                && !settings[Setting::optimize_if_transform_strings_to_enum])
-                nodes_keeping_constness.back() = collectNodesKeepingConstness(*query_node);
         }
 
         if (auto * join_node = node->as<JoinNode>())
@@ -2380,6 +2321,121 @@ public:
         }
     }
 
+    /// Whether the expression is a constant in the plan. The result of `transform` never is.
+    static bool isMadeOfConstants(const QueryTreeNodePtr & expression)
+    {
+        return std::ranges::all_of(collectNodes({&expression}), [](const auto * node)
+        {
+            const auto * function_node = node->template as<FunctionNode>();
+            if (!function_node)
+                return node->getNodeType() == QueryTreeNodeType::CONSTANT || node->getNodeType() == QueryTreeNodeType::LIST;
+            if (!function_node->isOrdinaryCall() || function_node->getFunctionName() == "transform")
+                return false;
+            const auto function = function_node->getFunctionOrThrow();
+            return function->isSuitableForConstantFolding() && function->isDeterministicInScopeOfQuery();
+        });
+    }
+
+    /// `if`, `multiIf` and `transform` over constant strings return `LowCardinality(String)` or `String` depending on which
+    /// arguments are constants. Another server resolves these types again, when the folded `and` functions already are constants,
+    /// so the arguments that contain them get `materialize`.
+    void materializeArgumentsWithFoldedAnds(QueryNode & query_node) const
+    {
+        const auto & settings = getSettings();
+        const auto can_send_plan_with = [](const Settings & s)
+        {
+            return s[Setting::make_distributed_plan] || s[Setting::allow_experimental_parallel_reading_from_replicas] > 0;
+        };
+        /// The plan of a subquery is a part of the plan of the whole query, which has its own settings.
+        const auto context = getContext();
+        const bool can_send_plan = can_send_plan_with(settings)
+            || (context->hasQueryContext() && can_send_plan_with(context->getQueryContext()->getSettingsRef()));
+        if (folded_ands.empty() || !(can_send_plan || context->isDistributed())
+            || !settings[Setting::optimize_if_transform_const_strings_to_lowcardinality] || settings[Setting::optimize_if_transform_strings_to_enum])
+            return;
+
+        /// These nodes do not change. The other clauses can share them, so they are copied.
+        IQueryTreeNode::ReplacementMap kept;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+        const auto keep = [&](QueryTreeNodePtr & node)
+        {
+            collectNodes({&node}, &kept);
+            node = node->cloneAndReplace(kept);
+            visited.insert(node.get());
+        };
+
+        /// A filter with a part that is a constant can skip the reading. The types inside a filter matter only if the plan is sent, and
+        /// only in the parts that are not calculated before that. `HAVING` is such a filter too if nothing is aggregated.
+        for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere(), &query_node.getHaving()})
+        {
+            if (!*filter || (filter == &query_node.getHaving() && (query_node.hasGroupBy() || hasAggregateFunctionNodes(*filter))))
+                continue;
+
+            const auto * function_node = (*filter)->as<FunctionNode>();
+            if (!can_send_plan || isMadeOfConstants(*filter))
+                keep(*filter);
+            else if (function_node && function_node->getFunctionName() == "and")
+            {
+                auto parts = function_node->getArguments().getNodes();
+                for (auto & part : parts)
+                    if (isMadeOfConstants(part))
+                        keep(part);
+                *filter = createResolvedFunction(context, "and", std::move(parts));
+            }
+        }
+
+        const auto has_folded_and = [&](const QueryTreeNodePtr & node)
+        {
+            return std::ranges::any_of(collectNodes({&node}, &kept), [&](const auto * child) { return folded_ands.contains(child); });
+        };
+
+        VectorWithMemoryTracking<IQueryTreeNode *> nodes_to_process;
+        for (auto & child : query_node.getChildren())
+            nodes_to_process.push_back(child.get());
+
+        VectorWithMemoryTracking<FunctionNode *> functions;
+        while (!nodes_to_process.empty())
+        {
+            auto * node = nodes_to_process.back();
+            nodes_to_process.pop_back();
+            /// A table function can have arguments that are not resolved.
+            if (!node || node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION
+                || node->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION || !visited.insert(node).second)
+                continue;
+
+            if (auto * function_node = node->as<FunctionNode>())
+            {
+                const auto & name = function_node->getFunctionName();
+                if ((name == "if" || name == "multiIf" || name == "transform")
+                    && isString(removeLowCardinalityAndNullable(function_node->getResultType())))
+                    functions.push_back(function_node);
+
+                /// An argument that has to be a constant is copied, since other expressions can share its nodes.
+                auto & arguments = function_node->getArguments().getNodes();
+                if (const auto resolver = FunctionFactory::instance().tryGet(name, context))
+                    for (size_t i : resolver->getArgumentsThatAreAlwaysConstant())
+                        if (i < arguments.size() && has_folded_and(arguments[i]))
+                            arguments[i] = arguments[i]->cloneAndReplace(kept);
+            }
+
+            for (auto & child : node->getChildren())
+                nodes_to_process.push_back(child.get());
+        }
+
+        for (auto * function_node : functions)
+        {
+            const auto & name = function_node->getFunctionName();
+            auto & arguments = function_node->getArguments().getNodes();
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                /// A branch always matters, a condition only if all branches are constants: then the type is `LowCardinality`.
+                const bool is_condition = name == "multiIf" ? i % 2 == 0 && i + 1 != arguments.size() : i == 0;
+                if ((!is_condition || function_node->getResultType()->lowCardinality()) && has_folded_and(arguments[i]))
+                    arguments[i] = createResolvedFunction(context, "materialize", {arguments[i]});
+            }
+        }
+    }
+
     void rewriteFunction(QueryTreeNodePtr & node)
     {
         auto * function_node = node->as<FunctionNode>();
@@ -2405,10 +2461,9 @@ public:
 
         if (function_node->getFunctionName() == "and")
         {
-            const bool keeps_constness = !nodes_keeping_constness.empty() && nodes_keeping_constness.back().contains(node.get());
             tryOptimizeAndCompareNotEqualsChain(node);
-            if (keeps_constness && node->getNodeType() == QueryTreeNodeType::CONSTANT)
-                node = createResolvedFunction(getContext(), "materialize", {std::move(node)});
+            if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
+                folded_ands.emplace(node.get(), node);
             return;
         }
 
@@ -2421,7 +2476,6 @@ public:
         {
             nodes_keeping_redundant_equals.pop_back();
             filled_in_expressions_have_and.pop_back();
-            nodes_keeping_constness.pop_back();
         }
 
         /// Every subquery that is entered inside a kept one is counted, so this is the one that was counted for the node.
@@ -2435,7 +2489,11 @@ public:
             original_node = node;
 
         if (mode == Mode::OTHER_REWRITES)
+        {
             rewriteFunction(node);
+            if (auto * query_node = node->as<QueryNode>())
+                materializeArgumentsWithFoldedAnds(*query_node);
+        }
 
         if (original_node)
             visited_nodes.emplace(std::move(original_node), node);
