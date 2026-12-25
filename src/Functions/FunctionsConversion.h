@@ -149,10 +149,16 @@ struct FunctionConvertSettings
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
     const TupleElementsMatching tuple_elements_matching;
+    /// Without a context, the format settings of the input format reader the cast converts a read column for. Only a
+    /// `String` is parsed with them: a value the cast writes as text, into a `String` or for the round trip of a `Tuple`
+    /// or `Map` to `JSON`, keeps the defaults in `format_settings`, because the output settings of the query are for its
+    /// output, not for a read column.
+    std::optional<FormatSettings> reader_format_settings;
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
-        TupleElementsMatching tuple_elements_matching_ = TupleElementsMatching::Default)
+        TupleElementsMatching tuple_elements_matching_ = TupleElementsMatching::Default,
+        const FormatSettings * reader_format_settings_ = nullptr)
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -170,6 +176,14 @@ struct FunctionConvertSettings
         , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
         , tuple_elements_matching(tuple_elements_matching_)
     {
+        if (!context && reader_format_settings_)
+            reader_format_settings = *reader_format_settings_;
+    }
+
+    /// The format settings to parse a `String` with.
+    [[nodiscard]] const FormatSettings & getFormatSettingsForParsing() const
+    {
+        return reader_format_settings ? *reader_format_settings : format_settings;
     }
 
     /// A value a nested JSON CAST writes as text must not depend on the user's presentation settings
@@ -238,6 +252,9 @@ struct FunctionConvertSettings
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
         hash.update(static_cast<UInt8>(tuple_elements_matching));
+        hash.update(reader_format_settings.has_value());
+        if (reader_format_settings)
+            hash.update(reader_format_settings->source_settings_hash.value_or(0));
     }
 };
 
@@ -3818,7 +3835,7 @@ struct ConvertImplGenericFromString
             ReadBufferFromMemory read_buffer(val);
             try
             {
-                serialization_from.deserializeWholeText(column_to, read_buffer, settings.format_settings);
+                serialization_from.deserializeWholeText(column_to, read_buffer, settings.getFormatSettingsForParsing());
             }
             catch (const Exception &)
             {
@@ -6579,7 +6596,8 @@ private:
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default,
+    const FormatSettings * reader_format_settings = nullptr);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,

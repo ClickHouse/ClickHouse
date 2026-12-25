@@ -240,7 +240,9 @@ void castImpl(
     if (!settings.allow_types_conversion)
         column.column = recursiveLowCardinalityTypeConversion(column.column, column.type, requested_type);
     else if (settings.tuple_elements_by_name)
-        column.column = castColumnMatchingTupleElementsByName(column, requested_type, settings.case_insensitive);
+        column.column = castColumnMatchingTupleElementsByName(column, requested_type, settings.case_insensitive, settings.format_settings);
+    else if (settings.format_settings)
+        column.column = castColumn(column, requested_type, *settings.format_settings);
     else
         column.column = castColumn(column, requested_type);
     column.type = requested_type;
