@@ -28,6 +28,10 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(serialization_spill_fail_write) \
+    REGULAR(serialization_spill_fail_part_disk) \
+    REGULAR(serialization_spill_read_eof) \
+    ONCE(serialization_spill_reserve_more_refused) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
@@ -232,6 +236,7 @@ namespace DB
     PAUSEABLE_ONCE(object_storage_queue_pause_after_commit) \
     PAUSEABLE_ONCE(object_storage_queue_pause_in_direct_select) \
     PAUSEABLE_ONCE(replicated_merge_tree_insert_retry_pause) \
+    PAUSEABLE(query_result_cache_before_buffer) \
     PAUSEABLE_ONCE(columns_cache_reader_pause_before_later_range) \
     ONCE(replicated_merge_tree_restore_attach_retry) \
     PAUSEABLE_ONCE(finish_set_quorum_failed_parts) \
@@ -245,6 +250,7 @@ namespace DB
     ONCE(delta_lake_commit_fail_before_log_write) \
     ONCE(delta_lake_write_throw_before_commit) \
     PAUSEABLE_ONCE(query_metric_log_pause_before_finish) \
+    PAUSEABLE_ONCE(detach_permanently_pause_before_remove_dependencies) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_final_multi) \
     PAUSEABLE_ONCE(rmt_restore_replica_pause_before_metadata_version_raise) \
@@ -370,6 +376,7 @@ namespace DB
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \
     REGULAR(output_format_sleep_on_progress) \
+    PAUSEABLE_ONCE(output_format_pause_before_epilogue) \
     ONCE(smt_commit_exception_before_op) \
     ONCE(disk_object_storage_fail_commit_metadata_transaction) \
     ONCE(disk_object_storage_fail_precommit_metadata_transaction) \
@@ -582,6 +589,7 @@ namespace DB
     PAUSEABLE_ONCE(smt_merge_commit_pause_after_state_swap) \
     PAUSEABLE_ONCE(smt_metadata_update_pause_before_apply) \
     PAUSEABLE(mt_pause_before_register_mutation) \
+    PAUSEABLE(optimize_query_pause_before_storage_call) \
     ONCE(transaction_rollback_reset_removal_tid_fail) \
     REGULAR(mt_mutate_task_can_skip_conversion_to_nullable_force_null_column_desc) \
     PAUSEABLE(iceberg_compaction_merge_pause_in_step) \
@@ -649,6 +657,8 @@ namespace DB
     PAUSEABLE_ONCE(limit_by_transform_after_loop_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_mid_loop_pause) \
     PAUSEABLE_ONCE(limit_by_transform_mid_loop_pause) \
+    PAUSEABLE(merge_sorting_transform_remerge_pause) \
+    PAUSEABLE(merge_sorter_cancel_pause) \
     PAUSEABLE_ONCE(totals_having_transform_pause) \
     PAUSEABLE_ONCE(totals_having_transform_drop_cancelled_chunk) \
     PAUSEABLE_ONCE(storage_url_pause_before_empty_file_probe) \
