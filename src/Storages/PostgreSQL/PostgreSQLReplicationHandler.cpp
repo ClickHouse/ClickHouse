@@ -986,6 +986,11 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 /// In these cases the attach fails, and startup keeps retrying until an operator resolves the conflict or recreates
 /// the object, which takes a fresh snapshot.
 ///
+/// These checks see only the current state of the publication. A publication that was altered and then restored
+/// while the replication was stopped (for example, `ALTER PUBLICATION ... DROP TABLE` followed by `ADD TABLE`)
+/// passes them, although `pgoutput` filters the changes committed in between with the historic catalog state.
+/// Detecting this requires a fingerprint of the publication persisted at the replicated position, which is not done.
+///
 /// A replica that did not materialize any table yet (for example, the first synchronization was interrupted)
 /// has nothing that could become stale. If its replication slot survived, it is dropped, and the initial
 /// synchronization runs from scratch, otherwise resuming from that slot would skip the initial snapshot.
