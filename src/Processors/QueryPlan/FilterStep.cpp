@@ -1,5 +1,5 @@
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
@@ -803,9 +803,11 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every FilterTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream.
+    VectorWithMemoryTracking<ExpressionActionsPtr> and_atom_expressions;
     for (auto & and_atom : and_atoms)
     {
         auto expression = std::make_shared<ExpressionActions>(std::move(and_atom.dag), settings.getActionsSettings());
+        and_atom_expressions.push_back(expression);
         auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
         pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
         {
@@ -837,11 +839,20 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
     {
+        /// A column computed by an atom of the AND chain is an input of the next filters.
+        NameSet columns_contain_compiled_function;
+        for (const auto & and_atom_expression : and_atom_expressions)
+            columns_contain_compiled_function.merge(
+                getColumnsContainCompiledFunction(and_atom_expression->getActionsDAG(), &columns_contain_compiled_function));
+        columns_contain_compiled_function.merge(
+            getColumnsContainCompiledFunction(expression->getActionsDAG(), &columns_contain_compiled_function));
+
         auto convert_actions_dag = ActionsDAG::makeConvertingActions(
                 pipeline.getHeader().getColumnsWithTypeAndName(),
                 output_header->getColumnsWithTypeAndName(),
                 ActionsDAG::MatchColumnsMode::Name,
-                nullptr);
+                nullptr, false, false, nullptr,
+                &columns_contain_compiled_function);
         auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
 
         auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
