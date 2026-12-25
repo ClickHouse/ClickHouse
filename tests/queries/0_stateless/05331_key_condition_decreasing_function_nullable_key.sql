@@ -4,6 +4,8 @@
 -- continuous range of marks must not fire, neither here nor for any NULL-matching set.
 
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+-- The `EXPLAIN` checks below count granules of an ascending key; `t_desc` covers the descending one.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_null;
 DROP TABLE IF EXISTS t_mixed;
