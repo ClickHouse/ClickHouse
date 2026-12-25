@@ -28,6 +28,10 @@ struct GetSetElementParams
 /// `Nullable(Tuple(...))` column anyway.
 DataTypes getInKeyColumnTypes(const DataTypePtr & lhs_type);
 
+/// Whether a NULL of an `IN` key column of this type is an ordinary key value with either `transform_null_in`, as in
+/// `Set`: a `Variant` or `Dynamic` keeps its NULL in a discriminator, not in a null map.
+bool inKeyKeepsNullAsValue(const DataTypePtr & key_type);
+
 /// Whether a `Nullable(Tuple(...))` key with the tuple type `key_tuple_type` can hold the tuple value of an explicit
 /// all-NULL right-hand tuple of `rhs_tuple_size` elements: the sizes match and every element can hold NULL (see
 /// `canContainNull`). For example, `Nullable(Tuple(Nullable(UInt8), Nullable(UInt8)))` and
@@ -51,9 +55,10 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(const DataTypePtr & expres
 /// so that a tuple of such constants is the member list `getSetElementsForConstantValue` reads it as.
 bool constantIsReadAsSingleSetMember(const DataTypePtr & expression_type, const DataTypePtr & constant_type);
 
-/// The set elements of `x IN (v1, v2, ...)` for a scalar key from a tuple of `UInt64`, `Int64` or `String` `Field`s,
-/// equal to those of `getSetElementsForConstantValue`. Returns nullopt for any other key or value types.
+/// The set elements of `x IN (v1, v2, ...)` for a scalar key from the values of the tuple as one `ColumnUInt64`,
+/// `ColumnInt64` or `ColumnString` (see `ConstantNode::tryGetDeferredValues`), equal to those of
+/// `getSetElementsForConstantValue`. Returns nullopt for any other key or value types.
 std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
-    const DataTypePtr & expression_type, const Tuple & rhs_elements, GetSetElementParams params);
+    const DataTypePtr & expression_type, const ColumnPtr & rhs_values, GetSetElementParams params);
 
 }
