@@ -61,12 +61,13 @@ SELECT a % 7, count() FROM t_plan_hash_types GROUP BY ROLLUP(a % 7) SETTINGS log
 SELECT count() FROM merge(currentDatabase(), '^t_plan_hash_merge_[12]$') WHERE a > 5 SETTINGS log_comment = 'same_merge_1' FORMAT Null;
 SELECT count() FROM merge(currentDatabase(), '^t_plan_hash_merge_[12]$') WHERE a > 500 SETTINGS log_comment = 'same_merge_2' FORMAT Null;
 
+-- A serialized plan does not use the prefilter.
 SELECT count() FROM (SELECT rank() OVER (PARTITION BY b ORDER BY a) AS rk FROM t_plan_hash_types) WHERE rk <= 3
 SETTINGS query_plan_window_top_k_prefilter = 1, query_plan_max_limit_for_top_k_optimization = 1000, max_rows_to_sort = 0, max_bytes_to_sort = 0,
-    log_comment = 'same_window_top_k_prefilter_1' FORMAT Null;
+    serialize_query_plan = 0, log_comment = 'same_window_top_k_prefilter_1' FORMAT Null;
 SELECT count() FROM (SELECT rank() OVER (PARTITION BY b ORDER BY a) AS rk FROM t_plan_hash_types) WHERE rk <= 5
 SETTINGS query_plan_window_top_k_prefilter = 1, query_plan_max_limit_for_top_k_optimization = 1000, max_rows_to_sort = 0, max_bytes_to_sort = 0,
-    log_comment = 'same_window_top_k_prefilter_2' FORMAT Null;
+    serialize_query_plan = 0, log_comment = 'same_window_top_k_prefilter_2' FORMAT Null;
 
 -- Different when a choice differs.
 
@@ -96,10 +97,10 @@ SETTINGS optimize_use_projections = 1, log_comment = 'different_aggregate_projec
 
 SELECT count() FROM (SELECT rank() OVER (PARTITION BY b ORDER BY a) AS rk FROM t_plan_hash_types) WHERE rk <= 3
 SETTINGS query_plan_window_top_k_prefilter = 0, query_plan_max_limit_for_top_k_optimization = 1000, max_rows_to_sort = 0, max_bytes_to_sort = 0,
-    log_comment = 'different_window_top_k_prefilter_1' FORMAT Null;
+    serialize_query_plan = 0, log_comment = 'different_window_top_k_prefilter_1' FORMAT Null;
 SELECT count() FROM (SELECT rank() OVER (PARTITION BY b ORDER BY a) AS rk FROM t_plan_hash_types) WHERE rk <= 3
 SETTINGS query_plan_window_top_k_prefilter = 1, query_plan_max_limit_for_top_k_optimization = 1000, max_rows_to_sort = 0, max_bytes_to_sort = 0,
-    log_comment = 'different_window_top_k_prefilter_2' FORMAT Null;
+    serialize_query_plan = 0, log_comment = 'different_window_top_k_prefilter_2' FORMAT Null;
 
 -- One constant used twice is computed once, two constants twice, unless they are moved out of the aggregates.
 SELECT sum(a + 5), max(a + 5) FROM t_plan_hash_types
