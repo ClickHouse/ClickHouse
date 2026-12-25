@@ -35,3 +35,6 @@ INSERT INTO t VALUES (1), (2), (3), (4), (5);
 CREATE VIEW v AS SELECT tupleElement(tuple(*), 1) AS r FROM (SELECT * APPLY (x -> x + (SELECT count() FROM t)) FROM (SELECT 1 AS i));
 USE system;
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v;
+USE {CLICKHOUSE_DATABASE:Identifier};
+DROP VIEW v;
+DROP TABLE t;
