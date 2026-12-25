@@ -21,6 +21,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <numeric>
 #include <typeindex>
@@ -528,7 +529,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     /// reports nothing once a required system column is invalidated, while a file left on disk
     /// still has to be skipped/stripped here. Probes `getPotentialSubstreams`, not `getSubstreams`:
     /// a part may hold a substream that the current definition does not write (the legacy minmax
-    /// `.idx`, the text index `.pos` after the index was redefined without `support_phrase_search`).
+    /// `.idx`, the text index `.pos` and `.dl` after the index was redefined without `support_phrase_search` or `scoring`).
     MergeTreeIndexSubstreams substreams;
     for (const auto & substream : getPotentialSubstreams())
         if (indexFileExistsInChecksums(checksums, relative_path_prefix + substream.suffix, substream.extension, storage))
@@ -537,7 +538,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     return substreams;
 }
 
-void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const
+void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState &) const
 {
     auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
     serializeBinary(stream->compressed_hashing);
@@ -753,7 +754,12 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 
 MergeTreeIndexFactory & MergeTreeIndexFactory::instance()
 {
-    static MergeTreeIndexFactory instance;
+    static MergeTreeIndexFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeIndexFactory();
+    }();
     return instance;
 }
 

@@ -58,6 +58,14 @@ constexpr Float64 MAX_DEVIATION_FROM_UNEVEN_LATTICE = 0.1;
 constexpr Float64 MIN_STEPS_IN_BIN_TO_SPLIT_STEP = 16;
 /// The differences of the whole numbers below 2^53 are exact.
 constexpr Float64 MAX_EXACT_WHOLE_NUMBER = 9007199254740992.0;
+/// A line is broken where the distance between its adjacent points along X is larger than its usual step that many times:
+/// a missing value of a regular series is a gap rather than a straight segment. The usual step is the median of the distances.
+/// The series is regular if at least `MIN_SHARE_OF_REGULAR_STEPS` of the distances are about whole numbers of the steps:
+/// not farther from them than `MAX_DEVIATION_OF_REGULAR_STEP` of the step (the beginnings of the months are).
+/// Otherwise the distances are a part of the data, and the line is drawn through them.
+constexpr Float64 GAP_RATIO = 1.5;
+constexpr Float64 MIN_SHARE_OF_REGULAR_STEPS = 0.9;
+constexpr Float64 MAX_DEVIATION_OF_REGULAR_STEP = 0.15;
 
 /// The tolerance for comparing with a whole number a distance between two values that is measured in `unit`,
 /// where the values are up to `magnitude`: the share of the unit that is lost in the precision of the values.
@@ -254,6 +262,38 @@ Float64 uniformStep(const VectorWithMemoryTracking<ChartTick> & ticks)
     return uniformStep(values);
 }
 
+/// The indices of the points of a line (ordered by X) that begin a new piece of it after a gap, see `GAP_RATIO`.
+VectorWithMemoryTracking<size_t> findGaps(const VectorWithMemoryTracking<Float64> & x)
+{
+    VectorWithMemoryTracking<Float64> steps;
+    steps.reserve(x.size());
+    for (size_t i = 1; i < x.size(); ++i)
+        if (x[i] > x[i - 1])
+            steps.push_back(x[i] - x[i - 1]);
+
+    VectorWithMemoryTracking<size_t> gaps;
+    /// The usual step of two or three distances says nothing.
+    if (steps.size() < 4)
+        return gaps;
+
+    auto middle = steps.begin() + steps.size() / 2;
+    std::nth_element(steps.begin(), middle, steps.end());
+    Float64 step = *middle;
+
+    size_t regular = std::ranges::count_if(steps, [&](Float64 value)
+    {
+        Float64 ratio = value / step;
+        return ratio >= 1 - MAX_DEVIATION_OF_REGULAR_STEP && std::abs(ratio - std::round(ratio)) <= MAX_DEVIATION_OF_REGULAR_STEP;
+    });
+    if (static_cast<Float64>(regular) < static_cast<Float64>(steps.size()) * MIN_SHARE_OF_REGULAR_STEPS)
+        return gaps;
+
+    for (size_t i = 1; i < x.size(); ++i)
+        if (x[i] - x[i - 1] > step * GAP_RATIO)
+            gaps.push_back(i);
+    return gaps;
+}
+
 /// Leaves at most four points for every unit of the width: the first, the lowest, the highest and the last one.
 /// The line through them looks the same. The points are ordered by X.
 void decimate(VectorWithMemoryTracking<ChartScene::Point> & points, Float64 width)
@@ -345,11 +385,11 @@ private:
         return truncateText(text, max_width, m.ascii);
     }
 
-    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role)
+    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role, std::optional<size_t> series = {})
     {
         if (text.empty())
             return;
-        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role});
+        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role, .series = series});
     }
 
     [[nodiscard]] String formatX(Float64 x) const
@@ -409,7 +449,7 @@ private:
                 }
 
                 scene.keys.push_back({.x = x, .y = y, .series = i});
-                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label);
+                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label, i);
                 x += item_width + m.legend_item_gap;
             }
             y += m.line_height;
@@ -567,9 +607,9 @@ private:
                         tip = value < 0 ? std::floor(tip) : std::ceil(tip);
 
                     if (value < 0)
-                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value);
+                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value, bar.series);
                     else
-                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value);
+                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value, bar.series);
                 }
 
                 scene.bars.push_back(std::move(bar));
@@ -1548,23 +1588,49 @@ private:
                     continue;
                 }
 
-                ChartScene::Polyline polyline;
-                polyline.series = series_index;
-                polyline.points.reserve(series.x.size());
+                VectorWithMemoryTracking<ChartScene::Point> points;
+                points.reserve(series.x.size());
                 for (size_t i = 0; i < series.x.size(); ++i)
-                    polyline.points.push_back({.x = map_x(series.x[i]), .y = map_y(series.y[i])});
+                    points.push_back({.x = map_x(series.x[i]), .y = map_y(series.y[i])});
 
                 /// The points of the line show their values when pointed at.
                 if (with_tooltips)
                     for (size_t i = 0; i < series.x.size(); ++i)
                         scene.dots.push_back({
-                            .series = series_index, .x = polyline.points[i].x, .y = polyline.points[i].y,
+                            .series = series_index, .x = points[i].x, .y = points[i].y,
                             .visible = false, .tooltip = makeTooltip(series, i)});
 
-                /// In a grid of cells every point costs nothing, and the width is counted in pairs of dots.
-                if (!m.cells)
-                    decimate(polyline.points, plot_width);
-                scene.polylines.push_back(std::move(polyline));
+                /// The line is not drawn across the gaps along X. A piece of a single point is a point.
+                auto gaps = findGaps(series.x);
+                gaps.push_back(series.x.size());
+                /// The length along X of the pieces of the line, and the number of the distances between their adjacent points.
+                Float64 drawn_length = 0;
+                size_t drawn_steps = 0;
+                size_t begin = 0;
+                for (size_t end : gaps)
+                {
+                    /// Its tooltip is of the invisible point above.
+                    if (end - begin == 1)
+                        scene.dots.push_back({.series = series_index, .x = points[begin].x, .y = points[begin].y, .visible = true, .tooltip = {}});
+                    else
+                    {
+                        drawn_length += points[end - 1].x - points[begin].x;
+                        drawn_steps += end - begin - 1;
+
+                        ChartScene::Polyline polyline;
+                        polyline.series = series_index;
+                        polyline.points.assign(points.begin() + begin, points.begin() + end);
+                        /// In a grid of cells every point costs nothing, and the width is counted in pairs of dots.
+                        if (!m.cells)
+                            decimate(polyline.points, plot_width);
+                        scene.polylines.push_back(std::move(polyline));
+                    }
+                    begin = end;
+                }
+
+                /// The gaps do not count: nothing is drawn there, so a wide gap does not make the pieces of the line less dense.
+                if (drawn_steps)
+                    scene.line_point_spacing = std::min(scene.line_point_spacing, drawn_length / static_cast<Float64>(drawn_steps));
             }
         }
 

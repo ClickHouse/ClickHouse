@@ -11,7 +11,7 @@
 #include <Interpreters/Context.h>
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
@@ -35,11 +35,14 @@ namespace DB
     CompressionCodecPtr getCompressionCodecLZ4(int level);
 }
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     size_t level;
     size_t decompressed_size;
 };
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
