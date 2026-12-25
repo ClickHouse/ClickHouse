@@ -4824,7 +4824,15 @@ namespace
     DataTypePtr getOneofPresenceDataType(const OneofDescriptor * oneof_descriptor)
     {
         typename EnumValues<Type>::Values values;
-        values.emplace_back("omitted", 0);
+        String omitted_name = "omitted";
+        size_t suffix = 1;
+        while (const auto * field = oneof_descriptor->containing_type()->FindFieldByName(omitted_name))
+        {
+            if (field->containing_oneof() != oneof_descriptor)
+                break;
+            omitted_name = fmt::format("omitted_{}", suffix++);
+        }
+        values.emplace_back(std::move(omitted_name), 0);
 
         for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
         {

@@ -1,0 +1,12 @@
+omitted	Int32
+choice	Enum8(\'omitted_1\' = 0, \'omitted\' = 1)
+omitted	Int32
+x	Int32
+choice	Enum8(\'omitted\' = 0, \'x\' = 2)
+omitted_2	Int32
+omitted_1	Int32
+omitted	Int32
+choice	Enum16(\'omitted_3\' = 0, \'omitted_2\' = 1, \'omitted_1\' = 2, \'omitted\' = 128)
+omitted_3	0	0	0
+omitted	128	0	0
+omitted_1	2	0	7
