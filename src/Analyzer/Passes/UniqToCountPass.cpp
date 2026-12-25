@@ -10,6 +10,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -214,6 +215,10 @@ public:
         auto match_subquery_with_group_by = [&]() -> bool
         {
             if (!subquery_node->hasGroupBy())
+                return false;
+
+            /// An aggregation over a stream without an end emits a key more than once: once per window, or once per change.
+            if (isUnboundedStream(subquery_node->getJoinTreeNodeTyped()))
                 return false;
 
             /// These modifiers emit rows beyond one per group - the super-aggregate "total" rows -
