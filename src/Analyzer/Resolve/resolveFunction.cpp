@@ -2565,7 +2565,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2575,7 +2575,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 

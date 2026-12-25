@@ -3990,7 +3990,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 {
                     if (!node) return;
 
-                    std::function<void(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> void
+                    [&](this const auto& self, QueryTreeNodePtr & current) -> void
                     {
                         if (!current) return;
 
@@ -4008,11 +4008,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
                             for (auto & child : current->getChildren())
-                                replace_recursive(child);
+                                self(child);
                         }
-                    };
-
-                    replace_recursive(node);
+                    }(node);
                 };
 
                 if (query_node->getWhere())
