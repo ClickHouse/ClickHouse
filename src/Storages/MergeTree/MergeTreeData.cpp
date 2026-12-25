@@ -15875,10 +15875,10 @@ void MergeTreeData::optimizeDryRun(
     {
         auto part = getPartIfExists(part_info, {MergeTreeDataPartState::Active});
 
-        if (!part)
+        if (!part || !part->version->isVisibleByLatestSnapshot())
         {
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
-                "Part {} not found in table {}",
+                "Part {} not found or not visible in table {}",
                 part_info.getPartNameForLogs(), getStorageID().getNameForLogs());
         }
 
@@ -15920,7 +15920,7 @@ void MergeTreeData::optimizeDryRun(
     /// Reads at a snapshot covering the sources' commits, as a real merge does; rolled back on destruction.
     MergeTreeTransactionHolder unique_key_txn_holder;
     if (metadata_snapshot->hasUniqueKey())
-        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
+        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN");
 
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
