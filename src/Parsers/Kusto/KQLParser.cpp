@@ -445,6 +445,8 @@ void KQLParser::failAt(const KQLToken & token, const String & message) const
         found = token.inner;
     else if (token.isEnd())
         found = "end of query";
+    else if (token.type == KQLTokenType::StringLiteral)
+        found = getKQLTokenName(token.type);
     else
         found = fmt::format("'{}'", token.text());
 

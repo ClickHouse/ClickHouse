@@ -400,6 +400,10 @@ void PrometheusQueryTree::parse(std::string_view promql_query_, UInt32 time_scal
     if (PrometheusQueryParsingUtil::tryParseQuery(promql_query_, time_scale_, *this, &error_message, &error_pos))
         return;
 
+    /// The parser diagnostic itself can quote the offending input, even without the query appended below.
+    if (promql_query_.find_first_of("'\"`") != std::string_view::npos)
+        throw Exception(ErrorCodes::CANNOT_PARSE_PROMQL_QUERY, "Syntax error at position {} while parsing PromQL query", error_pos);
+
     throw Exception(ErrorCodes::CANNOT_PARSE_PROMQL_QUERY, "{} at position {} while parsing PromQL query: {}",
                     error_message, error_pos, promql_query_);
 }

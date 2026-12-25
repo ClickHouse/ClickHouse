@@ -52,6 +52,10 @@ void LogsQLLexer::checkTruncation(const char * pos) const
 
 void LogsQLLexer::throwSyntaxError(const String & message) const
 {
+    /// The message can contain a decoded token, and the context can start inside a quoted value.
+    if (std::string_view(begin, end).find_first_of("'\"`") != std::string_view::npos)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Syntax error in LogsQL query at position {}", token_begin - begin + 1);
+
     throw Exception(ErrorCodes::SYNTAX_ERROR, "{}; context: [{}]", message, context());
 }
 
