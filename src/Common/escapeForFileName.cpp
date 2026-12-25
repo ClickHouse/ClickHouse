@@ -48,7 +48,7 @@ std::string unescapeForFileName(const std::string & s)
 
     while (pos != end)
     {
-        if (!(*pos == '%' && pos + 2 < end))
+        if (!(*pos == '%' && end - pos > 2))
         {
             res += *pos;
             ++pos;

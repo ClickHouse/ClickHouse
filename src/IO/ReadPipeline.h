@@ -173,6 +173,11 @@ public:
     /// otherwise the source request starts unbounded and is reopened when the caller sets the range.
     void setInitialReadUntilPosition(size_t position) { initial_read_until_position = position; }
 
+    /// For a caller that reads a range of the decrypted file. With a filesystem cache below, the decryption stage reads
+    /// the headers bounded to them (see `ReadBuffer::setReadBounds`) and lifts those bounds afterwards, so the caller's
+    /// own bounds, or none, apply to its reads.
+    void boundEncryptionHeaderRead() { bound_encryption_header_read = true; }
+
     /// Let the `ReaderExecutor` path reuse held source connections, bounded by this limit. When it is
     /// not set, the executor uses the stateless one-shot path.
     void needLongConnectionLimit(std::shared_ptr<LongConnectionLimit> limit);
@@ -250,6 +255,7 @@ private:
     std::optional<AsyncPrefetchStage> async_prefetch;
     VectorWithMemoryTracking<DecryptionStage> decryption_stages;
     std::optional<size_t> initial_read_until_position;
+    bool bound_encryption_header_read = false;
     /// Global encryption-header cache for the executor; null unless a random-object-key disk set it.
     std::shared_ptr<EncryptionHeaderCache> encryption_header_cache;
 
