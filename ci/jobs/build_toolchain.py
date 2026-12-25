@@ -588,31 +588,6 @@ def main():
             )
             res = results[-1].is_ok()
 
-        # musl's x86_64 `memcpy` runs `rep movsq` at every size, which is slow for short copies, and its
-        # `memmove` jumps into the same loop, so both members of `libc.a` are replaced with LLVM-libc's.
-        if res and arch == "x86_64":
-            libc_dir = f"{LLVM_SOURCE_DIR}/libc"
-            results.append(
-                Result.from_commands_run(
-                    name="Replace memcpy and memmove of musl",
-                    command=[
-                        *(
-                            f"clang++-{LLVM_VERSION} {musl_c_flags()} -std=c++17 -nostdinc++"
-                            f" -O3 -fPIC -fasynchronous-unwind-tables -ffreestanding -fno-builtin -I{libc_dir}"
-                            f" -DLIBC_NAMESPACE=__llvm_libc -DLIBC_COPT_PUBLIC_PACKAGING"
-                            # musl archives its `.lo` objects, because clang defaults to PIE for this target
-                            f" -c {libc_dir}/src/string/{func}.cpp -o {MUSL_BUILD_DIR}/{func}.lo"
-                            for func in ("memcpy", "memmove")
-                        ),
-                        f"llvm-ar-{LLVM_VERSION} r {MUSL_SYSROOT}/usr/lib/libc.a"
-                        f" {MUSL_BUILD_DIR}/memcpy.lo {MUSL_BUILD_DIR}/memmove.lo",
-                        # `ar r` adds a member that it does not find, and the linker would still take musl's
-                        f"! grep -q __memcpy_fwd {MUSL_SYSROOT}/usr/lib/libc.a",
-                    ],
-                )
-            )
-            res = results[-1].is_ok()
-
         # libc++ with libc++abi merged into `libc++.a`, so that `-stdlib=libc++` links both,
         # and libunwind, linked with `--unwindlib=libunwind`
         if res:
@@ -660,6 +635,30 @@ def main():
                         # libc++'s header scripts import their modules from the script's directory,
                         # which `PYTHONSAFEPATH` (set by praktika) keeps off `sys.path`
                         f"env -u PYTHONSAFEPATH ninja -C {MUSL_CXX_RUNTIMES_BUILD_DIR} install",
+                    ],
+                )
+            )
+            res = results[-1].is_ok()
+
+        # musl's x86_64 `memcpy` runs `rep movsq` at every size, which is slow for short copies, and its
+        # `memmove` jumps into the same loop. ClickHouse's own implementation replaces them and `memset`.
+        if res and arch == "x86_64":
+            libc_archive = f"{MUSL_SYSROOT}/usr/lib/libc.a"
+            results.append(
+                Result.from_commands_run(
+                    name="Replace memcpy, memmove and memset of musl",
+                    command=[
+                        f"clang++-{LLVM_VERSION} {musl_cxx_flags()} -std=c++20"
+                        f" -O3 -fPIC -fasynchronous-unwind-tables -ffreestanding -fno-builtin"
+                        f" -isystem {LLVM_SOURCE_DIR}/libc"
+                        f" -DLIBC_NAMESPACE=__llvm_libc -DLIBC_COPT_PUBLIC_PACKAGING"
+                        f" -c {REPO_PATH}/contrib/libllvmlibc-cmake/string/x86_64_mem_functions.cpp"
+                        # musl archives its `.lo` objects, because clang defaults to PIE for this target
+                        f" -o {MUSL_BUILD_DIR}/memcpy.lo",
+                        f"llvm-ar-{LLVM_VERSION} d {libc_archive} memmove.lo memset.lo",
+                        f"llvm-ar-{LLVM_VERSION} r {libc_archive} {MUSL_BUILD_DIR}/memcpy.lo",
+                        # `ar r` adds a member that it does not find, and the linker would still take musl's
+                        f"! grep -q __memcpy_fwd {libc_archive}",
                     ],
                 )
             )
