@@ -3,6 +3,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -402,6 +403,62 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+/// Calls of the query's own lambdas are already replaced by their bodies, so a call named like an aliased lambda is a call of the
+/// real function, but the receiver would take it for a call of the lambda. Strip the alias of such a lambda.
+/// An alias is visible in the `SELECT` or lambda body that defines it and below. Returns the functions called in the scope.
+NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes)
+{
+    NameSet called_functions;
+    std::vector<ASTFunction *> aliased_lambdas;
+
+    ASTs nodes_to_visit = scope_nodes;
+    while (!nodes_to_visit.empty())
+    {
+        auto node = std::move(nodes_to_visit.back());
+        nodes_to_visit.pop_back();
+        if (!node)
+            continue;
+
+        if (const auto * table_expression = node->as<ASTTableExpression>())
+        {
+            /// The text inside a table function can be unresolved, e.g. a query in `view` that calls its own lambda.
+            nodes_to_visit.push_back(table_expression->subquery);
+            continue;
+        }
+
+        if (node->as<ASTSelectQuery>())
+        {
+            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(node->children));
+            continue;
+        }
+
+        if (auto * function = node->as<ASTFunction>())
+        {
+            if (function->isLambdaFunction())
+            {
+                if (!function->alias.empty())
+                    aliased_lambdas.push_back(function);
+
+                /// The first argument is the list of parameters in the form `tuple(x)`, it is not a call.
+                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({function->arguments->children.back()}));
+                continue;
+            }
+
+            /// Window functions are not looked up among lambdas.
+            if (!function->isWindowFunction())
+                called_functions.insert(function->name);
+        }
+
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+
+    for (auto * lambda : aliased_lambdas)
+        if (called_functions.contains(lambda->alias))
+            lambda->setAlias({});
+
+    return called_functions;
+}
+
 }
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
@@ -413,6 +470,7 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
     deduplicateProjectionAliasesRecursive(ast);
+    stripAliasesOfLambdasNamedLikeFunctions({ast});
 
     return ast;
 }

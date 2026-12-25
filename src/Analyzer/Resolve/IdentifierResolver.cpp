@@ -777,6 +777,7 @@ bool IdentifierResolver::tryBindIdentifierToJoinUsingColumn(const IdentifierLook
   * 4. Try to resolve column ALIAS expression if it exists.
   * 5. If identifier was compound and was not resolved using full name during step 1 use `tryResolveIdentifierFromCompoundExpression`.
   * This can be the case with compound ALIAS columns.
+  * 6. Else if identifier is the prefix of the columns of a `Nested`, use the whole `Nested`.
   *
   * Example:
   * CREATE TABLE test_table (id UInt64, value Tuple(id UInt64, value String), alias_value ALIAS value.id) ENGINE=TinyLog;
@@ -803,7 +804,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
         return wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
     }
 
-    return {};
+    return tryResolveIdentifierAsNestedPrefix(identifier, *scope.table_expression_data_for_alias_resolution, scope.context);
 }
 
 namespace
@@ -2928,11 +2929,12 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoinTreeNode
   *
   * 1. If identifier is in function lookup context return nullptr.
   * 2. Try to resolve identifier from table columns.
-  * 3. If there is no FROM section return nullptr.
-  * 4. If identifier is in table lookup context, check if it has 1 or 2 parts, otherwise throw exception.
+  * 3. In an `ALIAS` expression, if identifier starts with the name of its own table, try to resolve the rest from table columns.
+  * 4. If there is no FROM section return nullptr.
+  * 5. If identifier is in table lookup context, check if it has 1 or 2 parts, otherwise throw exception.
   * If identifier has 2 parts try to match it with database_name and table_name.
   * If identifier has 1 part try to match it with table_name, then try to match it with table alias.
-  * 5. If identifier is in expression lookup context, we first need to bind identifier to some table column using identifier first part.
+  * 6. If identifier is in expression lookup context, we first need to bind identifier to some table column using identifier first part.
   * Start with identifier first part, if it match some column name in table try to get column with full identifier name.
   * TODO: Need to check if it is okay to throw exception if compound identifier first part bind to column but column is not valid.
   */
@@ -2945,6 +2947,35 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoinTree(con
     /// Try to resolve identifier from table columns
     if (auto resolved_identifier = tryResolveIdentifierFromTableColumns(identifier_lookup, scope))
         return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+
+    /// A stored `ALIAS` expression can name its own table: `t.x`, `db.t.x`, `t.*`.
+    /// The alias that the reading query gives to the table is not such a name.
+    if (const auto * table_data = scope.table_expression_data_for_alias_resolution)
+    {
+        const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+        for (size_t database_parts = 0; database_parts < 2; ++database_parts)
+        {
+            if (database_parts && (table_data->database_name.empty() || identifier_lookup.identifier.front() != table_data->database_name))
+                continue;
+
+            const size_t table_parts
+                = numberOfPartsMatchingTableName(identifier_lookup.identifier, database_parts, table_data->table_name, allow_table_paths);
+            if (!table_parts)
+                continue;
+
+            auto lookup_in_table = identifier_lookup;
+            lookup_in_table.identifier.popFirst(database_parts + table_parts);
+
+            QueryTreeNodePtr resolved_node;
+            if (!lookup_in_table.identifier.empty())
+                resolved_node = tryResolveIdentifierFromTableColumns(lookup_in_table, scope);
+            else if (identifier_lookup.isTableExpressionLookup())
+                resolved_node = scope.scope_node->as<ColumnNode &>().getColumnSource();
+
+            if (resolved_node)
+                return { .resolved_identifier = resolved_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+        }
+    }
 
     if (scope.expression_join_tree_node)
         return tryResolveIdentifierFromJoinTreeNode(identifier_lookup, scope.expression_join_tree_node, scope);

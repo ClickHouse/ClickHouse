@@ -1844,7 +1844,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context)
 {
-    if (!scope.parent_scope)
+    /// An `ALIAS` expression is stored SQL: the names of the query that reads the column are not visible in it.
+    if (!scope.parent_scope || scope.table_expression_data_for_alias_resolution)
         return {};
 
     bool initial_scope_is_query = scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY;

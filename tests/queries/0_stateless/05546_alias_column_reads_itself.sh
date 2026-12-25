@@ -31,6 +31,7 @@ stored t_mutual 'x UInt8, c0 Nullable(UInt8) ALIAS c1.null, c1 Nullable(UInt8) A
 stored t_ok 'x UInt8, arr Array(UInt8), a Tuple(n Nullable(UInt8)) ALIAS tuple(x), b Nullable(UInt8) ALIAS a.n, c0 Array(UInt8) ALIAS arrayMap(c0 -> c0 * 2, arr)'
 stored t_probe 'x UInt8, a UInt8 ALIAS t_probe.x, t_probe UInt8 ALIAS a, `n.a` UInt64 ALIAS length(n), `n.b` Array(UInt8)'
 stored t_dead 'x Int32, a Int32 ALIAS if(0, b, 1), b Int32 ALIAS arraySum(arrayMap(z -> z + a, [2])), c Int32 ALIAS if(0, d, 1), d Int32 ALIAS q + ((x + c) AS q)'
+stored t_own 'x UInt8, `n.s` Array(String), a UInt8 ALIAS t_own.x, b UInt8 ALIAS default.t_own.a, c UInt64 ALIAS length(t_own.n), d String ALIAS toString(tuple(t_own.*))'
 
 # A stored definition is not validated again, so the cycle is found when the column is read.
 $CLICKHOUSE_LOCAL --path="${CLICKHOUSE_TMP:?}/05546_data" -m -q "
@@ -61,5 +62,12 @@ SELECT \`n.a\` FROM t_probe;
 INSERT INTO t_dead (x) VALUES (7);
 SELECT a, b FROM t_dead;
 SELECT c, d FROM t_dead;
+
+-- An expression can name its own table, whatever the query calls the table.
+INSERT INTO t_own (x, \`n.s\`) VALUES (7, ['p', 'q']);
+SELECT a, b, c, d FROM t_own;
+SELECT a FROM t_own AS q;
+SELECT l.a, r.b, l.c, r.c, r.d FROM t_own AS l JOIN t_own AS r ON l.x = r.x;
+SELECT a, tuple(1)::Tuple(x UInt8) AS t_own FROM t_own;
 "
 rm -rf "${CLICKHOUSE_TMP:?}/05546_data" "${CLICKHOUSE_TMP:?}/05546_data.sql"

@@ -1705,8 +1705,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
