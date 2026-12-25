@@ -129,12 +129,6 @@ bool parseKeeperPath(IParser::Pos & pos, Expected & expected, String & path)
     return parseKeeperArg(pos, expected, path);
 }
 
-bool parseKeeperValue(IParser::Pos & pos, Expected & expected, String & value)
-{
-    expected.add(pos, "value");
-    return parseKeeperArg(pos, expected, value);
-}
-
 bool KeeperParser::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     auto query = make_intrusive<ASTKeeperQuery>();
@@ -143,7 +137,7 @@ bool KeeperParser::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         expected.add(pos, pair.first.data());
 
     for (const auto & four_letter_word_command : four_letter_word_commands)
-        expected.add(pos, four_letter_word_command);
+        expected.add(pos, four_letter_word_command.data());
 
     if (pos->type != TokenType::BareWord)
         return false;

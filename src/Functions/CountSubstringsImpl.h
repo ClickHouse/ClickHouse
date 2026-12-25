@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/PositionImpl.h>
 
 #include <functional>
@@ -34,8 +34,8 @@ struct CountSubstringsImpl
 
     /// Count occurrences of one substring in many strings.
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const std::string & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
@@ -64,10 +64,15 @@ struct CountSubstringsImpl
         /// Current index in the column of strings.
         size_t i = 0;
 
-        /// Row whose start position has already been applied (`input_rows_count` means none yet). `Impl::advancePos`
-        /// is O(n) for UTF-8 policies, so the start is resolved once per row, when the first match lands in it,
-        /// instead of on every match, which would make the loop quadratic in the row size.
-        size_t row_with_start_applied = input_rows_count;
+        /// `Impl::countChars` is O(n) for UTF-8 policies, so counting from the row start on every match
+        /// would make the loop quadratic in the row size. Instead keep a cursor inside the current row and
+        /// count only the bytes newly traversed since the previous match, visiting every byte at most once.
+        /// `counted_row_begin` identifies the row the cursor belongs to: only a row containing a match sets
+        /// the cursor, and such a row is non-empty (the index scan below leaves
+        /// `haystack_offsets[i - 1] <= pos < haystack_offsets[i]`), so two of them always differ in start offset.
+        const UInt8 * counted_row_begin = nullptr;
+        const UInt8 * counted_up_to = nullptr;
+        size_t chars_before = 0;
 
         typename Impl::SearcherInBigHaystack searcher = Impl::createSearcherInBigHaystack(needle.data(), needle.size(), end - pos);
 
@@ -87,30 +92,34 @@ struct CountSubstringsImpl
             if (i == input_rows_count)
                 break;
 
-            if (start_pos && row_with_start_applied != i)
+            size_t start = 0;
+            if (start_pos)
             {
-                row_with_start_applied = i;
-                const size_t start = start_pos->getUInt(i);
-                if (start > 1)
-                {
-                    const auto * row_begin = reinterpret_cast<const char *>(begin + haystack_offsets[static_cast<ssize_t>(i) - 1]);
-                    const auto * row_end = reinterpret_cast<const char *>(begin + haystack_offsets[i]);
-                    const auto * from = reinterpret_cast<const UInt8 *>(Impl::advancePos(row_begin, row_end, start - 1));
-                    if (pos < from)
-                    {
-                        pos = from;
-                        continue;
-                    }
-                }
+                start = start_pos->getUInt(i);
+                if (start)  /// Positions are 1-based.
+                    --start;
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (const UInt8 * match_end = searcher.matchEnd(pos, begin + haystack_offsets[i]))
+            if (pos + needle.size() <= begin + haystack_offsets[i])
             {
-                ++res[i];
+                const UInt8 * const row_begin = begin + haystack_offsets[i - 1];
+                if (counted_row_begin != row_begin)
+                {
+                    /// The cursor belongs to an earlier row: restart it at the beginning of this one.
+                    counted_row_begin = row_begin;
+                    counted_up_to = row_begin;
+                    chars_before = 0;
+                }
+                chars_before += Impl::countChars(reinterpret_cast<const char *>(counted_up_to), reinterpret_cast<const char *>(pos));
+                counted_up_to = pos;
+
+                auto found_offset = chars_before;
+                if (found_offset >= start)
+                    ++res[i];
 
                 /// Intersecting substrings in haystack accounted only once
-                pos = match_end;
+                pos += needle.size();
             }
             else
             {
@@ -125,10 +134,10 @@ struct CountSubstringsImpl
 
     /// Count number of occurrences of substring each time for a different inside each time different string.
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -190,11 +199,8 @@ struct CountSubstringsImpl
                 while ((pos = searcher.search(beg, end)) < end)
                 {
                     budget.charge(pos - beg);
-                    /// `search` returns only a match that ends before `end`.
-                    const UInt8 * match_end = searcher.matchEnd(pos, end);
-                    chassert(match_end);
                     ++res[i];
-                    beg = match_end;
+                    beg = pos + needle_size;
                 }
             }
 
@@ -203,42 +209,11 @@ struct CountSubstringsImpl
         }
     }
 
-    /// Count the matches of `searcher` in `haystack`, from the start position of row `i`.
-    static UInt64 countInConstantHaystack(
-        const String & haystack,
-        const typename Impl::SearcherInSmallHaystack & searcher,
-        const ColumnPtr & start_pos,
-        size_t i,
-        CancellationBudget & budget)
-    {
-        size_t start = start_pos ? start_pos->getUInt(i) : 0;
-        if (start)  /// Positions are 1-based.
-            --start;
-        if (start > haystack.size())
-            return 0;
-
-        const UInt8 * end = reinterpret_cast<const UInt8 *>(haystack.data() + haystack.size());
-        const UInt8 * beg = reinterpret_cast<const UInt8 *>(Impl::advancePos(haystack.data(), reinterpret_cast<const char *>(end), start));
-
-        UInt64 count = 0;
-        const UInt8 * pos = nullptr;
-        while ((pos = searcher.search(beg, end)) < end)
-        {
-            budget.charge(pos - beg);
-            /// `search` returns only a match that ends before `end`.
-            const UInt8 * match_end = searcher.matchEnd(pos, end);
-            chassert(match_end);
-            ++count;
-            beg = match_end;
-        }
-        return count;
-    }
-
     /// Count number of substrings occurrences in the single string.
     static void constantVector(
         const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -263,44 +238,36 @@ struct CountSubstringsImpl
             budget.charge(haystack.size());
 
             res[i] = 0;
-            const char * needle_beg = reinterpret_cast<const char *>(&needle_data[prev_needle_offset]);
-            size_t needle_size = needle_offsets[i] - prev_needle_offset;
-
-            if (needle_size > 0 && !haystack.empty())
+            size_t start = 0;
+            if (start_pos)
             {
-                typename Impl::SearcherInSmallHaystack searcher = Impl::createSearcherInSmallHaystack(needle_beg, needle_size);
-                res[i] = countInConstantHaystack(haystack, searcher, start_pos, i, budget);
+                start = start_pos->getUInt(i);
+                if (start)  /// Positions are 1-based.
+                    --start;
+            }
+            if (start <= haystack.size())
+            {
+                const char * needle_beg = reinterpret_cast<const char *>(&needle_data[prev_needle_offset]);
+                size_t needle_size = needle_offsets[i] - prev_needle_offset;
+
+                if (needle_size > 0 && !haystack.empty())
+                {
+                    typename Impl::SearcherInSmallHaystack searcher = Impl::createSearcherInSmallHaystack(needle_beg, needle_size);
+
+                    const UInt8 * end = reinterpret_cast<const UInt8 *>(haystack.data() + haystack.size());
+                    const UInt8 * beg = reinterpret_cast<const UInt8 *>(Impl::advancePos(haystack.data(), reinterpret_cast<const char *>(end), start));
+
+                    const UInt8 * pos = nullptr;
+                    while ((pos = searcher.search(beg, end)) < end)
+                    {
+                        budget.charge(pos - beg);
+                        ++res[i];
+                        beg = pos + needle_size;
+                    }
+                }
             }
 
             prev_needle_offset = needle_offsets[i];
-        }
-    }
-
-    /// Count occurrences of one substring in one string, from the start position of each row.
-    static void constantConstant(
-        const String & haystack,
-        const String & needle,
-        const ColumnPtr & start_pos,
-        PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null)
-    {
-        /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
-        chassert(!res_null);
-
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        if (check_cancellation)
-            check_cancellation();
-        CancellationBudget budget(check_cancellation);
-
-        memset(res.data(), 0, res.size() * sizeof(res[0]));
-        if (needle.empty() || haystack.empty())
-            return;
-
-        typename Impl::SearcherInSmallHaystack searcher = Impl::createSearcherInSmallHaystack(needle.data(), needle.size());
-        for (size_t i = 0; i < res.size(); ++i)
-        {
-            budget.charge(haystack.size());
-            res[i] = countInConstantHaystack(haystack, searcher, start_pos, i, budget);
         }
     }
 

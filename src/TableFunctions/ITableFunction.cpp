@@ -10,7 +10,6 @@
 #include <Common/StringUtils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
-#include <Poco/URI.h>
 
 #include <algorithm>
 
@@ -20,13 +19,13 @@ namespace ProfileEvents
     extern const Event TableFunctionExecute;
 }
 
-namespace DB
-{
-
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int LOGICAL_ERROR;;
 }
+
+namespace DB
+{
 
 const char * ITableFunction::getNonClusteredStorageEngineName() const
 {
@@ -50,11 +49,6 @@ void ITableFunction::checkSourceAccess(ContextPtr context, bool is_insert_query)
 
         checkSourceAccessForURI(context, type_to_check, *access_object, getFunctionURI());
     }
-}
-
-void ITableFunction::checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const
-{
-    context->checkAccess(access_type, table_id);
 }
 
 void ITableFunction::checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const
@@ -85,7 +79,6 @@ ColumnsDescription ITableFunction::getActualTableStructureWithAccess(ContextPtr 
     /// Resolving table structure is always a read operation.
     checkSourceAccess(context, /*is_insert_query*/ false);
     checkEngineAccess(context);
-    checkSourceObjectAccess(context, /*for_structure=*/ true);
     /// Resolving the structure may access the source (e.g. schema inference fetches a URL), so it must be
     /// gated in the same way as `execute`: otherwise `DESCRIBE TABLE url(...)` would let a user who cannot
     /// run the table function (e.g. under `readonly = 1`) make the server request an endpoint.
@@ -101,9 +94,8 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     if (check_source_access)
         checkSourceAccess(context, is_insert_query);
 
-    /// Deliberately not under `check_source_access`: no caller takes over these checks.
+    /// Deliberately not under `check_source_access`: no caller takes over the engine check.
     checkEngineAccess(context);
-    checkSourceObjectAccess(context, /*for_structure=*/ false);
 
     if (check_create_temporary_table)
         checkCreateTemporaryTableAccess(context, is_insert_query);
@@ -111,11 +103,11 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (!isTableDefinition(cached_columns))
+    if (cached_columns.empty())
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -129,8 +121,7 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
 
         /// It will request actual table structure and create underlying storage lazily
         storage = std::make_shared<StorageTableFunctionProxy>(StorageID(getDatabaseName(), table_name), std::move(get_storage),
-                                                              std::move(cached_columns), needStructureConversion(),
-                                                              hasUnreplicatedTableDataOnDisk());
+                                                              std::move(cached_columns), needStructureConversion());
     }
 
     /// The source access check covered only the URI as typed, but a write can go to a destination computed at write time:
@@ -270,15 +261,6 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         return {uri, escapeGlobCharacters(uri)};
     }
 
-    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
-    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
-    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
-    {
-        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
-            return {};
-        return {uri, uri};
-    }
-
     /// A fragment is never part of the accessed location.
     if (uri.contains('#'))
         return {};
@@ -290,8 +272,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         if (hasDotSegment(path) || path.contains("//"))
             return {};
         /// `url` expands `{}` and splits `|` failover across the whole URI, but the subject escapes them only in the path.
-        if ((decoded.getScheme() + decoded.getAuthority()).find_first_of("{}|") != String::npos
-            || decoded.getRawQuery().find_first_of("{}|") != std::string_view::npos)
+        if ((decoded.getScheme() + decoded.getAuthority() + decoded.getRawQuery()).find_first_of("{}|") != String::npos)
             return {};
         if (source == AccessTypeObjects::Source::S3)
         {
@@ -343,7 +324,7 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     if (scheme_end == String::npos)
         return {};
     const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
-    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+    if (path.empty() || !std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
         || hasDotSegment(path) || path.contains("//"))
         return {};
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
@@ -382,9 +363,8 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (is_wrapper(arguments[i]->as<FunctionNode>()))
             result.push_back(i);
 
-    for (size_t i = arguments.size(); i > 0;)
+    for (size_t i = arguments.size(); i-- > 0;)
     {
-        --i;
         const auto * function_node = arguments[i]->as<FunctionNode>();
         if (!function_node)
             break;

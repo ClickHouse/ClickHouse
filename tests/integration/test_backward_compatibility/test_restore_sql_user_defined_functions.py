@@ -122,3 +122,36 @@ def test_restore_functions_created_by_older_version(start_cluster):
             f"RESTORE TABLE system.functions FROM {invalid_backup}"
         )
         assert name not in node.query(LIST_FUNCTIONS)
+
+
+def test_function_named_as_other_letter_case_of_builtin(start_cluster):
+    # 25.3 accepts this name and uses the function instead of the built-in `upper`.
+    node.query("CREATE FUNCTION UPPER AS x -> 'shadow'")
+    assert node.query("SELECT UPPER('a')") == "shadow\n"
+    node.query("CREATE FUNCTION ROW_NUMBER AS x -> 42")
+    backup = new_backup("letter_case")
+    node.query(f"BACKUP TABLE system.functions TO {backup}")
+
+    node.restart_with_latest_version()
+
+    count = "SELECT count() FROM system.functions WHERE name = 'UPPER' AND origin = 'SQLUserDefined'"
+    assert node.query(count) == "1\n"
+    assert node.query("SELECT UPPER('a')") == "A\n"
+    assert "FUNCTION_ALREADY_EXISTS" in node.query_and_get_error(
+        "CREATE OR REPLACE FUNCTION UPPER AS x -> 'again'"
+    )
+    row_number_count = "SELECT count() FROM system.functions WHERE name = 'ROW_NUMBER' AND origin = 'SQLUserDefined'"
+    assert node.query(row_number_count) == "1\n"
+    assert "window function" in node.query_and_get_error("SELECT ROW_NUMBER(1)")
+
+    node.query("DROP FUNCTION UPPER")
+    assert node.query(count) == "0\n"
+    node.query("DROP FUNCTION ROW_NUMBER")
+    assert node.query(row_number_count) == "0\n"
+
+    node.query(f"RESTORE TABLE system.functions FROM {backup}")
+    assert node.query(count) == "1\n"
+    assert node.query("SELECT UPPER('a')") == "A\n"
+
+    node.query("DROP FUNCTION UPPER")
+    node.query("DROP FUNCTION ROW_NUMBER")

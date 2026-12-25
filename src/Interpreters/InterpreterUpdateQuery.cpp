@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -101,7 +102,8 @@ BlockIO InterpreterUpdateQuery::execute()
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// The spelling must be canonical before the query is enqueued for ON CLUSTER or a Replicated
-    /// database: the replaying host may not carry this session's settings.
+    /// database: the oldest DDL entry format carries no settings, so the replaying host would
+    /// otherwise resolve `toTime` with its own default.
     if (settings[Setting::use_legacy_to_time])
         replaceLegacyToTime(*query_ptr);
 
@@ -142,6 +144,18 @@ BlockIO InterpreterUpdateQuery::execute()
         required_access.emplace_back(AccessType::ALTER_DELETE, update_query.getDatabase(), update_query.getTable());
     if (updates_columns)
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
+
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
+        StorageID(update_query.getDatabase(), update_query.getTable()),
+        table_for_access && update_query.cluster.empty()
+            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+            : StorageMetadataHandle{},
+        getContext());
+    if (!columns_read.empty())
+        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
 
     if (!update_query.cluster.empty())
     {

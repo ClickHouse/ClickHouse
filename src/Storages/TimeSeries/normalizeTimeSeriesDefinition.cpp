@@ -79,13 +79,13 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
         {
             params.as_create_query = readASCreateQuery(create_query, context);
 
-            /// `SHOW CREATE TABLE` masks credentials, but the copy can evaluate them, so copying them needs its own access check.
+            /// `SHOW CREATE TABLE` masks credentials, but the copy can evaluate them, so copying them needs reading all of the source.
             params.check_copied_definition = [&](const IAST & definition)
             {
                 if (!definition.hasSecretParts())
                     return;
                 auto as_database = context->resolveDatabase(create_query.as_database);
-                /// Reads of the source go through its target tables, so the check looks at their row policies too.
+                /// Reads of the source go through its target tables, so their row policies apply to it.
                 std::vector<StoragePtr> targets;
                 auto source = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable({as_database, create_query.as_table}, context));
                 if (const auto * time_series = source->as<StorageTimeSeries>())

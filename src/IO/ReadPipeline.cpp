@@ -236,6 +236,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         return nullptr;
     }
 
+    const std::string query_id(CurrentThread::getQueryId());
+
     /// Only local files and object storage are supported; other sources fall back.
     std::shared_ptr<IFileBasedSourceReader> source_reader;
     /// Read-through cache chain (front = fastest); populated below, once the source is chosen.
@@ -323,7 +325,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     {
         chassert(it->cache);
         cache_chain.push_back(std::make_shared<DiskCacheProvider>(
-            it->cache, it->cache_settings, settings.local_throttler,
+            it->cache, it->cache_settings, query_id, settings.local_throttler,
             it->custom_cache_key, it->custom_origin));
     }
 
@@ -711,20 +713,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         },
         [&](const LocalFileSource & s) -> std::unique_ptr<ReadBufferFromFileBase>
         {
-            std::optional<size_t> file_size;
-            /// Keep zero as unknown so the reader still opens the path and reports
-            /// open-time errors, matching the behavior before the size was forwarded.
-            if (object.bytes_size != StoredObject::UnknownSize && object.bytes_size != 0)
-                file_size = object.bytes_size;
-
-            /// The known size is forwarded only for the reader's EOF guard (the O_DIRECT read
-            /// past EOF issue). Reader selection (mmap / Direct I/O) must keep the previous
-            /// behavior: it is driven by the caller's read_hint, and a missing hint must not
-            /// turn file_size into the estimate - otherwise no-hint reads would start using
-            /// different readers and caches, which is a separate behavior change.
-            const auto selection_hint = s.read_hint.value_or(0);
             return createReadBufferFromFileBase(
-                s.path, settings, selection_hint, file_size);
+                s.path, settings, s.read_hint);
         },
         [&](const BackupSource & s) -> std::unique_ptr<ReadBufferFromFileBase>
         {
@@ -884,7 +874,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             header.read(*impl);
         }
 
-        auto key = dec.key_finder(header.key_fingerprint, dec.path);
+        String key = dec.key_finder(header.key_fingerprint, dec.path);
 
         impl = std::make_unique<ReadBufferFromEncryptedFile>(
             dec.path,

@@ -121,6 +121,7 @@ public:
         const String & path_in_backup,
         const BackupSettings & backup_settings,
         bool make_temporary_hard_links,
+        const std::shared_ptr<const void> & files_holder,
         BackupEntries & backup_entries,
         TemporaryFilesOnDisks * temp_dirs,
         bool is_projection_part,
@@ -177,7 +178,6 @@ public:
 
     SyncGuardPtr getDirectorySyncGuard() const override;
     bool hasActiveTransaction() const override;
-    bool hasSharedTransaction() const override { return has_shared_transaction; }
 
     bool isCaseInsensitive() const override;
 

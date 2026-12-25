@@ -1,14 +1,11 @@
 #pragma once
 
-#include <Core/ResultColumnOrigin.h>
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/SelectQueryOptions.h>
 
 #include <Planner/Planner.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Interpreters/Context_fwd.h>
-
-#include <functional>
 
 namespace DB
 {
@@ -75,9 +72,7 @@ public:
 
     QueryPlan && extractQueryPlan() &&;
 
-    /// `after_plan_optimization`, if set, is called with the optimized plan before the pipeline is built from it.
-    using QueryPlanCallback = std::function<void(QueryPlan &, const QueryPlanOptimizationSettings &)>;
-    QueryPipelineBuilder buildQueryPipeline(const QueryPlanCallback & after_plan_optimization = {});
+    QueryPipelineBuilder buildQueryPipeline();
 
     /// Registers the interpreter context as a distributed-plan decision context of the built plan and
     /// runs `applyDistributedPlanFallbackToLocal` on it. When the fallback applies, the plan writes
@@ -88,8 +83,6 @@ public:
     void applyDistributedPlanFallbackIfNeeded();
 
     void addStorageLimits(const StorageLimitsList & storage_limits);
-
-    void setPlanLogCapture(QueryPlanLogCapturePtr log_capture) override { plan_log_capture = std::move(log_capture); }
 
     bool supportsTransactions() const override { return true; }
 
@@ -103,10 +96,6 @@ public:
 
     const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
 
-    /// The origins of the result columns, collected before the query tree optimizations.
-    /// Empty if the interpreter is constructed from an already built query tree.
-    const ResultColumnOrigins & getResultColumnOrigins() const { return result_column_origins; }
-
     const QueryPlanWithParallelReplicasBuilder & getQueryPlanWithParallelReplicasBuilder() const
     {
         return query_plan_with_parallel_replicas_builder;
@@ -116,11 +105,8 @@ private:
     ASTPtr query;
     ContextMutablePtr context;
     SelectQueryOptions select_query_options;
-    /// Must be declared before `query_tree`: it is filled while building the query tree.
-    ResultColumnOrigins result_column_origins;
     QueryTreeNodePtr query_tree;
     Planner planner;
-    QueryPlanLogCapturePtr plan_log_capture;
 
     QueryPlanWithParallelReplicasBuilder query_plan_with_parallel_replicas_builder;
 };

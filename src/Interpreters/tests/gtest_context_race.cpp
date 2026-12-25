@@ -1,7 +1,6 @@
 #include <Interpreters/Context.h>
 #include <Access/AccessControl.h>
 #include <Access/SettingsProfile.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -11,6 +10,7 @@
 #include <thread>
 #include <atomic>
 #include <vector>
+#include <sstream>
 #include <Poco/AutoPtr.h>
 #include <Poco/Util/XMLConfiguration.h>
 
@@ -363,8 +363,8 @@ TEST(Context, SetDefaultProfilesRace)
 
     /// No <background_profile>: that takes the branch of makeBackgroundContext which reuses the
     /// system profile and needs no second profile to exist.
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config
-        = ConfigHelper::createFromXMLString("<clickhouse><default_profile>default</default_profile></clickhouse>");
+    std::istringstream config_stream{"<clickhouse><default_profile>default</default_profile></clickhouse>"};
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(config_stream);
 
     constexpr size_t num_writer_threads = 4;
     std::atomic<bool> stop{false};
@@ -423,7 +423,8 @@ TEST(Context, SetClustersConfigAfterReloadClusterConfig)
     /// Now simulate the first ConfigReloader pass calling setClustersConfig().
     /// Without the fix this throws Poco::NullPointerException because shared->clusters
     /// is non-null but shared->clusters_config is still null.
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString("<clickhouse><remote_servers/></clickhouse>");
+    std::istringstream config_stream{"<clickhouse><remote_servers/></clickhouse>"};
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(config_stream);
     ASSERT_NO_THROW(context->setClustersConfig(config, /*enable_discovery=*/false));
 
     /// Verify the recovered state is sane: getClusters() must not throw and must

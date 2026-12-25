@@ -1,5 +1,0 @@
-<clickhouse>
-    <iceberg_biglake_metadata_service_hosts>
-        <host>node</host>
-    </iceberg_biglake_metadata_service_hosts>
-</clickhouse>

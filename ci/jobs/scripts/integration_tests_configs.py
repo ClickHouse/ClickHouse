@@ -25,6 +25,7 @@ LLVM_COVERAGE_SKIP_PREFIXES = [
     "test_storage_s3_queue/test_6.py",
     "test_named_collections_encrypted2/",
     "test_multiple_disks/",
+    "test_ytsaurus/",
     # Starts 20 server nodes. Under continuous-mode coverage (%c) every node
     # memory-maps its own ~178 MB profile, and the kernel's writeback of the
     # dirty counter pages saturates the disk: 48 s on a plain coverage build,
@@ -77,12 +78,6 @@ TEST_CONFIGS = [
     ),
     TC("test_storage_iceberg_no_spark/", False, "minio/azurite per cluster; fully isolated"),
     TC("test_storage_iceberg_with_spark_cache/", False, "package-scoped Spark session; each xdist worker gets its own instance"),
-    TC(
-        "test_storage_paimon_with_spark/",
-        False,
-        "package-scoped Spark session; each xdist worker gets its own instance",
-        dist_each_sequential=True,
-    ),
     TC("test_storage_iceberg_concurrent/", False, "package-scoped Spark session; each xdist worker gets its own instance"),
     TC(
         "test_storage_delta/test_azure_cluster.py",
@@ -108,18 +103,6 @@ TEST_CONFIGS = [
     ),
     TC(
         "test_storage_delta/test_writes_interop.py",
-        False,
-        "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
-        dist_each_sequential=True,
-    ),
-    TC(
-        "test_storage_delta/test_writes_table_features.py",
-        False,
-        "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
-        dist_each_sequential=True,
-    ),
-    TC(
-        "test_storage_delta/test_writes_evolution.py",
         False,
         "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
         dist_each_sequential=True,
@@ -922,6 +905,7 @@ test_cache_bypass_on_disk_failure/test.py	30560
 test_backward_compatibility/test_functions.py	30553
 test_broken_detached_part_quarantine/test.py	30524
 test_distributed_plan_worker_exchange_port/test.py	30506
+test_analyzer_compatibility/test.py	30493
 test_disabled_access_control_improvements/test_select_from_system_tables.py	30484
 test_access_cache_recompute_coalescing/test.py	30416
 test_incremental_refreshable_mv/test.py	30396
@@ -1214,6 +1198,7 @@ test_block_structure_mismatch/test.py	16184
 test_kerberos_auth/test.py	16159
 test_composable_protocols/test.py	16088
 test_reload_certificate/test.py	16039
+test_keeper_ipv4_fallback/test.py	15978
 test_storage_dict/test.py	15801
 test_storage_iceberg_with_spark/test_iceberg_history_summary.py	15792
 test_storage_iceberg_with_spark/test_pruning_nullable_bug.py	15734

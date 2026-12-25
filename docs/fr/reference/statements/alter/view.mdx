@@ -212,19 +212,19 @@ GRANT ALTER VIEW MODIFY QUERY ON db.mv TO alice;
 GRANT SET DEFINER ON bob TO alice;
 ```
 
-## statement ALTER TABLE ... MODIFY REFRESH {#alter-table--modify-refresh-statement}
+## Instruction ALTER TABLE ... MODIFY REFRESH {#alter-table--modify-refresh-statement}
 
-`ALTER TABLE ... MODIFY REFRESH` modifie les paramètres d’actualisation d&#39;une [vue matérialisée rafraîchissable](/fr/reference/statements/create/view#refreshable-materialized-view), notamment la planification, les dépendances, l&#39;aléa et les [paramètres de rafraîchissement](/fr/reference/statements/create/view#refresh-settings).
+`ALTER TABLE ... MODIFY REFRESH` modifie les paramètres de rafraîchissement d&#39;une [vue matérialisée rafraîchissable](/fr/reference/statements/create/view#refreshable-materialized-view), notamment la planification, les dépendances, l&#39;aléa et les [paramètres de rafraîchissement](/fr/reference/statements/create/view#refresh-settings).
 
 ```sql
 ALTER TABLE [db.]name MODIFY REFRESH EVERY|AFTER ... [RANDOMIZE FOR ...] [DEPENDS ON ...] [SETTINGS ...]
 ```
 
-La planification (`EVERY` ou `AFTER`) est obligatoire : le statement remplace *tous* les paramètres d’actualisation d’un seul coup. Toute clause non spécifiée — `RANDOMIZE FOR`, `DEPENDS ON` ou `SETTINGS` — est supprimée ou réinitialisée à sa valeur par défaut. Pour modifier uniquement les paramètres de rafraîchissement, répétez la planification actuelle.
+La planification (`EVERY` ou `AFTER`) est obligatoire : l’instruction remplace *tous* les paramètres d’actualisation d’un seul coup. Toute clause non spécifiée — `RANDOMIZE FOR`, `DEPENDS ON` ou `SETTINGS` — est supprimée ou réinitialisée à sa valeur par défaut. Pour modifier uniquement les paramètres d’actualisation, répétez la planification actuelle.
 
 La commande met à jour sur place la configuration de rafraîchissement de la vue existante, sans recréer la vue matérialisée ni sa table cible, sans effacer les données cibles existantes ni annuler un rafraîchissement déjà en cours. Les lectures continuent de s’effectuer sur la table cible existante pendant la modification de la configuration.
 
-Vous pouvez répéter sans risque la commande avec la même spécification `REFRESH` complète. Veillez à répéter chaque clause qui doit rester configurée, car chaque exécution remplace tous les paramètres d’actualisation comme décrit ci-dessus.
+Vous pouvez répéter sans risque la commande avec la même spécification `REFRESH` complète. Veillez à répéter chaque clause qui doit rester configurée, car chaque exécution remplace tous les paramètres de rafraîchissement comme décrit ci-dessus.
 
 ```sql
 -- Change the schedule.
@@ -241,16 +241,11 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
-
--- Do not refresh the view on any replica.
-ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
 
-Un `MODIFY REFRESH` ultérieur sans `SETTINGS allow_refresh = 0` réinitialise le paramètre à sa valeur par défaut, de sorte que chaque réplique rafraîchit à nouveau la vue.
+Limites :
 
-Limites :
-
-* `ALTER TABLE ... MODIFY SETTING` n’est pas pris en charge pour les vues matérialisées, à l’exception de [`MODIFY SETTING ... ON LOCAL GROUP`](/fr/reference/statements/alter/setting#on-local-group) dans ClickHouse Cloud. Dans les autres cas, les paramètres de rafraîchissement ne peuvent être modifiés que via `MODIFY REFRESH`.
+* `ALTER TABLE ... MODIFY SETTING` n’est pas pris en charge pour les vues matérialisées ; les paramètres de rafraîchissement ne peuvent être modifiés que via `MODIFY REFRESH`.
 * L’ajout ou la suppression de `APPEND` n’est pas pris en charge.
 * Le paramètre de rafraîchissement `all_replicas` ne peut pas être modifié après la création de la vue.
 

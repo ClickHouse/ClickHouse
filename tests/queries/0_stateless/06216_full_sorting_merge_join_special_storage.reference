@@ -1,7 +1,0 @@
-full_sorting_merge alone cannot read a Dictionary
-with hash listed after it the join falls back and returns the matching rows
-a	x
-the fallback keeps every left row of a LEFT JOIN
-2
-the same result without full_sorting_merge in the list
-a	x

@@ -3,8 +3,8 @@
 #include <Core/SettingIndex.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
+#include <Core/SettingsWriteFormat.h>
 #include <IO/Operators.h>
-#include <IO/VarInt.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -56,7 +56,6 @@ struct BaseSettingsHelpers
     /// Error handling
     [[noreturn]] static void throwSettingNotFound(std::string_view name);
     [[noreturn]] static void throwTooManySettings(std::string_view what);
-    [[noreturn]] static void throwNoBinarySerialization(std::string_view name, std::string_view type);
     [[noreturn]] static void throwValuelessSettingIsNotBool(std::string_view name, std::string_view type);
     [[noreturn]] static void throwValuelessSettingIsNotBool(std::string_view name);
     [[noreturn]] static void throwValuelessSettingHasValue(std::string_view name);
@@ -87,16 +86,9 @@ struct BaseSettingsHelpers
         /// of an object storage), so a change of the setting requires rebuilding that client.
         /// See `hasChangesAffectingClient`. Currently only used in S3RequestSettings.
         AFFECTS_CLIENT = 0x20,
-        /// Flag indicating that a setting of a table can also be set for a database, which applies it to all its tables.
-        /// See `isDatabaseAndTableSetting`. Currently only used in DataLakeStorageSettings, for the tables of a
-        /// `DataLakeCatalog` database.
-        DATABASE_AND_TABLE_SETTING = 0x40,
         /// Flag indicating that changes from config can be picked up without server restart.
         /// Currently only works in CoordinationSettings.
         HOT_RELOAD = 0x80,
-        /// Flag indicating that a `Bool` setting only permits using a feature and does not change the behavior of
-        /// queries that work without it. See `Settings::getFeatureGateNames`. Currently only used in Settings.
-        FEATURE_GATE = 0x100,
     };
 
     static SettingsTierType getTier(UInt64 flags);
@@ -242,12 +234,12 @@ public:
     }
     BaseSettings & operator=(const BaseSettings &) = default;
     BaseSettings & operator=(BaseSettings &&) noexcept = default;
-    ~BaseSettings() = default;
+    virtual ~BaseSettings() = default;
 
     using Traits = TTraits;
 
-    /// Set a setting by name. A derived settings class can define its own `set`, which `applyChange` calls.
-    void set(std::string_view name, const Field & value);
+    /// Set a setting by name
+    virtual void set(std::string_view name, const Field & value);
 
     /// Forcibly store `name` as a custom (string-valued) field, even when it collides with a
     /// built-in setting. Used to transport query parameters (whose user-chosen names may match a
@@ -256,24 +248,22 @@ public:
     void setCustom(std::string_view name, const Field & value);
 
     /// Get the value of a setting
-    [[nodiscard]] Field get(std::string_view name) const;
+    Field get(std::string_view name) const;
 
     /// Try to get a setting value; returns false if setting doesn't exist
     bool tryGet(std::string_view name, Field & value) const;
 
     /// Check if a setting has been changed from its default value
-    [[nodiscard]] bool isChanged(std::string_view name) const;
+    bool isChanged(std::string_view name) const;
 
     /// Get all changed settings as a SettingsChanges struct
-    [[nodiscard]] SettingsChanges changes() const;
+    SettingsChanges changes() const;
 
-    /// Apply a single setting change with the `set` of the class of `self`
-    template <typename Self>
-    void applyChange(this Self & self, const SettingChange & change);
+    /// Apply a single setting change
+    void applyChange(const SettingChange & change);
 
-    /// Apply multiple setting changes with the `set` of the class of `self`
-    template <typename Self>
-    void applyChanges(this Self & self, const SettingsChanges & changes);
+    /// Apply multiple setting changes
+    void applyChanges(const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting. Every path that applies or
     /// validates a `SettingChange` has to call this, not only `applyChange`: `Context` applies
@@ -295,25 +285,25 @@ public:
     void markUnchanged(std::string_view name);
 
     /// Check if a setting exists (either built-in or custom)
-    [[nodiscard]] bool has(std::string_view name) const { return hasBuiltin(name) || hasCustom(name); }
+    bool has(std::string_view name) const { return hasBuiltin(name) || hasCustom(name); }
 
     /// Check if a built-in setting exists (excludes custom settings)
     static bool hasBuiltin(std::string_view name);
 
     /// Check if a custom setting exists
-    [[nodiscard]] bool hasCustom(std::string_view name) const;
+    bool hasCustom(std::string_view name) const;
 
     /// Get the type name of a setting (e.g., "UInt64", "String")
-    [[nodiscard]] std::string_view getTypeName(std::string_view name) const;
+    std::string_view getTypeName(std::string_view name) const;
 
     /// Get the default value of a setting as a string
-    [[nodiscard]] String getDefaultValueString(std::string_view name) const;
+    String getDefaultValueString(std::string_view name) const;
 
     /// Get the description of a setting
-    [[nodiscard]] std::string_view getDescription(std::string_view name) const;
+    std::string_view getDescription(std::string_view name) const;
 
     /// Get the tier (PRODUCTION/BETA/PRIVATE_PREVIEW/EXPERIMENTAL) of a setting
-    [[nodiscard]] SettingsTierType getTier(std::string_view name) const;
+    SettingsTierType getTier(std::string_view name) const;
 
     /// Tier of a built-in setting. Unlike `getTier`, ignores custom settings and returns nullopt instead of throwing when no setting exists.
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
@@ -331,17 +321,14 @@ public:
     static String valueToStringUtil(std::string_view name, const Field & value);
     static Field stringToValueUtil(std::string_view name, const String & str);
 
-    /// Write changed settings: every value is serialized as a string preceded by flags.
-    void write(WriteBuffer & out) const;
+    /// Write all settings (or only changed ones depending on format)
+    void write(WriteBuffer & out, SettingsWriteFormat format = SettingsWriteFormat::DEFAULT) const;
 
-    /// Read settings written by `write`.
+    /// Read settings from a buffer.
     /// With `skip_invalid_values`, a non-important setting whose value is rejected keeps its default instead of failing the read.
-    void read(ReadBuffer & in, bool skip_invalid_values = false);
+    void read(ReadBuffer & in, SettingsWriteFormat format = SettingsWriteFormat::DEFAULT, bool skip_invalid_values = false);
 
-    /// Write only changed settings in binary format.
-    /// Used for serialization of object storage settings (`S3Settings`, `DataLakeStorageSettings`),
-    /// including by code outside of this repository, so do not remove it as unused.
-    /// Only the setting types used there implement binary serialization (see `SettingFieldOps`).
+    /// Write only changed settings in binary format
     void writeChangedBinary(WriteBuffer & out) const;
 
     /// Read settings in binary format
@@ -354,27 +341,27 @@ public:
     /// Returns true if some setting with the AFFECTS_CLIENT flag is changed in `new_settings` and has a different value
     /// than in `this`. Mirrors the semantics of the `updateIfChanged` methods of the settings wrappers (only the settings
     /// changed in `new_settings` are applied): tells whether applying `new_settings` requires rebuilding the client.
-    [[nodiscard]] bool hasChangesAffectingClient(const BaseSettings & new_settings) const;
+    bool hasChangesAffectingClient(const BaseSettings & new_settings) const;
 
     /// Convert all settings to a human-readable string (for debugging)
-    [[nodiscard]] std::string toString() const;
+    std::string toString() const;
 
     /// Represents a reference to a setting field.
     class SettingFieldRef
     {
     public:
-        [[nodiscard]] const String & getName() const;
-        [[nodiscard]] std::string_view getPath() const;
-        [[nodiscard]] Field getValue() const;
+        const String & getName() const;
+        std::string_view getPath() const;
+        Field getValue() const;
         void setValue(const Field & value);
-        [[nodiscard]] String getValueString(bool show_secrets) const;
-        [[nodiscard]] String getDefaultValueString(bool show_secrets) const;
-        [[nodiscard]] bool isValueChanged() const;
-        [[nodiscard]] std::string_view getTypeName() const;
-        [[nodiscard]] std::string_view getDescription() const;
-        [[nodiscard]] bool isCustom() const;
-        [[nodiscard]] SettingsTierType getTier() const;
-        [[nodiscard]] bool isHotReload() const;
+        String getValueString(bool show_secrets) const;
+        String getDefaultValueString(bool show_secrets) const;
+        bool isValueChanged() const;
+        std::string_view getTypeName() const;
+        std::string_view getDescription() const;
+        bool isCustom() const;
+        SettingsTierType getTier() const;
+        bool isHotReload() const;
 
         bool operator==(const SettingFieldRef & other) const { return (getName() == other.getName()) && (getValue() == other.getValue()); }
         bool operator!=(const SettingFieldRef & other) const { return !(*this == other); }
@@ -423,8 +410,8 @@ public:
     {
     public:
         Range(BaseSettings & settings_, SkipFlags skip_flags_) : settings(settings_), accessor(Traits::Accessor::instance()), skip_flags(skip_flags_) {}
-        [[nodiscard]] Iterator begin() const { return Iterator(settings, accessor, skip_flags); }
-        [[nodiscard]] Iterator end() const { return Iterator(settings, accessor, SKIP_ALL); }
+        Iterator begin() const { return Iterator(settings, accessor, skip_flags); }
+        Iterator end() const { return Iterator(settings, accessor, SKIP_ALL); }
 
     private:
         BaseSettings & settings;
@@ -445,18 +432,18 @@ public:
         SkipFlags skip_flags;
     };
 
-    [[nodiscard]] Range all(SkipFlags skip_flags = SKIP_NONE) const { return Range{const_cast<BaseSettings<Traits> &>(*this), skip_flags}; }
+    Range all(SkipFlags skip_flags = SKIP_NONE) const { return Range{const_cast<BaseSettings<Traits> &>(*this), skip_flags}; }
     MutableRange allMutable(SkipFlags skip_flags = SKIP_NONE) { return MutableRange{*this, skip_flags}; }
-    [[nodiscard]] Range allChanged() const { return all(SKIP_UNCHANGED); }
-    [[nodiscard]] Range allUnchanged() const { return all(SKIP_CHANGED); }
+    Range allChanged() const { return all(SKIP_UNCHANGED); }
+    Range allUnchanged() const { return all(SKIP_CHANGED); }
 
-    [[nodiscard]] Iterator begin() const { return allChanged().begin(); }
-    [[nodiscard]] Iterator end() const { return allChanged().end(); }
+    Iterator begin() const { return allChanged().begin(); }
+    Iterator end() const { return allChanged().end(); }
 
 private:
     SettingFieldCustom & getCustomSetting(std::string_view name);
-    [[nodiscard]] const SettingFieldCustom & getCustomSetting(std::string_view name) const;
-    [[nodiscard]] const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
+    const SettingFieldCustom & getCustomSetting(std::string_view name) const;
+    const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
 
 protected:
     std::conditional_t<Traits::allow_custom_settings, CustomSettingMap, boost::blank> custom_settings_map;
@@ -579,19 +566,17 @@ void BaseSettings<TTraits>::checkShorthandChanges(const SettingsChanges & change
 }
 
 template <typename TTraits>
-template <typename Self>
-void BaseSettings<TTraits>::applyChange(this Self & self, const SettingChange & change)
+void BaseSettings<TTraits>::applyChange(const SettingChange & change)
 {
-    self.checkShorthandChange(change);
-    self.set(change.name, change.value);
+    checkShorthandChange(change);
+    set(change.name, change.value);
 }
 
 template <typename TTraits>
-template <typename Self>
-void BaseSettings<TTraits>::applyChanges(this Self & self, const SettingsChanges & changes)
+void BaseSettings<TTraits>::applyChanges(const SettingsChanges & changes)
 {
     for (const auto & change : changes)
-        self.applyChange(change);
+        applyChange(change);
 }
 
 template <typename TTraits>
@@ -776,7 +761,7 @@ Field BaseSettings<TTraits>::stringToValueUtil(std::string_view name, const Stri
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::write(WriteBuffer & out) const
+void BaseSettings<TTraits>::write(WriteBuffer & out, SettingsWriteFormat format) const
 {
     const auto & accessor = Traits::Accessor::instance();
 
@@ -787,15 +772,20 @@ void BaseSettings<TTraits>::write(WriteBuffer & out) const
 
         BaseSettingsHelpers::writeString(field.getName(), out);
 
-        using Flags = BaseSettingsHelpers::Flags;
-        Flags flags{};
-        if (is_custom)
-            flags = static_cast<Flags>(flags | Flags::CUSTOM);
-        else if (is_important)
-            flags = static_cast<Flags>(flags | Flags::IMPORTANT);
-        BaseSettingsHelpers::writeFlags(flags, out);
+        if ((format >= SettingsWriteFormat::STRINGS_WITH_FLAGS) || is_custom)
+        {
+            using Flags = BaseSettingsHelpers::Flags;
+            Flags flags{};
+            if (is_custom)
+                flags = static_cast<Flags>(flags | Flags::CUSTOM);
+            else if (is_important)
+                flags = static_cast<Flags>(flags | Flags::IMPORTANT);
+            BaseSettingsHelpers::writeFlags(flags, out);
 
-        BaseSettingsHelpers::writeString(field.getValueString(/* show_secrets */ true), out);
+            BaseSettingsHelpers::writeString(field.getValueString(/* show_secrets */ true), out);
+        }
+        else
+            accessor.writeBinary(*this, field.index, out);
     }
 
     /// Empty string is a marker of the end of settings.
@@ -850,7 +840,7 @@ void BaseSettings<TTraits>::readBinary(ReadBuffer & in)
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
+void BaseSettings<TTraits>::read(ReadBuffer & in, SettingsWriteFormat format, bool skip_invalid_values)
 {
     resetToDefault();
     const auto & accessor = Traits::Accessor::instance();
@@ -868,7 +858,9 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         size_t index = accessor.find(name);
 
         using Flags = BaseSettingsHelpers::Flags;
-        UInt64 flags = BaseSettingsHelpers::readFlags(in);
+        UInt64 flags{};
+        if (format >= SettingsWriteFormat::STRINGS_WITH_FLAGS)
+            flags = BaseSettingsHelpers::readFlags(in);
         bool is_important = (flags & Flags::IMPORTANT);
         bool is_custom = (flags & Flags::CUSTOM);
 
@@ -884,7 +876,7 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
                 temp.parseFromString(BaseSettingsHelpers::readString(in));
                 accessor.setValue(*this, index, static_cast<Field>(temp));
             }
-            else
+            else if (format >= SettingsWriteFormat::STRINGS_WITH_FLAGS)
             {
                 String value = BaseSettingsHelpers::readString(in);
                 try
@@ -899,6 +891,8 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
                     accessor.resetValueToDefault(*this, index);
                 }
             }
+            else
+                accessor.readBinary(*this, index, in);
         }
         else if (is_important)
         {
@@ -1466,12 +1460,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             std::string_view getDescription(size_t index) const { return field_infos[index].description; } \
             bool isImportant(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::IMPORTANT; } \
             bool isHotReload(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::HOT_RELOAD; } \
-            bool isFeatureGate(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::FEATURE_GATE; } \
             bool affectsClient(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::AFFECTS_CLIENT; } \
-            bool isDatabaseAndTableSetting(size_t index) const \
-            { \
-                return field_infos[index].flags & BaseSettingsHelpers::Flags::DATABASE_AND_TABLE_SETTING; \
-            } \
             SettingsTierType getTier(size_t index) const { return BaseSettingsHelpers::getTier(field_infos[index].flags); } \
             \
             /* Value conversion utilities — use type-level ops (no Data instance needed) */ \
@@ -1519,11 +1508,13 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             } \
             bool isValueChanged(const Data & data, size_t index) const \
             { \
-                return *static_cast<const bool *>(settingPtr(data, field_infos[index].changed_offset)); \
+                const auto & fi = field_infos[index]; \
+                return fi.ops->is_changed(settingPtr(data, fi.data_offset)); \
             } \
             void setValueChanged(Data & data, size_t index, bool changed) const \
             { \
-                *static_cast<bool *>(settingPtr(data, field_infos[index].changed_offset)) = changed; \
+                const auto & fi = field_infos[index]; \
+                fi.ops->set_changed(settingPtr(data, fi.data_offset), changed); \
             } \
             void resetValueToDefault(Data & data, size_t index) const \
             { \
@@ -1538,15 +1529,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             void writeBinary(const Data & data, size_t index, WriteBuffer & out) const \
             { \
                 const auto & fi = field_infos[index]; \
-                if (!fi.ops->write_binary) \
-                    BaseSettingsHelpers::throwNoBinarySerialization(fi.name, fi.type); \
                 fi.ops->write_binary(settingPtr(data, fi.data_offset), out); \
             } \
             void readBinary(Data & data, size_t index, ReadBuffer & in) const \
             { \
                 const auto & fi = field_infos[index]; \
-                if (!fi.ops->read_binary) \
-                    BaseSettingsHelpers::throwNoBinarySerialization(fi.name, fi.type); \
                 fi.ops->read_binary(settingPtr(data, fi.data_offset), in); \
             } \
             \
@@ -1575,7 +1562,6 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
                 const UInt64 flags; \
                 const SettingFieldOps * ops;                    /* Type-erased ops, shared per type */ \
                 size_t data_offset;                             /* Byte offset within Data struct */ \
-                size_t changed_offset;                          /* Byte offset of the `changed` flag within Data */ \
             }; \
             \
             VectorWithMemoryTracking<FieldInfo> field_infos;                        /* Metadata for all settings */ \
@@ -1591,15 +1577,10 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         /** Whether this traits allows custom settings */ \
         static constexpr bool allow_custom_settings = ALLOW_CUSTOM_SETTINGS; \
         \
-        /** Map of aliases to actual setting names. Built on first use rather than by a static initializer */ \
-        /** in every translation unit that defines a settings traits. */ \
-        static const AliasMap & aliasesToSettings() \
-        { \
-            static const AliasMap aliases_to_settings \
-                = {LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_) \
-                       LIST_OF_SETTINGS_WITH_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_)}; \
-            return aliases_to_settings; \
-        } \
+        /** Map of aliases to actual setting names */ \
+        static inline const AliasMap aliases_to_settings \
+            = {LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_) \
+                   LIST_OF_SETTINGS_WITH_PATH_MACRO(SETTING_SKIP_TRAIT, DECLARE_SETTINGS_WITH_ALIAS_TRAITS_)}; \
         \
         /** Reverse map: setting name -> list of aliases */ \
         using SettingsToAliasesMap = UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<std::string_view>>; \
@@ -1608,7 +1589,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             static SettingsToAliasesMap setting_to_aliases_mapping = [] \
             { \
                 UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<std::string_view>> map; \
-                for (const auto & [alias, destination] : aliasesToSettings()) \
+                for (const auto & [alias, destination] : aliases_to_settings) \
                     map[destination].push_back(alias); \
                 return map; \
             }(); \
@@ -1618,37 +1599,15 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         /** Resolve alias to actual setting name */ \
         static std::string_view resolveName(std::string_view name) \
         { \
-            if (auto it = aliasesToSettings().find(name); it != aliasesToSettings().end()) \
+            if (auto it = aliases_to_settings.find(name); it != aliases_to_settings.end()) \
                 return it->second; \
             return name; \
         }
 
 
-/// Constant description of one setting. IMPLEMENT_SETTINGS_TRAITS_COMMON emits one entry per setting
-/// into a static table that the Accessor copies into its FieldInfo vector, so the per-setting part of
-/// the generated code is data, not a sequence of inlined `emplace_back` calls in one huge function.
-/// The strings of the entries (name, path, type, description) are kept apart, in one char array: pointers in
-/// constant data are patched at every start of the position-independent binary.
-struct SettingFieldInfoInit
-{
-    UInt32 string_sizes[4];
-    UInt64 flags;
-    const SettingFieldOps & (*ops)();
-    size_t data_offset;
-};
-
-
 /// Skip this setting in the macro expansion (used for selective application)
 /// NOLINTNEXTLINE
 #define SETTING_SKIP_TRAIT(...)
-
-/// Settings serialized with `BaseSettings::writeChangedBinary` must have only types with binary serialization.
-/// Expand the list of such settings with this macro for both arguments: LIST_OF_SETTINGS(ASSERT_..., ASSERT_...).
-/// NOLINTNEXTLINE
-#define ASSERT_SETTING_SUPPORTS_BINARY_SERIALIZATION(TYPE, NAME, ...) \
-    static_assert( \
-        SettingFieldWithBinarySerialization<SettingField##TYPE>, \
-        "Setting `" #NAME "` is serialized with `writeChangedBinary`, so its type must implement `writeBinary` and `readBinary`");
 
 
 /// Generates one or two alias mapping entries. The arguments after ALIAS are the change history of the setting.
@@ -1762,43 +1721,15 @@ struct SettingFieldInfoInit
         { \
             [[maybe_unused]] constexpr int IMPORTANT = 0x01; \
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
-            [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \
             [[maybe_unused]] constexpr int HOT_RELOAD = 0x80; \
-            [[maybe_unused]] constexpr int FEATURE_GATE = 0x100; \
+            Accessor res; \
             /* offsetof on non-standard-layout types is well-defined in Clang */ \
             _Pragma("clang diagnostic push") \
             _Pragma("clang diagnostic ignored \"-Winvalid-offsetof\"") \
-            _Pragma("clang diagnostic ignored \"-Woverlength-strings\"") \
-            /* One constant entry per setting, emitted as data */ \
-            static constexpr std::initializer_list<SettingFieldInfoInit> field_info_inits = { \
-                LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_, IMPLEMENT_SETTINGS_TRAITS_) \
-                LIST_OF_SETTINGS_WITH_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_, IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_) \
-            }; \
-            /* Four zero-terminated strings per entry of field_info_inits, in the same order */ \
-            static constexpr char field_info_strings[] = \
-                LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_STRINGS_, IMPLEMENT_SETTINGS_TRAITS_STRINGS_) \
-                LIST_OF_SETTINGS_WITH_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_, IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_) \
-                ""; \
-            _Pragma("clang diagnostic pop") \
-            Accessor res; \
             /* Populate field_infos with one entry per setting */ \
-            res.field_infos.reserve(field_info_inits.size()); \
-            const char * strings = field_info_strings; \
-            for (const auto & init : field_info_inits) \
-            { \
-                const SettingFieldOps & ops = init.ops(); \
-                std::string_view fields[4]; \
-                for (size_t i = 0; i < 4; ++i) \
-                { \
-                    fields[i] = std::string_view(strings, init.string_sizes[i]); \
-                    strings += init.string_sizes[i] + 1; \
-                } \
-                const auto & [name, path, type, description] = fields; \
-                res.field_infos.push_back(FieldInfo{ \
-                    String(name), path, type, description, init.flags, &ops, init.data_offset, \
-                    init.data_offset + ops.changed_offset}); \
-            } \
-            chassert(strings == field_info_strings + sizeof(field_info_strings) - 1); \
+            LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_, IMPLEMENT_SETTINGS_TRAITS_) \
+            LIST_OF_SETTINGS_WITH_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_, IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_) \
+            _Pragma("clang diagnostic pop") \
             /* Build name -> index and data offset -> index maps for fast lookups */ \
             for (size_t i = 0, size = res.field_infos.size(); i < size; ++i) \
             { \
@@ -1834,27 +1765,30 @@ struct SettingFieldInfoInit
 /// Uses typed-array offsets from the constexpr layout.
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTINGS_TRAITS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
-    SettingFieldInfoInit{ \
-        {sizeof(#NAME) - 1, 0, sizeof(#TYPE) - 1, sizeof(DESCRIPTION) - 1}, \
-        static_cast<UInt64>(FLAGS), \
-        &settingFieldOps<SettingField##TYPE>, \
-        offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
-    },
+    res.field_infos.emplace_back( \
+        FieldInfo\
+        { \
+            #NAME, \
+            "", \
+            #TYPE, \
+            DESCRIPTION, \
+            static_cast<UInt64>(FLAGS), \
+            &settingFieldOps<SettingField##TYPE>(), \
+            offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
+        });
 
 /// Generate a FieldInfo entry for a setting with a config file path
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, PATH, ...) \
-    SettingFieldInfoInit{ \
-        {sizeof(#NAME) - 1, sizeof(PATH) - 1, sizeof(#TYPE) - 1, sizeof(DESCRIPTION) - 1}, \
-        static_cast<UInt64>(FLAGS), \
-        &settingFieldOps<SettingField##TYPE>, \
-        offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
-    },
-
-/// The strings of the entries above, for `field_info_strings`.
-/// NOLINTNEXTLINE
-#define IMPLEMENT_SETTINGS_TRAITS_STRINGS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) #NAME "\0" "\0" #TYPE "\0" DESCRIPTION "\0"
-
-/// NOLINTNEXTLINE
-#define IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, PATH, ...) #NAME "\0" PATH "\0" #TYPE "\0" DESCRIPTION "\0"
+    res.field_infos.emplace_back( \
+        FieldInfo\
+        { \
+            #NAME, \
+            PATH, \
+            #TYPE, \
+            DESCRIPTION, \
+            static_cast<UInt64>(FLAGS), \
+            &settingFieldOps<SettingField##TYPE>(), \
+            offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
+        });
 }

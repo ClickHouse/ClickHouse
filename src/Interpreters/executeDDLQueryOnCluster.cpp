@@ -15,8 +15,8 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTHelpers.h>
@@ -110,13 +110,32 @@ static bool isLiteralPartitionValue(const IAST & ast)
     return false;
 }
 
-/// The first partition whose value is not a literal; null if there is none. The partitions of the elements of `BACKUP` and
-/// `RESTORE` are among the children too.
+/// The first partition whose value is not a literal; null if there is none.
 static const ASTPartition * findPartitionWithNonLiteralValue(const IAST & ast)
 {
     if (const auto * partition = ast.as<ASTPartition>())
     {
         return partition->value && !isLiteralPartitionValue(*partition->value) ? partition : nullptr;
+    }
+
+    /// The partitions of the elements of `BACKUP` and `RESTORE` are not among the children.
+    if (const auto * backup_query = ast.as<ASTBackupQuery>())
+    {
+        for (const auto & element : backup_query->elements)
+        {
+            if (!element.partitions)
+            {
+                continue;
+            }
+
+            for (const auto & partition : *element.partitions)
+            {
+                if (const auto * found = findPartitionWithNonLiteralValue(*partition))
+                {
+                    return found;
+                }
+            }
+        }
     }
 
     for (const auto & child : ast.children)
@@ -296,9 +315,6 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
 
-    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
-    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
-
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);
 
@@ -308,7 +324,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// packet is stripped separately (in `setSettingsIfRequired`), but a worker parses `entry.query` before
     /// applying that packet, so an initiator-only setting written in the statement itself would otherwise
     /// reach an older worker as `UNKNOWN_SETTING` or be re-applied on a newer worker.
-    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
+    ClusterProxy::stripInitiatorOnlySettingsFromQuery(query_ptr);
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
     entry.setSettingsIfRequired(context);
