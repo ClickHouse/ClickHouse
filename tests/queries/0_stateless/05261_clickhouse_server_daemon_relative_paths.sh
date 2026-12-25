@@ -19,11 +19,13 @@ mkdir -p "$work/conf" "$work/run" "$work/data"
 
 current_pid_file=""
 server_pid=""
+watchdog_pid=""
 cleanup()
 {
     if [ -z "$server_pid" ] && [ -n "$current_pid_file" ] && [ -f "$current_pid_file" ]; then
         server_pid=$(cat "$current_pid_file" 2>/dev/null)
     fi
+    [ -n "$watchdog_pid" ] && kill -9 "$watchdog_pid" 2>/dev/null
     [ -n "$server_pid" ] && kill -9 "$server_pid" 2>/dev/null
     rm -rf "$work"
 }
@@ -54,6 +56,23 @@ is_running()
     [ -n "$state" ] && [ "$state" != "Z" ] && [ "$state" != "X" ]
 }
 
+# The pid file holds the pid of the server, but `--daemon` also starts a watchdog, the parent of the server,
+# which keeps writing to the log files after the server has exited. Wait for it too, or the cleanup
+# races with it.
+parent_pid()
+{
+    awk '/^PPid:/ { print $2 }' "/proc/$1/status" 2>/dev/null
+}
+
+wait_stopped()
+{
+    for _ in {1..600}; do
+        is_running "$1" || return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 run_daemon_case()
 {
     local label="$1"
@@ -64,6 +83,7 @@ run_daemon_case()
     local pid_file="server.pid"
     current_pid_file="$work/run/$pid_file"
     server_pid=""
+    watchdog_pid=""
     rm -f "$current_pid_file"
 
     cd "$work/run" || exit 1
@@ -94,27 +114,27 @@ run_daemon_case()
     server_pid=$(cat "$current_pid_file" 2>/dev/null)
     if [ -n "$server_pid" ] && is_running "$server_pid"; then
         echo "$label: pid file ok"
+        watchdog_pid=$(parent_pid "$server_pid")
+        if [ -z "$watchdog_pid" ] || [ "$watchdog_pid" -le 1 ]; then
+            watchdog_pid=""
+        fi
     else
         echo "$label: pid file does not point to the running server"
         exit 1
     fi
 
     kill -TERM "$server_pid"
-    local stopped=0
-    for _ in {1..600}; do
-        if ! is_running "$server_pid"; then
-            stopped=1
-            break
-        fi
-        sleep 0.1
-    done
-
-    if [ "$stopped" = 0 ]; then
+    if ! wait_stopped "$server_pid"; then
         echo "$label: server did not stop"
+        exit 1
+    fi
+    if [ -n "$watchdog_pid" ] && ! wait_stopped "$watchdog_pid"; then
+        echo "$label: watchdog did not stop"
         exit 1
     fi
 
     server_pid=""
+    watchdog_pid=""
     current_pid_file=""
     echo "$label: stopped"
 }
