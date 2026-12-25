@@ -75,14 +75,14 @@ public:
         /// Check that the elements are comparable.
         (void)getCommonNestedType(arguments);
 
-        auto array_uint32 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>());
-        return std::make_shared<DataTypeTuple>(
+        auto array_uint32 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>());
+        return make_intrusive<DataTypeTuple>(
             DataTypes{array_uint32, array_uint32, array_uint32, array_uint32}, Names{"order", "size", "parent", "depth"});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const override
     {
-        auto common_type = std::make_shared<DataTypeArray>(getCommonNestedType({arguments[0].type, arguments[1].type}));
+        auto common_type = make_intrusive<DataTypeArray>(getCommonNestedType({arguments[0].type, arguments[1].type}));
 
         ColumnPtr ids_holder = castColumn(arguments[0], common_type)->convertToFullColumnIfConst();
         ColumnPtr parents_holder = castColumn(arguments[1], common_type)->convertToFullColumnIfConst();
@@ -102,12 +102,12 @@ public:
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(ids_data))
         {
             ids_data = &nullable->getNestedColumn();
-            ids_null_map = nullable->getNullMapData();
+            ids_null_map = nullable->tryGetNullMapData();
         }
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(parents_data))
         {
             parents_data = &nullable->getNestedColumn();
-            parents_null_map = nullable->getNullMapData();
+            parents_null_map = nullable->tryGetNullMapData();
         }
 
         Result result(ids_data->size());

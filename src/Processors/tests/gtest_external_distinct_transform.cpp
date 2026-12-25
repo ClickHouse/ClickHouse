@@ -151,7 +151,7 @@ struct ConnectedDistinct
         TemporaryDataOnDiskScopePtr tmp_data, UInt64 limit_hint = 0, UInt64 threshold = default_spill_threshold,
         DistinctSetMemoryTracker::SharedCounter shared_set_bytes = nullptr, const SizeLimits & key_limits = {},
         DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
-        const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+        const DataTypePtr & key_type = make_intrusive<DataTypeUInt64>())
         : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
         , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2, /*max_block_size_rows_=*/ 2,
@@ -512,7 +512,7 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeLowCardinalityBitmapAllocation
         ThreadStatus thread_status;
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
-        const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
         constexpr size_t dictionary_size = 200000;
         auto column = type->createColumn();
@@ -556,8 +556,8 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeFilteringWithSpareTableCapacit
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
-            ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")});
+            ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k"),
+            ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "payload")});
         constexpr size_t num_rows = 8;
         auto value = ColumnString::create();
         value->insert(Field(String(1 << 20, 'x')));
@@ -643,7 +643,7 @@ TEST_F(ExternalDistinctTransformTest, GlobalLimitsCombineHashingAndSpilledStream
             {
                 SCOPED_TRACE(::testing::Message() << "mode=" << static_cast<int>(mode) << ", row_limit=" << row_limit);
                 const auto header = std::make_shared<const Block>(
-                    Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
+                    Block{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")});
                 auto shared_set_bytes = std::make_shared<std::atomic<UInt64>>(0);
                 Pipes pipes;
                 for (UInt64 stream : {0, 1})
@@ -708,11 +708,11 @@ TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSeenKeysOnce)
             Chunk (*make)(std::initializer_list<UInt64>);
             OverflowMode mode;
         };
-        const auto u64 = std::make_shared<DataTypeUInt64>();
+        const auto u64 = make_intrusive<DataTypeUInt64>();
         for (const auto & key_case : {
             KeyCase{u64, makeChunk, OverflowMode::THROW},
             KeyCase{u64, makeChunk, OverflowMode::BREAK},
-            KeyCase{std::make_shared<DataTypeArray>(u64), makeArrayChunk, OverflowMode::THROW}})
+            KeyCase{make_intrusive<DataTypeArray>(u64), makeArrayChunk, OverflowMode::THROW}})
         {
             const bool throws = key_case.mode == OverflowMode::THROW;
             SCOPED_TRACE(::testing::Message() << "key=" << key_case.type->getName() << ", throw=" << throws);
@@ -746,7 +746,7 @@ TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSeenKeysOnce)
         {
             ConnectedDistinct connected(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 0, /*shared_set_bytes=*/ nullptr,
                 SizeLimits(3, 0, OverflowMode::THROW), std::make_shared<std::atomic<UInt64>>(0),
-                std::make_shared<DataTypeFloat64>());
+                make_intrusive<DataTypeFloat64>());
             auto & transform = connected.transform;
             ASSERT_NO_FATAL_FAILURE(connected.hashChunk(makeFloatChunk({0., 1., 2.})));
             ASSERT_GT(transform.getSpillables().front()->spill(1), 0);
@@ -831,8 +831,8 @@ TEST_F(ExternalDistinctTransformTest, ReservesSeenRunMemoryAlongsideFilteredOutp
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
-            ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")});
+            ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k"),
+            ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "payload")});
         constexpr UInt64 threshold = 256 << 20;
         ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
             threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
@@ -888,7 +888,7 @@ TEST_F(ExternalDistinctTransformTest, CheckedInsertionSpillsUnprocessedSuffix)
         for (const bool ordered : {false, true})
         {
             SCOPED_TRACE(ordered);
-            const auto u64 = std::make_shared<DataTypeUInt64>();
+            const auto u64 = make_intrusive<DataTypeUInt64>();
             const auto header = std::make_shared<const Block>(Block{
                 ColumnWithTypeAndName(u64, "k"), ColumnWithTypeAndName(u64, "payload")});
             constexpr size_t rows = 65536;
@@ -956,7 +956,7 @@ TEST_F(ExternalDistinctTransformTest, OrderRestorationLimitsRowsAfterHashingPref
 {
     withQueryThread([&]
     {
-        const auto u64 = std::make_shared<DataTypeUInt64>();
+        const auto u64 = make_intrusive<DataTypeUInt64>();
         const auto header = std::make_shared<const Block>(Block{
             ColumnWithTypeAndName(u64, "k"), ColumnWithTypeAndName(u64, "payload")});
         constexpr size_t rows = 65536;
@@ -1025,8 +1025,8 @@ TEST_F(ExternalDistinctTransformTest, SpillFilesUseByteSizedBlocks)
             SCOPED_TRACE(::testing::Message() << "seen=" << seen << ", uneven=" << uneven
                 << ", preferred_bytes=" << preferred_bytes);
             const auto header = std::make_shared<const Block>(Block{
-                ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k"),
-                ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+                ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k"),
+                ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "payload")});
             constexpr size_t rows = 512;
             auto columns = header->cloneEmptyColumns();
             Strings expected_keys;
@@ -1092,10 +1092,10 @@ TEST_F(ExternalDistinctTransformTest, CoalescedInputKeepsFirstPayload)
 {
     withQueryThread([&]
     {
-        const auto u64 = std::make_shared<DataTypeUInt64>();
+        const auto u64 = make_intrusive<DataTypeUInt64>();
         const DataTypes key_types{
-            u64, std::make_shared<DataTypeNullable>(u64),
-            std::make_shared<DataTypeArray>(u64), std::make_shared<DataTypeString>()};
+            u64, make_intrusive<DataTypeNullable>(u64),
+            make_intrusive<DataTypeArray>(u64), make_intrusive<DataTypeString>()};
         for (const auto & type : key_types)
         for (const bool ordered : {false, true})
         {
@@ -1193,7 +1193,7 @@ TEST_F(ExternalDistinctTransformTest, SeenRunSortingKeepsSortEquivalentKeys)
     withQueryThread([&]
     {
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeFloat64>(), "k")});
+            ColumnWithTypeAndName(make_intrusive<DataTypeFloat64>(), "k")});
         /// Hashing retains distinct NaN bit patterns. Sorting seen keys must keep every
         /// representation even when different NaNs compare equal in the sort order.
         /// `-0.` is the same key as `0.` (see `replaceNegativeZeros`), so it is dropped as a duplicate.
@@ -1249,8 +1249,8 @@ TEST_F(ExternalDistinctTransformTest, TailBudgetPreservesFirstPayloadAndOrder)
             bool keeps_tail;
         };
 
-        const auto u64 = std::make_shared<DataTypeUInt64>();
-        for (const auto & key_type : DataTypes{u64, std::make_shared<DataTypeArray>(u64)})
+        const auto u64 = make_intrusive<DataTypeUInt64>();
+        for (const auto & key_type : DataTypes{u64, make_intrusive<DataTypeArray>(u64)})
         for (const bool ordered : {false, true})
         for (const auto & test_case : {
             TailCase{false, 0, false, false},
@@ -1263,7 +1263,7 @@ TEST_F(ExternalDistinctTransformTest, TailBudgetPreservesFirstPayloadAndOrder)
                 << ", merge_headroom=" << test_case.merge_headroom);
             const auto header = std::make_shared<const Block>(Block{
                 ColumnWithTypeAndName(key_type, "k"), ColumnWithTypeAndName(u64, "payload"),
-                ColumnWithTypeAndName(std::make_shared<DataTypeFixedString>(128), "padding")});
+                ColumnWithTypeAndName(make_intrusive<DataTypeFixedString>(128), "padding")});
             constexpr size_t rows = 40960;
             constexpr size_t unique_keys = 16381;
             constexpr size_t block_rows = 1024;

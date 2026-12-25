@@ -572,3 +572,36 @@ def test_dump_state_applies_last_log_entry(started_cluster, request):
                 node_zk.close()
         except:
             pass
+
+
+def test_changelog_splicer_end_index_past_last_entry(started_cluster, request):
+    keeper_utils.wait_until_connected(started_cluster, node_dump_state)
+    retry = get_retry_number(request)
+    node_zk = get_connection_zk("node_dump_state")
+    try:
+        node_zk.ensure_path(f"/test_changelog_splicer_{retry}")
+    finally:
+        node_zk.stop()
+        node_zk.close()
+
+    # The active changelog is named after its full rotate interval, not after its last entry.
+    splice_dir = f"/tmp/test_changelog_splicer_{retry}"
+    output = node_dump_state.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"ulimit -c 0; rm -rf {splice_dir} && mkdir -p {splice_dir}/out && "
+            f"cp -r /var/lib/clickhouse/coordination/log {splice_dir}/ && "
+            f"f=$(ls -v {splice_dir}/log/changelog_* | tail -1) && "
+            f"last=$(/usr/bin/clickhouse keeper-utils changelog-analyzer --log-path {splice_dir}/log "
+            f"--changelog $(basename $f) 2>/dev/null | grep -o 'Entry: [0-9]*' | tail -1 | cut -d' ' -f2) && "
+            f"/usr/bin/clickhouse keeper-utils changelog-splicer --source $f --destination {splice_dir}/out "
+            f"--end-index $((last + 1)) > /dev/null 2>&1; echo IN_RANGE_EXIT=$?; "
+            f"/usr/bin/clickhouse keeper-utils changelog-splicer --source $f --destination {splice_dir}/out "
+            f"--end-index $((last + 2)) > /dev/null 2>&1; echo PAST_END_EXIT=$?; "
+            f"echo OUT_FILES=$(ls {splice_dir}/out | wc -l)",
+        ]
+    )
+    assert re.search(r"^IN_RANGE_EXIT=(\d+)$", output, re.M).group(1) == "0", output
+    assert re.search(r"^PAST_END_EXIT=(\d+)$", output, re.M).group(1) == "1", output
+    assert re.search(r"^OUT_FILES=(\d+)$", output, re.M).group(1) == "1", output

@@ -50,6 +50,20 @@ ASTPtr makeIdentifier(const String & name)
     return make_intrusive<ASTIdentifier>(name);
 }
 
+/// Aliases that describe scalar UDF results must not leak into nested SQL expressions.
+void clearScalarFunctionAliases(const ASTPtr & expression)
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function)
+        return;
+
+    checkStackSize();
+    expression->setAlias({});
+    if (function->arguments)
+        for (const auto & argument : function->arguments->children)
+            clearScalarFunctionAliases(argument);
+}
+
 bool isLiteralWrapper(const String & name)
 {
     static const SetWithMemoryTracking<String> literal_wrappers{
@@ -241,6 +255,76 @@ const MapWithMemoryTracking<String, String> & kqlTypeToClickHouseType()
         {"time", "IntervalNanosecond"},
     };
     return types;
+}
+
+/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
+/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
+/// `print a > b` answers `1` where Kusto answers `true`.
+bool producesBoolean(const ASTPtr & node)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function)
+        return false;
+
+    static const SetWithMemoryTracking<String> boolean_functions{
+        /// Comparison and the connectives.
+        "equals",
+        "notEquals",
+        "less",
+        "lessOrEquals",
+        "greater",
+        "greaterOrEquals",
+        "and",
+        "or",
+        "not",
+        "in",
+        "notIn",
+        "match",
+        "startsWith",
+        "endsWith",
+        /// The KQL predicates that are documented as returning `bool`.
+        "isNull",
+        "isNotNull",
+        "isNaN",
+        "isInfinite",
+        "isFinite",
+        "has",
+        "empty",
+        "notEmpty",
+        "isIPAddressInRange",
+        "isValidUTF8"};
+    return boolean_functions.contains(function->name);
+}
+
+/// A filter only tests its predicate for truth, so it has no use for the conversion to `Bool`
+/// that presents a predicate as `true` or `false`. The conversion is removed from the filter,
+/// from the top and from under its logical connectives: under it the comparisons are hidden
+/// from the analysis of the primary key and of the other indexes, the filter is not split to
+/// move its cheap conditions to `PREWHERE`, and a `count` is not answered from the metadata.
+void removeBooleanPresentation(ASTPtr & predicate)
+{
+    /// Not a recursion: a chain of connectives is as deep as it is long.
+    VectorWithMemoryTracking<ASTPtr *> nodes{&predicate};
+    while (!nodes.empty())
+    {
+        ASTPtr & node = *nodes.back();
+        nodes.pop_back();
+
+        while (const auto * function = node->as<ASTFunction>())
+        {
+            if (function->name != "toBool" || !function->arguments || function->arguments->children.size() != 1
+                || !producesBoolean(function->arguments->children.front()))
+                break;
+
+            ASTPtr argument = function->arguments->children.front();
+            node = std::move(argument);
+        }
+
+        const auto * function = node->as<ASTFunction>();
+        if (function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
+            for (auto & argument : function->arguments->children)
+                nodes.push_back(&argument);
+    }
 }
 
 }
@@ -963,7 +1047,14 @@ ASTPtr KQLParser::callScalarFunction(const String & name, const KQLToken & call_
         if (!consume(KQLTokenType::Semicolon))
             fail("expected ';' after a 'let' statement in a function body");
     }
+    const size_t expression_start = index;
     ASTPtr result = parseExpression();
+    if (in_aggregation && result->tryGetAlias().empty())
+    {
+        const String alias = defaultAggregateAlias(result, expression_start);
+        if (!alias.empty())
+            result->setAlias(alias);
+    }
 
     if (index != definition.body_end)
         fail(fmt::format("unexpected text at the end of the body of '{}'", name));
@@ -1031,7 +1122,17 @@ void KQLParser::parseLetStatement()
     if (expressionLooksTabular(index, statementEnd(index, tokens.size()), scopeTabularNames(), scopeScalarNames()))
         scope.tabulars[name] = parseTabularExpression();
     else
-        scope.scalars[name] = parseExpression();
+    {
+        const size_t expression_start = index;
+        ASTPtr value = parseExpression();
+        if (in_aggregation && value->tryGetAlias().empty())
+        {
+            const String alias = defaultAggregateAlias(value, expression_start);
+            if (!alias.empty())
+                value->setAlias(alias);
+        }
+        scope.scalars[name] = std::move(value);
+    }
 }
 
 KQLTabularExpressionPtr KQLParser::parseTabularExpression()
@@ -1267,6 +1368,7 @@ KQLOperatorPtr KQLParser::parseWhere()
     auto op = std::make_shared<KQLOperator>();
     op->kind = KQLOperatorKind::Where;
     op->predicate = parseExpression();
+    removeBooleanPresentation(op->predicate);
     return op;
 }
 
@@ -1620,50 +1722,54 @@ KQLNamedExpression KQLParser::parseNamedExpression()
         expect(KQLTokenType::Equals);
     }
 
+    size_t expression_start = index;
     named.expression = parseExpression();
+
+    /// A scalar UDF can carry the name of an aggregate returned through a local binding.
+    if (in_aggregation)
+    {
+        if (named.alias.empty())
+        {
+            named.alias = named.expression->tryGetAlias();
+            if (named.alias.empty())
+                named.alias = defaultAggregateAlias(named.expression, expression_start);
+        }
+
+        /// Keep the result name on the select item, not on an aggregate nested inside it.
+        clearScalarFunctionAliases(named.expression);
+    }
     return named;
 }
 
-/// Comparison and the logical connectives return `UInt8` in ClickHouse, which prints as
-/// 0 and 1. KQL has a real `bool`, so a predicate is presented as one - otherwise
-/// `print a > b` answers `1` where Kusto answers `true`.
-namespace
+String KQLParser::defaultAggregateAlias(const ASTPtr & expression, size_t expression_start) const
 {
-bool producesBoolean(const ASTPtr & node)
-{
-    const auto * function = node->as<ASTFunction>();
+    const auto * function = expression->as<ASTFunction>();
     if (!function)
-        return false;
+        return {};
 
-    static const SetWithMemoryTracking<String> boolean_functions{
-        /// Comparison and the connectives.
-        "equals",
-        "notEquals",
-        "less",
-        "lessOrEquals",
-        "greater",
-        "greaterOrEquals",
-        "and",
-        "or",
-        "not",
-        "in",
-        "notIn",
-        "match",
-        "startsWith",
-        "endsWith",
-        /// The KQL predicates that are documented as returning `bool`.
-        "isNull",
-        "isNotNull",
-        "isNaN",
-        "isInfinite",
-        "isFinite",
-        "has",
-        "empty",
-        "notEmpty",
-        "isIPAddressInRange",
-        "isValidUTF8"};
-    return boolean_functions.contains(function->name);
-}
+    /// Parentheses and unary plus do not change the aggregate being named.
+    while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
+           || tokens[expression_start].type == KQLTokenType::Plus)
+        ++expression_start;
+
+    const String original_name(tokens[expression_start].text());
+    if (scope.functions.contains(original_name))
+        return {};
+
+    const String name = Poco::toLower(original_name);
+    const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
+        || (name == "count_distinctif" && function->name == "uniqExactIf");
+    const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
+        || (name == "arg_min" && function->name == "argMin");
+    if (!is_count_distinct && !is_kql_arg_min_max)
+        return {};
+
+    String alias = name + "_";
+    const size_t selector_index = is_kql_arg_min_max ? 1 : 0;
+    if (function->arguments && function->arguments->children.size() > selector_index)
+        if (const auto * identifier = function->arguments->children[selector_index]->as<ASTIdentifier>())
+            alias += identifier->shortName();
+    return alias;
 }
 
 ASTPtr KQLParser::parseExpression()

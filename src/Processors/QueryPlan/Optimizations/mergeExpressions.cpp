@@ -64,9 +64,15 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
+        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt.
+        const bool parent_reads_child_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader();
+        auto parent_output_header = parent_expr->getOutputHeader();
+
         auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));
 
-        auto expr = std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged));
+        auto expr = parent_reads_child_header
+            ? std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged), std::move(parent_output_header))
+            : std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged));
         expr->setStepDescription(mergeStepDescriptions(parent_expr->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
 
         parent_node->step = std::move(expr);
@@ -124,7 +130,8 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
         auto & parent_actions = parent_filter->getExpression();
 
         /// A stateful function of the parent filter must see only the rows that passed the child filter.
-        if (child_actions.hasArrayJoin() || parent_actions.hasStatefulFunctions())
+        /// A filter with a stateful function is not split, so the parent's expressions would run on the rows the child filter removes.
+        if (child_actions.hasArrayJoin() || child_actions.hasStatefulFunctions() || parent_actions.hasStatefulFunctions())
             return 0;
 
         const auto & child_filter_node = child_actions.findInOutputs(child_filter->getFilterColumnName());
