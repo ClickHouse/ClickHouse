@@ -28,7 +28,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-EncryptionMethod toEncryptionMethod(std::string_view name)
+EncryptionMethod toEncryptionMethod(const std::string & name)
 {
     if (name == "AES_128_GCM_SIV")
         return AES_128_GCM_SIV;
@@ -122,7 +122,7 @@ const char * getMethod(EncryptionMethod Method)
 /// This function get key and nonce and encrypt text with their help.
 /// If something went wrong (can't init context or can't encrypt data) it throws exception.
 /// It returns length of encrypted text.
-size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, EncryptionMethod method, const SecretString & key, const String & nonce)
+size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, EncryptionMethod method, const String & key, const String & nonce)
 {
     int out_len = 0;
     int ciphertext_len = 0;
@@ -179,7 +179,7 @@ size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, Encryption
 /// This function get key and nonce and encrypt text with their help.
 /// If something went wrong (can't init context or can't encrypt data) it throws exception.
 /// It returns length of encrypted text.
-size_t decrypt(std::string_view ciphertext, char * plaintext, EncryptionMethod method, const SecretString & key, const String & nonce)
+size_t decrypt(std::string_view ciphertext, char * plaintext, EncryptionMethod method, const String & key, const String & nonce)
 {
     int out_len = 0;
     int plaintext_len = 0;
@@ -287,11 +287,8 @@ inline char* writeNonce(const String& nonce, char* dest)
 /// Firstly, read a byte, which shows if the nonce will be put in text (if it was defined in config)
 /// Secondly, read nonce in text (this step depends from first step)
 /// return new position to read
-inline const char * readNonce(String & nonce, const char * source, const char * end, int error_code)
+inline const char * readNonce(String & nonce, const char * source)
 {
-    if (source == end)
-        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce flag");
-
     /// If first is zero byte: move source and set zero-bytes nonce
     if (!*source)
     {
@@ -300,9 +297,6 @@ inline const char * readNonce(String & nonce, const char * source, const char * 
     }
     /// Move to next byte. Nonce will begin from there
     ++source;
-
-    if (static_cast<size_t>(end - source) < actual_nonce_size)
-        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce");
 
     /// Otherwise, use data from source in nonce
     nonce = {source, actual_nonce_size};
@@ -331,7 +325,7 @@ void CompressionCodecEncrypted::Configuration::loadImpl(
     config.keys(config_prefix, config_keys);
     for (const std::string & config_key : config_keys)
     {
-        SecretString key;
+        String key;
         UInt64 key_id = 0;
 
         if ((config_key == "key") || config_key.starts_with("key["))
@@ -434,7 +428,7 @@ void CompressionCodecEncrypted::Configuration::load(const Poco::Util::AbstractCo
         params.set(std::move(new_params));
 }
 
-void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionMethod method, UInt64 & current_key_id, SecretString &current_key, String & nonce) const
+void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionMethod method, UInt64 & current_key_id, String &current_key, String & nonce) const
 {
     /// It parameters were not set, throw exception
     if (!params.get())
@@ -460,9 +454,9 @@ void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionM
         nonce = empty_nonce;
 }
 
-SecretString CompressionCodecEncrypted::Configuration::getKey(EncryptionMethod method, const UInt64 & key_id) const
+String CompressionCodecEncrypted::Configuration::getKey(EncryptionMethod method, const UInt64 & key_id) const
 {
-    SecretString key;
+    String key;
     /// See description of previous finction, logic is the same.
     if (!params.get())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty params in CompressionCodecEncrypted configuration");
@@ -521,7 +515,7 @@ UInt32 CompressionCodecEncrypted::doCompressData(const char * source, UInt32 sou
 
     /// Get key and nonce for encryption
     UInt64 current_key_id = 0;
-    SecretString current_key;
+    String current_key;
     String nonce;
     Configuration::instance().getCurrentKeyAndNonce(encryption_method, current_key_id, current_key, nonce);
 
@@ -557,21 +551,18 @@ UInt32 CompressionCodecEncrypted::doDecompressData(const char * source, UInt32 s
     /// Size of text should be decreased by key_size, because key_size bytes were not participating in encryption process.
     size_t keyid_size = ciphertext_with_nonce - source;
     String nonce;
-    SecretString key = Configuration::instance().getKey(encryption_method, key_id);
+    String key = Configuration::instance().getKey(encryption_method, key_id);
 
     /// try to read nonce from file (if it was set while encrypting)
-    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce, source + source_size, decompression_error_code);
+    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce);
 
     /// Size of text should be decreased by nonce_size, because nonce_size bytes were not participating in encryption process.
     UInt64 nonce_size = ciphertext - ciphertext_with_nonce;
 
     /// Count text size (nonce and key_id was read from source)
     size_t ciphertext_size = source_size - keyid_size - nonce_size;
-    if (ciphertext_size < tag_size)
-        throw Exception(decompression_error_code, "Can't decrypt data, the block is too short to hold the tag");
-
     if (ciphertext_size != uncompressed_size + tag_size)
-        throw Exception(decompression_error_code, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
                         uncompressed_size, ciphertext_size - tag_size);
 
 

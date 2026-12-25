@@ -8,8 +8,6 @@
 #include <Interpreters/Cluster.h>
 #include <base/range.h>
 #include <base/sort.h>
-#include <Poco/Net/IPAddress.h>
-#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
 #include <Common/Config/AbstractConfigurationComparison.h>
@@ -18,7 +16,6 @@
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isLocalAddress.h>
-#include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Common/randomSeed.h>
 
@@ -56,35 +53,19 @@ namespace
 /// Default shard weight.
 constexpr UInt32 default_weight = 1;
 
-/// Traffic to a loopback address does not leave the host.
-bool isLoopbackHost(const String & host)
+inline bool isLocalImpl(const Cluster::Address & address, const Poco::Net::SocketAddress & resolved_address, UInt16 clickhouse_port)
 {
-    if (Poco::icompare(host, "localhost") == 0)
-        return true;
-    Poco::Net::IPAddress address;
-    return Poco::Net::IPAddress::tryParse(host, address) && address.isLoopback();
-}
+    /// If there is replica, for which:
+    /// - its port is the same that the server is listening;
+    /// - its host is resolved to set of addresses, one of which is the same as one of addresses of network interfaces of the server machine*;
+    /// then we must go to this shard without any inter-process communication.
+    ///
+    /// * - this criteria is somewhat approximate.
+    ///
+    /// Also, replica is considered non-local, if it has default database set
+    ///  (only reason is to avoid query rewrite).
 
-/// The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them
-/// from changes on the way. Tell the administrator when other servers of the cluster are reached without TLS.
-/// The message has no addresses: a cluster can be built inside a query, and `send_logs_level` sends the log to its client.
-void warnAboutSecretWithoutTLS(const String & cluster_name, const Cluster & cluster)
-{
-    if (cluster.getSecret().empty())
-        return;
-
-    size_t insecure_replicas = 0;
-    for (const auto & replicas : cluster.getShardsAddresses())
-        for (const auto & replica : replicas)
-            if (replica.secure == Protocol::Secure::Disable && !replica.is_this_server && !isLoopbackHost(replica.host_name))
-                ++insecure_replicas;
-
-    if (insecure_replicas != 0)
-        LOG_WARNING(getLogger("Clusters"),
-            "Cluster '{}' has a `<secret>`, but {} of its replicas are not configured with `<secure>1</secure>`. "
-            "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
-            "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
-            cluster_name, insecure_replicas);
+    return address.default_database.empty() && isLocalAddress(resolved_address, clickhouse_port);
 }
 
 }
@@ -106,12 +87,10 @@ std::optional<Poco::Net::SocketAddress> Cluster::Address::getResolvedAddress() c
 }
 
 
-bool Cluster::Address::isThisServer(UInt16 clickhouse_port) const
+bool Cluster::Address::isLocal(UInt16 clickhouse_port) const
 {
-    /// A replica is this server if its port is the one the server listens on and its host resolves to an address
-    /// of one of this machine's network interfaces (the criterion is approximate).
     if (auto resolved = getResolvedAddress())
-        return isLocalAddress(*resolved, clickhouse_port);
+        return isLocalImpl(*this, *resolved, clickhouse_port);
     return false;
 }
 
@@ -120,7 +99,7 @@ Cluster::Address::Address(
         const Poco::Util::AbstractConfiguration & config,
         const String & config_prefix,
         const String & cluster_,
-        std::string_view cluster_secret_,
+        const String & cluster_secret_,
         UInt32 shard_index_,
         UInt32 replica_index_,
         bool treat_local_port_as_remote)
@@ -168,9 +147,7 @@ Cluster::Address::Address(
     /// in with the default value regardless (see `LocalServer::processConfig`). The port a replica
     /// inherits from the top-level `tcp_port` - the shape of the built-in `remote_servers.default`
     /// cluster - therefore says nothing about this process, exactly like an explicit `<port>`.
-    is_this_server = !treat_local_port_as_remote && isThisServer(static_cast<UInt16>(config.getInt(port_type, 0)));
-    /// A replica with a default database is queried over TCP even when it is this server (only reason is to avoid query rewrite).
-    is_local = is_this_server && default_database.empty();
+    is_local = !treat_local_port_as_remote && isLocal(static_cast<UInt16>(config.getInt(port_type, 0)));
 
     /// By default compression is disabled if address looks like localhost.
     /// NOTE: it's still enabled when interacting with servers on different port, but we don't want to complicate the logic.
@@ -219,8 +196,7 @@ Cluster::Address::Address(
     if (info.is_local.has_value())
         is_local = *info.is_local;
     else
-        is_local = can_be_local && isThisServer(params.clickhouse_port);
-    is_this_server = is_local;
+        is_local = can_be_local && isLocal(params.clickhouse_port);
     shard_index = shard_index_;
     replica_index = replica_index_;
     cluster = params.cluster_name;
@@ -313,7 +289,7 @@ std::optional<Cluster::Address> Cluster::Address::tryParseFullString(std::string
 
 Clusters::Clusters(const Poco::Util::AbstractConfiguration & config, const Settings & settings, MultiVersion<Macros>::Version macros, const String & config_prefix)
 {
-    this->macros_ = std::move(macros);
+    this->macros_ = macros;
     updateClusters(config, settings, config_prefix);
 }
 
@@ -398,10 +374,7 @@ void Clusters::updateClusters(const Poco::Util::AbstractConfiguration & new_conf
 
         /// If old config is set and cluster config wasn't changed, don't update this cluster.
         if (!old_config || !isSameConfiguration(new_config, *old_config, config_prefix + "." + key))
-        {
             impl[key] = std::make_shared<Cluster>(new_config, settings, config_prefix, key);
-            warnAboutSecretWithoutTLS(key, *impl[key]);
-        }
     }
 }
 

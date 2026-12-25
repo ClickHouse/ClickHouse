@@ -1,9 +1,6 @@
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
-#include <Access/AccessRights.h>
-#include <Access/ContextAccess.h>
 #include <Core/QualifiedTableName.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 #include <Interpreters/QueryAliasesVisitor.h>
@@ -111,6 +108,35 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         collectNamesAsWritten(child, table_id, lambda_parameters, collected);
 }
 
+/// A field of a lambda parameter, such as `x.s` in `arrayMap(x -> x.s, arr)`, is read through the parameter and is not
+/// a column. `RequiredSourceColumnsVisitor` knows the parameters of lambdas but not their fields, so each such field
+/// is replaced by its parameter.
+void replaceFieldsOfLambdaParameters(ASTPtr & ast, const NameSet & lambda_parameters)
+{
+    if (ast->as<ASTSubquery>())
+        return;
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->compound() && !ast->as<ASTTableIdentifier>() && lambda_parameters.contains(identifier->name_parts.front()))
+            ast = make_intrusive<ASTIdentifier>(identifier->name_parts.front());
+        return;
+    }
+
+    const auto * function = ast->as<ASTFunction>();
+    if (function && function->name == "lambda")
+    {
+        NameSet inner_parameters = lambda_parameters;
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            inner_parameters.insert(name);
+        replaceFieldsOfLambdaParameters(function->arguments->children[1], inner_parameters);
+        return;
+    }
+
+    for (auto & child : ast->children)
+        replaceFieldsOfLambdaParameters(child, lambda_parameters);
+}
+
 /// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
 /// aliases, the tables and the prefix of the table are dealt with, the dotted ones as written, and the operands of `IN`.
 CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id)
@@ -145,6 +171,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ false);
         TranslateQualifiedNamesVisitor(translate_data).visit(copy);
 
+        replaceFieldsOfLambdaParameters(copy, /* lambda_parameters= */ {});
         RequiredSourceColumnsVisitor(collected.identifiers).visit(copy);
     }
     return collected;
@@ -184,7 +211,6 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     }
 
     /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripped copy says.
-    /// A subcolumn is checked as its column at the end.
     for (const auto & name : collected.dotted_names_as_written)
     {
         if (is_column(name))
@@ -209,50 +235,32 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
 /// Without the metadata of the table, which the initiator of `ON CLUSTER` does not have or must not rely on, the names
 /// to check are:
 ///  - every identifier, also one that an alias defines: a host may have a column of that name;
-///  - of a dotted name, its first part: a subcolumn cannot be mapped to its column, and the first part is that column;
-///  - of a dotted name, each longer prefix that a grant or a revoke names itself, like `secret.x` of a `Nested` column
-///    or a revoked `tup.s`, as `getColumnNamesForSelectAccessCheck` lets such an entry take precedence;
+///  - of a dotted name, the name itself and each of its prefixes: a subcolumn cannot be mapped to its column, and
+///    `SELECT` checks a subcolumn by its own name, so `a.b.c` may be the column `a`, `a.b` or `a.b.c` on a host,
+///    or a subcolumn of one of them that is checked as `a.b.c`;
 ///  - of a dotted name as written, before the prefix of the table was stripped, the same: `tt.s` and `db.t.col` are
-///    also read as the subcolumn of a column `tt` or `db`, so `t.col` needs a grant on `t` here, not only on `col`;
-///  - of an operand of `IN`, `db.x`, the prefixes that an entry names, and `x` when the table is named like the
-///    database, since the operand is read as the column `x` then.
-Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const StorageID & table_id, const ContextPtr & context)
+///    also read as the subcolumn of a column `tt` or `db`, so `t.col` needs a grant on `t` and on `t.col` here, not
+///    only on `col`;
+///  - of an operand of `IN`, `db.x`, the same, and `x` when the table is named like the database, since the operand
+///    is read as the column `x` then.
+Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const StorageID & table_id)
 {
-    const auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
-    const String database = table_id.hasDatabase() ? table_id.database_name : context->getCurrentDatabase();
-    const auto has_explicit_grant = [&](const String & column_name)
-    {
-        return access_rights->isGranted(AccessType::SELECT, database, table_id.table_name, column_name)
-            != access_rights->isGrantedInherited(AccessType::SELECT, database, table_id.table_name, column_name);
-    };
-
     Names names;
-    const auto add_prefixes = [&](const String & name, bool first_part_always)
+    const auto add_prefixes = [&](const String & name)
     {
-        size_t pos = name.find('.');
-        const String first_part = name.substr(0, pos);
-        if (first_part_always || has_explicit_grant(first_part))
-            names.push_back(first_part);
-        while (pos != String::npos)
-        {
-            pos = name.find('.', pos + 1);
-            const String prefix = name.substr(0, pos);
-            if (has_explicit_grant(prefix))
-                names.push_back(prefix);
-        }
+        for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+            names.push_back(name.substr(0, pos));
+        names.push_back(name);
     };
     for (const auto & [name, _] : collected.identifiers.required_names)
-        add_prefixes(name, /* first_part_always= */ true);
+        add_prefixes(name);
     for (const auto & name : collected.dotted_names_as_written)
-        add_prefixes(name, /* first_part_always= */ true);
+        add_prefixes(name);
     for (const auto & operand : collected.in_operands)
     {
-        if (has_explicit_grant(operand.database))
-            names.push_back(operand.database);
-        if (const String full_name = operand.getFullName(); has_explicit_grant(full_name))
-            names.push_back(full_name);
+        add_prefixes(operand.getFullName());
         if (operand.database == table_id.table_name)
-            add_prefixes(operand.table, /* first_part_always= */ true);
+            add_prefixes(operand.table);
     }
     return names;
 }
@@ -272,13 +280,13 @@ Names getColumnsReadByExpressionsOverTable(
     const ASTs & expressions,
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
-    const ContextPtr & context,
+    const ContextPtr & /* context */,
     const NameSet & columns_to_skip)
 {
     const CollectedNames collected = collectNames(expressions, table_id);
     Names names = metadata
         ? filterColumnNamesWithMetadata(collected, table_id, *metadata)
-        : filterColumnNamesWithoutMetadata(collected, table_id, context);
+        : filterColumnNamesWithoutMetadata(collected, table_id);
 
     std::erase_if(names, [&](const String & name) { return isColumnOrSubcolumnOf(name, columns_to_skip); });
 
@@ -286,9 +294,7 @@ Names getColumnsReadByExpressionsOverTable(
     std::ranges::sort(names);
     names.erase(std::unique(names.begin(), names.end()), names.end());
 
-    /// A subcolumn is checked as its column, like `SELECT` does.
-    if (metadata)
-        names = metadata->getColumns().getColumnNamesForSelectAccessCheck(names, context, table_id);
+    /// A subcolumn is checked by its own name, like `SELECT` does.
     return names;
 }
 

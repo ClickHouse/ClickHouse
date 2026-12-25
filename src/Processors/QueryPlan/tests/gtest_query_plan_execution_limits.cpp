@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
@@ -11,24 +10,40 @@
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
-#include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Common/tests/gtest_global_context.h>
 
 using namespace DB;
+
+namespace DB
+{
+void registerReadNothingStep(QueryPlanStepRegistry & registry);
+}
 
 namespace
 {
 
 SharedHeader makeHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
+}
+
+void tryRegisterReadNothingStep()
+{
+    static struct Register
+    {
+        Register()
+        {
+            registerReadNothingStep(QueryPlanStepRegistry::instance());
+        }
+    } registered;
 }
 
 /// Smallest plan that owns a root node: a single source step.
 QueryPlan makeSourcePlan()
 {
-    /// Register only the step deserialized in this test file.
+    /// `registerStep` rejects duplicate names, and other tests in this binary register
+    /// overlapping subsets. Register only the step deserialized in this test file.
     tryRegisterReadNothingStep();
 
     QueryPlan plan;
@@ -79,7 +94,7 @@ TEST(QueryPlanExecutionLimits, SerializationPreservesLimits)
     source.setConcurrencyControl(true);
 
     WriteBufferFromOwnString out;
-    source.serialize(out);
+    source.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
     ReadBufferFromString in(out.str());
     auto deserialized = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/0);
@@ -87,6 +102,15 @@ TEST(QueryPlanExecutionLimits, SerializationPreservesLimits)
 
     EXPECT_EQ(restored.getMaxThreads(), 4u);
     EXPECT_TRUE(restored.getConcurrencyControl());
+}
+
+TEST(QueryPlanExecutionLimits, SerializationRejectsOlderPeerWhenLimitsAreSet)
+{
+    auto source = makeSourcePlan();
+    source.setMaxThreads(4);
+
+    WriteBufferFromOwnString out;
+    EXPECT_THROW(source.serialize(out, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS - 1), Exception);
 }
 
 TEST(QueryPlanExecutionLimits, ReplaceNodeWithPlanMergesConcurrencyControl)
@@ -119,28 +143,6 @@ TEST(QueryPlanExecutionLimits, ExtractSubplanPreservesLimitsAndResources)
     EXPECT_EQ(source.getInterpretersContexts().size(), 1u);
 }
 
-/// The static overload used by plan optimizations (e.g. `tryConvertJoinToIn`) works on the node list
-/// of the plan being optimized, so the plan to inherit the limits and resources from is passed explicitly.
-TEST(QueryPlanExecutionLimits, ExtractSubplanFromNodesPreservesSourceLimitsAndResources)
-{
-    auto owner = makeSourcePlan();
-    auto * root = owner.getRootNode();
-    auto [nodes, owner_resources] = QueryPlan::detachNodesAndResources(std::move(owner));
-
-    auto source = makeSourcePlan();
-    source.setMaxThreads(4);
-    source.setConcurrencyControl(true);
-    source.addInterpreterContext(Context::createCopy(getContext().context));
-
-    auto subplan = QueryPlan::extractSubplan(root, nodes, source);
-
-    EXPECT_TRUE(nodes.empty());
-    EXPECT_EQ(subplan.getMaxThreads(), 4u);
-    EXPECT_TRUE(subplan.getConcurrencyControl());
-    EXPECT_EQ(subplan.getInterpretersContexts().size(), 1u);
-    EXPECT_EQ(source.getInterpretersContexts().size(), 1u);
-}
-
 /// `unitePlans` already merged `max_threads` across the children; `concurrency_control` has to be
 /// OR-ed the same way, so a united plan honours it whenever any child asked for it. Both child
 /// orders are asserted: the folds accumulate over every child, so the result must not depend on
@@ -157,7 +159,7 @@ TEST(QueryPlanExecutionLimits, UnitePlansMergesLimitsFromChildren)
         with->setMaxThreads(4);
         with->setConcurrencyControl(true);
 
-        QueryPlanPtrs plans;
+        std::vector<QueryPlanPtr> plans;
         if (asking_child_first)
         {
             plans.emplace_back(std::move(with));
@@ -186,7 +188,7 @@ TEST(QueryPlanExecutionLimits, UnitePlansKeepsDefaultsWhenNoChildAsks)
     auto right = std::make_unique<QueryPlan>(makeSourcePlan());
 
     SharedHeaders input_headers{makeHeader(), makeHeader()};
-    QueryPlanPtrs plans;
+    std::vector<QueryPlanPtr> plans;
     plans.emplace_back(std::move(left));
     plans.emplace_back(std::move(right));
 

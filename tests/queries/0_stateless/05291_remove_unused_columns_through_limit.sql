@@ -1,11 +1,10 @@
 -- `LIMIT` passes every column through, so the columns nobody reads above it are removed below it
 -- too, down to the read. `WITH TIES` still needs the columns it compares rows by.
 
+SET enable_analyzer = 1;
 SET query_plan_remove_unused_columns = 1;
 -- The plan is checked on one node.
 SET enable_parallel_replicas = 0;
--- The plan is checked without the lazy read of the columns after the `LIMIT`.
-SET query_plan_optimize_lazy_materialization = 0;
 
 DROP TABLE IF EXISTS t_limit_unused;
 CREATE TABLE t_limit_unused (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;

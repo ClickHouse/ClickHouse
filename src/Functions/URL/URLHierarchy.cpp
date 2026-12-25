@@ -20,7 +20,6 @@ private:
 
 public:
     static constexpr auto name = "URLPathHierarchy";
-    static constexpr auto signature = "(String) -> Array(String)";
 
     static bool isVariadic() { return false; }
     static size_t getNumberOfArguments() { return 1; }
@@ -68,7 +67,7 @@ public:
              * (http, file - fit, mailto, magnet - do not fit), and after two slashes still at least something is there.
              * For the rest, just return an empty array.
              */
-            if (pos == begin || pos == end || !(end - pos > 3 && pos[0] == ':' && pos[1] == '/' && pos[2] == '/'))
+            if (pos == begin || pos == end || !(pos + 3 < end && pos[0] == ':' && pos[1] == '/' && pos[2] == '/'))
             {
                 pos = end;
                 return false;

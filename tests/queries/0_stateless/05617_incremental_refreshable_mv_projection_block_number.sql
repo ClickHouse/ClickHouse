@@ -1,6 +1,4 @@
 -- Tags: atomic-database
--- Disable force_primary_key_reverse_order: the reference pins `_block_offset` values, which depend on the physical order of the rows
-SET force_primary_key_reverse_order = 0;
 -- A normal projection does not store `_block_number` and `_block_offset`. Reading them through it must not
 -- return the projection part's own values: the incremental refresh filters the source by these columns, so
 -- wrong values make it skip rows and advance its cursor past them.
@@ -82,7 +80,6 @@ DROP TABLE IF EXISTS proj_stored;
 CREATE TABLE proj_stored (id UInt64, v String, PROJECTION p (SELECT *, _block_number, _block_offset ORDER BY id))
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS
-    add_minmax_index_for_numeric_columns = 0,
     enable_block_number_column = 1,
     enable_block_offset_column = 1,
     allow_commit_order_projection = 1,
@@ -130,7 +127,6 @@ DROP TABLE IF EXISTS proj_partial;
 CREATE TABLE proj_partial (id UInt64, v String, PROJECTION p (SELECT *, _block_number ORDER BY id))
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS
-    add_minmax_index_for_numeric_columns = 0,
     enable_block_number_column = 1,
     enable_block_offset_column = 1,
     allow_commit_order_projection = 1,

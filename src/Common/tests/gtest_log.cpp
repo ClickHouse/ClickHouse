@@ -10,7 +10,6 @@
 #include <Poco/CombinedRotateStrategy.h>
 #include <Poco/Exception.h>
 #include <Poco/FileChannel.h>
-#include <Poco/Message.h>
 #include <Poco/NullChannel.h>
 #include <Poco/StreamChannel.h>
 #include <Poco/TemporaryFile.h>
@@ -207,60 +206,6 @@ TEST(Logger, ExceptionsFromPocoLoggerAreNotPropagated)
     EXPECT_EQ(oss.str(), "");
 }
 
-class StdExceptionThrowingChannel : public Poco::StreamChannel
-{
-public:
-    explicit StdExceptionThrowingChannel(std::ostream & str)
-        : Poco::StreamChannel(str)
-    {
-    }
-
-    void log(const Poco::Message &) override { throw std::runtime_error("std::runtime_error from StdExceptionThrowingChannel"); }
-};
-
-TEST(Logger, StdExceptionFromChannelIsWrittenToStderr)
-{
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    auto my_channel = Poco::AutoPtr<Poco::StreamChannel>(new StdExceptionThrowingChannel(oss));
-    auto log = createLogger("Logger", my_channel.get());
-    log->setLevel("trace");
-
-    testing::internal::CaptureStderr();
-    EXPECT_NO_THROW(LOG_TRACE(log, "my value is {}", 42));
-    const std::string captured = testing::internal::GetCapturedStderr();
-
-    EXPECT_NE(captured.find("Failed to write a log message: "), std::string::npos) << captured;
-    EXPECT_NE(captured.find("std::runtime_error from StdExceptionThrowingChannel"), std::string::npos) << captured;
-}
-
-class BadAllocWithMessage : public std::bad_alloc
-{
-public:
-    [[nodiscard]] const char * what() const noexcept override { return "BadAllocWithMessage thrown while evaluating a log argument"; }
-};
-
-static int throwBadAllocIf(bool condition)
-{
-    if (condition)
-        throw BadAllocWithMessage();
-    return 0;
-}
-
-TEST(Logger, BadAllocFromArgumentsIsWrittenToStderr)
-{
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    auto my_channel = Poco::AutoPtr<Poco::StreamChannel>(new Poco::StreamChannel(oss));
-    auto log = createLogger("Logger", my_channel.get());
-    log->setLevel("trace");
-
-    testing::internal::CaptureStderr();
-    EXPECT_NO_THROW(LOG_TRACE(log, "my value is {}", throwBadAllocIf(true)));
-    const std::string captured = testing::internal::GetCapturedStderr();
-
-    EXPECT_NE(captured.find("Failed to write a log message: "), std::string::npos) << captured;
-    EXPECT_NE(captured.find("BadAllocWithMessage thrown while evaluating a log argument"), std::string::npos) << captured;
-}
-
 static std::vector<std::string> getLogFileNames(const std::string & log_dir)
 {
     std::vector<std::string> log_file_names;
@@ -313,29 +258,6 @@ TEST(Logger, Rotation)
     EXPECT_EQ(readLogFile(log_dir / "logger.log.1"), "A\nB\n" + std::string(201, 'C') + "\n");
     EXPECT_EQ(readLogFile(log_dir / "logger.log.0"), "D\nE\n");
     EXPECT_EQ(readLogFile(log_dir / "logger.log"), "F\n");
-}
-
-TEST(Logger, DestroyCompressingChannelRightAfterRotation)
-{
-    for (int i = 0; i < 50; ++i)
-    {
-        Poco::TemporaryFile temp_dir;
-        temp_dir.createDirectories();
-        std::filesystem::path log_dir{temp_dir.path()};
-
-        auto my_channel = Poco::AutoPtr<Poco::FileChannel>(new Poco::FileChannel());
-        my_channel->setProperty(Poco::FileChannel::PROP_PATH, log_dir / "logger.log");
-        my_channel->setProperty(Poco::FileChannel::PROP_ROTATION, "100");
-        my_channel->setProperty(Poco::FileChannel::PROP_COMPRESS, "true");
-        my_channel->log(Poco::Message("test", std::string(200, 'A'), Poco::Message::PRIO_INFORMATION));
-        /// This rotates the file and starts the compressor thread, which may still be running when the channel is destroyed.
-        my_channel->log(Poco::Message("test", "B", Poco::Message::PRIO_INFORMATION));
-        my_channel = nullptr;
-
-        /// The compression either finished before the channel was destroyed or was dropped.
-        EXPECT_NE(std::filesystem::exists(log_dir / "logger.log.0"), std::filesystem::exists(log_dir / "logger.log.0.gz"))
-            << "iteration " << i;
-    }
 }
 
 TEST(Logger, RotationParseValid)

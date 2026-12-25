@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: race, zookeeper, no-parallel, no-replicated-database, no-msan
+# Tags: race, zookeeper, no-parallel, no-replicated-database
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -77,7 +77,7 @@ function thread6()
     done
 }
 
-TIMEOUT=10
+TIMEOUT=30
 
 thread1 2> /dev/null &
 thread2 2> /dev/null &

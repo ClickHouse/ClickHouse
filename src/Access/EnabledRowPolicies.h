@@ -22,8 +22,8 @@ struct RowPolicyFilter
     std::shared_ptr<const std::pair<String, String>> database_and_table_name;
     std::vector<RowPolicyPtr> policies;
 
-    [[nodiscard]] bool isAlwaysTrue() const;
-    [[nodiscard]] bool isAlwaysFalse() const;
+    bool isAlwaysTrue() const;
+    bool isAlwaysFalse() const;
 };
 
 using RowPolicyFilterPtr = std::shared_ptr<const RowPolicyFilter>;
@@ -41,7 +41,7 @@ public:
         UUID user_id;
         boost::container::flat_set<UUID> enabled_roles;
 
-        [[nodiscard]] auto toTuple() const { return std::tie(user_id, enabled_roles); }
+        auto toTuple() const { return std::tie(user_id, enabled_roles); }
         friend bool operator ==(const Params & lhs, const Params & rhs) { return lhs.toTuple() == rhs.toTuple(); }
         friend bool operator !=(const Params & lhs, const Params & rhs) { return !(lhs == rhs); }
         friend bool operator <(const Params & lhs, const Params & rhs) { return lhs.toTuple() < rhs.toTuple(); }
@@ -59,9 +59,6 @@ public:
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type, RowPolicyFilterPtr combine_with_filter) const;
 
-    /// Whether a filter of the specified type restricts the rows of some table.
-    bool hasRestrictingFilter(RowPolicyFilterType filter_type) const;
-
 private:
     friend class RowPolicyCache;
     explicit EnabledRowPolicies(const Params & params_);
@@ -72,7 +69,7 @@ private:
         std::string_view table_name;
         RowPolicyFilterType filter_type;
 
-        [[nodiscard]] auto toTuple() const { return std::tie(database, table_name, filter_type); }
+        auto toTuple() const { return std::tie(database, table_name, filter_type); }
         friend bool operator==(const MixedFiltersKey & left, const MixedFiltersKey & right) { return left.toTuple() == right.toTuple(); }
         friend bool operator!=(const MixedFiltersKey & left, const MixedFiltersKey & right) { return left.toTuple() != right.toTuple(); }
     };
