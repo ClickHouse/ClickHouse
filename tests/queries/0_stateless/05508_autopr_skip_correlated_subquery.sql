@@ -39,6 +39,13 @@ WHERE o_orderkey = l_orderkey AND o_total = 5
   AND l_discount < (SELECT 0.2 * avg(l_discount) FROM t_skip_correlated_l WHERE l_orderkey = o_orderkey)
 FORMAT Null SETTINGS log_comment = 'skip_correlated_kept_in_from';
 
+-- Without the in-memory buffer, decorrelation clones that subquery's plan, so it loses parallel replicas too.
+-- Another filter than above, so that the statistics remembered for the plan above do not decide this one.
+SELECT sum(l_price) FROM (SELECT l_orderkey, l_price, l_discount FROM t_skip_correlated_l WHERE l_price > 20) AS s, t_skip_correlated_o
+WHERE o_orderkey = l_orderkey AND o_total = 5
+  AND l_discount < (SELECT 0.2 * avg(l_discount) FROM t_skip_correlated_l WHERE l_orderkey = o_orderkey)
+FORMAT Null SETTINGS log_comment = 'skip_correlated_from_input_unbuffered', correlated_subqueries_use_in_memory_buffer = 0;
+
 -- A view plans its body with its own settings, which turn parallel replicas back on.
 SELECT sum(s) FROM v_skip_correlated, t_skip_correlated_o
 WHERE o_orderkey = l_orderkey AND o_total = 5
