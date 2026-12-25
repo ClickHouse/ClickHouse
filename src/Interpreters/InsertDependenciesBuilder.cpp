@@ -1556,6 +1556,9 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     const auto & metadata = metadata_snapshots.at(current);
     auto parent_select_context = select_contexts.at(path.parent(2));
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
+    /// A bounded read in the query of a dependent view is not the source of an incremental refresh that inserts into
+    /// the table of the view: it must not report its cursor into the holder of the refresh, replacing the position of the source.
+    select_context->setStreamingCursor(nullptr);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
@@ -1761,6 +1764,10 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     {
         const auto select_context = root_applies_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
         const auto insert_context = Context::createCopy(select_context);
+        /// The insert into the initial table keeps the holder of the cursor: a target that commits the cursor along with
+        /// its data (`Iceberg`) takes it from there. The query of a view is not the source of an incremental refresh,
+        /// see `createSelectInsertContext`.
+        select_context->setStreamingCursor(nullptr);
 
         if (root_applies_sql_security
             && (metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
