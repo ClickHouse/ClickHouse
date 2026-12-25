@@ -1048,12 +1048,10 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 
     const auto & clause = table_join.getClauses().front();
 
-    /// The inputs in the order of the sides of `table_join`.
-    size_t left_input = join_step.areInputsSwapped() ? 1 : 0;
     std::optional<ActionsDAG> left_dag;
     std::optional<ActionsDAG> right_dag;
-    auto * left_reading = findReadingForJoinByPartitions(*node.children[left_input], left_dag);
-    auto * right_reading = findReadingForJoinByPartitions(*node.children[1 - left_input], right_dag);
+    auto * left_reading = findReadingForJoinByPartitions(*node.children[0], left_dag);
+    auto * right_reading = findReadingForJoinByPartitions(*node.children[1], right_dag);
     if (!left_reading || !right_reading)
         return;
 

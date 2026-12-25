@@ -11,6 +11,7 @@ public:
     struct Properties
     {
         const TableJoin & table_join;
+        const JoinRightColumnLabels & right_column_labels;
         const Block & required_right_keys;
         const std::vector<String> & required_right_keys_sources;
 

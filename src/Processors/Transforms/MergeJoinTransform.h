@@ -3,11 +3,9 @@
 #include <cstddef>
 #include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <array>
@@ -295,9 +293,6 @@ private:
     [[nodiscard]] Chunk createBlockWithDefaults(size_t source_num, size_t start, size_t num_rows) const;
 
     SharedHeaders input_headers;
-
-    /// For `USING` join key columns should have values from right side instead of defaults
-    UnorderedMapWithMemoryTracking<size_t, size_t> left_to_right_key_remap;
 
     std::array<FullMergeJoinCursor, 2> cursors;
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;

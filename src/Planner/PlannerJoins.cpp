@@ -168,8 +168,6 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     bool only_one_key = clauses.size() == 1 &&
         clauses[0].key_names_left.size() == 1 &&
         clauses[0].key_names_right.size() == 1 &&
-        !clauses[0].on_filter_condition_left &&
-        !clauses[0].on_filter_condition_right &&
         clauses[0].analyzer_left_filter_condition_column_name.empty() &&
         clauses[0].analyzer_right_filter_condition_column_name.empty();
 
@@ -189,11 +187,7 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     /// Verify the right join key type matches the storage primary key type.
     ///
     /// `tryDirectJoin` chooses `DirectKeyValueJoin` based on the right key NAME matching the
-    /// storage's primary key name. The legacy `JOIN ... USING` planner path
-    /// (`buildQueryPlanForJoinNodeLegacy`) inserts a "Cast JOIN USING columns" plan step
-    /// that casts the right side to the join's common supertype while preserving the column
-    /// name. The name match then succeeds even though the type changed, and we would pass a
-    /// supertype-cast key to `IKeyValueEntity::getByKeys`, which checks the type against
+    /// storage's primary key name. `IKeyValueEntity::getByKeys` checks the type of the key against
     /// the storage's primary key and throws `LOGICAL_ERROR` "Primary key type mismatch" on
     /// mismatch. Decline `DirectKeyValueJoin` here so `chooseJoinAlgorithm` falls back to
     /// `HashJoin`, which handles the type conversion correctly.
@@ -536,9 +530,8 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
     /// JOIN with Join engine.
     if (auto storage = table_join->getStorageJoin())
     {
-        Names required_column_names;
-        NameSet required_column_names_set;
-
+        /// The storage column of each column of the right header, with the name of the column in the query.
+        NamesWithAliases storage_columns;
         for (const auto & result_column : *right_table_expression_header)
         {
             auto source_column_name_it = right_table_expression.column_mapping.find(result_column.name);
@@ -548,12 +541,10 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
                     "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
                     fmt::join(storage->getKeyNames(), ", "), result_column.name);
 
-            table_join->setRename(source_column_name_it->second, result_column.name);
-            if (required_column_names_set.insert(source_column_name_it->second).second)
-                required_column_names.push_back(source_column_name_it->second);
+            storage_columns.emplace_back(source_column_name_it->second, result_column.name);
         }
 
-        return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, required_column_names);
+        return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, storage_columns);
     }
 
     /** We have only one way to execute a CROSS JOIN and joins with constant predicate - with `ConstantJoin`.

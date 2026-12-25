@@ -11,13 +11,11 @@
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/interpretSubquery.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/TableJoin.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -43,26 +41,16 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast, const Names & required_columns, bool set_alias)
+void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast)
 {
     /// With nondistributed queries, creating temporary tables does not make sense.
     if (!is_remote)
         return;
 
     bool is_table = false;
-    ASTPtr subquery_or_table_name; /// ASTTableIdentifier | ASTSubquery | ASTTableExpression
+    ASTPtr subquery_or_table_name; /// ASTTableIdentifier | ASTSubquery
 
-    if (const auto * ast_table_expr = ast->as<ASTTableExpression>())
-    {
-        subquery_or_table_name = ast_table_expr->subquery;
-
-        if (ast_table_expr->database_and_table_name)
-        {
-            subquery_or_table_name = ast_table_expr->database_and_table_name;
-            is_table = true;
-        }
-    }
-    else if (ast->as<ASTTableIdentifier>())
+    if (ast->as<ASTTableIdentifier>())
     {
         subquery_or_table_name = ast;
         is_table = true;
@@ -104,29 +92,12 @@ void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast, const Names
         */
 
     auto database_and_table_name = make_intrusive<ASTTableIdentifier>(external_table_name);
-    if (set_alias)
-    {
-        if (auto * table_name = subquery_or_table_name->as<ASTTableIdentifier>())
-            if (alias.empty())
-                alias = table_name->shortName();
-        database_and_table_name->setAlias(alias);
-    }
-
-    if (auto * ast_table_expr = ast->as<ASTTableExpression>())
-    {
-        ast_table_expr->subquery.reset();
-        ast_table_expr->database_and_table_name = database_and_table_name;
-
-        ast_table_expr->children.clear();
-        ast_table_expr->children.emplace_back(database_and_table_name);
-    }
-    else
-        ast = database_and_table_name;
+    ast = database_and_table_name;
 
     if (external_tables.contains(external_table_name))
         return;
 
-    auto interpreter = interpretSubquery(subquery_or_table_name, getContext(), subquery_depth, required_columns);
+    auto interpreter = interpretSubquery(subquery_or_table_name, getContext(), subquery_depth);
 
     auto sample = interpreter->getSampleBlock();
     NamesAndTypesList columns = sample->getNamesAndTypesList();
@@ -202,63 +173,7 @@ void GlobalSubqueriesMatcher::visit(ASTFunction & func, ASTPtr &, Data & data)
             return;
         }
 
-        data.addExternalStorage(ast, {});
-        data.has_global_subqueries = true;
-    }
-}
-
-void GlobalSubqueriesMatcher::visit(ASTTablesInSelectQueryElement & table_elem, ASTPtr &, Data & data)
-{
-    const Settings & settings = data.getContext()->getSettingsRef();
-    const bool prefer_global = settings[Setting::prefer_global_in_and_join];
-    const bool enable_parallel_processing_of_joins = data.getContext()->canUseParallelReplicasOnInitiator();
-
-    if (table_elem.table_join
-        && (table_elem.table_join->as<ASTTableJoin &>().locality == JoinLocality::Global || prefer_global
-            || enable_parallel_processing_of_joins))
-    {
-        if (enable_parallel_processing_of_joins)
-        {
-            /// For parallel replicas we currently only support JOIN with subqueries
-            /// Note that tableA join tableB is previously converted into tableA JOIN (Select * FROM tableB) so that's ok
-            /// We don't support WITH cte as (subquery) Select table JOIN cte because we don't do conversion in AST
-            bool is_subquery = false;
-            if (const auto * ast_table_expr = table_elem.table_expression->as<ASTTableExpression>())
-            {
-                is_subquery = ast_table_expr->subquery && ast_table_expr->subquery->as<ASTSubquery>() != nullptr
-                    && ast_table_expr->subquery->as<ASTSubquery>()->cte_name.empty();
-            }
-            else if (table_elem.table_expression->as<ASTSubquery>())
-                is_subquery = true;
-
-            if (!is_subquery)
-            {
-                if (settings[Setting::allow_experimental_parallel_reading_from_replicas] == 1)
-                {
-                    LOG_DEBUG(getLogger("GlobalSubqueriesMatcher"), "JOIN with parallel replicas is only supported with subqueries");
-                    data.getContext()->getQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
-                    return;
-                }
-                if (settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "JOIN with parallel replicas is only supported with subqueries");
-            }
-        }
-
-        Names required_columns;
-
-        /// Fill required columns for GLOBAL JOIN.
-        /// This code is partial copy-paste from ExpressionAnalyzer.
-        if (data.table_join)
-        {
-            auto joined_block_actions = data.table_join->createJoinedBlockActions(data.getContext(), data.prepared_sets);
-            NamesWithAliases required_columns_with_aliases = data.table_join->getRequiredColumns(
-                Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-            for (auto & pr : required_columns_with_aliases)
-                required_columns.push_back(pr.first);
-        }
-
-        data.addExternalStorage(table_elem.table_expression, required_columns, true);
+        data.addExternalStorage(ast);
         data.has_global_subqueries = true;
     }
 }

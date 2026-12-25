@@ -940,39 +940,19 @@ ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, boo
 
 NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
                      const Block & result_sample_block_,
-                     size_t left_columns_count,
-                     const TableJoin & table_join)
+                     size_t left_columns_count_,
+                     const JoinRightColumnLabels & right_column_labels)
     : filler(std::move(filler_))
     , saved_block_sample(filler->getEmptyBlock())
     , result_sample_block(materializeBlock(result_sample_block_))
+    , left_columns_count(left_columns_count_)
 {
-    const auto & left_to_right_key_remap = table_join.leftToRightKeyRemap();
-    for (size_t left_pos = 0; left_pos < left_columns_count; ++left_pos)
-    {
-        /// We need right 'x' for 'RIGHT JOIN ... USING(x)'
-        auto left_name = result_sample_block.getByPosition(left_pos).name;
-        const auto & right_key = left_to_right_key_remap.find(left_name);
-        if (right_key != left_to_right_key_remap.end())
-        {
-            size_t right_key_pos = saved_block_sample.getPositionByName(right_key->second);
-            setRightIndex(right_key_pos, left_pos);
-        }
-        else
-            column_indices_left.emplace_back(left_pos);
-    }
-
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
     for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
     {
-        String column_name(right_name);
-        if (table_join.getStorageJoin())
-        {
-            /// StorageJoin operates with original non qualified column names, so apply renaming here
-            column_name = table_join.renamedRightColumnName(column_name);
-        }
+        const String column_name = right_column_labels.get(right_name);
 
-        /// Start from left_columns_count to don't remap left keys twice. We need only qualified right keys here
         /// `result_sample_block` may contains non unique column names, need to set index for all of them
         for (size_t result_pos = left_columns_count; result_pos < result_sample_block.columns(); ++result_pos)
         {
@@ -982,13 +962,13 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
         }
     }
 
-    if (column_indices_left.size() + column_indices_right.size() + same_result_keys.size() != result_sample_block.columns())
+    if (left_columns_count + column_indices_right.size() + same_result_keys.size() != result_sample_block.columns())
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Error in columns mapping in JOIN: assertion failed {} + {} + {} != {}; "
             "left_columns_count = {}, result_sample_block.columns = [{}], saved_block_sample.columns = [{}]",
-            column_indices_left.size(), column_indices_right.size(), same_result_keys.size(), result_sample_block.columns(),
+            left_columns_count, column_indices_right.size(), same_result_keys.size(), result_sample_block.columns(),
             left_columns_count, result_sample_block.dumpNames(), saved_block_sample.dumpNames());
     }
 }
@@ -1048,7 +1028,7 @@ void NotJoinedBlocks::correctLowcardAndNullability(Block & block)
 
 void NotJoinedBlocks::addLeftColumns(Block & block, size_t rows_added) const
 {
-    for (size_t pos : column_indices_left)
+    for (size_t pos = 0; pos < left_columns_count; ++pos)
     {
         auto & col = block.getByPosition(pos);
 

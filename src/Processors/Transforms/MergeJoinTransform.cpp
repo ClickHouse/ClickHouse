@@ -585,9 +585,6 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     if (!isInner(kind) && !isLeft(kind) && !isRight(kind) && !isFull(kind))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeJoinAlgorithm is not implemented for kind {}", kind);
 
-    if (on_clause_.on_filter_condition_left || on_clause_.on_filter_condition_right)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeJoinAlgorithm does not support ON filter conditions");
-
     cursors = std::array<FullMergeJoinCursor, 2>{
         createCursor(*input_headers[0], on_clause_.key_names_left, strictness),
         createCursor(*input_headers[1], on_clause_.key_names_right, strictness),
@@ -611,13 +608,6 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     /// mixed `ON` condition reaching here would be dropped instead of applied.
     if (join_ptr->getTableJoin().getMixedJoinExpression())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinAlgorithm cannot evaluate a mixed JOIN ON condition");
-
-    for (const auto & [left_key, right_key] : join_ptr->getTableJoin().leftToRightKeyRemap())
-    {
-        size_t left_idx = input_headers[0]->getPositionByName(left_key);
-        size_t right_idx = input_headers[1]->getPositionByName(right_key);
-        left_to_right_key_remap[left_idx] = right_idx;
-    }
 
     const auto * smj_ptr = typeid_cast<const FullSortingMergeJoin *>(join_ptr.get());
     if (smj_ptr)
@@ -960,39 +950,7 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::allJoin()
     const auto & right_types = input_headers[1]->getDataTypes();
 
     Columns rcols = indexColumns(cursors[1].getCurrent().getColumns(), right_types, idx_map[1]);
-    Columns lcols;
-    if (!left_to_right_key_remap.empty())
-    {
-        /// If we have remapped columns, then we need to get values from right columns instead of defaults
-        const auto & indices = idx_map[0];
-
-        const auto & left_src = cursors[0].getCurrent().getColumns();
-        for (size_t col_idx = 0; col_idx < left_src.size(); ++col_idx)
-        {
-            const auto & col = left_src[col_idx];
-            auto new_col = col->cloneEmpty();
-            new_col->reserve(indices.size());
-            for (size_t i = 0; i < indices.size(); ++i)
-            {
-                if (indices[i] < col->size())
-                {
-                    new_col->insertFrom(*col, indices[i]);
-                }
-                else
-                {
-                    if (auto it = left_to_right_key_remap.find(col_idx); it != left_to_right_key_remap.end())
-                        new_col->insertFrom(*rcols[it->second], i);
-                    else
-                        left_types[col_idx]->insertDefaultInto(*new_col);
-                }
-            }
-            lcols.push_back(std::move(new_col));
-        }
-    }
-    else
-    {
-        lcols = indexColumns(cursors[0].getCurrent().getColumns(), left_types, idx_map[0]);
-    }
+    Columns lcols = indexColumns(cursors[0].getCurrent().getColumns(), left_types, idx_map[0]);
 
     for (auto & col : lcols)
         result.addColumn(std::move(col));
@@ -1389,16 +1347,8 @@ Chunk MergeJoinAlgorithm::createBlockWithDefaults(size_t source_num, size_t star
 
     for (size_t i = 0; i < columns_left.size(); ++i)
     {
-        if (auto it = left_to_right_key_remap.find(i); source_num == 0 || it == left_to_right_key_remap.end())
-        {
-            cols.push_back(columns_left[i].get());
-            types.push_back(types_left[i]);
-        }
-        else
-        {
-            cols.push_back(columns_right[it->second].get());
-            types.push_back(types_right[it->second]);
-        }
+        cols.push_back(columns_left[i].get());
+        types.push_back(types_left[i]);
     }
 
     for (size_t i = 0; i < columns_right.size(); ++i)

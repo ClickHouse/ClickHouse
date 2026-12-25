@@ -1,7 +1,8 @@
 #pragma once
 
-#include <Common/CurrentThread.h>
 #include <Common/RWLock.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block_fwd.h>
 #include <Core/QualifiedTableName.h>
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
@@ -16,6 +17,20 @@ namespace DB
 class TableJoin;
 class HashJoin;
 using HashJoinPtr = std::shared_ptr<HashJoin>;
+
+/// What a `Join` table needs to build its hash table. It has no names or columns of a query.
+struct JoinBuildSpec
+{
+    /// The columns of the table, with the types that the hash table stores.
+    SharedHeader storage_header;
+    /// The key columns as positions in `storage_header`, in the order of the engine arguments.
+    VectorWithMemoryTracking<size_t> storage_keys;
+    JoinKind kind;                    /// LEFT | INNER ...
+    JoinStrictness strictness;        /// ANY | ALL
+    bool use_nulls;
+    bool overwrite;
+    SizeLimits limits;
+};
 
 /** Allows you save the state for later use on the right side of the JOIN.
   * When inserted into a table, the data will be inserted into the state,
@@ -52,8 +67,13 @@ public:
 
     /// Return instance of HashJoin holding lock that protects from insertions to StorageJoin.
     /// HashJoin relies on structure of hash table that's why we need to return it with locked mutex.
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const;
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
+    /// `query_columns` has a pair for each column of the right header of the query, in the order of that header:
+    /// the name of the column in the table and the name of the column in the query.
+    HashJoinPtr getJoinLocked(
+        std::shared_ptr<TableJoin> analyzed_join,
+        const String & query_id,
+        std::chrono::milliseconds acquire_timeout,
+        const NamesWithAliases & query_columns) const;
 
     /// Get result type for function "joinGet(OrNull)"
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;
@@ -91,29 +111,16 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
 
-    Block getRightSampleBlock() const
-    {
-        auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-        Block block = metadata_snapshot->getSampleBlock();
-        convertRightBlock(block);
-        return block;
-    }
+    bool useNulls() const { return build_spec.use_nulls; }
 
-    bool useNulls() const { return use_nulls; }
-
-    const Names & getKeyNames() const { return key_names; }
+    Names getKeyNames() const;
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
 private:
-    Block sample_block;
-    const Names key_names;
-    bool use_nulls;
-    SizeLimits limits;
-    JoinKind kind;                    /// LEFT | INNER ...
-    JoinStrictness strictness;        /// ANY | ALL
-    bool overwrite;
+    const JoinBuildSpec build_spec;
 
+    /// The description of the build for `HashJoin`. It has the keys of the table and no left side.
     std::shared_ptr<TableJoin> table_join;
     HashJoinPtr join;
 
@@ -129,6 +136,9 @@ private:
     RWLockImpl::LockHolder tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const;
     /// Same as tryLockTimedWithContext, but returns `nullptr` if lock is already acquired by current query.
     static RWLockImpl::LockHolder tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context);
+
+    /// An empty hash join that accepts the blocks of the table.
+    HashJoinPtr createEmptyJoin() const;
 
     void convertRightBlock(Block & block) const;
 
