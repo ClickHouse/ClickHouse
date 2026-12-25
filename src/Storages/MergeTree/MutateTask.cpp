@@ -3890,7 +3890,9 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
 
     /// The block has a rewritten column (`m`), not its old subcolumn (`m.x`), so an index over `m.x` extracts it from `m`.
-    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(builder.getHeader(), expression->getRequiredColumns(), ctx->context);
+    /// The table columns resolve the storage parent: next to a `JSON` column `a`, `a.b.x` is taken from a column `a.b`.
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+        builder.getHeader(), expression->getRequiredColumns(), ctx->context, &ctx->metadata_snapshot->getColumns());
     if (!extracting_subcolumns_dag.getNodes().empty())
         expression = std::make_shared<ExpressionActions>(
             ActionsDAG::merge(std::move(extracting_subcolumns_dag), expression->getActionsDAG().clone()));

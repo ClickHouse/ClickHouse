@@ -2096,9 +2096,11 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         for (const auto & dependency : dependencies)
         {
-            /// Resolve skip index inputs after collecting all commands. Otherwise a simultaneous
-            /// `MATERIALIZE INDEX` can read the old `m.x` alongside the rewritten `m` and hide its new value.
-            if (dependency.kind == ColumnDependency::SKIP_INDEX && !materialize_column_names.empty())
+            /// Resolve the inputs of skip indices and projections after collecting all commands, whichever command
+            /// added them. Otherwise a simultaneous `MATERIALIZE INDEX` or `MATERIALIZE PROJECTION` can read the old
+            /// `m.x` alongside the rewritten `m`, and the index is built from the old value.
+            if ((dependency.kind == ColumnDependency::SKIP_INDEX || dependency.kind == ColumnDependency::PROJECTION)
+                && !materialize_column_names.empty())
             {
                 auto storage_name = name_in_storage(dependency.column_name);
                 unchanged_columns.insert(materialize_column_names.contains(storage_name) ? storage_name : dependency.column_name);

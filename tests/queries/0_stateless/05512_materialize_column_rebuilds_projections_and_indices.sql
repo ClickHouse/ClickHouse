@@ -117,3 +117,49 @@ ALTER TABLE t_materialize_column_column_ttl MODIFY COLUMN m DateTime MATERIALIZE
 ALTER TABLE t_materialize_column_column_ttl MATERIALIZE COLUMN m;
 SELECT count(), countIf(x = 'keep'), min(m) = toDateTime('2101-01-01 00:00:00', 'UTC') FROM t_materialize_column_column_ttl;
 DROP TABLE t_materialize_column_column_ttl;
+
+-- A `MATERIALIZE PROJECTION` that reads `m.x` in the same mutation must not make the index read the old `m.x`.
+SELECT 'MATERIALIZE COLUMN with MATERIALIZE PROJECTION';
+DROP TABLE IF EXISTS t_materialize_column_projection_subcolumn;
+CREATE TABLE t_materialize_column_projection_subcolumn
+(
+    id UInt64,
+    m Tuple(x UInt64) MATERIALIZED tuple(id),
+    INDEX idx m.x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4;
+INSERT INTO t_materialize_column_projection_subcolumn (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_projection_subcolumn ADD PROJECTION p (SELECT sum(m.x));
+ALTER TABLE t_materialize_column_projection_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATERIALIZED tuple(id + 100);
+ALTER TABLE t_materialize_column_projection_subcolumn MATERIALIZE COLUMN m, MATERIALIZE PROJECTION p;
+SELECT count() FROM t_materialize_column_projection_subcolumn WHERE m.x >= 100
+    SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_projection_subcolumn WHERE m.x >= 100
+    SETTINGS optimize_use_projections = 0, force_data_skipping_indices = 'idx';
+ALTER TABLE t_materialize_column_projection_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATERIALIZED tuple(id + 200);
+ALTER TABLE t_materialize_column_projection_subcolumn MATERIALIZE PROJECTION p, MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_projection_subcolumn WHERE m.x >= 200
+    SETTINGS optimize_use_projections = 0, use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_projection_subcolumn WHERE m.x >= 200
+    SETTINGS optimize_use_projections = 0, force_data_skipping_indices = 'idx';
+SELECT sum(m.x) FROM t_materialize_column_projection_subcolumn SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+DROP TABLE t_materialize_column_projection_subcolumn;
+
+-- With a `JSON` column `a` next to a `Tuple` column `a.b`, the index takes `a.b.x` from `a.b`, not from the path of `a`.
+SELECT 'index over a subcolumn next to a JSON path';
+DROP TABLE IF EXISTS t_materialize_column_json_prefix;
+CREATE TABLE t_materialize_column_json_prefix
+(
+    id UInt64,
+    a JSON,
+    `a.b` Tuple(x UInt64) MATERIALIZED tuple(id),
+    INDEX idx (a.b.x, toString(a)) TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4;
+INSERT INTO t_materialize_column_json_prefix (id, a) SELECT number, '{"b":{"x":1}}' FROM numbers(16);
+ALTER TABLE t_materialize_column_json_prefix MODIFY COLUMN `a.b` Tuple(x UInt64) MATERIALIZED tuple(id + 100);
+ALTER TABLE t_materialize_column_json_prefix MATERIALIZE COLUMN `a.b`;
+SELECT count() FROM t_materialize_column_json_prefix WHERE a.b.x >= 100 SETTINGS use_skip_indexes = 0;
+DROP TABLE t_materialize_column_json_prefix;
