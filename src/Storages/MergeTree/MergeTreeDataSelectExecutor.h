@@ -136,7 +136,7 @@ public:
     static std::vector<std::optional<size_t>> buildPrimaryKeyToMinMaxSlotMapping(
         const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettingsPtr & data_settings);
 
-    /// Works on any part description, not only on an `IMergeTreeDataPart`.
+    /// Works on any part description, not only on an `IMergeTreeDataPart`. Logs nothing if `log` is null.
     static MarkRanges markRangesFromPKRange(
         const IMergeTreeDataPartInfoForReader & part,
         const MarkRanges & part_ranges,
@@ -525,8 +525,7 @@ public:
         const KeyCondition & rpn_template_for_eval_result,
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
-        PartialDisjunctionResult & partial_eval_results,
-        LoggerPtr log);
+        PartialDisjunctionResult & partial_eval_results);
 
     static MarkRanges mergePartialResultsForDisjunctions(
         const IMergeTreeDataPartInfoForReader & part_info,

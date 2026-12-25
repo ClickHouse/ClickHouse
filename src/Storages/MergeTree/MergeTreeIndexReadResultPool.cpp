@@ -309,7 +309,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (primary_key_condition)
             MergeTreeDataSelectExecutor::recordPrimaryKeyResultsForDisjunctions(
                 *part_info, ranges, metadata_snapshot, primary_key_condition->generateForPart(*part_info), *rpn_template_for_part,
-                /*pk_to_minmax_slot=*/ nullptr, context->getSettingsRef(), partial_eval_results, log);
+                /*pk_to_minmax_slot=*/ nullptr, context->getSettingsRef(), partial_eval_results);
 
         ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
