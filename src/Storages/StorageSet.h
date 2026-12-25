@@ -16,7 +16,7 @@ using SetPtr = std::shared_ptr<Set>;
 class IBackup;
 using BackupPtr = std::shared_ptr<const IBackup>;
 
-class ReadBuffer;
+struct ReadSettings;
 
 
 /** Common part of StorageSet and StorageJoin.
@@ -67,8 +67,7 @@ protected:
 private:
     /// The `<number>.bin` files under `path`, in the order they were written.
     std::vector<std::pair<UInt64, String>> listDataFiles() const;
-    void restoreFromFile(const String & file_path);
-    void restoreFromBuffer(ReadBuffer & in, const String & source);
+    void restoreFromFile(const String & file_path, const ReadSettings & read_settings);
     void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup);
 
     /// Insert the block into the state.

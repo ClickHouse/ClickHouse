@@ -379,16 +379,19 @@ void StorageSetOrJoinBase::restore()
         return;
     }
 
-    /// Restore in the same order as blocks were written
-    /// It may be important for storage Join, user expect to get the first row (unless `join_any_take_last_row` setting is set)
-    /// but after restart we may have different order of blocks in memory.
+    /// Cancelling `ATTACH` discards the whole table. During `RESTORE` the table is already
+    /// visible, so interrupting a read could leave part of a file in memory only.
+    auto read_settings = getReadSettings();
+    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && query_context->getProcessListElementSafe())
+        read_settings.remote_fs_settings.interruptible_reads = true;
+
+    /// Replay files in insertion order so that `Join` with `ANY` strictness keeps the same row for each key.
     for (const auto & [file_num, file_path] : listDataFiles())
     {
-        /// Calculate the maximum number of available files with a backup to add the following files with large numbers.
         if (file_num > increment)
             increment = file_num;
 
-        restoreFromFile(file_path);
+        restoreFromFile(file_path, read_settings);
     }
 }
 
@@ -421,17 +424,11 @@ std::vector<std::pair<UInt64, String>> StorageSetOrJoinBase::listDataFiles() con
 }
 
 
-void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
-{
-    auto backup_buf = disk->readFile(file_path, getReadSettings());
-    restoreFromBuffer(*backup_buf, file_path);
-}
-
-
-void StorageSetOrJoinBase::restoreFromBuffer(ReadBuffer & in, const String & source)
+void StorageSetOrJoinBase::restoreFromFile(const String & file_path, const ReadSettings & read_settings)
 {
     ContextPtr ctx = nullptr;
-    CompressedReadBuffer compressed_backup_buf(in);
+    auto backup_buf = disk->readFile(file_path, read_settings);
+    CompressedReadBuffer compressed_backup_buf(*backup_buf);
 
     /// The blocks of the file carry their own types. Read them with the structure of the table as the header, so that
     /// a block with a column of another type is rejected: a set and a join choose how to read the keys by the types
@@ -450,7 +447,7 @@ void StorageSetOrJoinBase::restoreFromBuffer(ReadBuffer & in, const String & sou
 
     /// TODO Add speed, compressed bytes, data volume in memory, compression ratio ... Generalize all statistics logging in project.
     LOG_INFO(getLogger("StorageSetOrJoinBase"), "Loaded from backup file {}. {} rows, {}. State has {} unique rows.",
-        source, info.rows, ReadableSize(info.bytes), getSize(ctx));
+        file_path, info.rows, ReadableSize(info.bytes), getSize(ctx));
 }
 
 
@@ -532,7 +529,7 @@ void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const Strin
         /// a data file that does not load would make the table fail to load at the next start.
         try
         {
-            restoreFromFile(tmp_file_path);
+            restoreFromFile(tmp_file_path, getReadSettings());
         }
         catch (...)
         {
