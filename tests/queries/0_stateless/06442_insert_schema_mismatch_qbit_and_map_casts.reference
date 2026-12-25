@@ -1,0 +1,14 @@
+-- QBit from a JSON array, fractional sibling
+explanation missing
+-- Map(String, UInt8) <- []
+explanation missing
+-- Map(String, UInt8) <- (['a', 'b'], [3, 4])
+explanation missing
+-- QBit(Float32, 2) <- [1, 2]::Array(Float32)
+explanation missing
+-- MultiPoint <- (1, 2)::Point
+explanation missing
+-- MultiLineString <- [(1, 2)]::LineString
+explanation missing
+-- a real mismatch is still explained
+explanation present

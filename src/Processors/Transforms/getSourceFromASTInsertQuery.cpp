@@ -26,6 +26,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -981,6 +982,26 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         if (which_inferred.isDynamic() || which_inferred.isVariant() || which_expected.isDynamic() || which_expected.isVariant())
             return true;
 
+        /// A `QBit` column is read from the text form of an array (`SerializationQBit` parses `[1, 2]`),
+        /// and `castColumn` converts between `QBit` and `Array` in both directions. Whether the value fits
+        /// depends on the number of its elements, which is unknown at the type level, so the comparison
+        /// is inconclusive.
+        if (which_inferred.isQBit() || which_expected.isQBit())
+            return true;
+
+        /// `castColumn` converts a geometry into the matching multi-geometry (`Point` -> `MultiPoint`,
+        /// `LineString` -> `MultiLineString`, `Polygon` -> `MultiPolygon`), although these types share
+        /// no least supertype.
+        if (format_casts_string_source_columns && inferred_unwrapped->getCustomName() && expected_unwrapped->getCustomName())
+        {
+            const String inferred_geometry = inferred_unwrapped->getCustomName()->getName();
+            const String expected_geometry = expected_unwrapped->getCustomName()->getName();
+            if ((inferred_geometry == "Point" && expected_geometry == "MultiPoint")
+                || (inferred_geometry == "LineString" && expected_geometry == "MultiLineString")
+                || (inferred_geometry == "Polygon" && expected_geometry == "MultiPolygon"))
+                return true;
+        }
+
         /// `Avro` infers a logical `date` / `timestamp-*` as `Date32` / `DateTime64`, but the value is
         /// physically an `int` / `long`, which `AvroDeserializer` reads with `insertNumber` into every
         /// column that function supports (see `readsLogicalDateTimeValuesAsNumbers`), e.g. a `date` into
@@ -1934,6 +1955,9 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             const auto * expected_array = typeid_cast<const DataTypeArray *>(expected_unwrapped.get());
             if (inferred_array && expected_map)
             {
+                /// An empty array (`Array(Nothing)`) is cast to an empty `Map` (`FunctionCast::createMapWrapper`).
+                if (WhichDataType(removeNullable(inferred_array->getNestedType())).isNothing())
+                    return true;
                 if (const auto * pair = typeid_cast<const DataTypeTuple *>(removeNullable(inferred_array->getNestedType()).get());
                     pair && pair->getElements().size() == 2)
                 {
@@ -1947,6 +1971,18 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                expected_map->getValueType(),
                                nested_evidence(elements, {SampledValueStep::Kind::TupleElement, 1}));
                 }
+            }
+            else if (const auto * inferred_tuple = typeid_cast<const DataTypeTuple *>(inferred_unwrapped.get());
+                     inferred_tuple && expected_map && inferred_tuple->getElements().size() == 2)
+            {
+                /// A `Tuple` of an array of keys and an array of values is also cast to a `Map`
+                /// (`FunctionCast::createMapWrapper`). The sampled values cannot be located element by
+                /// element here, so they are compared without value-level evidence.
+                const auto * keys = typeid_cast<const DataTypeArray *>(removeNullable(inferred_tuple->getElement(0)).get());
+                const auto * values = typeid_cast<const DataTypeArray *>(removeNullable(inferred_tuple->getElement(1)).get());
+                if (keys && values)
+                    return types_are_compatible(keys->getNestedType(), expected_map->getKeyType(), SampledValueEvidence{})
+                        && types_are_compatible(values->getNestedType(), expected_map->getValueType(), SampledValueEvidence{});
             }
             else if (inferred_map && expected_array)
             {
