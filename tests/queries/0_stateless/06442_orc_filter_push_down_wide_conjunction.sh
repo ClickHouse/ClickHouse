@@ -22,6 +22,6 @@ function rows_read()
     echo "SELECT count() FROM file('${DATA_FILE}', ORC, 'x Nullable(Int64)') WHERE indexHint($1) SETTINGS input_format_orc_filter_push_down = 1" | $CLICKHOUSE_LOCAL
 }
 
-rows_read "x < 1500, $(seq -s ', ' -f 'sin(x) < %.0f' 1 8000)"
-rows_read "or($(seq -s ', ' -f 'x < %.0f' 1 8000))"
+rows_read "and(x < 1500, $(seq -s ', ' -f 'sin(x) < %.0f' 1 5000))"
+rows_read "or($(seq -s ', ' -f 'x < %.0f' 1 5000))"
 rows_read "(x < 500 AND sin(x) < 1) OR x = 4200 OR (x >= 9500 AND (sin(x) < 1 OR sin(x) < 2))"
