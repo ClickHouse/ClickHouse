@@ -1,0 +1,10 @@
+-- a grid of two `arrayJoin` among tables: the grid is joined with the table of its first join first
+one one t_a t_e
+-- an aggregation over a join of tables without column statistics among inputs without a row count, `grace_hash`: it is joined last
+t_w t_s t_x t_g t_p1 t_p2
+-- every join optimized on its own: the join of the first two tables has no row count and is not built
+left
+-- the results do not depend on the join order
+630
+44520	133588
+6000	8573363873919738272

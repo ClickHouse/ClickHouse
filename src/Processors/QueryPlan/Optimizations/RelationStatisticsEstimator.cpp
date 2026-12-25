@@ -314,7 +314,10 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
-            if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
+            /// The multiplier is a guess, so a count that was not derived from statistics is no longer one from the
+            /// primary index, or of a known origin.
+            if (!is_exactly_empty
+                && (input_stats.source == RowEstimateSource::PrimaryIndex || input_stats.source == RowEstimateSource::NoSource))
                 input_stats.source = RowEstimateSource::NoStatistics;
 
             /// Array-joined columns lose their statistics.
