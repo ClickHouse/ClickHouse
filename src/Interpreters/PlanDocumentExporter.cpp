@@ -1466,14 +1466,23 @@ private:
             condition = formatExpression(condition_writer.write(*condition_node));
         const auto sets = positionsOfSets(condition_writer);
 
+        /// A stateful function, such as `rowNumberInBlock`, must see only the rows that passed the filters below it, so two
+        /// filters do not become one condition if one of them has such a function. The optimizer has the same rule, see
+        /// `tryMergeFilters`.
+        const bool is_stateful = dag.hasStatefulFunctions();
+        const bool can_join_condition_of_read = document.nodes[input.node].condition.empty()
+            || (!is_stateful && !reads_with_stateful_condition.contains(input.node));
+
         Relation filtered = input;
-        if (document.nodes[input.node].kind == NodeKind::Read && !hasSeveralUses(input.node))
+        if (document.nodes[input.node].kind == NodeKind::Read && !hasSeveralUses(input.node) && can_join_condition_of_read)
         {
             /// The condition goes to the `read` node, so that the read can use it for the indexes of the table. A
             /// `read` node with several uses keeps all its rows: the condition of one use gets its own `filter` node.
             auto & read = document.nodes[input.node];
             if (!condition.empty())
                 read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
+            if (is_stateful)
+                reads_with_stateful_condition.insert(input.node);
             for (const size_t set : sets)
                 if (std::ranges::find(read.sets, set) == read.sets.end())
                     read.sets.push_back(set);
@@ -2180,6 +2189,8 @@ private:
     MapWithMemoryTracking<String, size_t> position_of_set;
     /// The id of the root node of the plan of each set that the document has, by the state that the set fills.
     MapWithMemoryTracking<const SetAndKey *, String> id_of_exported_set;
+    /// The `read` nodes whose condition has a stateful function, see `exportFilter`.
+    SetWithMemoryTracking<size_t> reads_with_stateful_condition;
     /// The number of partial `sort` and `distinct` nodes for which the document has no final node yet.
     size_t partial_sorts_without_final = 0;
     /// The positions of the `intersect` and `except` nodes with `DISTINCT` whose `DISTINCT` step is not exported yet.
