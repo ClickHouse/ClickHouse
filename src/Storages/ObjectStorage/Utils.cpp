@@ -207,23 +207,33 @@ CompressionMethod chooseCompressionMethodForRead(
 std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration)
 {
     const auto path = configuration.getRawPath();
-    if (configuration.isArchive() || configuration.getType() == ObjectStorageType::Web
+    if (configuration.getType() == ObjectStorageType::Web
         || path.hasPartitionWildcard() || path.hasSchemaHashWildcard() || containsOnlyEnumGlobs(path.path))
         return std::nullopt;
 
+    auto matches_file_name_only = [](const String & pattern, size_t start)
+    {
+        /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
+        String globs = pattern.substr(start);
+        std::erase(globs, '?');
+        if (globs.contains('/') || globs.contains("**"))
+            return false;
+
+        re2::RE2 matcher(makeRegexpPatternFromGlobs(pattern));
+        if (!matcher.ok())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", pattern, matcher.error());
+        return true;
+    };
+
     const size_t first_glob_pos = path.path.find_first_of("*?{");
-    if (first_glob_pos == std::string::npos || path.path.find('/', first_glob_pos) != std::string::npos)
+    if (first_glob_pos == std::string::npos || !matches_file_name_only(path.path, first_glob_pos))
         return std::nullopt;
 
-    /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
-    String file_name_globs = path.path.substr(first_glob_pos);
-    std::erase(file_name_globs, '?');
-    if (file_name_globs.contains("**"))
+    /// In `*.zip :: *.csv` the entire suffix is part of the file name. A member in a subdirectory
+    /// can contribute partition keys, so keep sampling a real entry in that case.
+    if (configuration.isArchive() && !matches_file_name_only(configuration.getPathInArchive(), 0))
         return std::nullopt;
 
-    re2::RE2 matcher(makeRegexpPatternFromGlobs(path.path));
-    if (!matcher.ok())
-        throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", path.path, matcher.error());
     return path.path;
 }
 
@@ -541,12 +551,14 @@ void checkSessionMayUseServerIdentity([[maybe_unused]] const IObjectStorage & ob
 }
 
 void checkSessionMayUseServerIdentityIgnoringSharedFlag(
-    [[maybe_unused]] const IObjectStorage & object_storage, [[maybe_unused]] const ContextPtr & context)
+    const IObjectStorage & object_storage, const ContextPtr & context)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (object_storage.getType() == ObjectStorageType::Azure)
         object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentityIgnoringSharedFlag(
             context->shouldRestrictUserQueryS3Credentials());
+#else
+    UNUSED(object_storage, context);
 #endif
 }
 

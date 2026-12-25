@@ -1582,13 +1582,15 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
-void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+void ClientBase::checkPagerIsSupported(const String & pager_command)
 {
 #if defined(OS_WINDOWS)
     /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
     /// when it is set rather than at the first query result.
     if (!pager_command.empty())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#else
+    UNUSED(pager_command);
 #endif
 }
 
