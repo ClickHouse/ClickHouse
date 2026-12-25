@@ -62,8 +62,6 @@ public:
 
     std::optional<StorageType> getStorageType() const override;
 
-    std::string getStorageEndpoint() const override;
-
     DB::DatabaseDataLakeCatalogType getCatalogType() const override
     {
         return DB::DatabaseDataLakeCatalogType::ICEBERG_REST;
@@ -124,8 +122,6 @@ public:
         std::string override_snapshot_loading_mode;
         /// `uri` of the `overrides` with `v1` appended, if it is on the scheme, host and port of `base_url`.
         std::filesystem::path uri;
-        /// `s3.endpoint`, the one from `overrides` takes precedence over the one from `defaults`.
-        std::string storage_endpoint;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -202,7 +198,7 @@ protected:
     /// request never mixes the endpoint of one state version with the auth of another.
     /// Virtual so `S3TablesCatalog` can override the network primitive for SigV4 signing;
     /// default arguments are therefore omitted (clang-tidy `google-default-arguments`).
-    virtual std::unique_ptr<DB::ReadBuffer> createReadBuffer(
+    virtual DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
         const Poco::URI::QueryParameters & params,

@@ -107,12 +107,12 @@ struct AggregateFunctionSequenceMatchData final
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinaryLittleEndian(events_list.size(), buf);
+        writeBinary(events_list.size(), buf);
 
         for (const auto & events : events_list)
         {
-            writeBinaryLittleEndian(events.first, buf);
-            writeBinaryLittleEndian(events.second.to_ulong(), buf);
+            writeBinary(events.first, buf);
+            writeBinary(events.second.to_ulong(), buf);
         }
     }
 
@@ -121,7 +121,7 @@ struct AggregateFunctionSequenceMatchData final
         readBinary(sorted, buf);
 
         size_t size = 0;
-        readBinaryLittleEndian(size, buf);
+        readBinary(size, buf);
 
         /// The constant is arbitrary (mirrors `windowFunnel`).
         if (size > 100'000'000)
@@ -140,10 +140,10 @@ struct AggregateFunctionSequenceMatchData final
         for (size_t i = 0; i < size; ++i)
         {
             Timestamp timestamp;
-            readBinaryLittleEndian(timestamp, buf);
+            readBinary(timestamp, buf);
 
             UInt64 events = 0;
-            readBinaryLittleEndian(events, buf);
+            readBinary(events, buf);
 
             events_list.emplace_back(timestamp, Events{events});
         }
@@ -265,7 +265,7 @@ private:
         auto match = [&pos, end](const char * str) mutable
         {
             size_t length = strlen(str);
-            if (static_cast<size_t>(end - pos) >= length && 0 == memcmp(pos, str, length))
+            if (pos + length <= end && 0 == memcmp(pos, str, length))
             {
                 pos += length;
                 return true;

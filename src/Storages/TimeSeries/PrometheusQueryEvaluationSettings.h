@@ -1,7 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 

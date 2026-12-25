@@ -157,14 +157,6 @@ BlobClient ContainerClientWrapper::GetBlobClient(const String & blob_name) const
     return client.GetBlobClient(blob_prefix + blob_name);
 }
 
-BlobClient ContainerClientWrapper::GetBlobClient(const String & blob_name, const String & version_id) const
-{
-    auto blob_client = GetBlobClient(blob_name);
-    if (version_id.empty())
-        return blob_client;
-    return blob_client.WithVersionId(version_id);
-}
-
 BlockBlobClient ContainerClientWrapper::GetBlockBlobClient(const String & blob_name) const
 {
     return client.GetBlockBlobClient(blob_prefix + blob_name);
@@ -872,7 +864,7 @@ std::unique_ptr<RequestSettings> getRequestSettings(const Settings & query_setti
     return settings;
 }
 
-std::unique_ptr<RequestSettings> getRequestSettingsForBackup(ContextPtr context, const String & endpoint, bool use_native_copy)
+std::unique_ptr<RequestSettings> getRequestSettingsForBackup(ContextPtr context, String endpoint, bool use_native_copy)
 {
     auto settings = getRequestSettings(context->getSettingsRef());
 

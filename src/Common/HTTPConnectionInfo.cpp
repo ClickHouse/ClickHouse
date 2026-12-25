@@ -140,7 +140,7 @@ void beginHTTPConnectionInfoRequest()
     }
 
     /// Counted per request rather than per socket: a dead keep-alive socket replaced by a reconnect
-    /// inside one `sendRequestHeaders` is still one request, and does not make the entry ambiguous.
+    /// inside one `sendRequest` is still one request, and does not make the entry ambiguous.
     ++local.requests_in_scope;
     local.current_request_publishes = !local.helper_requests;
 }

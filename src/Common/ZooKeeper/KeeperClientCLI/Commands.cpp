@@ -12,7 +12,6 @@
 #include <expected>
 
 #include <Common/FieldVisitorConvertToNumber.h>
-#include <IO/Operators.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -76,7 +75,7 @@ void LSCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
 
         if (!res)
         {
-            client->cerr << res.error() << "\n" << flush;
+            client->cerr << res.error() << "\n";
             return;
         }
 
@@ -96,7 +95,7 @@ void LSCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
         client->cout << formatKeeperNodeName(child);
     }
 
-    client->cout << "\n" << flush;
+    client->cout << "\n";
 }
 
 bool LSRCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -116,7 +115,7 @@ void LSRCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
 {
     if (!client->zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::GET_CHILDREN_RECURSIVE))
     {
-        client->cerr << "ListRecursive is not supported by this Keeper cluster.\n" << flush;
+        client->cerr << "ListRecursive is not supported by this Keeper cluster.\n";
         return;
     }
 
@@ -131,7 +130,7 @@ void LSRCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
             UInt64 lim = query->args[1].safeGet<UInt64>();
             if (lim > LSR_DEFAULT_LIMIT)
             {
-                client->cerr << "Limit exceeds maximum.\n" << flush;
+                client->cerr << "Limit exceeds maximum.\n";
                 return;
             }
             children_limit = static_cast<uint32_t>(lim);
@@ -145,7 +144,7 @@ void LSRCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
             UInt64 lim = query->args[0].safeGet<UInt64>();
             if (lim > LSR_DEFAULT_LIMIT)
             {
-                client->cerr << "Limit exceeds maximum.\n" << flush;
+                client->cerr << "Limit exceeds maximum.\n";
                 return;
             }
             children_limit = static_cast<uint32_t>(lim);
@@ -156,14 +155,13 @@ void LSRCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
     auto err = client->zookeeper->tryListRecursive(path, children, children_limit);
     if (err != Coordination::Error::ZOK)
     {
-        client->cerr << "Coordination error: " << Coordination::errorMessage(err) << ", path " << path << '\n' << flush;
+        client->cerr << "Coordination error: " << Coordination::errorMessage(err) << ", path " << path << '\n';
         return;
     }
 
     std::sort(children.begin(), children.end());
     for (const auto & child : children)
         client->cout << child << '\n';
-    client->cout << flush;
 }
 
 bool CDCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -186,7 +184,7 @@ void CDCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
     {
         /// The quotes match what streaming an `fs::path` printed before the Windows port
         /// turned these paths into plain strings; the tests pin this output.
-        client->cerr << "Path \"" << new_path << "\" does not exist\n" << flush;
+        client->cerr << "Path \"" << new_path << "\" does not exist\n";
     }
     else
     {
@@ -309,7 +307,7 @@ void GetCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
 
         if (!res)
         {
-            client->cerr << res.error() << "\n" << flush;
+            client->cerr << res.error() << "\n";
             return;
         }
 
@@ -317,7 +315,7 @@ void GetCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client
     }
     else
         value = client->zookeeper->get(path);
-    client->cout << value << "\n" << flush;
+    client->cout << value << "\n";
 }
 
 bool ExistsCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, DB::Expected & expected) const
@@ -346,7 +344,7 @@ void ExistsCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClientBa
 
         if (!res)
         {
-            client->cerr << res.error() << "\n" << flush;
+            client->cerr << res.error() << "\n";
             return;
         }
 
@@ -354,7 +352,7 @@ void ExistsCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClientBa
     }
     else
         result = client->zookeeper->exists(path);
-    client->cout << result << "\n" << flush;
+    client->cout << result << "\n";
 }
 
 namespace
@@ -397,7 +395,7 @@ void WaitWatchCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * 
     auto it = client->watches.find(watch_id);
     if (it == client->watches.end())
     {
-        client->cerr << "No watch with id '" << watch_id << "'\n" << flush;
+        client->cerr << "No watch with id '" << watch_id << "'\n";
         return;
     }
 
@@ -410,7 +408,7 @@ void WaitWatchCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * 
         auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double>(timeout_seconds));
         if (it->second.wait_for(duration) == std::future_status::timeout)
         {
-            client->cerr << "Watch '" << watch_id << "' timed out\n" << flush;
+            client->cerr << "Watch '" << watch_id << "' timed out\n";
             return; /// watch stays in the map and can be checked by the command later
         }
     }
@@ -421,7 +419,7 @@ void WaitWatchCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * 
     auto response = fut.get();
 
     client->cout << "path: " << response.path << "\n";
-    client->cout << "type: " << watchEventTypeToString(response.type) << "\n" << flush;
+    client->cout << "type: " << watchEventTypeToString(response.type) << "\n";
 }
 
 bool GetStatCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -455,7 +453,7 @@ void GetStatCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * cl
     client->cout << "aversion = " << stat.aversion << "\n";
     client->cout << "ephemeralOwner = " << stat.ephemeralOwner << "\n";
     client->cout << "dataLength = " << stat.dataLength << "\n";
-    client->cout << "numChildren = " << stat.numChildren << "\n" << flush;
+    client->cout << "numChildren = " << stat.numChildren << "\n";
 }
 
 namespace
@@ -624,7 +622,7 @@ void FindSuperNodes::execute(const ASTKeeperQuery * query, KeeperClientBase * cl
         {
             if (children.size() >= threshold)
             {
-                client_->cout << path << "\t" << children.size() << "\n" << flush;
+                client_->cout << path << "\t" << children.size() << "\n";
                 /// Do not traverse children of super nodes
                 return false;
             }
@@ -659,7 +657,7 @@ void DeleteStaleBackups::execute(const ASTKeeperQuery * /* query */, KeeperClien
                 auto backup_path = zkutil::joinZooKeeperPath(backup_root, child);
                 /// The quotes match what streaming an `fs::path` printed before the Windows port
                 /// turned these paths into plain strings; the tests pin this output.
-                client->cout << "Found backup \"" << backup_path << "\", checking if it's active\n" << flush;
+                client->cout << "Found backup \"" << backup_path << "\", checking if it's active\n";
 
                 String stage_path = zkutil::joinZooKeeperPath(backup_path, "stage");
                 auto stages = client->zookeeper->getChildren(stage_path);
@@ -676,11 +674,11 @@ void DeleteStaleBackups::execute(const ASTKeeperQuery * /* query */, KeeperClien
 
                 if (is_active)
                 {
-                    client->cout << "Backup \"" << backup_path << "\" is active, not going to delete\n" << flush;
+                    client->cout << "Backup \"" << backup_path << "\" is active, not going to delete\n";
                     continue;
                 }
 
-                client->cout << "Backup \"" << backup_path << "\" is not active, deleting it\n" << flush;
+                client->cout << "Backup \"" << backup_path << "\" is not active, deleting it\n";
                 client->zookeeper->removeRecursive(backup_path);
             }
         });
@@ -748,7 +746,6 @@ void FindBigFamily::execute(const ASTKeeperQuery * query, KeeperClientBase * cli
     /// From the biggest to the smallest
     for (const auto & [nodes_in_subtree, family_path] : result | std::views::reverse)
         client->cout << family_path << "\t" << nodes_in_subtree << "\n";
-    client->cout << flush;
 }
 
 bool RMCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -850,7 +847,7 @@ void ReconfigCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClient
     }
 
     auto response = client->zookeeper->reconfig(joining, leaving, new_members);
-    client->cout << response.value << '\n' << flush;
+    client->cout << response.value << '\n';
 }
 
 bool SyncCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, DB::Expected & expected) const
@@ -865,7 +862,7 @@ bool SyncCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery>
 
 void SyncCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClientBase * client) const
 {
-    client->cout << client->zookeeper->sync(client->getAbsolutePath(query->args[0].safeGet<String>())) << "\n" << flush;
+    client->cout << client->zookeeper->sync(client->getAbsolutePath(query->args[0].safeGet<String>())) << "\n";
 }
 
 bool HelpCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -883,7 +880,6 @@ void HelpCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * clien
     {
         for (const auto & pair : KeeperClientBase::commands)
             client->cout << pair.second->generateHelpString() << "\n";
-        client->cout << flush;
         return;
     }
 
@@ -894,13 +890,13 @@ void HelpCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * clien
         /// Any other word of four letters is sent to Keeper as a four-letter-word command, see `KeeperParser`.
         if (command_name.size() == 4)
             client->cout << "`" << command_name << "` is sent to Keeper as a four-letter-word command, the same as `flwc "
-                << command_name << "`\n" << flush;
+                << command_name << "`\n";
         else
-            client->cerr << "The command `" << command_name << "` is unknown\n" << flush;
+            client->cerr << "The command `" << command_name << "` is unknown\n";
         return;
     }
 
-    client->cout << it->second->generateHelpString() << "\n" << flush;
+    client->cout << it->second->generateHelpString() << "\n";
 }
 
 bool FourLetterWordCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -920,7 +916,7 @@ bool FourLetterWordCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKe
 
 void FourLetterWordCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
 {
-    client->cout << client->executeFourLetterCommand(query->args[0].safeGet<String>()) << "\n" << flush;
+    client->cout << client->executeFourLetterCommand(query->args[0].safeGet<String>()) << "\n";
 }
 
 bool GetDirectChildrenNumberCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -941,7 +937,7 @@ void GetDirectChildrenNumberCommand::execute(const ASTKeeperQuery * query, Keepe
     Coordination::Stat stat;
     client->zookeeper->get(path, &stat);
 
-    client->cout << stat.numChildren << "\n" << flush;
+    client->cout << stat.numChildren << "\n";
 }
 
 bool GetAllChildrenNumberCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -977,7 +973,7 @@ void GetAllChildrenNumberCommand::execute(const ASTKeeperQuery * query, KeeperCl
 
     parallelized_traverse(path, client, /* max_in_flight_requests */ 50, ctx);
 
-    client->cout << ctx.total_num_children << "\n" << flush;
+    client->cout << ctx.total_num_children << "\n";
 }
 
 namespace
@@ -1309,7 +1305,6 @@ void GetAclCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * cli
         }
         client->cout << "\n";
     }
-    client->cout << flush;
 
 }
 

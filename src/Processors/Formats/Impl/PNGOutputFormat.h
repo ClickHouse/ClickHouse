@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SIMDUTF
+
 #include <Core/Block_fwd.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/PNGTerminalOutput.h>
@@ -44,3 +48,5 @@ private:
 };
 
 }
+
+#endif

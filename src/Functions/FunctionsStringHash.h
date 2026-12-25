@@ -100,7 +100,7 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "Second argument (shingle size) of function {} must be constant", getName());
 
-            shingle_size = clampUnsignedIntegerColumnToUInt64(arguments[1].column)->getUInt(0);
+            shingle_size = arguments[1].column->getUInt(0);
         }
 
         size_t num_hashes = default_num_hashes;
@@ -121,7 +121,7 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "Third argument (num hashes) of function {} must be constant", getName());
 
-            num_hashes = clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0);
+            num_hashes = arguments[2].column->getUInt(0);
         }
 
         if (arguments.size() > 3)
@@ -170,10 +170,10 @@ public:
         size_t num_hashes = default_num_hashes;
 
         if (arguments.size() > 1)
-            shingle_size = clampUnsignedIntegerColumnToUInt64(arguments[1].column)->getUInt(0);
+            shingle_size = arguments[1].column->getUInt(0);
 
         if (arguments.size() > 2)
-            num_hashes = clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0);
+            num_hashes = arguments[2].column->getUInt(0);
 
         if constexpr (is_simhash)
         {

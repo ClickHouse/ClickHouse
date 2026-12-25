@@ -57,7 +57,6 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
-#include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -1018,12 +1017,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
         input_pipes[i].resize(1);
 
-        /// A process gets no input for an empty input query, as before: the block without rows that the `Native` format writes
-        /// for an empty result would not pass through `SendingChunkHeaderTransform`, so it would come without its row count.
-        auto format_settings = getFormatSettings(context);
-        format_settings.native.write_header_for_empty_result = false;
-        auto out = context->getOutputFormat(
-            configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()), format_settings);
+        auto out = context->getOutputFormat(configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()));
         out->setAutoFlush();
 
         if (configuration.send_chunk_header)
