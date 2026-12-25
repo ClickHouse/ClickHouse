@@ -452,12 +452,12 @@ def _committed_add_objects(started_cluster, path):
 @pytest.mark.parametrize("partitioned", [False, True])
 def test_lost_commit_response_keeps_committed_data(started_cluster, partitioned):
     """The commit PUT reaches the object storage and lands as version 1, but the writer never sees
-    the 200. Whatever the INSERT then reports, the log must never reference a missing data file and
-    the table must stay readable."""
+    the 200. The INSERT finds its own log entry and succeeds, the log must never reference a missing
+    data file and the table must stay readable."""
     node = started_cluster.instances["node1"]
     path = _new_mock_table(started_cluster, node, "test_lost_commit_response", partitioned)
     error = _insert_through_fault(started_cluster, node, path, "commit", "lost_response", 1, partitioned)
-    logging.info("lost commit response: %s", (error or "acknowledged").splitlines()[0][:200])
+    assert not error, error
     # The PUT was applied upstream: version 2 exists.
     assert log_versions(started_cluster, path) == [0, 1, 2]
     missing = _committed_add_objects(started_cluster, path) - _all_parquet_objects(started_cluster, path)

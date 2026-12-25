@@ -4,20 +4,15 @@
 # Tag no-msan: delta-kernel-rs (Rust) is not built under MSan, so DeltaLakeLocal is absent.
 
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/112096
-# A failure reported by the _delta_log commit does not mean the commit is absent: a lost
-# response, a timeout, or the object store retrying the conditional PUT and colliding with the
-# entry its own first attempt stored all report an error over a durable commit. Both DeltaLake
-# sinks used to delete every data file they wrote for any such error, so the committed version
-# referenced objects that no longer existed: every SELECT failed and the acknowledged rows were
-# gone. A commit whose outcome cannot be established now keeps its data files.
+# An error of the _delta_log commit does not mean that the commit is absent: the response can be lost, or a retried
+# conditional PUT collides with the entry that its first attempt stored. Both DeltaLake sinks used to delete their data
+# files after any such error, so the committed version referenced objects that no longer existed: every SELECT failed
+# and the rows were gone. The log entry of the version now tells whether the commit took effect.
 #
-# Case A injects a failure AFTER the log write (the commit is durable) and asserts the rows are
-# still readable. Case B injects one BEFORE it (the commit provably never happened) and asserts
-# the data files are still cleaned up, so a fix that simply never deletes anything fails here.
-# Case C reports a conflict with the entry the commit itself stored (what the retried PUT sees):
-# reading that entry back proves the commit took effect, so the INSERT succeeds.
-# Case D is case A on a table whose key contains the conflict text, which the error quotes: it is
-# not a conflict, so the files must still be kept.
+# Case A: an error after the log write. The entry adds the files of the INSERT, so the INSERT succeeds.
+# Case B: an error before the commit starts. The data files are deleted.
+# Case C: an error of the commit, and there is no log entry. A request can still be in flight, so the outcome is unknown
+# and the data files are kept.
 #
 # The empty Delta tables are bootstrapped by hand (a v0 _delta_log with only protocol +
 # metaData), because ClickHouse cannot initialize a Delta transaction log itself, and because a
@@ -81,7 +76,7 @@ insert_with_failpoint() {
     ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --send_logs_level=warning --query "
         SYSTEM ENABLE FAILPOINT $2;
         INSERT INTO FUNCTION deltaLakeLocal('$1') $3;
-    " 2>&1
+    " 2>&1 && echo "INSERT succeeded"
 }
 
 # A FRESH clickhouse-local process for every read back: no failpoint left armed and no cached
@@ -95,100 +90,64 @@ read_rows() {
     ${CLICKHOUSE_LOCAL} --query "SELECT arraySort(groupArray(c0)) FROM deltaLakeLocal('$1')" 2>&1 | tail -1
 }
 
-echo "==== Case A: the commit reached the log and only the response was lost ===="
-echo "-- the acknowledged rows must survive; deleting the data files here is the data loss"
-
 for layout in plain partitioned; do
-    T="${ROOT}/a_${layout}"
     if [ "${layout}" = "plain" ]; then
-        bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'
         # 6 rows (c0 = 0..5, sum 15) in one data file.
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_response_lost "SELECT number::Int32 AS c0 FROM numbers(6)")
-        EXPECTED_PARQUET=1
+        SCHEMA="${SCHEMA_PLAIN}"
+        PARTITION_BY='[]'
+        SELECT="SELECT number::Int32 AS c0 FROM numbers(6)"
+        FILES=1
     else
-        bootstrap "${T}" "${SCHEMA_PART}" '["part"]'
-        # The same 6 rows over 2 partitions, so 2 data files, sum still 15. A space needs URI
-        # encoding but no Hive escaping, so the two forms of the partition directory differ.
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_response_lost "SELECT number::Int32 AS c0, if(number % 2 = 0, 'a b', 'c d') AS part FROM numbers(6)")
-        EXPECTED_PARQUET=2
+        # The same rows over 2 partitions, so 2 data files. A space needs URI encoding but no Hive escaping, so the two
+        # forms of the partition directory differ, and the log entry has the encoded one (`part=a%20b`).
+        SCHEMA="${SCHEMA_PART}"
+        PARTITION_BY='["part"]'
+        SELECT="SELECT number::Int32 AS c0, if(number % 2 = 0, 'a b', 'c d') AS part FROM numbers(6)"
+        FILES=2
     fi
 
-    echo "${layout}: reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
-    echo "${layout}: original error chained: $(has "${ERR}" 'Failpoint for a lost commit response')"
-    # The retained objects are named in the server log, so an operator has a handle on them. The
-    # count is asserted, the names are not: they are per-writer UUIDs.
-    echo "${layout}: retained files logged: $(has "${ERR}" "keeping the ${EXPECTED_PARQUET} data file(s) written for it")"
-    echo "${layout}: retained files named: $(count_retained "${ERR}") (expected ${EXPECTED_PARQUET})"
-    if [ "${layout}" = "partitioned" ]; then
-        # The names must be the object keys, not the committed `add.path` form: a space is
-        # URI-encoded in `add.path` (`part=a%20b`) but not Hive-escaped in the directory.
-        W=$(printf '%s' "${ERR}" | grep -F 'keeping the')
-        echo "partitioned: retained files carry the physical partition dirs: $(has "${W}" 'part=a b/')/$(has "${W}" 'part=c d/'), encoded form absent: $(has "${W}" 'part=a%20b/')"
-    fi
-    echo "${layout}: sum(c0) after reopen: $(read_sum "${T}") (expected 15)"
-    echo "${layout}: rows after reopen: $(read_rows "${T}") (expected [0,1,2,3,4,5])"
-    echo "${layout}: data files kept: $(count_parquet "${T}") (expected ${EXPECTED_PARQUET})"
-    echo "${layout}: commits in log: $(count_commits "${T}") (expected 2)"
-done
+    echo "==== Case A, ${layout}: the commit reached the log and only the response was lost ===="
+    T="${ROOT}/a_${layout}"
+    bootstrap "${T}" "${SCHEMA}" "${PARTITION_BY}"
+    ERR=$(insert_with_failpoint "${T}" delta_lake_commit_response_lost "${SELECT}")
+    echo "the commit reported an error: $(has "${ERR}" 'Failpoint for a lost commit response')"
+    echo "found in the log: $(has "${ERR}" 'the log entry of version 1 adds its data files, so it took effect')"
+    echo "INSERT succeeded: $(has "${ERR}" 'INSERT succeeded')"
+    echo "sum(c0) after reopen: $(read_sum "${T}") (expected 15)"
+    echo "rows after reopen: $(read_rows "${T}") (expected [0,1,2,3,4,5])"
+    echo "data files kept: $(count_parquet "${T}") (expected ${FILES})"
+    echo "commits in log: $(count_commits "${T}") (expected 2)"
 
-echo
-echo "==== Case B: the commit never reached the log ===="
-echo "-- the data files are unreferenced for certain, so they must still be cleaned up"
-
-for layout in plain partitioned; do
+    echo "==== Case B, ${layout}: the commit was not started ===="
     T="${ROOT}/b_${layout}"
-    if [ "${layout}" = "plain" ]; then
-        bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_fail_before_log_write "SELECT number::Int32 AS c0 FROM numbers(6)")
-    else
-        bootstrap "${T}" "${SCHEMA_PART}" '["part"]'
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_fail_before_log_write "SELECT number::Int32 AS c0, if(number % 2 = 0, 'a b', 'c d') AS part FROM numbers(6)")
-    fi
+    bootstrap "${T}" "${SCHEMA}" "${PARTITION_BY}"
+    ERR=$(insert_with_failpoint "${T}" delta_lake_commit_fail_before_log_write "${SELECT}")
+    echo "INSERT succeeded: $(has "${ERR}" 'INSERT succeeded')"
+    echo "failed for the injected reason: $(has "${ERR}" 'Failpoint for a commit failure before the log write')"
+    echo "reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
+    echo "data files removed: $(count_parquet "${T}") (expected 0)"
+    echo "commits in log: $(count_commits "${T}") (expected 1)"
+    echo "rows readable: $(read_rows "${T}") (expected [])"
 
-    echo "${layout}: failed for the injected reason: $(has "${ERR}" 'Failpoint for a commit failure before the log write')"
-    echo "${layout}: reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
-    echo "${layout}: data files removed: $(count_parquet "${T}") (expected 0)"
-    echo "${layout}: commits in log: $(count_commits "${T}") (expected 1)"
-    echo "${layout}: rows readable: $(read_rows "${T}") (expected [])"
-done
-
-echo
-echo "==== Case C: the retried PUT conflicted with the entry its own first attempt stored ===="
-echo "-- that entry adds this INSERT's data files, so the commit took effect and the INSERT succeeds"
-
-for layout in plain partitioned; do
+    echo "==== Case C, ${layout}: the commit reported an error and there is no log entry ===="
     T="${ROOT}/c_${layout}"
-    if [ "${layout}" = "plain" ]; then
-        bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_conflict_with_own_entry "SELECT number::Int32 AS c0 FROM numbers(6)")
-        EXPECTED_PARQUET=1
-    else
-        bootstrap "${T}" "${SCHEMA_PART}" '["part"]'
-        # The encoded `add.path` (`part=a%20b`) is what the entry is matched on.
-        ERR=$(insert_with_failpoint "${T}" delta_lake_commit_conflict_with_own_entry "SELECT number::Int32 AS c0, if(number % 2 = 0, 'a b', 'c d') AS part FROM numbers(6)")
-        EXPECTED_PARQUET=2
+    bootstrap "${T}" "${SCHEMA}" "${PARTITION_BY}"
+    ERR=$(insert_with_failpoint "${T}" delta_lake_commit_request_lost "${SELECT}")
+    echo "INSERT succeeded: $(has "${ERR}" 'INSERT succeeded')"
+    echo "reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
+    echo "original error chained: $(has "${ERR}" 'Failpoint for a lost commit request')"
+    echo "retained files logged: $(has "${ERR}" "keeping the ${FILES} data file(s) written for it")"
+    echo "retained files named: $(count_retained "${ERR}") (expected ${FILES})"
+    if [ "${layout}" = "partitioned" ]; then
+        # The names must be the object keys, not the encoded form of the log entry.
+        W=$(printf '%s' "${ERR}" | grep -F 'keeping the')
+        echo "retained files carry the physical partition dirs: $(has "${W}" 'part=a b/')/$(has "${W}" 'part=c d/'), encoded form absent: $(has "${W}" 'part=a%20b/')"
     fi
-
-    echo "${layout}: INSERT failed: $(has "${ERR}" 'DB::Exception')"
-    echo "${layout}: sum(c0) after reopen: $(read_sum "${T}") (expected 15)"
-    echo "${layout}: data files kept: $(count_parquet "${T}") (expected ${EXPECTED_PARQUET})"
-    echo "${layout}: commits in log: $(count_commits "${T}") (expected 2)"
+    echo "data files kept: $(count_parquet "${T}") (expected ${FILES})"
+    echo "commits in log: $(count_commits "${T}") (expected 1)"
+    echo "rows readable: $(read_rows "${T}") (expected [])"
 done
 
-echo
-echo "==== Case D: a non-conflict error quoting an object key that contains the conflict text ===="
-echo "-- the commit is durable, as in case A, so its data files must be kept"
-
-T="${ROOT}/d_plain/commit conflict at version 0"
-bootstrap "${T}" "${SCHEMA_PLAIN}" '[]'
-ERR=$(insert_with_failpoint "${T}" delta_lake_commit_response_lost "SELECT number::Int32 AS c0 FROM numbers(6)")
-echo "marker: the error quotes the key: $(has "${ERR}" 'commit conflict at version 0/_delta_log/')"
-echo "marker: reported as unknown outcome: $(has "${ERR}" 'UNKNOWN_STATUS_OF_TRANSACTION')"
-echo "marker: sum(c0) after reopen: $(read_sum "${T}") (expected 15)"
-echo "marker: data files kept: $(count_parquet "${T}") (expected 1)"
-echo "marker: commits in log: $(count_commits "${T}") (expected 2)"
-
-echo
 echo "==== control: an INSERT with no failpoint commits and reads back ===="
 bootstrap "${ROOT}/ok" "${SCHEMA_PLAIN}" '[]'
 ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "

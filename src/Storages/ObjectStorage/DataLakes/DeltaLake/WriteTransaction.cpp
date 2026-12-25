@@ -41,13 +41,12 @@ namespace DB::ErrorCodes
     extern const int UNKNOWN_STATUS_OF_TRANSACTION;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
-    extern const int DELTA_KERNEL_ERROR;
 }
 
 namespace DB::FailPoints
 {
     extern const char delta_lake_commit_response_lost[];
-    extern const char delta_lake_commit_conflict_with_own_entry[];
+    extern const char delta_lake_commit_request_lost[];
     extern const char delta_lake_commit_fail_before_log_write[];
 }
 
@@ -123,61 +122,22 @@ WriteMetadata getWriteMetadata(
     return result;
 }
 
-/// `KernelUtils::throwError` puts it into the message of the exception.
-constexpr auto kernel_commit_function = "update_table_txn_commit";
-
-/// The kernel FFI reports a commit conflict only as this `GenericError`, as wrapped by `KernelUtils::throwError`.
-/// Any other error may quote an object key, which can contain the same text.
-std::optional<UInt64> tryParseConflictVersion(std::exception_ptr exception)
-{
-    try
-    {
-        std::rethrow_exception(exception);
-    }
-    catch (const DB::Exception & e)
-    {
-        static const std::string prefix = fmt::format(
-            "Received DeltaLake kernel error {}: Generic delta kernel error: commit conflict at version ", ::FFIKernelError::GenericError);
-        static const std::string suffix = fmt::format(" (in {})", kernel_commit_function);
-
-        const std::string_view message = e.message();
-        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR || message.size() <= prefix.size() + suffix.size()
-            || !message.starts_with(prefix) || !message.ends_with(suffix))
-            return std::nullopt;
-
-        const auto digits = message.substr(prefix.size(), message.size() - prefix.size() - suffix.size());
-        UInt64 version = 0;
-        const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), version);
-        if (ec != std::errc{} || end != digits.data() + digits.size())
-            return std::nullopt;
-        return version;
-    }
-    catch (...)
-    {
-        /// Ok: not a `DB::Exception`, so not a kernel error.
-        return std::nullopt;
-    }
-}
-
-/// Raises `message` the way the kernel FFI reports an error of `etype` from the commit.
-[[maybe_unused]] [[noreturn]] void throwAsKernelCommitError(::FFIKernelError etype, const std::string & message)
-{
-    DeltaLake::KernelUtils::throwError(
-        DeltaLake::KernelUtils::allocateError(etype, DeltaLake::KernelUtils::toDeltaString(message)), kernel_commit_function);
-}
-
-/// How many of `files` the log entry of `version` adds.
-size_t countFilesAddedByLogEntry(
+/// Whether the log entry of `version` adds any of `files`. Returns `nullopt` if there is no such entry.
+std::optional<bool> logEntryAddsAnyOf(
     const DB::IObjectStorage & object_storage,
     const std::string & table_prefix,
     UInt64 version,
     const std::vector<WriteTransaction::CommitFile> & files)
 {
-    auto buf = object_storage.readObject(
-        DB::StoredObject(fmt::format("{}_delta_log/{:020}.json", table_prefix, version)),
-        DB::getReadSettingsForMetadata());
+    const DB::StoredObject entry(fmt::format("{}_delta_log/{:020}.json", table_prefix, version));
+    if (!object_storage.exists(entry))
+        return std::nullopt;
 
-    std::unordered_set<std::string> added_paths;
+    std::unordered_set<std::string> paths;
+    for (const auto & file : files)
+        paths.insert(file.file_name);
+
+    auto buf = object_storage.readObject(entry, DB::getReadSettingsForMetadata());
     std::string line;
     while (!buf->eof())
     {
@@ -189,11 +149,10 @@ size_t countFilesAddedByLogEntry(
 
         Poco::JSON::Parser parser;
         const auto action = parser.parse(line).extract<Poco::JSON::Object::Ptr>();
-        if (action && action->has("add"))
-            added_paths.insert(action->getObject("add")->getValue<std::string>("path"));
+        if (action && action->has("add") && paths.contains(action->getObject("add")->getValue<std::string>("path")))
+            return true;
     }
-
-    return std::ranges::count_if(files, [&](const auto & file) { return added_paths.contains(file.file_name); });
+    return false;
 }
 
 /// The Delta default of `delta.checkpointInterval`.
@@ -294,6 +253,7 @@ void WriteTransaction::create(const DB::Names & partition_columns)
     /// `snapshot_builder_build` consumes the builder on both success and failure.
     KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
     checkWriteIsSupported(snapshot.get(), engine.get());
+    commit_version = ::version(snapshot.get()) + 1;
 
     KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
         ::new_update_table_txn_builder(
@@ -424,23 +384,21 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files, const DB::I
     commit_outcome_unknown = true;
     try
     {
+        fiu_do_on(DB::FailPoints::delta_lake_commit_request_lost, {
+            throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a lost commit request enabled");
+        });
+
         using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
         KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
             ::update_table_txn_commit(transaction.release(), engine.get()),
-            kernel_commit_function));
+            "update_table_txn_commit"));
+
+        fiu_do_on(DB::FailPoints::delta_lake_commit_response_lost, {
+            throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a lost commit response enabled");
+        });
 
         auto * committed_handle = committed.get();
         auto version = ::committed_transaction_version(&committed_handle);
-
-        fiu_do_on(DB::FailPoints::delta_lake_commit_response_lost, {
-            throwAsKernelCommitError(::FFIKernelError::ObjectStoreError, fmt::format(
-                "Error interacting with object store: Failpoint for a lost commit response, PUT {}_delta_log/{:020}.json",
-                path_prefix, version));
-        });
-
-        fiu_do_on(DB::FailPoints::delta_lake_commit_conflict_with_own_entry, {
-            throwAsKernelCommitError(::FFIKernelError::GenericError, fmt::format("Generic delta kernel error: commit conflict at version {}", version));
-        });
 
         LOG_TEST(log, "Commit version: {}", version);
 
@@ -448,33 +406,27 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files, const DB::I
     }
     catch (...)
     {
-        /// A conflict means the log entry exists. Data file names are unique, so it is this commit's
-        /// own (a retried PUT whose response was lost) iff it adds our files.
-        size_t files_in_entry = 0;
-        auto conflict_version = tryParseConflictVersion(std::current_exception());
-        if (conflict_version)
+        /// The commit creates the log entry of `commit_version` if there is none. Data file names are unique, so an
+        /// existing entry is this commit's own iff it adds our files.
+        std::optional<bool> took_effect;
+        try
         {
-            try
-            {
-                files_in_entry = countFilesAddedByLogEntry(object_storage, path_prefix, *conflict_version, files);
-            }
-            catch (...)
-            {
-                DB::tryLogCurrentException(log, "Cannot read the DeltaLake log entry of the conflicting version");
-                conflict_version.reset();
-            }
+            took_effect = logEntryAddsAnyOf(object_storage, path_prefix, commit_version, files);
+        }
+        catch (...)
+        {
+            DB::tryLogCurrentException(log, fmt::format("Cannot read the DeltaLake log entry of version {}", commit_version));
         }
 
-        if (conflict_version && files_in_entry == 0)
+        if (took_effect.has_value())
         {
             commit_outcome_unknown = false;
-            throw;
-        }
+            if (!*took_effect)
+                throw;
 
-        if (conflict_version && files_in_entry == files.size())
-        {
-            LOG_INFO(log, "DeltaLake commit reported a conflict with its own log entry of version {}, so it took effect", *conflict_version);
-            commit_outcome_unknown = false;
+            LOG_WARNING(
+                log, "DeltaLake commit reported an error, but the log entry of version {} adds its data files, so it took effect: {}",
+                commit_version, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
             return;
         }
 

@@ -37,7 +37,7 @@ public:
     };
 
     /// Commit written files to DeltaLake. `object_storage` holds the table; it is read only after a
-    /// conflict, to tell whether the conflicting log entry is this commit's own.
+    /// commit error, to tell whether the commit took effect.
     void commit(const std::vector<CommitFile> & files, const DB::IObjectStorage & object_storage);
 
     /// True after a failed kernel commit call when it cannot be told whether the log entry exists,
@@ -72,6 +72,8 @@ private:
     KernelWriteContext unpartitioned_write_context;
     DB::NamesAndTypesList write_schema;
     std::unordered_set<String> write_timestamp_ntz_paths;
+    /// The version that the commit creates.
+    UInt64 commit_version = 0;
     bool commit_outcome_unknown = false;
 
     void assertTransactionCreated() const;
