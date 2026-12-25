@@ -1597,8 +1597,7 @@ void StorageObjectStorageQueue::commit(
             throw zkutil::KeeperMultiException(code.value(), requests, responses);
         }
 
-        /// The commit is durable in Keeper and no file is finalized yet. A cycle with nothing to
-        /// commit has returned above, so an idle table cannot consume this one-shot pause.
+        /// Process-wide and one-shot: a cycle with nothing to commit returns above, so an idle table cannot consume it.
         FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
     }
 
