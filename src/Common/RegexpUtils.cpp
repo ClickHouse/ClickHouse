@@ -180,7 +180,7 @@ bool isZeroAllowingQuantifier(const char * pos, const char * end)
 /// are groups with a body instead, and a quantifier after those applies to the group itself.
 static const char * findEndOfPureFlagGroup(const char * pos, const char * end)
 {
-    if (end - pos <= 2 || pos[1] != '?')
+    if (pos + 2 >= end || pos[1] != '?')
         return nullptr;
 
     auto is_flag_char = [](char c) { return c == 'i' || c == 'm' || c == 's' || c == 'U' || c == 'u' || c == '-'; };
@@ -210,7 +210,7 @@ const char * skipZeroWidthConstructs(const char * pos, const char * end)
                 break;
             pos = after_flag_group;
         }
-        else if (*pos == '\\' && end - pos > 3 && pos[1] == 'Q' && pos[2] == '\\' && pos[3] == 'E')
+        else if (*pos == '\\' && pos + 3 < end && pos[1] == 'Q' && pos[2] == '\\' && pos[3] == 'E')
             pos += 4;
         else
             break;

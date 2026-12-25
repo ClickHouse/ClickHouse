@@ -26,8 +26,6 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
-    [[nodiscard]] const MergeTreeData & getMergeTreeData() const { return data; }
-
 private:
     const MergeTreeData & data;
     const UInt64 max_block_size;

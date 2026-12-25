@@ -14,7 +14,6 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -1051,7 +1050,7 @@ namespace
             auto wrap_in_low_cardinality = [&](DataTypePtr ret)
             {
                 if (isString(ret))
-                    return make_intrusive<DataTypeLowCardinality>(removeSimpleAggregateFunction(ret))->getPtr();
+                    return make_intrusive<DataTypeLowCardinality>(ret)->getPtr();
                 if (isString(removeNullable(ret)))
                 {
                     /// Require at least one non-NULL string among the constant mapped values and the

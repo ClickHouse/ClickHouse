@@ -1,5 +1,4 @@
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 
 #include <Common/Geometry/Measures.h>
@@ -25,7 +24,7 @@ namespace
 {
 
 template <typename CoordinateSystem>
-class FunctionPolygonPerimeter final : public FunctionGeometryDomainChecked
+class FunctionPolygonPerimeter final : public IFunction
 {
 public:
     static const char * name;
@@ -55,15 +54,6 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         return "(Any) -> Float64";
-    }
-
-    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
-    using FunctionGeometryDomainChecked::getReturnTypeImpl;
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0]), getName());
-        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override

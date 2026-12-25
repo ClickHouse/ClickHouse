@@ -22,9 +22,8 @@ enum class ObjectStorageType : uint8_t
     Web = 4,
     Local = 5,
     GCS = 6,
-    SFTP = 7,
 
-    Max = 8,
+    Max = 7,
 };
 
 enum class MetadataStorageType : uint8_t

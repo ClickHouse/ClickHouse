@@ -142,9 +142,9 @@ namespace Net
     ///    - sessionTimeout (integer):  Sets the timeout (in seconds) of cached sessions on the server.
     ///    - extendedVerification (boolean): Enable or disable the automatic post-connection
     ///      extended certificate verification.
-    ///    - requireTLSv1 (boolean): Accept TLSv1 or newer instead of the default minimum, TLSv1.2.
-    ///    - requireTLSv1_1 (boolean): Accept TLSv1.1 or newer instead of the default minimum, TLSv1.2.
-    ///    - requireTLSv1_2 (boolean): Require TLSv1.2 or newer (the default).
+    ///    - requireTLSv1 (boolean): Require a TLSv1 connection.
+    ///    - requireTLSv1_1 (boolean): Require a TLSv1.1 connection.
+    ///    - requireTLSv1_2 (boolean): Require a TLSv1.2 connection.
     ///    - disableProtocols (string): A comma-separated list of protocols that should be
     ///      disabled. Valid protocol names are sslv2, sslv3, tlsv1, tlsv1_1, tlsv1_2, tlsv1_3.
     ///    - dhParamsFile (string): Specifies a file containing Diffie-Hellman parameters.

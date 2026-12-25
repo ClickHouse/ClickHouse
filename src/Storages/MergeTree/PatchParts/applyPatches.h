@@ -84,8 +84,7 @@ void applyPatchesToBlock(
     Block & versions_block,
     const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
-    UInt64 source_data_version,
-    const String & part_name);
+    UInt64 source_data_version);
 
 /// Helpers defined in applyPatches.cpp, shared with the legacy formats (applyPatchesLegacy.cpp).
 PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name);

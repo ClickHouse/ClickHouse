@@ -120,7 +120,7 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
     return columns;
 }
 
-static void removeFromOutput(ActionsDAG & dag, const std::string & name)
+static void removeFromOutput(ActionsDAG & dag, const std::string name)
 {
     const auto * node = &dag.findInOutputs(name);
     auto & outputs = dag.getOutputs();
@@ -282,11 +282,10 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
 }
 
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
-/// Without `parts` any column may be missing.
 static bool hasStatefulDefaultOfMissingColumn(
     const String & column_name,
     const ColumnsDescription & columns,
-    const RangesInDataParts * parts,
+    const RangesInDataParts & parts,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
@@ -332,7 +331,7 @@ static bool hasStatefulDefaultOfMissingColumn(
         return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
             || isNullableOrLowCardinalityNullable(current_column->type);
     };
-    if (parts && std::ranges::all_of(*parts, is_read_without_default))
+    if (std::ranges::all_of(parts, is_read_without_default))
         return false;
 
     /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
@@ -374,21 +373,7 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns);
-    });
-}
-
-/// A source other than `ReadFromMergeTree` does not tell which columns its files lack.
-static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, const Names & columns)
-{
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
-    ContextMutablePtr defaults_context;
-    NameSet visited_columns;
-    return std::ranges::any_of(columns, [&](const String & column)
-    {
-        return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
+            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -510,8 +495,6 @@ bool optimizePrewhere(
     if (read_from_merge_tree_step
         && hasStatefulDefaultOfMissingColumns(
             *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
-        return false;
-    if (!read_from_merge_tree_step && hasStatefulDefaultOfColumns(*source_step_with_filter, queried_columns))
         return false;
 
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;

@@ -1,7 +1,6 @@
 #include <IO/LZMA/LZMADecoder.h>
 
 #include <base/sanitizer_defs.h>
-#include <base/simd.h>
 
 #include <algorithm>
 #include <cstring>
@@ -10,7 +9,7 @@
 #if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
 #    define LZMA_PATTERN_SHUFFLE_X86 1
 #    include <tmmintrin.h>
-#elif CH_SIMD_ARM && !defined(MEMORY_SANITIZER)
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(MEMORY_SANITIZER)
 #    define LZMA_PATTERN_SHUFFLE_ARM 1
 #    include <arm_neon.h>
 #endif
@@ -533,7 +532,7 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
                     dst += 16;
                     src += 16;
                     copy16(dst, src);
-                } while (end - dst > 16);
+                } while (dst + 16 < end);
             }
             return;
         }

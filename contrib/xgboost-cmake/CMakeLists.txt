@@ -150,11 +150,9 @@ else()
     set(DMLC_CMAKE_LITTLE_ENDIAN 1)
 endif()
 
-# Generate config with constants into binary directory. The template is a local copy
-# of `${DMLC_CORE_LIB}/cmake/build_config.h.in` without the absolute source path, so
-# that the generated header is the same in every checkout (see the template).
+# Generate config with constants into binary directory
 configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/build_config.h.in
+    ${DMLC_CORE_LIB}/cmake/build_config.h.in
     ${DMLC_CORE_BINARY_DIR}/dmlc/build_config.h
 )
 
