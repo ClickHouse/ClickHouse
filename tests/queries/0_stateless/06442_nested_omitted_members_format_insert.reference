@@ -1,0 +1,28 @@
+one block
+1	[1,2]	[0,0]	['','']	[0,0]
+2	[7]	[0]	['']	[0]
+3	[7]	[8]	['x']	[9]
+4	[]	[]	[]	[]
+VALUES
+1	[1,2]	[0,0]	['','']	[0,0]
+full column list
+1	[1,2]	[0,0]	['','']	[0,0]
+async insert
+1	[1,2]	[0,0]	['','']	[0,0]
+2	[7]	[0]	['']	[0]
+RETURNING
+5	[1,2]	[0,0]
+independent members
+1	[1,2]	[]
+2	[1,2]	[]
+materialized view
+1	[1,2]	[0,0]
+empty default
+1	[]	[]
+rejected
+0
+default reads the whole structure
+1	[]	[]
+sizes differ between rows
+0	[]	[]
+2	[0,1]	[0,0]

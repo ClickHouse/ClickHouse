@@ -62,6 +62,10 @@ NameSet getColumnsReadByDefault(
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
 
+/// Gives the members of `Nested` structures in `header` that have no default one that takes the array sizes from a member
+/// with a default, see `getNestedSizesSources`.
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnsDescription & columns, bool forbid_default_defaults = false);

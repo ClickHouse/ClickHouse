@@ -24,7 +24,6 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 /// Prepares a pipe from input format got from ASTInsertQuery,
 /// which produce data containing in INSERT query.
 Pipe getSourceFromInputFormat(
-    const ASTPtr & ast,
     InputFormatPtr format,
     ContextPtr context,
     const ASTPtr & input_function);

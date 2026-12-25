@@ -198,6 +198,12 @@ StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
         return table_id;
     return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
 }
+
+bool sharesNestedOffsets(const StoragePtr & storage)
+{
+    auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+    return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+}
 }
 
 
@@ -703,17 +709,13 @@ private:
                 ActionsDAG::MatchColumnsMode::Name,
                 local_context);
 
-            bool inner_share_nested_offsets = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-                inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
             auto adding_missing_defaults_dag = addMissingDefaults(
                 Block(to_convert),
                 result_metadata->getSampleBlock().getNamesAndTypesList(),
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets,
+                sharesNestedOffsets(inner_storage),
                 /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
@@ -1292,6 +1294,11 @@ private:
     QuerySnapshotStorePtr query_snapshot_store;
 };
 
+}
+
+bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
+{
+    return sharesNestedOffsets(storages.at(inner_tables.at(root_view)));
 }
 
 StorageWriteSessionPtr InsertDependenciesBuilder::getWriteSession(const StorageIDMaybeEmpty & view_id) const
@@ -2021,10 +2028,6 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
     auto output_header = output_headers.at(view_id);
     auto insert_context = insert_contexts.at(view_id);
 
-    bool inner_share_nested_offsets = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(storages.at(inner_table_id), DeferredTable::Load).get())
-        inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
     /// Widen Enum columns to their target type before adding defaults, so the valid Enum-widening
     /// conversion is applied here rather than tripping the structure-equality check when this chain
     /// connects to the sink built from the target header. addMissingDefaults only fills columns that
@@ -2085,7 +2088,7 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets,
+        sharesNestedOffsets(storages.at(inner_table_id)),
         /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
@@ -2158,13 +2161,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     /// We have to make this assertion before writing to table, because storage engine may assume that they have equal sizes.
     /// NOTE It'd better to do this check in serialization of nested structures (in place when this assumption is required),
     /// but currently we don't have methods for serialization of nested structures "as a whole".
-    {
-        bool skip_nested_validation = false;
-        if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-            skip_nested_validation = !(*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-        if (!skip_nested_validation)
-            result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
-    }
+    if (sharesNestedOffsets(inner_storage))
+        result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
 
     if (!inner_storage->supportsSparseSerialization())
         result.addSink(std::make_shared<RemovingSparseTransform>(header));
