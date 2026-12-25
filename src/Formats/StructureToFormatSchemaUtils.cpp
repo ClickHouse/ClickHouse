@@ -81,11 +81,12 @@ namespace
 
 NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool allow_split_by_underscore, const String & format_name)
 {
-    checkStackSize();
-
     /// Find all columns with dots '.' or underscores '_' (if allowed) and move them into a tuple.
     /// For example if we have columns 'a.b UInt32, a.c UInt32, x_y String' we will
     /// change it to 'a Tuple(b UInt32, c UInt32), x Tuple(y String)'
+    /// Each recursion level strips one name component, so a name with many components recurses deeply.
+    checkStackSize();
+
     NamesAndTypesList result;
     UnorderedMapWithMemoryTracking<String, NamesAndTypesList> nested;
     for (const auto & [name, type] : names_and_types)

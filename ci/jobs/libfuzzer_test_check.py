@@ -388,7 +388,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     ERROR = r"^==\d+==\s?ERROR: (\S+): (.*)"
     # UBSan reports have no `==PID==ERROR` header: "<file>:<line>:<column>: runtime error: <message>"
     UBSAN_ERROR = r"^(\S+:\d+:\d+): runtime error: (.*)"
-    ERROR_END = r"^SUMMARY: .*"
+    # The next attempt of a merge also ends a report: the process that printed it is gone.
+    ERROR_END = r"^(?:SUMMARY: |MERGE-OUTER: attempt )"
     error_source = ""
     error_reason = ""
     test_unit = ""
@@ -425,7 +426,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                     stack_trace = []
                 continue
 
-            if is_error:
+            # A header inside an unfinished report: another error interrupted it, and the header starts its own report.
+            if is_error and not re.search(ERROR, line):
                 match = re.search(ERROR_END, line)
                 if match:
                     is_error = False
@@ -479,6 +481,38 @@ def read_stats(stats_path: Path) -> dict:
         return {}
     with open(stats_path, "r", encoding="utf-8") as file:
         return json.load(file)
+
+
+# `contrib/CMakeLists.txt` compiles only the third-party libraries to recover from UBSan reports.
+THIRD_PARTY_LOCATION = re.compile(r"(?:^|/)contrib/")
+UBSAN_STATE_SUFFIXES = {
+    "interrupted": " (interrupted by another error)",
+    "fatal": " (stopped the process)",
+}
+
+
+def ubsan_report_lines(tsv_path: Path, stopped: str):
+    """Report lines for the UBSan reports that `runner.py` collected, and the locations of those in ClickHouse code."""
+    recovered = 0
+    interrupted = 0
+    lines = []
+    own_code = []
+    with open(tsv_path, "r", encoding="utf-8") as file:
+        next(file)
+        for row in file:
+            location, state, _, message, _ = row.rstrip("\n").split("\t")
+            if THIRD_PARTY_LOCATION.search(location):
+                # A `fatal` one is already listed as a finding.
+                recovered += state == "recovered"
+                interrupted += state == "interrupted"
+            else:
+                own_code.append(location)
+                lines.append(f"UBSan report in ClickHouse code{UBSAN_STATE_SUFFIXES.get(state, '')}: {location}: {message}")
+    if interrupted:
+        lines.insert(0, f"UBSan reports in third-party code interrupted by another error before their summary: {interrupted} locations, see {tsv_path.name}")
+    if recovered:
+        lines.insert(0, f"UBSan reports in third-party code (did not stop the {stopped}): {recovered} locations, see {tsv_path.name}")
+    return lines, own_code
 
 
 def format_fuzzing_stats(stats: dict) -> list:
@@ -619,6 +653,8 @@ def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
                 if fingerprint not in fingerprints:
                     fingerprints.append(fingerprint)
             if not fingerprints:
+                if FINGERPRINT_PREFIX in result.info:
+                    continue
                 fingerprints.append(f"{target}: failed without a stack trace")
         result.set_info("\n".join(FINGERPRINT_PREFIX + f for f in fingerprints))
 
@@ -678,10 +714,13 @@ def process_results(result_path: Path):
 
             file_path_ubsan_mini = fuzzer_result_dir / "ubsan_reports_mini.tsv"
             if file_path_ubsan_mini.exists():
-                with open(file_path_ubsan_mini, "r", encoding="utf-8") as file:
-                    ubsan_locations = sum(1 for _ in file) - 1
-                raw_logs.append(f"UBSan reports in third-party code (did not stop the minimization): {ubsan_locations} locations, see ubsan_reports_mini.tsv")
+                lines, own_code = ubsan_report_lines(file_path_ubsan_mini, "minimization")
+                raw_logs += lines
                 log_files.append(str(file_path_ubsan_mini))
+                if own_code and result.status == Result.Status.OK:
+                    result.set_status(Result.Status.FAIL)
+                    oks -= 1
+                    fails += 1
 
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
@@ -737,13 +776,19 @@ def process_results(result_path: Path):
                         "No stack traces found - this is unusual - check output files"
                     )
 
-        # UBSan reports that did not stop the fuzzer, collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
+        # UBSan reports collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
         file_path_ubsan = fuzzer_result_dir / "ubsan_reports.tsv"
         if file_path_ubsan.exists():
-            with open(file_path_ubsan, "r", encoding="utf-8") as file:
-                ubsan_locations = sum(1 for _ in file) - 1
-            raw_logs.append(f"UBSan reports in third-party code (did not stop the fuzzer): {ubsan_locations} locations, see ubsan_reports.tsv")
+            lines, own_code = ubsan_report_lines(file_path_ubsan, "fuzzer")
+            raw_logs += lines
+            # Without the line number, which moves between nights.
+            for path in sorted({location.rsplit(":", 2)[0] for location in own_code}):
+                raw_logs.append(f"{FINGERPRINT_PREFIX}{fuzzer}: UBSan report in {path}")
             log_files.append(str(file_path_ubsan))
+            if own_code and result.status == Result.Status.OK:
+                result.set_status(Result.Status.FAIL)
+                oks -= 1
+                fails += 1
 
         # Collect all crash-, timeout-, slow-unit-, oom- and .trace files
         for file in list(fuzzer_result_dir.glob("crash-*")):
