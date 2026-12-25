@@ -14,6 +14,8 @@
 #include <Formats/ColumnNameMaps.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <span>
+
 namespace DB
 {
 class ActionsDAG;
@@ -25,9 +27,9 @@ struct FormatTopKFilterInfo;
 namespace DB::Vortex
 {
 
-/// How the comparisons of `filter` parse a string constant (see `ComparisonParams`): the settings of the query each was written
+/// How the comparisons of `filters` parse a string constant (see `ComparisonParams`): the settings of the query each was written
 /// in, which a view or a subquery with its own `SETTINGS` does not share with the scan. Null unless all of them agree.
-const FormatSettings * getComparisonFormatSettings(const ActionsDAG & filter);
+const FormatSettings * getComparisonFormatSettings(std::span<const ActionsDAG * const> filters);
 
 /// Translates nodes of the query's filter `ActionsDAG` into Vortex filter expressions. Passing the
 /// result to the scan lets it skip whole statistics zones instead of decoding them.
