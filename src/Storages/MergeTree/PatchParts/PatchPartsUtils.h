@@ -34,13 +34,11 @@ StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, co
 StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, const String & sorting_key_str, ContextPtr local_context);
 
 /// The effective sorting key for applying a v2 patch part is the longest common prefix
-/// of the patch part's sorting key and the table's current sorting key, also limited by
-/// `getSortingKeyPrefixSizeForPart` of the source part and of the patch part, so it is fully
-/// identified by its size. The first function returns the size of the common prefix, the last one builds the key.
+/// of the patch part's sorting key and the table's current sorting key, so it is fully
+/// identified by its size. The first function returns that size, the last one builds the key.
 size_t getEffectivePatchSortingKeySize(const KeyDescription & patch_sorting_key, const StorageMetadataPtr & storage_metadata);
 
-/// Returns the size of the longest prefix of the table's sorting key that `part` can compute from the columns it stores.
-/// A key element computed from a column that the part stores in another type ends the prefix.
+/// Limits that size for `part`: the prefix ends before an expression over a column that `part` stores in another type.
 size_t getSortingKeyPrefixSizeForPart(const StorageMetadataPtr & storage_metadata, const IMergeTreeDataPart & part);
 
 std::shared_ptr<const KeyDescription> getEffectivePatchSortingKey(size_t effective_key_size, const StorageMetadataPtr & storage_metadata);

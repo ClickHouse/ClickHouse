@@ -907,7 +907,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
     auto main_block = result_header.cloneWithColumns(read_result.columns);
 
-    /// Keys are compared in the requested types: convert the physical key columns of a part that stores them in another type.
+    /// Key columns may still have the type stored in the part.
     NameSet key_column_names;
     for (const auto & patch_reader : patch_readers)
     {
