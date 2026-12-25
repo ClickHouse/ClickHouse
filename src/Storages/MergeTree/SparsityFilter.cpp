@@ -29,17 +29,6 @@ namespace
 /// falls through here.
 bool constantEqualsTypeDefault(const Field & value, const DataTypePtr & value_type, const DataTypePtr & column_type)
 {
-    /// A comparison of an integer column with a constant string reads the string as a value of
-    /// the type of the column (`FunctionComparison::executeWithConstString`), so `n = '0'` is
-    /// `n = 0`. There is no supertype to compare in, so the string is read here the same way.
-    /// A string that is not such a value is left to the comparison, which rejects it or answers
-    /// by its own rules for a value outside of the range of the type.
-    if (const WhichDataType which_column(*column_type); isString(value_type) && (which_column.isInt() || which_column.isUInt()))
-    {
-        Field converted = tryConvertFieldToType(value, *column_type, value_type.get());
-        return !converted.isNull() && converted == column_type->getDefault();
-    }
-
     auto common_type = tryGetLeastSupertype(DataTypes{value_type, column_type});
     if (!common_type)
         return false;
@@ -127,15 +116,14 @@ tryAsColumnRef(const QueryTreeNodePtr & node, const QueryTreeNodePtr & expected_
     return ColumnRef{col->getColumnName(), storage_column->type};
 }
 
-/// Matches a bare `<base>.null` UInt8 `ColumnNode`, the subcolumn holding the stored
-/// null map of `<base>` (any non-zero byte means NULL). That is what a user writes
-/// directly, what `isNotNull` arrives wrapped in one `not`, and what `isNull` arrives
-/// compared against 0. The rewrite uses the simple `NameAndTypePair(name, type)`
-/// constructor and does not set `subcolumn_delimiter_position`, so `isSubcolumn()` is
-/// false here. Match by name suffix and type, confirm the base column is Nullable in
-/// storage, and bail out when a literal top level column named `<base>.null` exists
-/// (in that case the analyzer leaves `isNull` alone and any `WHERE n.null` we see
-/// refers to the literal column).
+/// `WHERE n IS NULL` is rewritten by the analyzer to `WHERE n.null`, a UInt8
+/// `ColumnNode` for the `.null` subcolumn of `n` (1 for NULL, 0 otherwise). The
+/// rewrite uses the simple `NameAndTypePair(name, type)` constructor and does not
+/// set `subcolumn_delimiter_position`, so `isSubcolumn()` is false here. Match by
+/// name suffix and type, confirm the base column is Nullable in storage, and bail
+/// out when a literal top level column named `<base>.null` exists (in that case
+/// the analyzer leaves `isNull` alone and any `WHERE n.null` we see refers to the
+/// literal column).
 std::optional<String>
 tryAsNullSubcolumnOf(const QueryTreeNodePtr & node, const QueryTreeNodePtr & expected_table_expression)
 {
@@ -213,8 +201,9 @@ classifySparsityPredicate(const QueryTreeNodePtr & predicate, const QueryTreeNod
     if (!predicate)
         return std::nullopt;
 
-    /// A directly written `WHERE n.null` stays a bare UInt8 ColumnNode with no enclosing
-    /// function, so recognise that form before requiring a function node.
+    /// The analyzer rewrites `n IS NULL` to a bare `n.null` ColumnNode (not wrapped
+    /// in an `isNull` function), so recognise that form before requiring a function
+    /// node.
     if (auto base = tryAsNullSubcolumnOf(predicate, table_expression_node))
         return RecognisedSparsityPredicate{*base, SparsityPredicateClass::MatchesDefault};
 
@@ -275,23 +264,6 @@ classifySparsityPredicate(const QueryTreeNodePtr & predicate, const QueryTreeNod
 
     if (args.size() != 2)
         return std::nullopt;
-
-    /// `n.null != 0` is what the analyzer leaves behind for `n IS NULL`: a truthiness test of the
-    /// stored null map, so it selects exactly the NULL rows that `num_defaults` counts, and `= 0`
-    /// selects the complement. Only 0 qualifies, because a map byte only has to be non-zero to mean
-    /// NULL. `tryAsColumnRef` below rejects a subcolumn, so this has to come first.
-    if (name == "equals" || name == "notEquals")
-    {
-        for (size_t i = 0; i < 2; ++i)
-        {
-            const auto * zero = tryAsConstantNode(args[1 - i]);
-            if (!zero || !isZero(zero->getValue()))
-                continue;
-            if (auto base = tryAsNullSubcolumnOf(args[i], table_expression_node))
-                return RecognisedSparsityPredicate{*base,
-                    name == "notEquals" ? SparsityPredicateClass::MatchesDefault : SparsityPredicateClass::MatchesNonDefault};
-        }
-    }
 
     /// For symmetric operators we also try the (const, col) ordering.
     auto col_opt = tryAsColumnRef(args[0], table_expression_node);

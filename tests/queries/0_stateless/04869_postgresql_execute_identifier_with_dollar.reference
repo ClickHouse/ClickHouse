@@ -1,7 +1,0 @@
-PREPARE
-47
-DEALLOCATE
-PREPARE
-11|10|9
-DEALLOCATE
-EXECUTE supplies 1 argument(s) but the prepared statement has 0 parameter(s)

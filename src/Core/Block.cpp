@@ -14,7 +14,6 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
-#include <DataTypes/TypeTree.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/sort.h>
@@ -22,7 +21,6 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
 
-#include <algorithm>
 #include <iterator>
 #include <ranges>
 
@@ -91,7 +89,7 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
     if (actual_agg && expected_agg)
         return actual_agg->getAggregateFunction()->haveSameStateRepresentation(*expected_agg->getAggregateFunction());
 
-    if (!typeidEquals(typeid(actual), typeid(expected)))
+    if (typeid(actual) != typeid(expected))
         return false;
 
     /// `Variant` is compositional too: its type equality (checked before this point) already
@@ -129,20 +127,13 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
         return haveCompatibleColumnStructure(*actual_replicated->getNestedColumn(), *expected_replicated.getNestedColumn());
     }
 
-    /// `Nullable` may or may not have a null map, which is not a property of the type.
-    /// Compare only the nested column.
-    if (const auto * actual_nullable = typeid_cast<const ColumnNullable *>(&actual))
-    {
-        const auto & expected_nullable = assert_cast<const ColumnNullable &>(expected);
-        return haveCompatibleColumnStructure(actual_nullable->getNestedColumn(), expected_nullable.getNestedColumn());
-    }
-
     /// Descend only into the plain container columns whose name is a pure composition of the
     /// nested column names, so that for everything else the comparison stays exactly as strict
     /// as comparing full column names. `Dynamic`/`Object` are deliberately left strict because
     /// their nested structure is not fixed by the type.
     const bool is_compositional = typeid_cast<const ColumnTuple *>(&actual) || typeid_cast<const ColumnArray *>(&actual)
-        || typeid_cast<const ColumnMap *>(&actual) || typeid_cast<const ColumnConst *>(&actual);
+        || typeid_cast<const ColumnMap *>(&actual) || typeid_cast<const ColumnNullable *>(&actual)
+        || typeid_cast<const ColumnConst *>(&actual);
 
     if (!is_compositional)
         return actual.getName() == expected.getName();
@@ -226,7 +217,16 @@ static bool haveCompatibleConstantValues(const Field & actual, const Field & exp
 /// the type of every value it holds is still fixed by the declared `Map(K, V)`.
 static bool typeCanHideTheValueType(const IDataType & type)
 {
-    return anyInTypeTree(type, [](const IDataType & node) { return isVariant(node) || isDynamic(node) || isObject(node); });
+    if (isVariant(type) || isDynamic(type) || isObject(type))
+        return true;
+
+    bool result = false;
+    type.forEachChild([&](const IDataType & child)
+    {
+        result = result || typeCanHideTheValueType(child);
+    });
+
+    return result;
 }
 
 template <typename ReturnType>
@@ -297,8 +297,7 @@ static ReturnType checkColumnStructure(const ColumnWithTypeAndName & actual, con
 
 
 template <typename ReturnType>
-static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize,
-    int code = ErrorCodes::LOGICAL_ERROR)
+static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize)
 {
     /// It's common to have common SharedHeaders in the pipeline
     if (&lhs == &rhs)
@@ -306,7 +305,7 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
     size_t columns = rhs.columns();
     if (lhs.columns() != columns)
-        return onError<ReturnType>(code, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
+        return onError<ReturnType>(ErrorCodes::LOGICAL_ERROR, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
                                    context_description, lhs.dumpStructure(), rhs.dumpStructure());
 
     for (size_t i = 0; i < columns; ++i)
@@ -316,11 +315,11 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
         if constexpr (std::is_same_v<ReturnType, bool>)
         {
-            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code))
+            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR))
                 return false;
         }
         else
-            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code);
+            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR);
     }
 
     return ReturnType(true);
@@ -379,9 +378,6 @@ void Block::insert(size_t position, ColumnWithTypeAndName elem)
     }
 
     data.emplace(data.begin() + position, std::move(elem));
-
-    /// The block takes its rows from its columns now.
-    rows_without_columns = 0;
 }
 
 
@@ -396,9 +392,6 @@ void Block::insert(ColumnWithTypeAndName elem)
             "(columns with identical name must have identical structure)", true, ErrorCodes::AMBIGUOUS_COLUMN_NAME);
 
     data.emplace_back(std::move(elem));
-
-    /// The block takes its rows from its columns now.
-    rows_without_columns = 0;
 }
 
 
@@ -644,20 +637,7 @@ size_t Block::rows() const
         if (elem.column)
             return elem.column->size();
 
-    /// The rows of a block with no columns carry no values, so their number is kept aside.
-    /// It is zero for a block that has columns.
-    return rows_without_columns;
-}
-
-
-void Block::setRowsWithoutColumns(size_t num_rows)
-{
-    if (!data.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Cannot set the number of rows of a block that has columns: it takes its rows from them. Columns: {}",
-            dumpStructure());
-
-    rows_without_columns = num_rows;
+    return 0;
 }
 
 
@@ -883,9 +863,6 @@ Block Block::cloneWithCutColumns(size_t start, size_t length) const
     for (auto & column_to_cut : copy.data)
         column_to_cut.column = column_to_cut.column->cut(start, length);
 
-    /// The rows of a block with no columns carry no values, so only their number is cut.
-    copy.rows_without_columns = start < rows_without_columns ? std::min(length, rows_without_columns - start) : 0;
-
     return copy;
 }
 
@@ -908,7 +885,6 @@ Block Block::sortColumns() const
     for (const auto & it : sorted_index_by_name)
         sorted_block.insert(data[it->second]);
 
-    sorted_block.rows_without_columns = rows_without_columns;
     return sorted_block;
 }
 
@@ -917,9 +893,7 @@ Block Block::shrinkToFit() const
     Columns new_columns(data.size(), nullptr);
     for (size_t i = 0; i < data.size(); ++i)
         new_columns[i] = data[i].column->cloneResized(data[i].column->size());
-    Block res = cloneWithColumns(new_columns);
-    res.rows_without_columns = rows_without_columns;
-    return res;
+    return cloneWithColumns(new_columns);
 }
 
 Block Block::compress() const
@@ -928,9 +902,7 @@ Block Block::compress() const
     Columns new_columns(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
         new_columns[i] = data[i].column->compress(/*force_compression=*/false);
-    Block res = cloneWithColumns(new_columns);
-    res.rows_without_columns = rows_without_columns;
-    return res;
+    return cloneWithColumns(new_columns);
 }
 
 Block Block::decompress() const
@@ -939,9 +911,7 @@ Block Block::decompress() const
     Columns new_columns(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
         new_columns[i] = data[i].column->decompress();
-    Block res = cloneWithColumns(new_columns);
-    res.rows_without_columns = rows_without_columns;
-    return res;
+    return cloneWithColumns(new_columns);
 }
 
 
@@ -1049,11 +1019,6 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
     checkBlockStructure<void>(lhs, rhs, context_description, false);
 }
 
-void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code)
-{
-    checkBlockStructure<void>(lhs, rhs, context_description, false, error_code);
-}
-
 namespace
 {
 
@@ -1087,11 +1052,6 @@ bool isCompatibleHeader(const Block & actual, const Block & desired)
 void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description)
 {
     checkBlockStructure<void>(actual, desired, context_description, true);
-}
-
-void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description, int error_code)
-{
-    checkBlockStructure<void>(actual, desired, context_description, true, error_code);
 }
 
 
@@ -1170,7 +1130,6 @@ void Block::clear()
     info = BlockInfo();
     data.clear();
     index_by_name.clear();
-    rows_without_columns = 0;
 }
 
 void Block::swap(Block & other) noexcept
@@ -1178,7 +1137,6 @@ void Block::swap(Block & other) noexcept
     std::swap(info, other.info);
     data.swap(other.data);
     index_by_name.swap(other.index_by_name);
-    std::swap(rows_without_columns, other.rows_without_columns);
 }
 
 
@@ -1284,11 +1242,6 @@ Block concatenateBlocks(const Blocks & blocks)
     }
 
     out.setColumns(std::move(columns));
-
-    /// The rows of blocks with no columns carry no values, so only their number is concatenated.
-    if (out.columns() == 0)
-        out.setRowsWithoutColumns(num_rows);
-
     return out;
 }
 
@@ -1310,7 +1263,7 @@ String addDummyColumnWithRowCount(Block & block, size_t num_rows)
 
     ColumnWithTypeAndName dummy_column;
     dummy_column.column = DataTypeUInt8().createColumnConst(num_rows, Field(1));
-    dummy_column.type = make_intrusive<DataTypeUInt8>();
+    dummy_column.type = std::make_shared<DataTypeUInt8>();
     /// Generate a random name to avoid collisions with real columns.
     dummy_column.name = "....dummy...." + toString(UUIDHelpers::generateV4());
     block.insert(dummy_column);

@@ -29,7 +29,7 @@ SortNode::SortNode(QueryTreeNodePtr expression_,
     std::optional<SortDirection> nulls_sort_direction_,
     std::shared_ptr<Collator> collator_,
     bool with_fill_)
-    : IQueryTreeNode(QueryTreeNodeType::SORT, children_size)
+    : IQueryTreeNode(children_size)
     , sort_direction(sort_direction_)
     , nulls_sort_direction(nulls_sort_direction_)
     , collator(std::move(collator_))
@@ -122,12 +122,7 @@ void SortNode::updateTreeHashImpl(HashState & hash_state, CompareOptions) const
 
 QueryTreeNodePtr SortNode::cloneImpl() const
 {
-    auto result = std::make_shared<SortNode>(nullptr /*expression*/, sort_direction, nulls_sort_direction, collator, with_fill);
-    /// `column_name` is derived from the original AST identifier, not from a child node, so the base
-    /// clone machinery does not reproduce it. The planner reads it (`PlannerSorting`) and it appears
-    /// in `EXPLAIN`, so a clone must carry it explicitly.
-    result->column_name = column_name;
-    return result;
+    return std::make_shared<SortNode>(nullptr /*expression*/, sort_direction, nulls_sort_direction, collator, with_fill);
 }
 
 ASTPtr SortNode::toASTImpl(const ConvertToASTOptions & options) const

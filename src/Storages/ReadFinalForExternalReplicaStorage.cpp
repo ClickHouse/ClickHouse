@@ -5,8 +5,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Planner/AnalyzeExpression.h>
+#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -17,7 +17,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Storages/StorageSnapshot.h>
 
 
 namespace DB
@@ -30,36 +29,17 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
-    extern const int TYPE_MISMATCH;
 }
 
 namespace
 {
 
-const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
-
-void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const NameAndTypePair & expected)
+void checkNestedStorageHasColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const String & column_name)
 {
-    const auto & columns = metadata->getColumns();
-    /// The same lookup as the nested read's `StorageSnapshot::tryGetSampleColumn`.
-    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, expected.name);
-    if (!column || !columns.hasPhysical(column->getNameInStorage()))
+    if (!metadata->getColumns().hasPhysical(column_name))
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-            "There is no stored column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
-            backQuote(expected.name), storage->getStorageID().getNameForLogs());
-
-    if (column->getNameInStorage() != expected.getNameInStorage())
-        throw Exception(ErrorCodes::TYPE_MISMATCH,
-            "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, is read from its column {}, "
-            "but it must be read from column {}",
-            backQuote(expected.name), storage->getStorageID().getNameForLogs(),
-            backQuote(column->getNameInStorage()), backQuote(expected.getNameInStorage()));
-
-    /// `equals` ignores the time zone of `DateTime` and `DateTime64`, the name does not.
-    if (column->type->getName() != expected.type->getName())
-        throw Exception(ErrorCodes::TYPE_MISMATCH,
-            "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, has type {}, but it must be {}",
-            backQuote(expected.name), storage->getStorageID().getNameForLogs(), column->type->getName(), expected.type->getName());
+            "There is no column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
+            backQuote(column_name), storage->getStorageID().getNameForLogs());
 }
 
 }
@@ -67,7 +47,7 @@ void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const Storage
 bool needRewriteQueryWithFinalForStorage(const Names & column_names, const StoragePtr & storage)
 {
     const auto metadata = storage->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    checkNestedStorageColumn(metadata, storage, {"_version", make_intrusive<DataTypeUInt64>()});
+    checkNestedStorageHasColumn(metadata, storage, "_version");
     return std::find(column_names.begin(), column_names.end(), "_version") == column_names.end();
 }
 
@@ -75,7 +55,6 @@ void readFinalFromNestedStorage(
     QueryPlan & query_plan,
     StoragePtr nested_storage,
     const Names & column_names,
-    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum processed_stage,
@@ -86,13 +65,8 @@ void readFinalFromNestedStorage(
     auto lock = nested_storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     const auto nested_metadata = nested_storage->getInMemoryMetadataPtr(context, false);
 
-    checkNestedStorageColumn(nested_metadata, nested_storage, {"_sign", make_intrusive<DataTypeInt8>()});
-    checkNestedStorageColumn(nested_metadata, nested_storage, {"_version", make_intrusive<DataTypeUInt64>()});
-    for (const auto & column_name : column_names)
-    {
-        if (auto column = storage_snapshot->tryGetColumn(physical_with_subcolumns, column_name))
-            checkNestedStorageColumn(nested_metadata, nested_storage, *column);
-    }
+    checkNestedStorageHasColumn(nested_metadata, nested_storage, "_sign");
+    checkNestedStorageHasColumn(nested_metadata, nested_storage, "_version");
     const String sign_column_name = "_sign";
 
     String filter_column_name;
@@ -115,8 +89,7 @@ void readFinalFromNestedStorage(
 
     if (!query_plan.isInitialized())
     {
-        InterpreterSelectQuery::addEmptySourceToQueryPlan(
-            query_plan, nested_snapshot->getSampleBlockForColumns(require_columns_name), query_info);
+        InterpreterSelectQuery::addEmptySourceToQueryPlan(query_plan, nested_metadata->getSampleBlock(), query_info);
         return;
     }
 
@@ -126,7 +99,8 @@ void readFinalFromNestedStorage(
     if (!expressions->children.empty())
     {
         const auto & header = query_plan.getCurrentHeader();
-        auto actions = analyzeExpressionToActionsDAG(expressions, header->getNamesAndTypesList(), context, true, false);
+        auto syntax = TreeRewriter(context).analyze(expressions, header->getNamesAndTypesList());
+        auto actions = ExpressionAnalyzer(expressions, syntax, context).getActionsDAG(true /* add_aliases */, false /* project_result */);
 
         auto step = std::make_unique<FilterStep>(
             query_plan.getCurrentHeader(),

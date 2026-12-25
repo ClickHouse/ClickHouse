@@ -9,12 +9,12 @@ namespace DB
 {
 
 JSONRowInputFormat::JSONRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : JSONRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), std::move(header_), std::move(params_), format_settings_)
+    : JSONRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), header_, params_, format_settings_)
 {
 }
 
 JSONRowInputFormat::JSONRowInputFormat(std::unique_ptr<PeekableReadBuffer> buf, SharedHeader header_, DB::IRowInputFormat::Params params_, const DB::FormatSettings & format_settings_)
-    : JSONEachRowRowInputFormat(*buf, std::move(header_), std::move(params_), format_settings_, false), validate_types_from_metadata(format_settings_.json.validate_types_from_metadata), peekable_buf(std::move(buf))
+    : JSONEachRowRowInputFormat(*buf, header_, params_, format_settings_, false), validate_types_from_metadata(format_settings_.json.validate_types_from_metadata), peekable_buf(std::move(buf))
 {
 }
 
@@ -22,7 +22,6 @@ void JSONRowInputFormat::readPrefix()
 {
     skipBOMIfExists(*peekable_buf);
 
-    parse_as_json_each_row = false;
     PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
     NamesAndTypesList names_and_types_from_metadata;
 
@@ -144,8 +143,8 @@ The `JSON` type is compatible with JavaScript. To ensure this, some characters a
 - ASCII control characters are escaped: backspace, form feed, line feed, carriage return, and horizontal tab are replaced with `\b`, `\f`, `\n`, `\r`, `\t` , as well as the remaining bytes in the 00-1F range using `\uXXXX` sequences. 
 - Invalid UTF-8 sequences are changed to the replacement character � so the output text will consist of valid UTF-8 sequences. 
 
-64-bit or bigger integers (like `Int64`, `UInt64` or `Int128`) are output without quotes by default. 
-For compatibility with JavaScript, you can enclose them in double quotes by setting the configuration parameter [`output_format_json_quote_64bit_integers`](/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) to `1`.
+For compatibility with JavaScript, Int64 and UInt64 integers are enclosed in double quotes by default. 
+To remove the quotes, you can set the configuration parameter [`output_format_json_quote_64bit_integers`](/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) to `0`.
 
 ClickHouse supports [NULL](/reference/syntax), which is displayed as `null` in the JSON output. To enable `+nan`, `-nan`, `+inf`, `-inf` values in output, set the [output_format_json_quote_denormals](/reference/settings/formats/output-format#output_format_json_quote_denormals) to `1`.
 

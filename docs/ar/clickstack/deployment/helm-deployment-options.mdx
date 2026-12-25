@@ -14,24 +14,28 @@ keywords: ['خيارات نشر ClickStack', 'ClickHouse خارجي', 'OTel خا
 
 يغطي هذا الدليل خيارات النشر المتقدمة لـ ClickStack باستخدام Helm. وللتثبيت الأساسي، راجع [دليل النشر الرئيسي باستخدام Helm](/ar/clickstack/deployment/helm).
 
-## نظرة عامة {#overview}
+<div id="overview">
+  ## نظرة عامة
+</div>
 
 يدعم مخطط Helm الخاص بـ ClickStack عدة إعدادات للنشر:
 
 * **المكدس الكامل** (الافتراضي) — جميع المكوّنات مضمنة وتُدار بواسطة المشغّلات
 * **ClickHouse خارجي** — استخدام عنقود ClickHouse موجود
 * **OTel collector خارجي** — استخدام بنية OTel التحتية الحالية
-* **النشر بالحد الأدنى** — واجهة مستخدم ClickStack فقط، مع تبعيات خارجية
+* **النشر بالحد الأدنى** — HyperDX فقط، مع تبعيات خارجية
 
-## ClickHouse خارجي {#external-clickhouse}
+<div id="external-clickhouse">
+  ## ClickHouse خارجي
+</div>
 
 إذا كان لديك عنقود ClickHouse قائم بالفعل (بما في ذلك ClickHouse Cloud)، فيمكنك تعطيل ClickHouse المضمّن والاتصال بالمثيل الخارجي لديك.
 
-يظل OTel collector المرفق مفعّلاً. هيّئ نقطة نهاية البروتوكول الأصلي وبيانات الاعتماد الخاصة به بمعزل عن اتصال الاستعلام عبر HTTP الخاص بـ HyperDX. يحتاج مستخدم جامع البيانات إلى صلاحية إنشاء مخطط بيانات القياس عن بُعد وإدراج البيانات.
+<div id="external-clickhouse-inline">
+  ### الخيار 1: إعداد مضمن (للتطوير/الاختبار)
+</div>
 
-### الخيار 1: إعدادات مضمنة (للتطوير/الاختبار) {#external-clickhouse-inline}
-
-استخدم هذا الأسلوب للاختبار السريع أو في البيئات غير الإنتاجية. قدِّم تفاصيل الاتصال عبر `hyperdx.config` و`hyperdx.secrets`:
+استخدم هذا الأسلوب للاختبار السريع أو في البيئات غير الإنتاجية. قدِّم تفاصيل الاتصال عبر `hyperdx.config` و`hyperdx.secrets`:
 
 ```yaml
 # values-external-clickhouse.yaml
@@ -39,40 +43,37 @@ clickhouse:
   enabled: false  # Disable the operator-managed ClickHouse
 
 hyperdx:
-  config:
-    CLICKHOUSE_ENDPOINT: "tcp://your-clickhouse-server:9000?dial_timeout=10s"
-    CLICKHOUSE_USER: "your-username"
   secrets:
     CLICKHOUSE_PASSWORD: "your-password"
     CLICKHOUSE_APP_PASSWORD: "your-password"
 
-  deployment:
-    defaultConnections: |
-      [
-        {
-          "name": "Local ClickHouse",
-          "host": "http://your-clickhouse-server:8123",
-          "username": "your-username",
-          "password": "your-password"
-        }
-      ]
+  defaultConnections: |
+    [
+      {
+        "name": "External ClickHouse",
+        "host": "http://your-clickhouse-server:8123",
+        "port": 8123,
+        "username": "your-username",
+        "password": "your-password"
+      }
+    ]
 ```
 
-احتفظ باسم الاتصال `Local ClickHouse`، لأن المصادر الافتراضية في مخطط Helm تشير إليه، حتى لو كان الخادم خارجيًا.
-
-ثبّت باستخدام هذه الإعدادات:
+ثبّت باستخدام هذا الإعداد:
 
 ```shell
 helm install my-clickstack clickstack/clickstack -f values-external-clickhouse.yaml
 ```
 
-### الخيار 2: Secret الخارجي (موصى به لبيئات الإنتاج) {#external-clickhouse-secret}
+<div id="external-clickhouse-secret">
+  ### الخيار 2: Secret الخارجي (موصى به لبيئات الإنتاج)
+</div>
 
 في عمليات النشر في بيئات الإنتاج، إذا كنت تريد إبقاء بيانات الاعتماد منفصلة عن إعدادات Helm:
 
-#### أنشئ ملفات الإعداد الخاصة بك {#create-configuration}
-
-ضمِّن منفذ HTTP(S) في عنوان URL الخاص بالحقل `host` لكل اتصال. يستخدم هذا المثال منفذ HTTPS `8443`؛ استخدم المنفذ الذي تمت تهيئته على الخادم لديك.
+<div id="create-configuration">
+  #### أنشئ ملفات الإعداد الخاصة بك
+</div>
 
 ```bash
 # Create connections.json
@@ -80,7 +81,8 @@ cat <<EOF > connections.json
 [
   {
     "name": "Production ClickHouse",
-    "host": "https://your-production-clickhouse.com:8443",
+    "host": "https://your-production-clickhouse.com",
+    "port": 8123,
     "username": "hyperdx_user",
     "password": "your-secure-password"
   }
@@ -105,7 +107,6 @@ cat <<EOF > sources.json
     "bodyExpression": "Body",
     "eventAttributesExpression": "LogAttributes",
     "resourceAttributesExpression": "ResourceAttributes",
-    "defaultTableSelectExpression": "Timestamp,ServiceName,SeverityText,Body",
     "severityTextExpression": "SeverityText",
     "traceIdExpression": "TraceId",
     "spanIdExpression": "SpanId"
@@ -124,18 +125,15 @@ cat <<EOF > sources.json
     "serviceNameExpression": "ServiceName",
     "traceIdExpression": "TraceId",
     "spanIdExpression": "SpanId",
-    "durationExpression": "Duration",
-    "durationPrecision": 9,
-    "defaultTableSelectExpression": "Timestamp,ServiceName,StatusCode,round(Duration/1e6),SpanName",
-    "parentSpanIdExpression": "ParentSpanId",
-    "spanNameExpression": "SpanName",
-    "spanKindExpression": "SpanKind"
+    "durationExpression": "Duration"
   }
 ]
 EOF
 ```
 
-#### أنشئ Kubernetes secret {#create-kubernetes-secret}
+<div id="create-kubernetes-secret">
+  #### أنشئ Kubernetes secret
+</div>
 
 ```bash
 kubectl create secret generic hyperdx-external-config \
@@ -146,9 +144,9 @@ kubectl create secret generic hyperdx-external-config \
 rm connections.json sources.json
 ```
 
-#### تهيئة Helm لاستخدام Secret {#configure-helm-secret}
-
-يوفّر secret الإعدادات اتصال الاستعلام والمصادر الخاصة بـ HyperDX. اضبط نقطة نهاية جامع البيانات وبيانات اعتماده بشكل منفصل أدناه، مستخدمًا منفذ TLS الأصلي للخادم لديك (الظاهر هنا بالرقم `9440`).
+<div id="configure-helm-secret">
+  #### تهيئة Helm لاستخدام Secret
+</div>
 
 ```yaml
 # values-external-clickhouse-secret.yaml
@@ -156,23 +154,19 @@ clickhouse:
   enabled: false
 
 hyperdx:
-  config:
-    CLICKHOUSE_ENDPOINT: "tcp://your-production-clickhouse.com:9440?secure=true"
-    CLICKHOUSE_USER: "hyperdx_user"
-  secrets:
-    CLICKHOUSE_PASSWORD: "your-secure-password"
-  deployment:
-    useExistingConfigSecret: true
-    existingConfigSecret: "hyperdx-external-config"
-    existingConfigConnectionsKey: "connections.json"
-    existingConfigSourcesKey: "sources.json"
+  useExistingConfigSecret: true
+  existingConfigSecret: "hyperdx-external-config"
+  existingConfigConnectionsKey: "connections.json"
+  existingConfigSourcesKey: "sources.json"
 ```
 
 ```shell
 helm install my-clickstack clickstack/clickstack -f values-external-clickhouse-secret.yaml
 ```
 
-### استخدام ClickHouse Cloud {#using-clickhouse-cloud}
+<div id="using-clickhouse-cloud">
+  ### استخدام ClickHouse Cloud
+</div>
 
 أما بالنسبة إلى ClickHouse Cloud تحديدًا:
 
@@ -182,21 +176,19 @@ clickhouse:
   enabled: false
 
 hyperdx:
-  config:
-    CLICKHOUSE_ENDPOINT: "tcp://your-cloud-instance.clickhouse.cloud:9440?secure=true"
-    CLICKHOUSE_USER: "default"
   secrets:
     CLICKHOUSE_PASSWORD: "your-cloud-password"
     CLICKHOUSE_APP_PASSWORD: "your-cloud-password"
 
-  deployment:
-    useExistingConfigSecret: true
-    existingConfigSecret: "clickhouse-cloud-config"
-    existingConfigConnectionsKey: "connections.json"
-    existingConfigSourcesKey: "sources.json"
+  useExistingConfigSecret: true
+  existingConfigSecret: "clickhouse-cloud-config"
+  existingConfigConnectionsKey: "connections.json"
+  existingConfigSourcesKey: "sources.json"
 ```
 
-## OTel collector خارجي {#external-otel-collector}
+<div id="external-otel-collector">
+  ## OTel collector خارجي
+</div>
 
 إذا كانت لديك بنية تحتية حالية لـ OTel collector، فعطّل المخطط الفرعي:
 
@@ -206,8 +198,7 @@ otel-collector:
   enabled: false  # Disable the subchart OTEL collector
 
 hyperdx:
-  config:
-    OTEL_EXPORTER_OTLP_ENDPOINT: "http://your-otel-collector:4318"
+  otelExporterEndpoint: "http://your-otel-collector:4318"
 ```
 
 ```shell
@@ -216,9 +207,11 @@ helm install my-clickstack clickstack/clickstack -f values-external-otel.yaml
 
 للاطلاع على إتاحة نقاط نهاية OTEL collector عبر Ingress، راجع [تهيئة Ingress](/ar/clickstack/deployment/helm-configuration#otel-collector-ingress).
 
-## النشر بالحد الأدنى {#minimal-deployment}
+<div id="minimal-deployment">
+  ## النشر بالحد الأدنى
+</div>
 
-بالنسبة للمؤسسات التي لديها بنية تحتية قائمة، انشر واجهة مستخدم ClickStack فقط:
+بالنسبة للمؤسسات التي لديها بنية تحتية قائمة، انشر HyperDX فقط:
 
 ```yaml
 # values-minimal.yaml
@@ -229,33 +222,34 @@ otel-collector:
   enabled: false
 
 hyperdx:
-  config:
-    OTEL_EXPORTER_OTLP_ENDPOINT: "http://your-otel-collector:4318"
+  otelExporterEndpoint: "http://your-otel-collector:4318"
 
-  deployment:
-    # Option 1: Inline (for testing)
-    defaultConnections: |
-      [
-        {
-          "name": "Local ClickHouse",
-          "host": "http://your-clickhouse-server:8123",
-          "username": "your-username",
-          "password": "your-password"
-        }
-      ]
+  # Option 1: Inline (for testing)
+  defaultConnections: |
+    [
+      {
+        "name": "External ClickHouse",
+        "host": "http://your-clickhouse-server:8123",
+        "port": 8123,
+        "username": "your-username",
+        "password": "your-password"
+      }
+    ]
 
-    # Option 2: External secret (production)
-    # useExistingConfigSecret: true
-    # existingConfigSecret: "my-external-config"
-    # existingConfigConnectionsKey: "connections.json"
-    # existingConfigSourcesKey: "sources.json"
+  # Option 2: External secret (production)
+  # useExistingConfigSecret: true
+  # existingConfigSecret: "my-external-config"
+  # existingConfigConnectionsKey: "connections.json"
+  # existingConfigSourcesKey: "sources.json"
 ```
 
 ```shell
 helm install my-clickstack clickstack/clickstack -f values-minimal.yaml
 ```
 
-## الخطوات التالية {#next-steps}
+<div id="next-steps">
+  ## الخطوات التالية
+</div>
 
 * [دليل الإعداد](/ar/clickstack/deployment/helm-configuration) - مفاتيح API والأسرار وإعداد Ingress
 * [عمليات النشر على Cloud](/ar/clickstack/deployment/helm-cloud) - إعدادات خاصة بـ GKE وEKS وAKS

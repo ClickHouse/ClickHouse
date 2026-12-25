@@ -20,8 +20,7 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED;
 }
 
-void ExchangeConnections::addConnection(
-    const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket, UInt64 protocol_version)
+void ExchangeConnections::addConnection(const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket)
 {
     LOG_TRACE(log, "Adding connection for query id {} exchange stream {}", query_id, exchange_stream_id);
 
@@ -58,7 +57,7 @@ void ExchangeConnections::addConnection(
     }
 
     /// Deliver the socket: wakes a consumer that is already waiting, or stays ready until one takes it.
-    slot.future->setSocket(socket, protocol_version);
+    slot.future->setSocket(socket);
     slot.socket_delivered = true;
 }
 

@@ -2,6 +2,7 @@
 description: 'Learn why `SET ROLE` does not persist in the ClickHouse Cloud SQL Console and how to assign persistent per-user permissions.'
 sidebar_label: 'Why `SET ROLE` does not persist in SQL Console'
 sidebar_position: 6
+slug: /resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console
 title: 'Why `SET ROLE` does not persist in the ClickHouse Cloud SQL Console'
 doc_type: 'guide'
 date: 2026-07-24
@@ -10,10 +11,6 @@ keywords: ['SQL Console', 'SET ROLE', 'RBAC', 'Access Control']
 ---
 
 When you run `SET ROLE` in the ClickHouse Cloud SQL Console, the role might appear to change for one query and then revert for the next query. Use a per-user SQL Console role when permissions must persist across queries and sessions.
-
-<Tip>
-Prefer [cloud-managed database roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles) to manage database access from the console. `sql-console-role:<email>` roles are not compatible with JWT sessions within the SQL console.
-</Tip>
 
 ## Symptoms {#symptoms}
 

@@ -4,7 +4,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnsNumber.h>
 
 #include <Core/callOnTypeIndex.h>
 
@@ -82,70 +81,22 @@ struct ArrayAggregateResultImpl<ArrayElement, AggregateOperation::sum>
         std::conditional_t<std::is_same_v<ArrayElement, UInt128>, UInt128,
         std::conditional_t<std::is_same_v<ArrayElement, Int256>, Int256,
         std::conditional_t<std::is_same_v<ArrayElement, UInt256>, UInt256,
-        std::conditional_t<std::is_same_v<ArrayElement, Int512>, Int512,
-        std::conditional_t<std::is_same_v<ArrayElement, UInt512>, UInt512,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal32>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal64>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal128>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal256>, Decimal256,
-        std::conditional_t<std::is_same_v<ArrayElement, Decimal512>, Decimal512,
         std::conditional_t<std::is_same_v<ArrayElement, DateTime64>, Decimal128,
         std::conditional_t<is_floating_point<ArrayElement>, Float64,
         std::conditional_t<std::is_signed_v<ArrayElement>, Int64,
-            UInt64>>>>>>>>>>>>>>;
+            UInt64>>>>>>>>>>>;
 };
 
 template <typename ArrayElement, AggregateOperation operation>
 using ArrayAggregateResult = typename ArrayAggregateResultImpl<ArrayElement, operation>::Result;
 
-/// Whether the big integer fits in the lower half of its bits as a signed number, so that the product
-/// of two such numbers cannot overflow. It looks at the 64-bit items, because comparisons of big integers are slow.
-template <typename T>
-static bool fitsHalfWidth(const T & x)
-{
-    using Impl = typename T::_impl;
-    constexpr unsigned half = Impl::item_count / 2;
-    const UInt64 extension = static_cast<UInt64>(static_cast<Int64>(x.items[Impl::little(half - 1)]) >> 63);
-    for (unsigned i = half; i < Impl::item_count; ++i)
-        if (x.items[Impl::little(i)] != extension)
-            return false;
-    return true;
-}
-
-/// Multiplies the values of decimals and throws `DECIMAL_OVERFLOW` if the product overflows.
-/// `common::mulOverflow` does not detect overflow for big integers, so it is detected by dividing back.
-template <typename T>
-static T multiplyDecimalValues(T x, T y)
-{
-    static_assert(is_big_int_v<T> && is_signed_v<T>);
-
-    const T res = common::mulIgnoreOverflow(x, y);
-    /// The division is slow, and it is not needed for small factors.
-    if (fitsHalfWidth(x) && fitsHalfWidth(y))
-        return res;
-    if ((x == -1 && y == std::numeric_limits<T>::min()) || (x != 0 && res / x != y))
-        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
-    return res;
-}
-
 template<AggregateOperation aggregate_operation>
 struct ArrayAggregateImpl
 {
-    /// Authoritative declarative signature — reduces the array (optionally transformed by a
-    /// lambda) with the aggregate operation. `min` / `max` preserve the (possibly lambda-mapped)
-    /// element type for any orderable type; `average` / `product` always widen to `Float64`
-    /// (numeric, `Enum` or `Interval` input, as `getReturnType` and `executeType` support); `sum` widens the running total via the `arraySumResult` type function.
-    static constexpr const char * chooseSignature()
-    {
-        if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)
-            return "(Function((Any, ...), R : Any), Array, ...) -> R OR (Array(T : Any)) -> T";
-        else if constexpr (aggregate_operation == AggregateOperation::average || aggregate_operation == AggregateOperation::product)
-            return "(Function((Any, ...), Number | Enum | Interval), Array, ...) -> Float64 OR (Array(Number | Enum | Interval)) -> Float64";
-        else
-            return "(Function((Any, ...), T : Number), Array, ...) -> arraySumResult(T) OR (Array(T : Number)) -> arraySumResult(T)";
-    }
-    static constexpr auto signature = chooseSignature();
-
     static bool needBoolean() { return false; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -168,14 +119,14 @@ struct ArrayAggregateImpl
             {
                 if constexpr (aggregate_operation == AggregateOperation::average || aggregate_operation == AggregateOperation::product)
                 {
-                    result = make_intrusive<DataTypeFloat64>();
+                    result = std::make_shared<DataTypeFloat64>();
 
                     return true;
                 }
                 else if constexpr (IsDataTypeNumber<DataType>)
                 {
                     using NumberReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
-                    result = make_intrusive<DataTypeNumber<NumberReturnType>>();
+                    result = std::make_shared<DataTypeNumber<NumberReturnType>>();
 
                     return true;
                 }
@@ -183,7 +134,7 @@ struct ArrayAggregateImpl
                 {
                     using DecimalReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
                     UInt32 scale = getDecimalScale(*expression_return);
-                    result = make_intrusive<DataTypeDecimal<DecimalReturnType>>(static_cast<UInt32>(DecimalUtils::max_precision<DecimalReturnType>), scale);
+                    result = std::make_shared<DataTypeDecimal<DecimalReturnType>>(DecimalUtils::max_precision<DecimalReturnType>, scale);
 
                     return true;
                 }
@@ -200,37 +151,22 @@ struct ArrayAggregateImpl
         return result;
     }
 
-    /// Reduce each supported fixed-width array slice directly with findExtreme* instead of per-element compareAt.
-    /// Decimal and DateTime64 columns use their native representation and preserve the source scale in the result.
+    /// Vectorized fast path for plain numeric arrays: reduce each array slice with findExtremeMin/Max
+    /// (branchless SIMD horizontal min/max) instead of a per-element compareAt.
+    /// The result is bitwise-identical to the generic path: the extreme value is unique up to representation,
+    /// and the only value classes with multiple representations (NaN payloads and 0.0/-0.0) are fixed up below
+    /// to return the first occurrence, which is what compareAt-based selection returns.
     template <typename Element>
-    requires(has_find_extreme_implementation<Element> || underlying_has_find_extreme_implementation<Element>)
-    static bool executeMinOrMaxFindExtreme(
-        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+    requires(has_find_extreme_implementation<Element>)
+    static bool executeMinOrMaxNumeric(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
-        using ColVecType = ColumnVectorOrDecimal<Element>;
-
-        const ColVecType * column = checkAndGetColumn<ColVecType>(&*mapped);
+        const ColumnVector<Element> * column = checkAndGetColumn<ColumnVector<Element>>(&*mapped);
         if (!column)
             return false;
 
-        /// An Enum (an Int8 or Int16 column here) defaults to its lowest member, not to the column zero.
-        Element default_value{};
-        if (!result_type.isDefaultInsertTrivial())
-        {
-            auto default_column = result_type.createColumn();
-            result_type.insertDefaultInto(*default_column);
-            default_value = assert_cast<const ColVecType &>(*default_column).getData()[0];
-        }
-
         const Element * data = column->getData().data();
-
-        typename ColVecType::MutablePtr res_column;
-        if constexpr (is_decimal<Element>)
-            res_column = ColVecType::create(offsets.size(), column->getScale());
-        else
-            res_column = ColVecType::create(offsets.size());
-
-        typename ColVecType::Container & res = res_column->getData();
+        auto res_column = ColumnVector<Element>::create(offsets.size());
+        typename ColumnVector<Element>::Container & res = res_column->getData();
 
         size_t pos = 0;
         for (size_t i = 0; i < offsets.size(); ++i)
@@ -240,7 +176,7 @@ struct ArrayAggregateImpl
             /// Array is empty
             if (pos == end_of_array)
             {
-                res[i] = default_value;
+                res[i] = Element{};
                 continue;
             }
 
@@ -280,62 +216,31 @@ struct ArrayAggregateImpl
 
     template <AggregateOperation op = aggregate_operation>
     requires(op == AggregateOperation::min || op == AggregateOperation::max)
-    static void executeMinOrMax(
-        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+    static void executeMinOrMax(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
-        const bool trivial_default = result_type.isDefaultInsertTrivial();
-
         const ColumnConst * const_column = checkAndGetColumn<ColumnConst>(&*mapped);
         if (const_column)
         {
             MutableColumnPtr res_column = const_column->getDataColumn().cloneEmpty();
-            const Field field = const_column->getField();
-            UInt64 pos = 0;
-            size_t first_non_empty = 0;
-            for (size_t i = 0; i < offsets.size(); ++i)
-            {
-                const auto end_of_array = offsets[i];
-                if (pos == end_of_array)
-                {
-                    if (first_non_empty < i)
-                        res_column->insertMany(field, i - first_non_empty);
-                    if (trivial_default)
-                        res_column->insertDefault();
-                    else
-                        result_type.insertDefaultInto(*res_column);
-
-                    first_non_empty = i + 1;
-                }
-
-                pos = end_of_array;
-            }
-
-            if (first_non_empty < offsets.size())
-                res_column->insertMany(field, offsets.size() - first_non_empty);
-
+            res_column->insertMany(const_column->getField(), offsets.size());
             res_ptr = std::move(res_column);
             return;
         }
 
-        if (executeMinOrMaxFindExtreme<UInt8>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt16>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int8>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int16>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<UInt256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Int256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Float32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Float64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal32>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal64>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal128>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<Decimal256>(mapped, offsets, result_type, res_ptr)
-            || executeMinOrMaxFindExtreme<DateTime64>(mapped, offsets, result_type, res_ptr))
+        if (executeMinOrMaxNumeric<UInt8>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<UInt16>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<UInt32>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<UInt64>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int8>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int16>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int32>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int64>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<UInt128>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<UInt256>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int128>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Int256>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Float32>(mapped, offsets, res_ptr)
+            || executeMinOrMaxNumeric<Float64>(mapped, offsets, res_ptr))
             return;
 
         MutableColumnPtr res_column = mapped->cloneEmpty();
@@ -349,10 +254,7 @@ struct ArrayAggregateImpl
             /// Array is empty
             if (start_of_array == end_of_array)
             {
-                if (trivial_default)
-                    res_column->insertDefault();
-                else
-                    result_type.insertDefaultInto(*res_column);
+                res_column->insertDefault();
                 continue;
             }
 
@@ -379,105 +281,22 @@ struct ArrayAggregateImpl
         res_ptr = std::move(res_column);
     }
 
-    /// Integers are multiplied in `Float64`, the result type, because their product could overflow.
-    /// Decimals are multiplied exactly, like with `*`, so that the product is not rounded at each step.
     template <typename Element>
-    static bool executeProduct(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
+    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
-        using ColVecType = ColumnVectorOrDecimal<Element>;
-        /// The decimal type of the sum, which is wide enough for the product of a few decimals.
-        using DecimalProduct = ArrayAggregateResult<Element, AggregateOperation::sum>;
-
-        const ColumnConst * column_const = nullptr;
-        const ColVecType * column = checkAndGetColumn<ColVecType>(&*mapped);
-        if (!column)
-        {
-            column_const = checkAndGetColumnConst<ColVecType>(&*mapped);
-            if (!column_const)
-                return false;
-            column = checkAndGetColumn<ColVecType>(&column_const->getDataColumn());
-        }
-
-        const auto & data = column->getData();
-        auto get_value = [&](size_t row)
-        {
-            if constexpr (is_decimal<Element>)
-                return static_cast<typename DecimalProduct::NativeType>(data[row].value);
-            else
-                return static_cast<Float64>(data[row]);
-        };
-
-        auto product_of = [&](size_t size, auto && get_element) -> Float64
-        {
-            auto product = get_element(0);
-            for (size_t j = 1; j < size; ++j)
-            {
-                if constexpr (is_decimal<Element>)
-                    product = multiplyDecimalValues(product, get_element(j));
-                else
-                    product *= get_element(j);
-            }
-
-            if constexpr (is_decimal<Element>)
-            {
-                const size_t result_scale = column->getScale() * size;
-                if (unlikely(result_scale > DecimalUtils::max_precision<DecimalProduct>))
-                    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
-                                    result_scale, DecimalUtils::max_precision<DecimalProduct>);
-
-                return DecimalUtils::convertTo<Float64>(DecimalProduct(product), static_cast<UInt32>(result_scale));
-            }
-            else if constexpr (!is_floating_point<Element>)
-            {
-                /// A product of integers is NaN only if it reached infinity before a zero element, so it is exactly zero.
-                if (isNaN(product))
-                    return 0.0;
-                /// A product of integers is never `-0`, unlike a product of `Float64`.
-                return product + 0.0;
-            }
-            else
-            {
-                return product;
-            }
-        };
-
-        auto res_column = ColumnFloat64::create(offsets.size());
-        auto & res = res_column->getData();
-
-        const auto const_value = column_const ? get_value(0) : decltype(get_value(0)){};
-
-        size_t pos = 0;
-        for (size_t i = 0; i < offsets.size(); ++i)
-        {
-            const size_t size = offsets[i] - pos;
-
-            /// The product of an empty array is 0.
-            if (size == 0)
-                res[i] = 0;
-            else if (column_const)
-                res[i] = product_of(size, [&](size_t) { return const_value; });
-            else
-                res[i] = product_of(size, [&](size_t j) { return get_value(pos + j); });
-
-            pos = offsets[i];
-        }
-
-        res_ptr = std::move(res_column);
-        return true;
-    }
-
-    template <typename Element>
-    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
-    {
-        /// Min, Max and Product are implemented in different functions
-        static_assert(aggregate_operation == AggregateOperation::sum || aggregate_operation == AggregateOperation::average);
+        /// Min and Max are implemented in a different function
+        static_assert(aggregate_operation != AggregateOperation::min && aggregate_operation != AggregateOperation::max);
         using ResultType = ArrayAggregateResult<Element, aggregate_operation>;
         using ColVecType = ColumnVectorOrDecimal<Element>;
         using ColVecResultType = ColumnVectorOrDecimal<ResultType>;
 
-        /// For average of array we return Float64 as result, but we want to keep precision
+        /// For average and product of array we return Float64 as result, but we want to keep precision
         /// so we convert to Float64 as last step, but intermediate value is represented as result of sum operation
-        using AggregationType = ArrayAggregateResult<Element, AggregateOperation::sum>;
+        static constexpr bool is_average_or_product_operation = aggregate_operation == AggregateOperation::average ||
+            aggregate_operation == AggregateOperation::product;
+        using SummAggregationType = ArrayAggregateResult<Element, AggregateOperation::sum>;
+
+        using AggregationType = std::conditional_t<is_average_or_product_operation, SummAggregationType, ResultType>;
 
         const ColVecType * column = checkAndGetColumn<ColVecType>(&*mapped);
 
@@ -503,16 +322,9 @@ struct ArrayAggregateImpl
             size_t pos = 0;
             for (size_t i = 0; i < offsets.size(); ++i)
             {
-                const size_t array_size = offsets[i] - pos;
-
-                if (array_size == 0)
-                {
-                    res[i] = {};
-                    continue;
-                }
-
                 if constexpr (aggregate_operation == AggregateOperation::sum)
                 {
+                    size_t array_size = offsets[i] - pos;
                     /// Just multiply the value by array size.
                     res[i] = x * static_cast<ResultType>(array_size);
                 }
@@ -525,6 +337,39 @@ struct ArrayAggregateImpl
                     else
                     {
                         res[i] = static_cast<ResultType>(x);
+                    }
+                }
+                else if constexpr (aggregate_operation == AggregateOperation::product)
+                {
+                    size_t array_size = offsets[i] - pos;
+                    AggregationType product = x;
+
+                    if constexpr (is_decimal<Element>)
+                    {
+                        using T = decltype(x.value);
+                        T x_val = x.value;
+
+                        for (size_t array_index = 1; array_index < array_size; ++array_index)
+                        {
+                            T product_val = product.value;
+
+                            if (common::mulOverflow(x_val, product_val, product.value))
+                                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+                        }
+
+                        auto result_scale = column_typed->getScale() * array_size;
+                        if (unlikely(result_scale > DecimalUtils::max_precision<AggregationType>))
+                            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
+                                            result_scale, DecimalUtils::max_precision<AggregationType>);
+
+                        res[i] = DecimalUtils::convertTo<ResultType>(product, static_cast<UInt32>(result_scale));
+                    }
+                    else
+                    {
+                        for (size_t array_index = 1; array_index < array_size; ++array_index)
+                            product = product * x;
+
+                        res[i] = static_cast<ResultType>(product);
                     }
                 }
 
@@ -568,7 +413,27 @@ struct ArrayAggregateImpl
             {
                 auto element = data[pos];
 
-                aggregate_value += static_cast<AggregationType>(element);
+                if constexpr (aggregate_operation == AggregateOperation::sum ||
+                            aggregate_operation == AggregateOperation::average)
+                {
+                    aggregate_value += static_cast<AggregationType>(element);
+                }
+                else if constexpr (aggregate_operation == AggregateOperation::product)
+                {
+                    if constexpr (is_decimal<Element>)
+                    {
+                        using AggregateValueDecimalUnderlyingValue = decltype(aggregate_value.value);
+                        AggregateValueDecimalUnderlyingValue current_aggregate_value = aggregate_value.value;
+                        AggregateValueDecimalUnderlyingValue element_value = static_cast<AggregateValueDecimalUnderlyingValue>(element.value);
+
+                        if (common::mulOverflow(current_aggregate_value, element_value, aggregate_value.value))
+                            throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+                    }
+                    else
+                    {
+                        aggregate_value *= static_cast<AggregationType>(element);
+                    }
+                }
 
                 ++count;
             }
@@ -577,12 +442,23 @@ struct ArrayAggregateImpl
             {
                 if constexpr (is_decimal<Element>)
                 {
-                    res[i] = DecimalUtils::convertTo<ResultType>(aggregate_value, column->getScale()) / static_cast<ResultType>(count);
+                    aggregate_value = aggregate_value / AggregationType(count);
+                    res[i] = DecimalUtils::convertTo<ResultType>(aggregate_value, column->getScale());
                 }
                 else
                 {
                     res[i] = static_cast<ResultType>(aggregate_value) / static_cast<ResultType>(count);
                 }
+            }
+            else if constexpr (aggregate_operation == AggregateOperation::product && is_decimal<Element>)
+            {
+                auto result_scale = column->getScale() * count;
+
+                if (unlikely(result_scale > DecimalUtils::max_precision<AggregationType>))
+                    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
+                                    result_scale, DecimalUtils::max_precision<AggregationType>);
+
+                res[i] = DecimalUtils::convertTo<ResultType>(aggregate_value, static_cast<UInt32>(result_scale));
             }
             else
             {
@@ -594,44 +470,15 @@ struct ArrayAggregateImpl
         return true;
     }
 
-    static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped, const DataTypePtr & result_type)
+    static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
     {
-        IColumn::OffsetsView offsets = array.getOffsets();
+        const IColumn::Offsets & offsets = array.getOffsets();
         ColumnPtr res;
 
         if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)
         {
-            executeMinOrMax(mapped, offsets, *result_type, res);
+            executeMinOrMax(mapped, offsets, res);
             return res;
-        }
-        else if constexpr (aggregate_operation == AggregateOperation::product)
-        {
-            if (executeProduct<UInt8>(mapped, offsets, res) ||
-                executeProduct<UInt16>(mapped, offsets, res) ||
-                executeProduct<UInt32>(mapped, offsets, res) ||
-                executeProduct<UInt64>(mapped, offsets, res) ||
-                executeProduct<UInt128>(mapped, offsets, res) ||
-                executeProduct<UInt256>(mapped, offsets, res) ||
-                executeProduct<UInt512>(mapped, offsets, res) ||
-                executeProduct<Int8>(mapped, offsets, res) ||
-                executeProduct<Int16>(mapped, offsets, res) ||
-                executeProduct<Int32>(mapped, offsets, res) ||
-                executeProduct<Int64>(mapped, offsets, res) ||
-                executeProduct<Int128>(mapped, offsets, res) ||
-                executeProduct<Int256>(mapped, offsets, res) ||
-                executeProduct<Int512>(mapped, offsets, res) ||
-                executeProduct<BFloat16>(mapped, offsets, res) ||
-                executeProduct<Float32>(mapped, offsets, res) ||
-                executeProduct<Float64>(mapped, offsets, res) ||
-                executeProduct<Decimal32>(mapped, offsets, res) ||
-                executeProduct<Decimal64>(mapped, offsets, res) ||
-                executeProduct<Decimal128>(mapped, offsets, res) ||
-                executeProduct<Decimal256>(mapped, offsets, res) ||
-                executeProduct<Decimal512>(mapped, offsets, res) ||
-                executeProduct<DateTime64>(mapped, offsets, res))
-            {
-                return res;
-            }
         }
         else
         {
@@ -641,14 +488,12 @@ struct ArrayAggregateImpl
                 executeType<UInt64>(mapped, offsets, res) ||
                 executeType<UInt128>(mapped, offsets, res) ||
                 executeType<UInt256>(mapped, offsets, res) ||
-                executeType<UInt512>(mapped, offsets, res) ||
                 executeType<Int8>(mapped, offsets, res) ||
                 executeType<Int16>(mapped, offsets, res) ||
                 executeType<Int32>(mapped, offsets, res) ||
                 executeType<Int64>(mapped, offsets, res) ||
                 executeType<Int128>(mapped, offsets, res) ||
                 executeType<Int256>(mapped, offsets, res) ||
-                executeType<Int512>(mapped, offsets, res) ||
                 executeType<BFloat16>(mapped, offsets, res) ||
                 executeType<Float32>(mapped, offsets, res) ||
                 executeType<Float64>(mapped, offsets, res) ||
@@ -656,7 +501,6 @@ struct ArrayAggregateImpl
                 executeType<Decimal64>(mapped, offsets, res) ||
                 executeType<Decimal128>(mapped, offsets, res) ||
                 executeType<Decimal256>(mapped, offsets, res) ||
-                executeType<Decimal512>(mapped, offsets, res) ||
                 executeType<DateTime64>(mapped, offsets, res))
             {
                 return res;

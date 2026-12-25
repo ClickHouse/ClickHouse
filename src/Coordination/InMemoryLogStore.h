@@ -37,8 +37,6 @@ public:
 
     bool compact(uint64_t last_log_index) override;
 
-    bool discard_all(uint64_t last_log_index) override;
-
     bool flush() override { return true; }
 
     bool is_conf(uint64_t index) override;
