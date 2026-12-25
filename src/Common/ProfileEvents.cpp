@@ -238,6 +238,7 @@
     M(EncryptionHeaderCacheMisses, "Number of times encryption header bytes were not found in the encryption header cache, so they were read from the source.", ValueType::Number) \
     M(QueryCacheHits, "Number of times a query result has been found in the query cache (and query computation was avoided). Counts the query cache as a whole: a miss in memory followed by a hit in the query cache on disk is one hit. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheMisses, "Number of times a query result has not been found in the query cache (and required query computation). Counts the query cache as a whole: a query is a miss only if it was found in neither the in-memory nor the on-disk backend. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
+    M(QueryCacheWaits, "Number of waits for a concurrent query to populate the query result cache, including retries after failures.", ValueType::Number) \
     M(QueryCacheOnDiskHits, "Number of times a query result has been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheHits. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheOnDiskMisses, "Number of times a query result has not been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheMisses. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheOnDiskReadBytes, "Number of serialized (compressed) bytes read from the query cache on disk.", ValueType::Bytes) \
@@ -706,6 +707,10 @@
     M(ColumnsCacheMisses, "Number of times a deserialized column was not found in the columns cache.", ValueType::Number) \
     M(ColumnsCacheEvictedBytes, "Number of bytes evicted from the columns cache.", ValueType::Bytes) \
     M(ColumnsCacheEvictedEntries, "Number of entries evicted from the columns cache.", ValueType::Number) \
+    M(ColumnsCacheFillWaits, "Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.", ValueType::Number) \
+    M(ColumnsCacheFillWaitMicroseconds, "Time spent waiting for another read to write stripes to the columns cache.", ValueType::Microseconds) \
+    M(ColumnsCacheFillWaitTimeouts, "Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.", ValueType::Number) \
+    M(ColumnsCacheRedundantWrites, "Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.", ValueType::Number) \
     M(LoadedPrimaryIndexFiles, "Number of primary index files loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexRows, "Number of rows of primary key loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexBytes, "Number of rows of primary key loaded.", ValueType::Bytes) \
@@ -1454,6 +1459,7 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperCreateRequest, "Number of create requests", ValueType::Number) \
     M(KeeperRemoveRequest, "Number of remove requests", ValueType::Number) \
     M(KeeperSetRequest, "Number of set requests", ValueType::Number) \
+    M(KeeperIncrementRequest, "Number of increment requests", ValueType::Number) \
     M(KeeperReconfigRequest, "Number of reconfig requests", ValueType::Number) \
     M(KeeperCheckRequest, "Number of check requests", ValueType::Number) \
     M(KeeperMultiRequest, "Number of multi requests", ValueType::Number) \
