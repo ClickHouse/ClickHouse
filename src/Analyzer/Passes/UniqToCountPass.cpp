@@ -10,7 +10,6 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -21,6 +20,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 distributed_group_by_no_merge;
+    extern const SettingsBool enable_streaming_queries;
     extern const SettingsBool optimize_uniq_to_count;
 }
 
@@ -217,8 +217,8 @@ public:
             if (!subquery_node->hasGroupBy())
                 return false;
 
-            /// An aggregation over a stream without an end emits a key more than once: once per window, or once per change.
-            if (isUnboundedStream(subquery_node->getJoinTreeNodeTyped()))
+            /// An aggregation over a stream emits a key more than once, and only the plan tells whether the subquery reads a stream.
+            if (getSettings()[Setting::enable_streaming_queries])
                 return false;
 
             /// These modifiers emit rows beyond one per group - the super-aggregate "total" rows -

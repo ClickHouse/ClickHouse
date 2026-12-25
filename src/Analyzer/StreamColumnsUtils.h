@@ -20,9 +20,6 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
 /// Returns the settings of the stream that table_expression reads, or nothing if it reads no stream.
 std::optional<StreamSettings> tryGetStreamSettings(const TableExpressionNodePtr & table_expression);
 
-/// Returns whether the rows of table_expression come from a stream without an end, also through a subquery or a union.
-bool isUnboundedStream(const TableExpressionNodePtr & table_expression);
-
 /// Throws if subquery_node, a query or a union whose rows have stream columns, has a column with the name of a stream column.
 void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns);
 

@@ -96,29 +96,6 @@ std::optional<StreamSettings> tryGetStreamSettingsOfFirst(const QueryTreeNodes &
     return std::nullopt;
 }
 
-bool isUnboundedStreamOfTable(const TableExpressionNodePtr & table_expression)
-{
-    const auto stream_settings = tryGetStreamSettingsOfTable(table_expression);
-    return stream_settings && stream_settings->subscribe_for_updates;
-}
-
-bool isUnboundedStreamOfQuery(const QueryNode & query_node)
-{
-    if (query_node.getJoinTreeNode())
-        return isUnboundedStream(query_node.getJoinTreeNodeTyped());
-
-    return false;
-}
-
-bool isUnboundedStreamOfAny(const QueryTreeNodes & table_expressions)
-{
-    for (const auto & table_expression : table_expressions)
-        if (isUnboundedStream(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
-            return true;
-
-    return false;
-}
-
 }
 
 std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNodePtr & node)
@@ -170,24 +147,6 @@ std::optional<StreamSettings> tryGetStreamSettings(const TableExpressionNodePtr 
         return tryGetStreamSettingsOfFirst(cross_join_node->getTableExpressions());
 
     return std::nullopt;
-}
-
-bool isUnboundedStream(const TableExpressionNodePtr & table_expression)
-{
-    if (table_expression->as<TableNode>() || table_expression->as<TableFunctionNode>())
-        return isUnboundedStreamOfTable(table_expression);
-    else if (const auto * query_node = table_expression->as<QueryNode>())
-        return isUnboundedStreamOfQuery(*query_node);
-    else if (const auto * union_node = table_expression->as<UnionNode>())
-        return isUnboundedStreamOfAny(union_node->getQueries().getNodes());
-    else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
-        return isUnboundedStream(array_join_node->getTableExpressionNodeTyped());
-    else if (const auto * join_node = table_expression->as<JoinNode>())
-        return isUnboundedStreamOfAny({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
-    else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
-        return isUnboundedStreamOfAny(cross_join_node->getTableExpressions());
-
-    return false;
 }
 
 void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns)
