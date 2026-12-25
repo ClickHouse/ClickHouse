@@ -1,3 +1,4 @@
+#include <Access/Common/AccessFlags.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -80,9 +81,13 @@ class FunctionAiSimilarity final : public IFunction
 public:
     static constexpr auto name = "aiSimilarity";
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionAiSimilarity>(context); }
+    static FunctionPtr create(ContextPtr context)
+    {
+        context->checkAccess(AccessType::aiSimilarity);
+        return std::make_shared<FunctionAiSimilarity>(context);
+    }
 
-    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_) {}
+    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_) { FunctionBaseAI::throwIfBackgroundExpression(context); }
 
     String getName() const override { return name; }
     bool isVariadic() const override { return true; }
@@ -121,6 +126,9 @@ public:
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        /// Before resolving the credentials: their validation errors must not reveal a named collection.
+        FunctionBaseAI::checkHasUser(getContext());
+
         const auto & settings = getContext()->getSettingsRef();
         auto params = FunctionBaseAI::resolveAIParams(
             getContext(), arguments, FunctionBaseAI::embeddingParams(), settings[Setting::ai_function_embedding_default_credentials]);
@@ -134,7 +142,7 @@ public:
             getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "AI provider '{}' does not support embeddings", params.collection.provider);
+                "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
         if (input_rows_count == 0)
             return result_type->createColumn();

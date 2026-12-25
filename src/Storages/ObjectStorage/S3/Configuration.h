@@ -111,15 +111,14 @@ public:
 
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return url.storage_name; }
+    std::vector<String> getNamedCollectionDestinationKeys() const override { return {"url", "metadata_service"}; }
     std::string getNamespaceType() const override { return namespace_name; }
-
-    bool supportsFullyQualifiedPaths() const override { return isDataLakeConfiguration(); }
 
     const S3::S3AuthSettings & getAuthSettings() const { return s3_settings->auth_settings; }
 
     Path getRawPath() const override { return url.key; }
     void setRawPath(const Path & path) override { url.key = path.path; }
-    const String & getRawURI() const override { return url.uri_str; }
+    [[nodiscard]] String getRawURI() const override { return String(std::string_view(url.uri_str)); }
 
     const Paths & getPaths() const override { return keys; }
     void setPaths(const Paths & paths) override
@@ -129,7 +128,6 @@ public:
 
     String getNamespace() const override { return url.bucket; }
     String getDataSourceDescription() const override;
-    String getDataSourceDescriptionForNamespace(const String & object_namespace) const override;
     StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
     bool isArchive() const override { return url.archive_pattern.has_value(); }

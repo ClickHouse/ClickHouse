@@ -159,7 +159,8 @@ BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextP
         }
     }
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, /*throw_unknown_collection=*/ true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(
+            args, context, /*destination_keys=*/ {"base_url", "storage_api_url", "token_url"}, /*throw_unknown_collection=*/ true, nullptr, table_id))
     {
         configuration = fromNamedCollection(*named_collection);
         /// A collection resolved, so the first argument is the collection name identifier.
@@ -227,7 +228,7 @@ void BigQueryConfiguration::checkHeaders(const ContextPtr & context) const
         headers.emplace_back("Authorization", "Bearer " + access_token);
     if (!billing_project.empty())
         headers.emplace_back("X-Goog-User-Project", billing_project);
-    context->getHTTPHeaderFilter().checkHeaders(headers);
+    context->getHTTPHeaderFilter().checkAndNormalizeHeaders(headers);
 }
 
 }

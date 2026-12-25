@@ -1,11 +1,9 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 
 #include <algorithm>
-#include <array>
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
@@ -24,7 +22,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
-    extern const int UNKNOWN_FORMAT_VERSION;
     extern const int INCORRECT_DATA;
 }
 
@@ -44,9 +41,6 @@ constexpr auto KEY_STRING_SERIALIZATION_VERSION = "string";
 constexpr auto KEY_NULLABLE_SERIALIZATION_VERSION = "nullable";
 constexpr auto KEY_MAP_SERIALIZATION_VERSION = "map";
 constexpr auto KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES = "propagate_types_serialization_versions_to_nested_types";
-constexpr auto KEY_MISSING_COLUMNS = "missing_columns";
-constexpr auto KEY_MISSING_COL_NAME = "name";
-constexpr auto KEY_MISSING_COL_TYPE = "type";
 
 void writeJSONKey(std::string_view key, WriteBuffer & out)
 {
@@ -263,46 +257,18 @@ void SerializationInfo::serialializeKindStackBinary(WriteBuffer & out) const
     }
 }
 
-/// The order in which the kinds wrap each other, innermost first: `ColumnSparse` can sit inside
-/// `ColumnReplicated` but not the other way round (see `removeSpecialRepresentations`), and nothing
-/// wraps a `ColumnBLOB`. Not the order of the enum, whose values are part of the Native format.
-static constexpr std::array canonical_kind_order
+void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
 {
-    ISerialization::Kind::DEFAULT,
-    ISerialization::Kind::SPARSE,
-    ISerialization::Kind::REPLICATED,
-    ISerialization::Kind::DETACHED,
-};
-
-void SerializationInfo::checkKindStack(ISerialization::KindSet allowed_kinds) const
-{
-    if (kind_stack.empty() || kind_stack.front() != ISerialization::Kind::DEFAULT)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Serialization kind stack must start with Default");
-
-    /// A stack describes nested wrappers, so it must be a subsequence of the canonical order — and
-    /// therefore free of repeats. Any other stack is a layout no writer builds and nothing unwraps.
-    auto expected = canonical_kind_order.begin();
-
-    for (auto kind : kind_stack)
-    {
-        if (!allowed_kinds.contains(kind))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Unexpected serialization kind {} in the received data",
-                ISerialization::kindToString(kind));
-
-        expected = std::find(expected, canonical_kind_order.end(), kind);
-        if (expected == canonical_kind_order.end())
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Serialization kind {} is out of order in a kind stack",
-                ISerialization::kindToString(kind));
-
-        ++expected;
-    }
+    readKindStacksBinary(in);
+    checkKindStacks(allowed_kinds);
 }
 
-void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
+void SerializationInfo::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    ISerialization::checkKindStack(kind_stack, allowed_kinds);
+}
+
+void SerializationInfo::readKindStacksBinary(ReadBuffer & in)
 {
     UInt8 type = 0;
     readBinary(type, in);
@@ -332,7 +298,7 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerializati
             size_t num_kinds = 0;
             readVarUInt(num_kinds, in);
             /// Refuse an impossible peer-declared count before reading that many kinds;
-            /// `checkKindStack` rejects the same stacks afterwards by their shape.
+            /// `checkKindStacks` rejects the same stacks afterwards by their shape.
             if (num_kinds > magic_enum::enum_count<ISerialization::Kind>())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too many serialization kinds in a kind stack: {}", num_kinds);
 
@@ -350,8 +316,6 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerializati
             break;
         }
     }
-
-    checkKindStack(allowed_kinds);
 }
 
 void SerializationInfo::writeJSONFields(WriteBuffer & out, const String * name) const
@@ -516,36 +480,7 @@ MergeTreeSerializationInfoVersion SerializationInfoByName::getVersion() const
 
 bool SerializationInfoByName::needsPersistence() const
 {
-    return !empty() || !missing_columns.empty() || getVersion() > MergeTreeSerializationInfoVersion::BASIC;
-}
-
-bool SerializationInfoByName::isMissingColumn(const String & name) const
-{
-    return getMissingColumnInfo(name) != nullptr;
-}
-
-void SerializationInfoByName::setMissingColumns(MissingColumns columns)
-{
-    chassert(columns.empty() || settings.version >= MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
-    std::sort(columns.begin(), columns.end());
-    auto duplicate = std::adjacent_find(columns.begin(), columns.end(), [](const auto & lhs, const auto & rhs)
-    {
-        return lhs.name == rhs.name;
-    });
-    if (duplicate != columns.end())
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Duplicate missing column '{}' in serialization infos", duplicate->name);
-    missing_columns = std::move(columns);
-}
-
-const SerializationInfoByName::MissingColumnInfo * SerializationInfoByName::getMissingColumnInfo(const String & name) const
-{
-    /// missing_columns is sorted by name, use binary search
-    auto it = std::lower_bound(
-        missing_columns.begin(), missing_columns.end(), name,
-        [](const MissingColumnInfo & info, const String & n) { return info.name < n; });
-    if (it != missing_columns.end() && it->name == name)
-        return &(*it);
-    return nullptr;
+    return !empty() || getVersion() > MergeTreeSerializationInfoVersion::BASIC;
 }
 
 void SerializationInfoByName::writeJSON(WriteBuffer & out) const
@@ -598,29 +533,6 @@ void SerializationInfoByName::writeJSON(WriteBuffer & out) const
         writeChar('}', out);
     }
 
-    if (version >= MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS && !missing_columns.empty())
-    {
-        writeChar(',', out);
-        writeJSONKey(KEY_MISSING_COLUMNS, out);
-        writeChar('[', out);
-
-        /// missing_columns is kept sorted by name for deterministic checksums.
-        bool first_missing = true;
-        for (const auto & mc : missing_columns)
-        {
-            if (!first_missing)
-                writeChar(',', out);
-            first_missing = false;
-
-            writeChar('{', out);
-            writeJSONKeyValue(KEY_MISSING_COL_NAME, mc.name, out);
-            writeChar(',', out);
-            writeJSONKeyValue(KEY_MISSING_COL_TYPE, mc.type_name, out);
-            writeChar('}', out);
-        }
-        writeChar(']', out);
-    }
-
     writeChar(',', out);
     writeJSONKeyValue(KEY_VERSION, static_cast<size_t>(version), out);
     writeChar('}', out);
@@ -631,7 +543,6 @@ SerializationInfoByName SerializationInfoByName::clone() const
     SerializationInfoByName res(settings);
     for (const auto & [name, info] : *this)
         res.emplace(name, info->clone());
-    res.missing_columns = missing_columns;
     return res;
 }
 
@@ -643,21 +554,17 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
     if (!object->has(KEY_VERSION))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Missed version of serialization infos");
 
-    /// A version or a field this server does not know about means the part was written by a newer
-    /// server, not that the part is corrupted: report it as `UNKNOWN_FORMAT_VERSION`, so that callers
-    /// (`RESTORE`, in particular) can tell "too new to read" apart from "damaged".
     MergeTreeSerializationInfoVersion version = MergeTreeSerializationInfoVersion::BASIC;
     {
         auto version_value = static_cast<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(object->getValue<size_t>(KEY_VERSION));
         auto maybe_enum = magic_enum::enum_cast<MergeTreeSerializationInfoVersion>(version_value);
         if (!maybe_enum)
-            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version of serialization infos ({})", version_value);
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown version of serialization infos ({})", version_value);
         version = *maybe_enum;
     }
 
     Poco::JSON::Array::Ptr columns_array;
     Poco::JSON::Object::Ptr type_versions_obj;
-    Poco::JSON::Array::Ptr missing_columns_array;
     bool propagate_types_serialization_versions_to_nested_types = false;
     for (const auto & [key, value] : *object)
     {
@@ -677,13 +584,9 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         {
             propagate_types_serialization_versions_to_nested_types = value.extract<bool>();
         }
-        else if (version >= MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS && key == KEY_MISSING_COLUMNS)
-        {
-            missing_columns_array = value.extract<Poco::JSON::Array::Ptr>();
-        }
         else
         {
-            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unexpected field '{}' in MergeTreeSerializationInfo JSON", key);
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected field '{}' in MergeTreeSerializationInfo JSON", key);
         }
     }
 
@@ -707,26 +610,26 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeStringSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
                 string_serialization_version = *maybe_enum;
             }
             else if (type_name == KEY_NULLABLE_SERIALIZATION_VERSION)
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeNullableSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
                 nullable_serialization_version = *maybe_enum;
             }
             else if (type_name == KEY_MAP_SERIALIZATION_VERSION)
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeMapSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
                 map_serialization_version = *maybe_enum;
             }
             else
             {
-                throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown field '{}' in types_serialization_versions", type_name);
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown field '{}' in types_serialization_versions", type_name);
             }
         }
     }
@@ -765,31 +668,19 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
             auto info = it->second->createSerializationInfo(infos.settings);
             info->fromJSON(*elem_object);
+
+            try
+            {
+                info->checkKindStacks(SerializationInfo::persistent_kinds);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While checking serialization info of column '{}'", name);
+                throw;
+            }
+
             infos.emplace(name, std::move(info));
         }
-    }
-
-    if (missing_columns_array)
-    {
-        MissingColumns missing_columns;
-        missing_columns.reserve(missing_columns_array->size());
-        const auto physical_column_names = columns.getNameSet();
-        for (const auto & elem : *missing_columns_array)
-        {
-            const auto & elem_object = elem.extract<Poco::JSON::Object::Ptr>();
-            for (const auto & [key, _] : *elem_object)
-                if (key != KEY_MISSING_COL_NAME && key != KEY_MISSING_COL_TYPE)
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected field '{}' in missing_columns entry", key);
-
-            MissingColumnInfo mc;
-            mc.name = elem_object->getValue<String>(KEY_MISSING_COL_NAME);
-            mc.type_name = elem_object->getValue<String>(KEY_MISSING_COL_TYPE);
-            if (physical_column_names.contains(mc.name))
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Column '{}' is both physical and missing in serialization infos", mc.name);
-            DataTypeFactory::instance().get(mc.type_name);
-            missing_columns.push_back(std::move(mc));
-        }
-        infos.setMissingColumns(std::move(missing_columns));
     }
 
     return infos;

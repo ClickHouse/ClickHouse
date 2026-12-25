@@ -48,6 +48,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     DictionarySourcePtr source_ptr_,
     CacheDictionaryStoragePtr cache_storage_ptr_,
     CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+    ThreadPool & update_thread_pool_,
     CacheDictionaryConfiguration configuration_)
     : IDictionary(dict_id_)
     , dict_struct(dict_struct_)
@@ -56,6 +57,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     , update_queue(
         dict_id_.getNameForLogs(),
         update_queue_configuration_,
+        update_thread_pool_,
         [this](CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update)
         {
             update(unit_to_update);

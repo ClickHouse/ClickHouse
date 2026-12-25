@@ -1,0 +1,6 @@
+enable_analyzer = 0, merge_tree_table: (NOT_IMPLEMENTED)
+enable_analyzer = 0, log_table: (NOT_IMPLEMENTED)
+enable_analyzer = 0, no_such_table: (NOT_IMPLEMENTED)
+enable_analyzer = 1, merge_tree_table: (NOT_IMPLEMENTED)
+enable_analyzer = 1, log_table: (NOT_IMPLEMENTED)
+enable_analyzer = 1, no_such_table: (NOT_IMPLEMENTED)

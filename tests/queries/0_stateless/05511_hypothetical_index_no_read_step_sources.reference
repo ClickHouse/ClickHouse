@@ -1,0 +1,16 @@
+one table
+reason:       Table is empty, so there is no data to estimate a benefit
+ARRAY JOIN
+reason:       Table is empty, so there is no data to estimate a benefit
+a random order
+reason:       Table is empty, so there is no data to estimate a benefit
+a subquery
+reason:       Table is empty, so there is no data to estimate a benefit
+a join with a table function
+reason:       Table is empty, so there is no data to estimate a benefit
+a union with a constant
+reason:       Table is empty, so there is no data to estimate a benefit
+a union of two tables
+a join of two tables
+a table function
+no FROM

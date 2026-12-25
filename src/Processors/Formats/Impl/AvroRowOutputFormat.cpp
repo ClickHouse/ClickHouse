@@ -34,6 +34,7 @@
 #include <NodeImpl.hh>
 #include <Schema.hh>
 #include <Common/re2.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -112,6 +113,8 @@ AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(cons
 }
 AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path)
 {
+    checkStackSize();
+
     ++type_name_increment;
 
     switch (data_type->getTypeId())
@@ -645,14 +648,6 @@ static avro::Codec getCodec(const std::string & codec_name)
 #ifdef SNAPPY_CODEC_AVAILABLE
     if (codec_name == "snappy")
         return avro::Codec::SNAPPY_CODEC;
-#endif
-#ifdef BZIP2_CODEC_AVAILABLE
-    if (codec_name == "bzip2")
-        return avro::Codec::BZIP2_CODEC;
-#endif
-#ifdef XZ_CODEC_AVAILABLE
-    if (codec_name == "xz")
-        return avro::Codec::XZ_CODEC;
 #endif
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Avro codec {} is not available", codec_name);

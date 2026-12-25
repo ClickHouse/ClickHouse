@@ -53,6 +53,7 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    std::vector<String> getNamedCollectionDestinationKeys() const override { return {"url"}; }
 
     bool supportsPartialPathPrefix() const override { return false; }
 
@@ -62,7 +63,7 @@ public:
     /// Therefore in the below methods we use supports_partial_prefix=false.
     Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    const String & getRawURI() const override { return url; }
+    String getRawURI() const override { return url; }
 
     const Paths & getPaths() const override { return paths; }
     void setPaths(const Paths & paths_) override

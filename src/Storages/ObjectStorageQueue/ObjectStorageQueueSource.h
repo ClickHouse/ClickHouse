@@ -196,7 +196,6 @@ public:
         LoggerPtr log_,
         bool commit_once_processed_,
         bool is_direct_select_,
-        bool add_deduplication_info_,
         bool is_deduplication_v2_,
         IStreamingStorage & streaming_storage_);
 
@@ -235,8 +234,7 @@ public:
         UInt64 commit_id,
         time_t commit_time,
         time_t transaction_start_time_,
-        const std::string & exception_message = {},
-        const UnorderedSetWithMemoryTracking<String> & post_processing_failed_paths = {});
+        const std::string & exception_message = {});
 
 private:
     Chunk generateImpl();
@@ -275,8 +273,7 @@ private:
     const bool is_direct_select;
     IStreamingStorage & streaming_storage;
     const UInt64 cancel_epoch;
-    const bool add_deduplication_info;
-    /// Effective dedup: gates whether shutdown can abort mid-file.
+    /// The insert pipeline's deduplication mode controls both chunk tokens and mid-file cancellation.
     const bool is_deduplication_v2;
     time_t transaction_start_time;
 

@@ -11,7 +11,7 @@ namespace DB
 
 class StorageView final : public StorageWithCommonVirtualColumns
 {
-    static VirtualColumnsDescription createVirtuals();
+    static VirtualColumnsDescription createVirtuals(VirtualsMaterializationPlace place);
 
 public:
     StorageView(
@@ -19,7 +19,8 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool converts_query_result_to_columns_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
@@ -39,14 +40,6 @@ public:
 
     StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
 
-    /// A view whose query runs with privileges other than the invoker's (`SQL SECURITY DEFINER` or `NONE`)
-    /// can hide rows that the invoker must not see. Such a view is sealed: it is read through an opaque step,
-    /// so no optimization of the outer query can evaluate an outer expression on the rows the view drops,
-    /// or use an outer predicate to analyze the indexes of the tables behind it.
-    /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
-    /// or the invoker has a row policy on the view itself, so it stays transparent.
-    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
-
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
     StoragePtr tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const;
@@ -62,7 +55,7 @@ public:
         size_t num_streams) override;
 
     void drop() override;
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
+    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder) override;
 
     static void replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const NameToNameMap & parameter_values);
 
@@ -78,6 +71,12 @@ public:
 
 protected:
     bool is_parameterized_view;
+    /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
+      * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
+      * The virtual columns `_table` and `_database` are then the columns of the query of these names if it has them, as for a
+      * view whose columns are the ones of the query, so `read` adds them.
+      */
+    const bool converts_query_result_to_columns;
 };
 
 }
