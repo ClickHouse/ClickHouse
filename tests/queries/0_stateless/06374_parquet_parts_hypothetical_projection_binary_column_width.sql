@@ -20,9 +20,12 @@ CREATE TABLE t_parquet_whatif_binary_real AS t_parquet_whatif_binary_est;
 ALTER TABLE t_parquet_whatif_binary_real ADD PROJECTION p (SELECT a, b, v, s ORDER BY b)
 WITH SETTINGS (min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 110);
 
+-- Both tables get the rows from `numbers` in the same order: the writer samples the first row of a block, and reading the
+-- source table could change the order, for example with `force_primary_key_reverse_order`.
 INSERT INTO t_parquet_whatif_binary_est
 SELECT number, number, tuple(toBFloat16(1), repeat('x', if(number = 0, 1, 100))), repeat('y', if(number = 0, 100, 1)) FROM numbers(4);
-INSERT INTO t_parquet_whatif_binary_real SELECT * FROM t_parquet_whatif_binary_est;
+INSERT INTO t_parquet_whatif_binary_real
+SELECT number, number, tuple(toBFloat16(1), repeat('x', if(number = 0, 1, 100))), repeat('y', if(number = 0, 100, 1)) FROM numbers(4);
 
 CREATE HYPOTHETICAL PROJECTION p ON t_parquet_whatif_binary_est (SELECT a, b, v, s ORDER BY b)
 WITH SETTINGS (min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 110);
@@ -48,9 +51,12 @@ CREATE TABLE t_parquet_whatif_binary_real AS t_parquet_whatif_binary_est;
 ALTER TABLE t_parquet_whatif_binary_real ADD PROJECTION p (SELECT a, b, v, s ORDER BY b)
 WITH SETTINGS (min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 170);
 
+-- Both tables get the rows from `numbers` in the same order: the writer samples the first row of a block, and reading the
+-- source table could change the order, for example with `force_primary_key_reverse_order`.
 INSERT INTO t_parquet_whatif_binary_est
 SELECT number, number, tuple(toBFloat16(1), repeat('x', if(number = 0, 1, 100))), repeat('y', if(number = 0, 100, 1)) FROM numbers(2);
-INSERT INTO t_parquet_whatif_binary_real SELECT * FROM t_parquet_whatif_binary_est;
+INSERT INTO t_parquet_whatif_binary_real
+SELECT number, number, tuple(toBFloat16(1), repeat('x', if(number = 0, 1, 100))), repeat('y', if(number = 0, 100, 1)) FROM numbers(2);
 
 CREATE HYPOTHETICAL PROJECTION p ON t_parquet_whatif_binary_est (SELECT a, b, v, s ORDER BY b)
 WITH SETTINGS (min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 170);
