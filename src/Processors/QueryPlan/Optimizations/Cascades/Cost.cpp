@@ -184,8 +184,11 @@ static Cost fullReadCost(const CostInputs & inputs)
 static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & inputs)
 {
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
-    if (!aggregating_step || !aggregating_step->getParams().keys.empty() || aggregating_step->canUseRadixUniqExact())
+    if (!aggregating_step || aggregating_step->isGroupingSets() || aggregating_step->canUseRadixUniqExact())
         return {0, 0};
+    /// The input has states and not the arguments, and the merge inserts the values of these states.
+    if (aggregating_step->getParams().only_merge)
+        return {estimateDistinctValuesInStates(*aggregating_step->getInputHeaders().front(), inputStats(inputs, 0)), 0};
     auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
     return {values, aggregating_step->getFinal() ? bytes : 0};
 }
