@@ -744,7 +744,7 @@ ColumnPtr hashTupleKeys(const TupleElementsRows & elements, size_t rows)
         const auto * nullable_element = typeid_cast<const ColumnNullable *>(element.column.get());
         std::optional<NullMapView> null_map;
         if (nullable_element)
-            null_map = nullable_element->getNullMapData();
+            null_map = nullable_element->tryGetNullMapData();
         const IColumn & element_keys = nullable_element ? nullable_element->getNestedColumn() : *element.column;
 
         forEachColumnHashBatch<TupleElementHashPolicy>(
