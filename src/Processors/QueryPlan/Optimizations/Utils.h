@@ -17,6 +17,7 @@ namespace DB
 
 class ActionsDAG;
 class ReadFromMergeTree;
+class SortingStep;
 
 struct IDescriptionHolder
 {
@@ -144,6 +145,15 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
 
 /// the `ReadFromMergeTree` at the end of a chain of single-child steps, or nullptr
 const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node);
+
+/// with parallel replicas each replica keeps only its own top-n, and with read in order the second pass of
+/// `optimizeReadInOrder` reads only the rows the limit keeps anyway
+[[nodiscard]] bool shouldSkipTopKAboveMergeTreeInput(
+    QueryPlan::Node & input_node,
+    const SortingStep & sort_step,
+    const SortDescription & description,
+    size_t limit,
+    const Optimization::ExtraSettings & settings);
 
 struct NoOp
 {
