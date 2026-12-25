@@ -93,6 +93,13 @@ public:
       */
     virtual std::optional<String> getParallelReplicasReadID() const { return std::nullopt; }
 
+    /** The storage that a replica given the call would read now, looked up by name as the replica does and
+      * bypassing the per-query storage cache, or null if there is none. Implemented by a function with a
+      * `getParallelReplicasReadID`: the initiator compares it with the storage the call resolved to, because a
+      * rename, an `EXCHANGE TABLES` or a `DROP` after the resolution would make the replicas read another table.
+      */
+    virtual StoragePtr tryGetParallelReplicasReadStorage(const ContextPtr & /*context*/) const { return nullptr; }
+
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
 

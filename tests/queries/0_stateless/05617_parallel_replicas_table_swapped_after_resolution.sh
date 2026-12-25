@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-replicated-database, no-ordinary-database, no-fasttest
 # Tag no-replicated-database: a Replicated database refuses a non-APPEND refreshable materialized view over a plain MergeTree table.
-# Tag no-fasttest: each of the nine swap cases holds a read for 3 seconds, too slow for the fast test (~30s).
+# Tag no-fasttest: each of the ten swap cases holds a read for 3 seconds, too slow for the fast test (~30s).
 
 # A query reads the tables it resolved. When one of them is exchanged or dropped before the query is planned, the replicas
 # would look up another table or none by its name, so the query is read without parallel replicas.
@@ -84,6 +84,21 @@ for query in "SELECT sum(x) FROM $JOIN WHERE $HOLD" "$IN_QUERY AND $HOLD" "SELEC
 done
 read_during_swap "$IN_QUERY AND $HOLD" "$CUSTOM_KEY" "$CREATE_TABLES" "EXCHANGE TABLES a AND b"
 
+# A `timeSeries*` table function is looked up again by each replica: the external samples table of the `TimeSeries` table.
+# Qualified: the replicas resolve an unqualified argument in their default database (https://github.com/ClickHouse/ClickHouse/issues/118130).
+TS_QUERY="SELECT sum(value) FROM timeSeriesSamples(${CLICKHOUSE_DATABASE}.ts)"
+CREATE_SAMPLES="
+    SET enable_time_series_table = 1;
+    DROP TABLE IF EXISTS ts;
+    DROP TABLE IF EXISTS s1;
+    DROP TABLE IF EXISTS s2;
+    CREATE TABLE s1 (id UInt64, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp)
+        AS SELECT number, number, number FROM numbers(1000);
+    CREATE TABLE s2 (id UInt64, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp)
+        AS SELECT number, number, number + 1000 FROM numbers(1000);
+    CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 8 DATA s1;"
+read_during_swap "$TS_QUERY WHERE $HOLD" "$QUERY_BASED, parallel_replicas_local_plan = 0" "$CREATE_SAMPLES" "EXCHANGE TABLES s1 AND s2"
+
 # A non-APPEND refreshable materialized view exchanges its target with a new table and drops the old one on every refresh.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE src (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(1000);
@@ -96,10 +111,10 @@ read_during_swap "SELECT sum(x) FROM dest WHERE $HOLD" "$PLAN_BASED, parallel_re
 
 # Without a swap, the tables are read with parallel replicas. The plan-based analysis keeps the target of the view local anyway.
 for args in "SELECT sum(x) FROM a|$QUERY_BASED" "SELECT sum(x) FROM a|$PLAN_BASED" "SELECT sum(x) FROM dest|$QUERY_BASED" \
-    "SELECT sum(x) FROM $JOIN|$QUERY_BASED" "$IN_QUERY|$QUERY_BASED" "$IN_QUERY|$CUSTOM_KEY"; do
+    "SELECT sum(x) FROM $JOIN|$QUERY_BASED" "$IN_QUERY|$QUERY_BASED" "$IN_QUERY|$CUSTOM_KEY" "$TS_QUERY|$QUERY_BASED"; do
     query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_${RANDOM}${RANDOM}"
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "${args%%|*} SETTINGS $PR_SETTINGS, ${args#*|}" > /dev/null
     used_parallel_replicas "$query_id"
 done
 
-$CLICKHOUSE_CLIENT -q "DROP VIEW rmv; DROP TABLE dest; DROP TABLE src; DROP TABLE IF EXISTS a; DROP TABLE IF EXISTS b; DROP TABLE c"
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts; DROP TABLE s1; DROP TABLE s2; DROP VIEW rmv; DROP TABLE dest; DROP TABLE src; DROP TABLE IF EXISTS a; DROP TABLE IF EXISTS b; DROP TABLE c"

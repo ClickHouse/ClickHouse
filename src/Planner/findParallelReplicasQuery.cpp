@@ -31,6 +31,7 @@
 #include <Storages/StorageView.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
+#include <TableFunctions/ITableFunction.h>
 
 namespace DB
 {
@@ -87,8 +88,13 @@ static bool isTableExpressionNameStillBound(const IQueryTreeNode & table_express
     else if (const auto * table_function_node = table_expression.as<TableFunctionNode>();
              table_function_node && table_function_node->isResolved() && table_function_node->getParallelReplicasReadID())
     {
-        storage_id = table_function_node->getStorageID();
-        storage = table_function_node->getStorage();
+        /// The name of the storage that the call resolved to is captured from the storage after the lookup, so it can already
+        /// be the name of a rebound table. Look the call up again instead, as a replica does, and compare the storages.
+        const auto & resolved_storage = table_function_node->getStorage();
+        if (!resolved_storage || typeid_cast<const StorageDummy *>(resolved_storage.get()))
+            return true;
+        const auto & table_function = table_function_node->getTableFunction();
+        return table_function && table_function->tryGetParallelReplicasReadStorage(context) == resolved_storage;
     }
 
     /// A `StorageDummy` stands for a table of the original query tree, which is the one checked.
