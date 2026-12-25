@@ -733,6 +733,19 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
         }
     }
 
+    /// Filtering a lazy branch removes indexes, but its nested values may still
+    /// contain invalid arguments from rows skipped by the short-circuit mask.
+    if (is_short_circuit_argument && std::ranges::any_of(columns, [](const auto & arg) { return arg.column->isReplicated(); }))
+    {
+        Columns compact;
+        compact.reserve(columns.size());
+        for (const auto & arg : columns)
+            compact.push_back(arg.column);
+        compactReplicatedColumns(compact);
+        for (size_t i = 0; i < columns.size(); ++i)
+            columns[i].column = std::move(compact[i]);
+    }
+
     res.column = function->execute(columns, res.type, elements_size, dry_run);
     /// A nested ordinary function can execute on the distinct rows before replication.
     /// Materialize only for consumers that need a full column, including on cache hits.

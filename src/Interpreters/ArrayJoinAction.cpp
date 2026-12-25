@@ -317,14 +317,14 @@ bool ArrayJoinResultIterator::hasNext() const
 
 namespace
 {
-/// Downstream functions may materialize arrays even when the element filter does
+/// Downstream functions may materialize lazy arguments even when the element filter does
 /// not read them, e.g. for a lambda capturing a full column or mixed replication indexes.
 std::vector<const ColumnWithTypeAndName *> getWindowColumns(
     const Block & block, const NameSet & joined, std::vector<const ColumnWithTypeAndName *> columns = {})
 {
     for (const auto & column : block)
     {
-        if (!joined.contains(column.name) && getArrayJoinDataType(column.type) && !column.column->isConst()
+        if (!joined.contains(column.name) && isLazyReplicationUseful(column.column)
             && std::ranges::find(columns, &column) == columns.end())
             columns.push_back(&column);
     }
