@@ -60,6 +60,8 @@ static std::optional<AccessTypeObjects::Source> getSourceForDataSource(const Dat
             return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local:
             return AccessTypeObjects::Source::FILE;
+        case ObjectStorageType::SFTP:
+            return AccessTypeObjects::Source::SFTP;
         /// A native GCS disk is not accepted by `mergeTreeParts`: it has no source of its own to check access for.
         case ObjectStorageType::GCS:
         case ObjectStorageType::None:
