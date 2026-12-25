@@ -1,10 +1,10 @@
 #pragma once
 
 #include <ranges>
+#include <unordered_map>
 #include <IO/Operators.h>
-#include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Analyzer/FunctionNode.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <IO/WriteBufferFromString.h>
+#include <Analyzer/IQueryTreeNode.h>
 
 namespace DB
 {
@@ -20,13 +20,7 @@ public:
             alias_name_to_expressions[node_alias].push_back(node);
         }
 
-        const auto * function = node->as<FunctionNode>();
-        bool is_aggregate_or_grouping_function = function && isAggregateOrGroupingFunction(*function);
-        if (is_aggregate_or_grouping_function)
-            ++aggregate_or_grouping_functions_counter;
-
         expressions.emplace_back(node);
-        expression_is_aggregate_or_grouping_function.push_back(is_aggregate_or_grouping_function);
     }
 
     void pop()
@@ -44,26 +38,7 @@ public:
                 alias_name_to_expressions.erase(it);
         }
 
-        if (expression_is_aggregate_or_grouping_function.back())
-            --aggregate_or_grouping_functions_counter;
-
         expressions.pop_back();
-        expression_is_aggregate_or_grouping_function.pop_back();
-    }
-
-    /** The function on the top of the stack has the name of an aggregate function, but it is a lambda with this name:
-      *
-      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
-      *
-      * Its arguments are not the arguments of an aggregate function.
-      */
-    void setTopIsNotAggregateOrGroupingFunction()
-    {
-        if (expression_is_aggregate_or_grouping_function.back())
-        {
-            expression_is_aggregate_or_grouping_function.back() = false;
-            --aggregate_or_grouping_functions_counter;
-        }
     }
 
     [[nodiscard]] [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
@@ -86,19 +61,6 @@ public:
     [[nodiscard]] [[maybe_unused]] bool hasExpressionWithAlias(const std::string & alias) const
     {
         return alias_name_to_expressions.contains(alias);
-    }
-
-    /** Returns true if the stack contains an aggregate or `grouping` function.
-      *
-      * It is used to decide whether an expression equal to a GROUP BY key must be converted
-      * to Nullable when `group_by_use_nulls` is enabled. Arguments of aggregate functions are
-      * computed before the nullability is applied to the keys, and arguments of the `grouping`
-      * function only identify GROUP BY keys and are compared with them in their original form
-      * by `GroupingFunctionsResolvePass`.
-      */
-    [[nodiscard]] bool hasAggregateOrGroupingFunction() const
-    {
-        return aggregate_or_grouping_functions_counter > 0;
     }
 
     [[nodiscard]] QueryTreeNodePtr getExpressionWithAlias(const std::string & alias) const
@@ -150,23 +112,8 @@ public:
         return buffer.str();
     }
 
-    /// Whether the function has the name of an aggregate function or of the `grouping` function, see above.
-    static bool isAggregateOrGroupingFunction(const FunctionNode & function)
-    {
-        /// A window function is evaluated after aggregation: its arguments and window specification see GROUP BY keys
-        /// already converted to Nullable. `isWindowCall` tests only the window child, so it holds before resolution.
-        /// The parser always lowercases the `grouping` function name (see `getFunctionLayer`
-        /// in `ExpressionListParsers.cpp`), so the exact comparison is enough.
-        return (AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
-                && !function.isWindowCall())
-            || function.getFunctionName() == "grouping";
-    }
-
 private:
     QueryTreeNodes expressions;
-    /// For every expression in the stack, whether it is counted in `aggregate_or_grouping_functions_counter`.
-    VectorWithMemoryTracking<bool> expression_is_aggregate_or_grouping_function;
-    size_t aggregate_or_grouping_functions_counter = 0;
     std::unordered_map<std::string, QueryTreeNodes> alias_name_to_expressions;
 };
 

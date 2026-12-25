@@ -1,0 +1,117 @@
+ROLLUP
+0	0	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+the same without a lambda
+0	0	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+CUBE
+0	0	Nullable(UInt8)	2
+0	\N	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+1	\N	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+GROUPING SETS
+0	0	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+lambda over two keys
+0	0	0	Nullable(UInt64)	1
+0	1	1	Nullable(UInt64)	1
+0	2	1	Nullable(UInt64)	1
+0	\N	0	Nullable(UInt64)	1
+0	\N	1	Nullable(UInt64)	2
+1	0	1	Nullable(UInt64)	1
+1	1	2	Nullable(UInt64)	1
+1	2	2	Nullable(UInt64)	1
+1	\N	1	Nullable(UInt64)	1
+1	\N	2	Nullable(UInt64)	2
+\N	\N	0	Nullable(UInt64)	1
+\N	\N	1	Nullable(UInt64)	3
+\N	\N	2	Nullable(UInt64)	2
+\N	\N	\N	Nullable(UInt64)	6
+key that cannot be Nullable
+0	[1]	Array(UInt16)	2
+1	[2]	Array(UInt16)	2
+\N	[]	Array(UInt16)	4
+\N	[1]	Array(UInt16)	2
+\N	[2]	Array(UInt16)	2
+0	[1]	Array(UInt16)	2
+1	[2]	Array(UInt16)	2
+\N	[]	Array(UInt16)	4
+\N	[1]	Array(UInt16)	2
+\N	[2]	Array(UInt16)	2
+key written in every section
+1	1	2
+\N	1	2
+0	0	2
+\N	0	2
+key is an alias defined in WHERE
+0	0	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+key in the body of the lambda
+0	[10]	Array(UInt16)	2
+1	[11]	Array(UInt16)	2
+\N	[]	Array(UInt16)	4
+\N	[10]	Array(UInt16)	2
+\N	[11]	Array(UInt16)	2
+lambda in a lambda
+0	[0]	Array(UInt8)	2
+1	[1]	Array(UInt8)	2
+\N	[]	Array(UInt8)	4
+\N	[0]	Array(UInt8)	2
+\N	[1]	Array(UInt8)	2
+key in a key in a key
+0	2	Nullable(UInt32)	2
+0	\N	Nullable(UInt32)	2
+0	\N	Nullable(UInt32)	2
+1	4	Nullable(UInt32)	2
+1	\N	Nullable(UInt32)	2
+1	\N	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	4
+0	2	Nullable(UInt32)	2
+1	4	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	4
+0	0	1	Nullable(UInt16)	2
+1	1	2	Nullable(UInt16)	2
+\N	0	1	Nullable(UInt16)	2
+\N	1	2	Nullable(UInt16)	2
+\N	\N	1	Nullable(UInt16)	2
+\N	\N	2	Nullable(UInt16)	2
+\N	\N	\N	Nullable(UInt16)	4
+0	1	Nullable(UInt16)	2
+1	2	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	4
+key inside an aggregate function
+0	0	0	UInt8	2
+1	1	2	UInt8	2
+\N	0	0	UInt8	2
+\N	1	2	UInt8	2
+\N	\N	2	UInt8	4
+subquery in the key, names of the columns
+x	arrayExists(lambda(tuple(a), greater(a, _subquery_3)), [x])	_subquery_4	count()
+0	0	1	2
+1	1	1	2
+\N	0	1	2
+\N	1	1	2
+\N	\N	1	4

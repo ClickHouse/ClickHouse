@@ -1,0 +1,209 @@
+constant calculated from the type of the argument
+UInt64
+UInt64
+UInt64
+UInt64
+UInt64
+UInt64
+UInt64
+UInt64
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+(0,0)	Tuple(UInt8, UInt64)
+(0,0)	Tuple(UInt8, UInt64)
+(0,0)	Tuple(UInt8, UInt64)
+(1,0)	Tuple(UInt8, UInt64)
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+UInt64
+UInt64
+UInt64
+UInt64
+constant key
+3	UInt64
+3	UInt64
+('a','a')	Tuple(Nullable(String), String)
+('a','a')	Tuple(Nullable(String), String)
+the same call in several places of the query
+0	0
+1	1
+2	2
+\N	3
+1	0	Nullable(UInt64)
+2	1	Nullable(UInt64)
+3	2	Nullable(UInt64)
+\N	3	Nullable(UInt64)
+1
+2
+3
+(0,0)	0	0	Tuple(Nullable(UInt64), UInt64)
+(1,1)	1	1	Tuple(Nullable(UInt64), UInt64)
+(2,2)	2	2	Tuple(Nullable(UInt64), UInt64)
+(NULL,3)	\N	3	Tuple(Nullable(UInt64), UInt64)
+argument with a subquery
+1	Nullable(UInt64)
+2	Nullable(UInt64)
+3	Nullable(UInt64)
+6	Nullable(UInt64)
+(2,2)	Tuple(Nullable(UInt64), Nullable(UInt64))
+(3,3)	Tuple(Nullable(UInt64), Nullable(UInt64))
+(4,4)	Tuple(Nullable(UInt64), Nullable(UInt64))
+(NULL,9)	Tuple(Nullable(UInt64), Nullable(UInt64))
+0	UInt64
+1	UInt64
+1	UInt64
+2	UInt64
+argument with an alias
+1	1	Nullable(UInt64)
+2	2	Nullable(UInt64)
+3	3	Nullable(UInt64)
+6	\N	Nullable(UInt64)
+1	1	2	Nullable(UInt64)
+2	2	3	Nullable(UInt64)
+3	3	4	Nullable(UInt64)
+\N	6	9	Nullable(UInt64)
+several arguments
+0	UInt64
+1	UInt64
+2	UInt64
+3	UInt64
+(1,0,'Nullable(UInt64)','UInt64')
+(2,2,'Nullable(UInt64)','UInt64')
+(3,6,'Nullable(UInt64)','UInt64')
+(NULL,8,'Nullable(UInt64)','UInt64')
+10
+11
+12
+33
+(0,1)	Tuple(UInt64, UInt64)
+(0,1)	Tuple(UInt64, UInt64)
+(1,2)	Tuple(UInt64, UInt64)
+(1,2)	Tuple(UInt64, UInt64)
+(2,3)	Tuple(UInt64, UInt64)
+(2,3)	Tuple(UInt64, UInt64)
+(3,3)	Tuple(UInt64, UInt64)
+(0,0,1)	Tuple(Nullable(UInt64), UInt64, UInt64)
+(1,1,2)	Tuple(Nullable(UInt64), UInt64, UInt64)
+(2,2,3)	Tuple(Nullable(UInt64), UInt64, UInt64)
+(NULL,3,3)	Tuple(Nullable(UInt64), UInt64, UInt64)
+an argument that is valid only after the aggregation and is used only there
+1	UInt64
+2	UInt64
+3	UInt64
+4	UInt64
+1	UInt64
+2	UInt64
+3	UInt64
+4	UInt64
+elements of a named tuple
+(0,'0')	Tuple(UInt64, String)
+(1,'1')	Tuple(UInt64, String)
+(2,'2')	Tuple(UInt64, String)
+(3,'2')	Tuple(UInt64, String)
+other ways to refer to an argument
+(0,1,0)	Tuple(Nullable(UInt64), Nullable(UInt64), UInt64)
+(1,2,1)	Tuple(Nullable(UInt64), Nullable(UInt64), UInt64)
+(2,3,2)	Tuple(Nullable(UInt64), Nullable(UInt64), UInt64)
+(NULL,NULL,2)	Tuple(Nullable(UInt64), Nullable(UInt64), UInt64)
+0	UInt64
+1	UInt64
+2	UInt64
+3	UInt64
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('UInt64','Nullable(UInt64)','UInt64','Nullable(UInt64)')
+('UInt64','Nullable(UInt64)','UInt64','Nullable(UInt64)')
+('UInt64','Nullable(UInt64)','UInt64','Nullable(UInt64)')
+('UInt64','Nullable(UInt64)','UInt64','Nullable(UInt64)')
+(['Nullable(UInt64)'],['UInt64'])
+(['Nullable(UInt64)'],['UInt64'])
+(['Nullable(UInt64)'],['UInt64'])
+(['Nullable(UInt64)'],['UInt64'])
+several levels of lambdas
+1	UInt64
+3	UInt64
+5	UInt64
+9	UInt64
+(1,1)	Tuple(Nullable(UInt64), UInt64)
+(2,2)	Tuple(Nullable(UInt64), UInt64)
+(3,3)	Tuple(Nullable(UInt64), UInt64)
+(NULL,6)	Tuple(Nullable(UInt64), UInt64)
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+1	UInt64
+2	UInt64
+3	UInt64
+6	UInt64
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64')
+lambda inside of an aggregate function
+1	UInt64
+2	UInt64
+3	UInt64
+6	UInt64
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+subquery in the body
+0	0	Nullable(UInt64)
+1	1	Nullable(UInt64)
+2	2	Nullable(UInt64)
+\N	\N	Nullable(UInt64)
+ALIAS column that is used in the body, its expression is calculated before the aggregation
+3	UInt64
+4	UInt64
+7	UInt64
+(2,1)	Tuple(UInt64, Nullable(UInt64))
+(3,2)	Tuple(UInt64, Nullable(UInt64))
+(5,2)	Tuple(UInt64, Nullable(UInt64))
+3	UInt64
+4	UInt64
+7	UInt64
+column transformers
+1
+2
+3
+6
+(1,1,'Nullable(UInt64)','UInt64')
+(2,2,'Nullable(UInt64)','UInt64')
+(3,3,'Nullable(UInt64)','UInt64')
+(NULL,6,'Nullable(UInt64)','UInt64')
+102
+104
+106
+112
+0	Nullable(UInt64)
+0	Nullable(UInt64)
+1	Nullable(UInt64)
+1	Nullable(UInt64)
+2	Nullable(UInt64)
+2	Nullable(UInt64)
+3	Nullable(UInt64)
+names of the columns
+f(plus(number, 1))	q	number	f(_subquery_1)	_subquery_2
+UInt64	UInt64	Nullable(UInt64)	Nullable(UInt64)	Nullable(UInt8)
+1	0	0	1	2
+2	1	1	1	2
+3	2	2	1	2
+6	3	\N	3	2
+sum(plus(number, 1))	sum(plus(number, _subquery_1))	_subquery_2
+UInt64	Nullable(UInt64)	Nullable(UInt8)
+1	1	2
+2	2	2
+3	3	2
+6	6	2

@@ -6,6 +6,8 @@
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <Common/NamePrompter.h>
+
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
