@@ -1159,7 +1159,7 @@ PatchParts MergeTreeData::MutationsSnapshotBase::getPatchesForPart(const DataPar
     PatchParts res;
     for (const auto & patch_part : in_partition->second)
     {
-        auto patch_infos = DB::getPatchesForPart(part->info, patch_part);
+        auto patch_infos = DB::getPatchesForPart(part, patch_part);
         std::move(patch_infos.begin(), patch_infos.end(), std::back_inserter(res));
     }
     return res;
@@ -17188,7 +17188,7 @@ PatchPartMetadata MergeTreeData::getPatchPartMetadata(const IMergeTreeDataPart &
     return patch_metadata;
 }
 
-std::pair<std::shared_ptr<const KeyDescription>, bool> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const
+std::pair<std::shared_ptr<const KeyDescription>, bool> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & source_part, const IMergeTreeDataPart & patch_part) const
 {
     auto patch_metadata = getPatchPartMetadata(patch_part, getContext());
     const auto & patch_sorting_key = patch_metadata.metadata->getSortingKey();
@@ -17196,6 +17196,9 @@ std::pair<std::shared_ptr<const KeyDescription>, bool> MergeTreeData::getPatchPa
     std::lock_guard lock(patch_parts_sorting_keys_mutex);
     auto main_metadata = getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
     size_t effective_key_size = getEffectivePatchSortingKeySize(patch_sorting_key, main_metadata);
+
+    for (const auto * part : {&source_part, &patch_part})
+        effective_key_size = std::min(effective_key_size, getSortingKeyPrefixSizeForPart(main_metadata, *part));
 
     auto & sorting_key = patch_parts_sorting_keys_cache[effective_key_size];
 

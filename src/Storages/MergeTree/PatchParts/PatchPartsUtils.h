@@ -20,7 +20,7 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 
 /// Returns patches from patch_part required to be applied to source_part.
 /// Returns at most one patch of type Merge and at most one patch of type Join.
-PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part);
+PatchParts getPatchesForPart(const DataPartPtr & source_part, const DataPartPtr & patch_part);
 
 /// Returns metadata snapshot of a legacy (v1) patch part.
 /// Sort key is `(_part, _part_offset)`.
@@ -34,9 +34,15 @@ StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, co
 StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, const String & sorting_key_str, ContextPtr local_context);
 
 /// The effective sorting key for applying a v2 patch part is the longest common prefix
-/// of the patch part's sorting key and the table's current sorting key, so it is fully
-/// identified by its size. The first function returns that size, the second builds the key.
+/// of the patch part's sorting key and the table's current sorting key, also limited by
+/// `getSortingKeyPrefixSizeForPart` of the source part and of the patch part, so it is fully
+/// identified by its size. The first function returns the size of the common prefix, the last one builds the key.
 size_t getEffectivePatchSortingKeySize(const KeyDescription & patch_sorting_key, const StorageMetadataPtr & storage_metadata);
+
+/// Returns the size of the longest prefix of the table's sorting key that `part` can compute from the columns it stores.
+/// A key element computed from a column that the part stores in another type ends the prefix.
+size_t getSortingKeyPrefixSizeForPart(const StorageMetadataPtr & storage_metadata, const IMergeTreeDataPart & part);
+
 std::shared_ptr<const KeyDescription> getEffectivePatchSortingKey(size_t effective_key_size, const StorageMetadataPtr & storage_metadata);
 
 const NamesAndTypesList & getPatchPartSystemColumnsV1();
