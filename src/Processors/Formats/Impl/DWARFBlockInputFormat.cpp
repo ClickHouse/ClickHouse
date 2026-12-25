@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <IO/MMapReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WithFileName.h>
@@ -619,21 +620,28 @@ void DWARFBlockInputFormat::onCancel() noexcept
 
 bool DWARFBlockInputFormat::loadInput()
 {
-    /// If it's a local file, mmap it. The ReadBuffer does not expose its descriptor, so (like the previous
-    /// parser) we map a dedicated read-only view of the whole file by its path.
     if (ReadBufferFromFileBase * file_in = dynamic_cast<ReadBufferFromFileBase *>(in))
     {
         size_t offset = 0;
         if (file_in->isRegularLocalFile(&offset) && offset == 0)
         {
-            mapped_file.emplace(file_in->getFileName(), 0);
-            input_data = reinterpret_cast<const uint8_t *>(mapped_file->getData());
-            input_size = mapped_file->getLength();
-            return true;
+            /// Truncating a mapped file during the parsing causes SIGBUS, and the server refuses to read files with `mmap`
+            /// for this reason. So map the file only if it is already read with `mmap`.
+            if (dynamic_cast<MMapReadBufferFromFile *>(in))
+            {
+                mapped_file.emplace(file_in->getFileName(), 0);
+                input_data = reinterpret_cast<const uint8_t *>(mapped_file->getData());
+                input_size = mapped_file->getLength();
+                return true;
+            }
+
+            /// Growing the buffer by doubling would take up to three times the size of the file.
+            if (auto file_size = file_in->tryGetFileSize())
+                file_contents.resize_exact(*file_size);
         }
     }
 
-    /// If can't mmap, read the entire input into memory. It is never resized after this point.
+    /// Read the entire input into memory. It is never resized after this point.
     {
         auto buf = WriteBufferFromVector<PODArray<char>>(file_contents);
         copyData(*in, buf, is_stopped);
@@ -1187,6 +1195,10 @@ The `DWARF` format parses DWARF (versions 2–5) debug symbols from an ELF64 lit
 It is similar to `dwarfdump`, but much faster (hundreds of MB/s) and supporting SQL.
 It produces one row for each Debug Information Entry (DIE) in the `.debug_info` section
 and includes "null"-entries that the DWARF encoding uses to terminate lists of children in the tree. Malformed unit headers, unclosed DIE trees, and out-of-bounds section references are rejected with a parsing exception.
+
+Since version 27.1, the server reads the whole file into memory before parsing it.
+A query therefore needs at least as much memory as the size of the file.
+`clickhouse-local` maps local files instead, unless [`storage_file_read_method`](/reference/settings/session-settings/storage#storage_file_read_method) is changed.
 
 <Info>
 `.debug_info` consists of *units*, which correspond to compilation units:
