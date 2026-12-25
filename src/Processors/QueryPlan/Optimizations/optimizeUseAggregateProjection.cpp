@@ -48,6 +48,7 @@
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/ProjectionsDescription.h>
+#include <Storages/ProjectionResultTypeSettings.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -321,9 +322,12 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     /// Setting ignoreASTOptimizations is used because some of them are invalid for projections.
     /// Example: 'SELECT min(c0), max(c0), count() GROUP BY -c0' for minmax_count projection can be rewritten to
     /// 'SELECT min(c0), max(c0), count() GROUP BY c0' which is incorrect cause we store a column '-c0' in projection.
+    /// The result types are those of the projection metadata, which is analyzed with the server settings.
+    auto projection_context = Context::createCopy(context);
+    setServerSettingsOfResultTypes(projection_context);
     InterpreterSelectQuery interpreter(
         projection.query_ast,
-        context,
+        projection_context,
         Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(source_block)))),
         SelectQueryOptions{QueryProcessingStage::WithMergeableState}.ignoreASTOptimizations().ignoreSettingConstraints());
 
