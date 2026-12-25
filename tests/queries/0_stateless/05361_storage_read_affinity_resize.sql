@@ -8,6 +8,7 @@
 -- each stream keeps its own output (`Overflow`), and a stream that has run out of files takes the chunks that the
 -- other streams cannot pass on yet. `enable_parallel_replicas` would replace the reads with cluster reads.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET max_threads = 2, max_threads_min_free_memory_per_thread = 0, max_streams_to_max_threads_ratio = 1, enable_parallel_replicas = 0;
 SET input_format_parquet_preserve_order = 0, parallelize_output_from_storages = 1;
 SET engine_file_truncate_on_insert = 1, s3_truncate_on_insert = 1;
