@@ -74,9 +74,9 @@ CREATE TABLE t_merge_src
 )
 ENGINE = MergeTree PARTITION BY p ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SYSTEM STOP MERGES t_merge_src;
 INSERT INTO t_merge_src SELECT number, toInt32(1073741825 + number * 2), 1 FROM numbers(4);
 INSERT INTO t_merge_src SELECT 10 + number, toInt32(1073741841 + number * 2), 1 FROM numbers(4);
-SYSTEM STOP MERGES t_merge_src;
 ALTER TABLE t_merge_src MODIFY COLUMN b Float32 SETTINGS mutations_sync = 0, alter_sync = 0;
 CREATE TABLE t_merge_dst
 (

@@ -154,10 +154,10 @@ CREATE TABLE t_retype_filter_only
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0;
+SYSTEM STOP MERGES t_retype_filter_only;
 -- one part whose values change under the conversion and one whose values survive it
 INSERT INTO t_retype_filter_only SELECT number, toInt32(1073741825 + number * 2), 'big' FROM numbers(4);
 INSERT INTO t_retype_filter_only SELECT 100 + number, toInt32(7 + number * 2), 'small' FROM numbers(2);
-SYSTEM STOP MERGES t_retype_filter_only;
 -- `payload` is not stored by the projection, so the projection can only prune parts. Automatic
 -- column statistics prune the same part earlier, which would keep the projection out of the plan.
 SELECT 'I2 control, projection prunes a part', count() FROM
