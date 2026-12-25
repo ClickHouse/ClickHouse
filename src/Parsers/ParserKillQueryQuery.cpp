@@ -47,6 +47,10 @@ bool ParserKillQueryQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     if (!p_where.ignore(pos, expected) || !p_where_expression.parse(pos, query->where_expression, expected))
         return false;
 
+    /// Reject aliases on the whole predicate, including AS {name:Identifier}.
+    if (query->where_expression->hasAlias())
+        return false;
+
     if (p_sync.ignore(pos, expected))
         query->sync = true;
     else if (p_async.ignore(pos, expected))

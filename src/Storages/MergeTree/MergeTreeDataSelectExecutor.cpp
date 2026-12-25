@@ -1723,6 +1723,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     stats.used_skip_indexes[index_idx] = true;
 
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
+            if (!ranges.ranges.empty())
+                stats.parts_after_disjunctions.fetch_add(1, std::memory_order_relaxed);
         }
 
     }
@@ -2122,7 +2124,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                 .type = ReadFromMergeTree::IndexType::Skip,
                 .name = "<Combined skip indexes>",
                 .description = "Final set of granules after AND/OR processing",
-                .num_parts_after = stats.parts_after_primary_key.load(std::memory_order_relaxed),
+                .num_parts_after = stats.parts_after_disjunctions.load(std::memory_order_relaxed),
                 .num_granules_after = stats.marks_after_disjunctions.load(std::memory_order_relaxed)});
         }
     }
@@ -4116,7 +4118,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const MarkRanges & ranges,
     const KeyCondition & rpn_template_for_eval_result,
     const PartialDisjunctionResult & partial_eval_results,
-    MergeTreeReaderSettings reader_settings,
+    const MergeTreeReaderSettings & reader_settings,
     LoggerPtr log)
 {
     MarkRanges res;
