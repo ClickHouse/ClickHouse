@@ -207,6 +207,19 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
     return false;
 }
 
+bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
+{
+    /// A folded constant is a COLUMN node, and the plan carries its value. The value of `__getScalar` goes with the plan too.
+    /// A runtime filter can pass other rows on each server, but only rows that the join above drops.
+    const auto has_same_values = [](const IFunctionBase & function)
+    {
+        const auto name = function.getName();
+        return function.isDeterministic() || name == "__getScalar" || name == "__applyFilter";
+    };
+    return !dagContainsNonDeterministicFunction(dag)
+        && std::ranges::all_of(dag.getNodes(), [&](const auto & node) { return allNodeFunctions(node, has_same_values); });
+}
+
 bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
 {
     const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
@@ -214,10 +227,10 @@ bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
         return false;
 
     const auto prewhere = read.getPrewhereInfo();
-    if (prewhere && dagContainsNonDeterministicFunction(prewhere->prewhere_actions))
+    if (prewhere && !dagGivesSameValuesOnEachServer(prewhere->prewhere_actions))
         return false;
     const auto row_level_filter = read.getRowLevelFilter();
-    return !row_level_filter || !dagContainsNonDeterministicFunction(row_level_filter->actions);
+    return !row_level_filter || dagGivesSameValuesOnEachServer(row_level_filter->actions);
 }
 
 namespace
