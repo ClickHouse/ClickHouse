@@ -784,6 +784,8 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     const bool block_in_one_stripe = stripes.stripeOf(end_mark - 1) == block_first_stripe;
     const size_t block_first_stripe_end = stripes.endMark(block_first_stripe, index_granularity.getMarksCountWithoutFinal());
 
+    const auto query_status = getQueryStatusOfCurrentThread();
+
     /// Per column, whether every granule of the block is served from the cache, or read from the part.
     std::vector<bool> all_served(num_columns, false);
     std::vector<bool> all_from_disk(num_columns, false);
@@ -813,6 +815,9 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
 
         for (size_t mark = from_mark; mark < end_mark;)
         {
+            if (query_status)
+                query_status->throwIfKilled();
+
             const size_t chunk_end = std::min(end_mark, stripes.endMark(stripes.stripeOf(mark), index_granularity.getMarksCountWithoutFinal()));
             serveRowsFromColumnsCacheEntry(*cachedEntryFor(pos, mark), pos,
                 index_granularity.getMarkStartingRow(mark), index_granularity.getRowsCountInRange(mark, chunk_end), res_columns, shared_columns);
@@ -837,7 +842,6 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     /// The other columns, granule by granule.
     std::vector<bool> columns_mask(num_columns);
     std::vector<size_t> sizes_before_reading(num_columns);
-    const auto query_status = getQueryStatusOfCurrentThread();
     for (size_t mark = from_mark; mark < end_mark; ++mark)
     {
         if (query_status)
