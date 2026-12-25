@@ -216,6 +216,35 @@ std::function<bool()> makeNeedStopCallback(const QueryStatusPtr & query_status)
 
 }
 
+namespace
+{
+
+/// Skips the outdated parts whose files the `leader_election` leader may remove at any time, see
+/// `IMergeTreeDataPart::released_to_leader_cleanup`. `get_part` gives the part whose flag decides. A part that was made
+/// active again is not skipped: the flag only matters while the part is not active.
+template <typename GetPart>
+void removePartsReleasedToLeaderCleanup(MergeTreeData::DataPartsVector & parts, MergeTreeData::DataPartStateVector & states, GetPart && get_part)
+{
+    chassert(states.size() == parts.size());
+    size_t kept = 0;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (states[i] != MergeTreeDataPartState::Active
+            && get_part(*parts[i]).released_to_leader_cleanup.load(std::memory_order_relaxed))
+            continue;
+        if (kept != i)
+        {
+            parts[kept] = std::move(parts[i]);
+            states[kept] = states[i];
+        }
+        ++kept;
+    }
+    parts.resize(kept);
+    states.resize(kept);
+}
+
+}
+
 MergeTreeData::DataPartsVector
 StoragesInfo::getParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const
 {
@@ -227,10 +256,12 @@ StoragesInfo::getParts(MergeTreeData::DataPartStateVector & state, bool has_stat
     if (need_inactive_parts)
     {
         /// If has_state_column is requested, return all states.
-        if (!has_state_column)
-            return data->getDataPartsVectorForInternalUsage({State::Active, State::Outdated}, {Kind::Regular, Kind::Patch}, &state, need_stop);
+        auto parts = has_state_column
+            ? data->getAllDataPartsVector(&state, need_stop)
+            : data->getDataPartsVectorForInternalUsage({State::Active, State::Outdated}, {Kind::Regular, Kind::Patch}, &state, need_stop);
 
-        return data->getAllDataPartsVector(&state, need_stop);
+        removePartsReleasedToLeaderCleanup(parts, state, [](const IMergeTreeDataPart & part) -> const IMergeTreeDataPart & { return part; });
+        return parts;
     }
 
     return data->getDataPartsVectorForInternalUsage({State::Active}, {Kind::Regular, Kind::Patch}, &state, need_stop);
@@ -249,10 +280,13 @@ StoragesInfo::getProjectionParts(MergeTreeData::DataPartStateVector & state, boo
     if (need_inactive_parts)
     {
         /// If has_state_column is requested, return all states.
-        if (!has_state_column)
-            return data->getProjectionPartsVectorForInternalUsage({State::Active, State::Outdated}, &state, need_stop);
+        auto parts = has_state_column
+            ? data->getAllProjectionPartsVector(&state, need_stop)
+            : data->getProjectionPartsVectorForInternalUsage({State::Active, State::Outdated}, &state, need_stop);
 
-        return data->getAllProjectionPartsVector(&state, need_stop);
+        removePartsReleasedToLeaderCleanup(
+            parts.projection_parts, state, [](const IMergeTreeDataPart & part) -> const IMergeTreeDataPart & { return *part.getParentPart(); });
+        return parts;
     }
 
     return data->getProjectionPartsVectorForInternalUsage({State::Active}, &state, need_stop);
