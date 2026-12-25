@@ -11,8 +11,10 @@ import bisect
 import itertools
 import json
 import sys
+import time
 from collections import Counter, defaultdict, namedtuple
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 INF = float("inf")
 
@@ -20,8 +22,10 @@ INF = float("inf")
 # outcome: ok; rejected (no effect); maybe (may have taken effect); lost (as maybe, and `end` is INF until settled).
 # rows: {key: [values]}. An INSERT lists a repeated key's values in block order, a DELETE has none,
 # a read has every key it covered.
-Op = namedtuple("Op", "kind start end outcome rows")
-Violation = namedtuple("Violation", "rule key time why")
+# sends: what the client sent for it, as (query id, start, end, answer). Only for the message.
+Op = namedtuple("Op", "kind start end outcome rows sends", defaults=[()])
+# op: what broke the rule. against: the write it contradicts, if the rule knows one.
+Violation = namedtuple("Violation", "rule key time why op against")
 
 
 @dataclass
@@ -30,6 +34,9 @@ class History:
     ops: list = field(default_factory=list)
     # One per quiet moment: {how the table was read: its (key, value) rows, or their count}.
     checkpoints: list = field(default_factory=list)
+    # For the message, not for the rules: kills, DETACH with ATTACH, and writes that had no effect.
+    events: list = field(default_factory=list)
+    clock_offset: float = field(default_factory=lambda: time.time() - time.monotonic())  # from monotonic to Unix time
 
     def settle(self, quiet_times):
         """A lost write took effect before the first moment after its start when the server ran nothing, or never."""
@@ -45,7 +52,8 @@ class History:
     def load(path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        data["ops"] = [Op(*op[:4], {int(k): v for k, v in op[4].items()}) for op in data["ops"]]
+        for name in ("ops", "events"):
+            data[name] = [Op(*op[:4], {int(k): v for k, v in op[4].items()}, op[5]) for op in data[name]]
         return History(**data)
 
 
@@ -75,6 +83,7 @@ class KeyHistory:
         self.inserts = [op for op in self.writes if op.kind == "insert" and op.outcome != "rejected"]
         self.accepted = [op for op in self.inserts if op.outcome == "ok"]
         self.deletes = [op for op in self.writes if op.kind == "delete"]
+        self.source = {v: op for op in self.writes for v in op.rows[key]}
         # The writes that end a row's life.
         self.removers = self.deletes + (self.inserts if action == "overwrite" else [])
 
@@ -100,8 +109,8 @@ class KeyHistory:
         """The copy that stays when the INSERT repeats the key."""
         return insert.rows[self.key][-1 if self.action == "overwrite" else 0]
 
-    def broken(self, rule, op, why):
-        self.violations.append(Violation(rule, self.key, op.end, why))
+    def broken(self, rule, op, why, against=None):
+        self.violations.append(Violation(rule, self.key, op.end, why, op, against))
 
     def check(self):
         self.check_reads()
@@ -113,28 +122,31 @@ class KeyHistory:
         return self.violations
 
     def check_reads(self):
-        source = {v: op for op in self.writes for v in op.rows[self.key]}
         # Negated: `before` then gives the first end among the writes that began after a moment.
         removals = Latest((-w.start, -w.end) for w in self.removers if w.outcome == "ok")
 
         for read in self.reads:
             values = read.rows[self.key]
             if len(values) > 1:
-                self.broken("duplicate-key", read, f"one read returned the values {values}")
+                latest = max((self.source[v] for v in values if v in self.source), key=lambda w: w.start, default=None)
+                self.broken("duplicate-key", read, f"one read returned the values {values}", latest)
             if not values and self.surely_live(read.start, read.end):
-                self.broken("lost-key", read, "a read missed a live key")
+                inserted = self.visible.before(read.start)
+                proof = next(w for w in self.writes if w.start == inserted)
+                self.broken("lost-key", read, "a read missed a live key", proof)
             for v in values:
-                insert = source.get(v)
+                insert = self.source.get(v)
                 if insert is None or insert.start > read.end:
-                    self.broken("stale-value", read, f"value {v} was not inserted yet, or never")
+                    self.broken("stale-value", read, f"value {v} was not inserted yet, or never", insert)
                 elif insert.outcome == "rejected":
-                    self.broken("rejected-row", read, f"value {v} is from a rejected INSERT")
+                    self.broken("rejected-row", read, f"value {v} is from a rejected INSERT", insert)
                 elif v != self.kept(insert):
-                    self.broken("owned-key", read, f"value {v} is the wrong copy of a repeated key")
-                elif -removals.before(-insert.end) < read.start:
-                    self.broken("stale-value", read, f"value {v} was removed before the read began")
+                    self.broken("owned-key", read, f"value {v} is the wrong copy of a repeated key", insert)
+                elif (removed := -removals.before(-insert.end)) < read.start:
+                    remover = next(w for w in self.removers if w.end == removed)
+                    self.broken("stale-value", read, f"value {v} was removed before the read began", remover)
                 elif self.action == "ignore" and self.surely_live(insert.start, insert.end):
-                    self.broken("existing-row-lost", read, f"value {v} was inserted while the key was live")
+                    self.broken("existing-row-lost", read, f"value {v} was inserted while the key was live", insert)
 
     def check_comeback(self):
         """Once a read that began after the INSERT returned misses its value, no later read may show it."""
@@ -147,7 +159,7 @@ class KeyHistory:
             shown = last_shown[v]
             between = self.reads[bisect.bisect_right(starts, insert.end) : bisect.bisect_left(starts, shown.start)]
             if any(r.end < shown.start and v not in r.rows[self.key] for r in between):
-                self.broken("comeback", shown, f"value {v} was missing from an earlier read")
+                self.broken("comeback", shown, f"value {v} was missing from an earlier read", insert)
 
     def check_silent_replacement(self):
         """A value may change between two reads only if a write that removes it could have taken effect in between.
@@ -166,7 +178,8 @@ class KeyHistory:
             v = read.rows[self.key][0]
             for other, start in latest.items():
                 if other != v and self.remover_ends.before(read.end) <= start:
-                    self.broken("silent-replacement", read, f"value {other} became {v} without a write that removes it")
+                    why = f"value {other} became {v} without a write that removes it"
+                    self.broken("silent-replacement", read, why, self.source.get(v))
 
     def check_two_winners(self):
         for n, second in enumerate(self.accepted):
@@ -176,7 +189,7 @@ class KeyHistory:
                     break  # a DELETE may separate them, and `second` from all earlier ones
                 if self.delete_ends.before(max(first.end, second.end)) <= first.start:
                     values = first.rows[self.key] + second.rows[self.key]
-                    self.broken("two-winners", second, f"the INSERTs of {values} both succeeded")
+                    self.broken("two-winners", second, f"the INSERTs of {values} both succeeded", first)
                     break
 
     def check_sequential_writes(self):
@@ -205,7 +218,8 @@ class KeyHistory:
             expected = set().union(*possible[first : last + 1])
             for v in read.rows[self.key] or [None]:
                 if v not in expected:
-                    self.broken("owned-key", read, f"a read returned {v}, expected one of {expected}")
+                    why = f"a read returned {v}, expected one of {expected}"
+                    self.broken("owned-key", read, why, self.writes[first - 1] if first else None)
 
 
 def check_checkpoint(views):
@@ -219,7 +233,7 @@ def check_checkpoint(views):
             rows = sorted(map(tuple, views[name]))
             same, diff = rows == expected, sorted(set(rows) ^ set(expected))[:10]
         if not same:
-            yield Violation("paths-disagree", None, INF, f"`{name}` and `{names[0]}` differ: {diff}")
+            yield Violation("paths-disagree", None, INF, f"`{name}` and `{names[0]}` differ: {diff}", None, None)
 
 
 def check(history):
@@ -236,11 +250,11 @@ def check(history):
             continue
         repeats = any(len(values) > 1 for values in op.rows.values())
         if op.outcome == "ok" and repeats:
-            found.append(Violation("owned-key", min(op.rows), op.end, "an INSERT that repeats a key was accepted"))
+            why = "an INSERT that repeats a key was accepted"
+            found.append(Violation("owned-key", min(op.rows), op.end, why, op, None))
         elif op.outcome == "rejected" and not repeats and all(keys[k].surely_absent(op.start, op.end) for k in op.rows):
-            found.append(
-                Violation("false-rejection", min(op.rows), op.end, f"none of the keys {list(op.rows)} was live")
-            )
+            why = f"none of the keys {list(op.rows)} was live"
+            found.append(Violation("false-rejection", min(op.rows), op.end, why, op, None))
     for views in history.checkpoints:
         found.extend(check_checkpoint(views))
 
@@ -274,19 +288,65 @@ def activity(history):
 
 
 def explain(history, violations):
-    """The first violations, each with the last operations on its key. Reads that repeat the previous one are left out."""
-    zero = min((op.start for op in history.ops), default=0)
-    lines = [f"{len(violations)} violations, `{history.conflict_action}`"]
-    for violation in violations[:5]:
-        lines.append(f"{violation.rule}: key {violation.key} at {violation.time - zero:.6f} s: {violation.why}")
+    """Violations that share a write or a key are one group. The first groups, each with the rules it broke, what was sent,
+    and the last operations on one of its keys. `>` marks those that contradict each other. Reads that repeat the
+    previous one are left out."""
+
+    def clock(moment):
+        """As in clickhouse-server.log."""
+        if moment == INF:
+            return "no end"
+        return datetime.fromtimestamp(moment + history.clock_offset, timezone.utc).strftime("%H:%M:%S.%f")
+
+    entries = []
+    for violation in violations:
+        suspects = [op for op in (violation.against, violation.op) if op and op.kind != "read"]
+        for entry in entries:
+            known = [op for v in entry for op in (v.against, v.op)]
+            if any(v.key == violation.key for v in entry) or any(op is k for op in suspects for k in known):
+                entry.append(violation)
+                break
+        else:
+            entries.append([violation])
+
+    lines = [f"{len(violations)} violations in {len(entries)} groups, `{history.conflict_action}`"]
+    for entry in entries[:5]:
+        first = entry[0]
+        lines.append("")
+        for rule in dict.fromkeys(v.rule for v in entry):
+            same = [v for v in entry if v.rule == rule]
+            keys = "" if first.key is None else f", keys {sorted(v.key for v in same)}"
+            lines.append(f"{rule}{keys}: {same[0].why}")
+        if first.key is None:
+            continue
+        marked = [first.op, first.against]
+        for op in marked:
+            if op and op.kind != "read":
+                lines.append(f"  {op.kind} {op.rows} {op.outcome}")
+                lines += [f"    {clock(start)} .. {clock(end)} {id} {answer}" for id, start, end, answer in op.sends]
+
         shown, last_read = [], None
-        for op in sorted((op for op in history.ops if violation.key in op.rows), key=lambda op: op.start):
-            values = op.rows[violation.key]
-            if op.start > violation.time or (op.kind == "read" and values == last_read and op.end != violation.time):
+        for op in sorted(history.ops + history.events, key=lambda op: op.start):
+            values = op.rows.get(first.key)
+            if op.start > first.time or (op.rows and values is None):
                 continue
-            last_read = values if op.kind == "read" else None
-            shown.append(f"    {op.start - zero:.6f} .. {op.end - zero:.6f} {op.kind} {values} {op.outcome}")
-        lines += shown[-20:]
+            mark = any(op is m for m in marked)
+            if op.outcome is None:  # it matters only if its value was read
+                mark = bool(set(values) & set(first.op.rows[first.key]))
+                if not mark:
+                    continue
+            if op.kind == "read" and values == last_read and not mark:
+                continue
+            if op.rows:
+                last_read = values if op.kind == "read" else None
+            line = f"{'>' if mark else ' '} {clock(op.start)} .. {clock(op.end)} {op.kind}"
+            if op.rows:
+                line += f" {values} {op.outcome or 'no effect'}"
+            shown.append(line + "".join(f", {id} {answer.split('.')[0]}" for id, _, _, answer in op.sends))
+        lines.append(f"  key {first.key}:")
+        lines += [line for line in shown[:-14] if line[0] == ">"][-2:] + shown[-14:]
+    if len(entries) > 5:
+        lines += ["", f"{len(entries) - 5} more groups are left out"]
     return "\n".join(lines)
 
 

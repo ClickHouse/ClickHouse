@@ -27,6 +27,7 @@ ROUNDS = int(os.environ.get("UNIQUE_KEY_RANDOM_ROUNDS", 0))
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
+    main_configs=["configs/logger.xml"],
     stay_alive=True,
     with_zookeeper=True,
     # Transactions, and so UNIQUE KEY, need these.
@@ -102,6 +103,7 @@ def test_random(started_cluster, first_seed, layout):
 
     problems, unproven = server.errors[:3], []  # after a crash every thread has one
     for table in tables:
+        table.history.events += server.kills
         counts = activity(table.history)
         logging.info("%s: %s", table.name, dict(counts))
         if violations := check(table.history):

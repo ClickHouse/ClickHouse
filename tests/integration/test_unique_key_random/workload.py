@@ -84,6 +84,9 @@ VIOLATED_CONSTRAINT = 469
 INSERT_WAS_DEDUPLICATED = 389
 PART_IS_TEMPORARILY_LOCKED = 384
 SERIALIZATION_ERROR = 650
+
+query_numbers = itertools.count(1)  # one for all tables and rounds, so no query id is used twice
+
 # What a correct server may answer to any statement. The operation may have taken effect. `run` allows some other codes
 # for some statements.
 ALLOWED_ERRORS = {
@@ -138,6 +141,7 @@ class Server:
         self.up.set()
         self.last_start = -INF
         self.quiet_times = []  # when no query ran
+        self.kills = []
         self.threads = []
         self.stop = threading.Event()
         self.errors = []
@@ -166,29 +170,33 @@ class Server:
             self.threads.pop().join()
 
     def query(self, sql, **settings):
-        """(error code, reply); 0 is success, and no code means no reply. Never retries."""
-        settings = {"enable_unique_key": 1, "async_insert": 0, "wait_end_of_query": 1, **settings}
+        """(query id, error code, reply); 0 is success, and no code means no reply. Never retries."""
+        query_id = f"{sql.split()[0].lower()}-{next(query_numbers):06}"
+        settings = {"query_id": query_id, "enable_unique_key": 1, "async_insert": 0, "wait_end_of_query": 1, **settings}
         # A connection per query would run out of local ports, and the server closes an idle one.
         if getattr(self.thread, "last_use", -INF) <= max(time.monotonic() - IDLE_CONNECTION_SECONDS, self.last_start):
             self.thread.session = requests.Session()
         try:
             reply = self.thread.session.post(self.url, params=settings, data=sql, timeout=120)
         except requests.RequestException as e:
-            return None, repr(e)
+            return query_id, None, repr(e)
         # `requests` takes a reply that a kill cut off in its headers for a complete, empty one.
         if not reply.headers.keys() & {"Transfer-Encoding", "Content-Length"}:
-            return None, f"cut off in its headers: {dict(reply.headers)}"
+            return query_id, None, f"cut off in its headers: {dict(reply.headers)}"
         self.thread.last_use = time.monotonic()
-        return 0 if reply.ok else int(reply.headers.get("X-ClickHouse-Exception-Code", -1)), reply.text
+        code = 0 if reply.ok else int(reply.headers.get("X-ClickHouse-Exception-Code", -1))
+        return query_id, code, reply.text
 
     def kill(self):
         self.query("SYSTEM FLUSH LOGS part_log")  # the checkpoint counts in it
         self.last_start = INF  # until the restart, any query may lose its connection
         self.up.clear()
+        start = time.monotonic()
         self.node.stop_clickhouse(kill=True)
         self.quiet_times.append(time.monotonic())
         self.node.start_clickhouse(RESTART_SECONDS)
         self.last_start = time.monotonic()
+        self.kills.append(Op("kill -9 and restart", start, self.last_start, "ok", {}))
         self.up.set()
 
     def wait_until_quiet(self):
@@ -200,8 +208,8 @@ class Server:
         self.quiet_times.append(time.monotonic())
 
     def ask(self, sql, **settings):
-        code, reply = self.query(sql, **settings)
-        assert code == 0, f"{sql}: {reply}"
+        query_id, code, reply = self.query(sql, **settings)
+        assert code == 0, f"{query_id} {sql}: {reply}"
         return reply.strip()
 
 
@@ -237,20 +245,22 @@ class Table:
         )
 
     def run(self, sql, used, **settings):
-        """(outcome, start, end, reply); no outcome means no effect."""
+        """(operation without its rows, reply); no outcome means no effect."""
         start = time.monotonic()
-        code, reply = self.server.query(sql, **settings)
+        query_id, code, reply = self.server.query(sql, **settings)
         end = time.monotonic()
+        answer = "ok" if code == 0 else f"no answer. {reply}" if code is None else reply.strip()[:300]
+        op = Op(sql.split()[0].lower(), start, end, None, {}, [(query_id, start, end, answer)])
         rejected = code == VIOLATED_CONSTRAINT and sql.startswith("INSERT") and self.history.conflict_action == "abort"
         if code == 0 or rejected:
             self.used.update(used)
-            return "rejected" if rejected else "ok", start, end, reply
+            return op._replace(outcome="rejected" if rejected else "ok"), reply
         if code == UNKNOWN_TABLE:
             time.sleep(0.01)  # don't spin while the table is detached
-            return None, start, end, reply
+            return op, reply
         # A rolled-back merge leaves its part until the next cleanup, and a merge of the same parts gets the same name.
         if code == PART_IS_TEMPORARILY_LOCKED and sql.startswith("OPTIMIZE") and "will be deleted soon" in reply:
-            return None, start, end, reply
+            return op, reply
         expected = (
             code in ALLOWED_ERRORS
             or (code is None and start < self.server.last_start)
@@ -258,27 +268,25 @@ class Table:
             or (code == SERIALIZATION_ERROR and sql.startswith("OPTIMIZE"))
         )
         if not expected:
-            answer = "no answer" if code is None else f"unexpected answer {code}"
-            self.server.fail(f"{self.name}: {answer} to {sql[:300]}: {reply}")
+            problem = "no answer" if code is None else f"unexpected answer {code}"
+            self.server.fail(f"{self.name}: {problem} to {query_id} {sql[:300]}: {reply}")
         if code is None:
-            return "lost", start, INF, reply
-        return "maybe", start, end, reply
+            return op._replace(outcome="lost", end=INF), reply
+        return op._replace(outcome="maybe"), reply
+
+    def record(self, op, rows):
+        (self.history.ops if op.outcome else self.history.events).append(op._replace(rows=rows))
+        return op.outcome
 
     def insert(self, keys, used, repeat_after=None):
         """`keys` are in block order. `repeat_after`: seconds until the same block is sent again."""
         rows = [(key, next(self.values)) for key in keys]
         values = ", ".join(f"({self.key_format.format(key)}, {value})" for key, value in rows)
         sql = f"INSERT INTO {self.name} (k, v) VALUES {values}"
-        if repeat_after is None:
-            outcome, start, end, _ = self.run(sql, used)
-        else:
-            outcome, start, end = self.insert_twice(sql, used, repeat_after)
-        if outcome == "rejected" and ("partitions_hit", "several") in used:
-            outcome = "maybe"  # other partitions may have been written
-        if outcome:
-            recorded = {key: [v for k, v in rows if k == key] for key, _ in rows}
-            self.history.ops.append(Op("insert", start, end, outcome, recorded))
-        return outcome
+        op = self.run(sql, used)[0] if repeat_after is None else self.insert_twice(sql, used, repeat_after)
+        if op.outcome == "rejected" and ("partitions_hit", "several") in used:
+            op = op._replace(outcome="maybe")  # other partitions may have been written
+        return self.record(op, {key: [v for k, v in rows if k == key] for key, _ in rows})
 
     def insert_twice(self, sql, used, pause):
         """Deduplication makes the two sends one INSERT, which took effect before the first success returned. Not under
@@ -287,31 +295,32 @@ class Table:
         def send_again():
             time.sleep(pause)
             self.server.up.wait()  # a retry of an INSERT that a restart interrupted
-            return self.run(sql, used)
+            return self.run(sql, used)[0]
 
         repeat = self.resenders.submit(send_again)
-        answers = [self.run(sql, used), repeat.result()]
+        ops = [self.run(sql, used)[0], repeat.result()]
+        merged = ops[0]._replace(sends=ops[0].sends + ops[1].sends)
         self.server.up.wait()
         # Settle each send from its own start: the recorded operation keeps only the earlier one.
         quiet = self.server.quiet_times
         answers = [
-            (o, s, min((t for t in quiet if t > s), default=INF) if e == INF else e) for o, s, e, _ in answers if o
+            (o, s, min((t for t in quiet if t > s), default=INF) if e == INF else e) for _, s, e, o, *_ in ops if o
         ]
         if not answers:
-            return None, 0, 0
+            return merged
         # A refused INSERT had no effect, so the other one decides.
         outcomes = {o for o, _, _ in answers}
         outcome = next(o for o in ("ok", "lost", "maybe", "rejected") if o in outcomes)
         start = min(s for _, s, _ in answers)
         if outcome == "ok" and self.history.conflict_action != "ignore":
-            return outcome, start, min(e for o, _, e in answers if o == "ok")
-        return outcome, start, max(e for _, _, e in answers)
+            end = min(e for o, _, e in answers if o == "ok")
+        else:
+            end = max(e for _, _, e in answers)
+        return merged._replace(outcome=outcome, start=start, end=end)
 
     def delete(self, keys, condition, used):
-        outcome, start, end, _ = self.run(f"DELETE FROM {self.name} WHERE {condition}", used)
-        if outcome:
-            self.history.ops.append(Op("delete", start, end, outcome, {key: [] for key in keys}))
-        return outcome
+        op, _ = self.run(f"DELETE FROM {self.name} WHERE {condition}", used)
+        return self.record(op, {key: [] for key in keys})
 
     def read(self, path, lo, hi, limit=ALL_KEYS):
         """Reads the keys from `lo` to `hi`, both included. Returns the rows, or None if the read failed."""
@@ -319,8 +328,8 @@ class Table:
         hi = lo if path == "point_lookup" else hi
         condition = condition.format(lo=self.key_format.format(lo), hi=self.key_format.format(hi), limit=limit)
         sql = f"SELECT k, v FROM {self.name} {condition} FORMAT TSV"
-        outcome, start, end, reply = self.run(sql, [("read_path", path)], **settings)
-        if outcome != "ok":
+        op, reply = self.run(sql, [("read_path", path)], **settings)
+        if op.outcome != "ok":
             return None
         rows = [tuple(map(int, line.split("\t"))) for line in reply.splitlines()]
         if path == "order_by_limit" and len(rows) == limit:
@@ -328,7 +337,7 @@ class Table:
         covered = {key: [] for key in range(lo, hi + 1)}
         for key, value in rows:
             covered.setdefault(key, []).append(value)
-        self.history.ops.append(Op("read", start, end, "ok", covered))
+        self.record(op._replace(kind="read"), covered)
         return rows
 
     def start(self):
@@ -416,23 +425,27 @@ class Table:
 
     def optimize(self, background):
         final = "FINAL" if background == "optimize_final" else ""
-        return self.run(f"OPTIMIZE TABLE {self.name} {final}", [("background", background)])[0]
+        return self.run(f"OPTIMIZE TABLE {self.name} {final}", [("background", background)])[0].outcome
 
     def detach_attach(self, pause=0.0):
-        self.run(f"DETACH TABLE {self.name}", [])
+        detach, _ = self.run(f"DETACH TABLE {self.name}", [])
         time.sleep(pause)
         # Refused while an old query holds the table. After a restart the table is attached already.
-        self.run_until_ok(f"ATTACH TABLE IF NOT EXISTS {self.name}", [("fault", "detach_attach")])
+        attach = self.run_until_ok(f"ATTACH TABLE IF NOT EXISTS {self.name}", [("fault", "detach_attach")])
+        self.history.events.append(
+            attach._replace(kind="detach and attach", start=detach.start, sends=detach.sends + attach.sends)
+        )
 
     def run_until_ok(self, sql, used):
-        """Within 120 s, counted anew after each restart."""
+        """Within 120 s, counted anew after each restart. Returns the last try."""
         start = time.monotonic()
         while True:
             self.server.up.wait()  # `join` sets it too, so this ends when a restart fails
-            if self.run(sql, used)[0] == "ok":
-                return
+            op, _ = self.run(sql, used)
+            if op.outcome == "ok":
+                return op
             if self.server.errors or (self.server.stop.is_set() and self.server.last_start == INF):
-                return  # the run failed, or the restart
+                return op  # the run failed, or the restart
             assert time.monotonic() < max(start, self.server.last_start) + 120, f"{sql} did not succeed in 120 s"
             time.sleep(0.05)
 

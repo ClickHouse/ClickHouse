@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from .checker import INF, History, Op, check
+from .checker import INF, History, Op, check, explain
 
 ACTIONS = ("overwrite", "ignore", "abort")
 
@@ -92,6 +92,40 @@ def test_checkpoint():
     assert rules("overwrite", [], [{"range": rows, "point_lookup": rows[::-1], "count": 2}]) == set()
     assert rules("overwrite", [], [{"range": rows, "point_lookup": rows[:1]}]) == {"paths-disagree"}
     assert rules("overwrite", [], [{"range": rows, "count": 3}]) == {"paths-disagree"}
+
+
+def test_explain(tmp_path):
+    refused = "Code: 469. DB::Exception: key already exists"
+    sends = [("insert-1", 3600, 3603, refused), ("insert-2", 3601, 3602, "ok")]
+    insert = Op("insert", 3600, 3602, "ok", {1: [10], 2: [11]}, sends)
+    read = Op("read", 3605, 3606, "ok", {1: [], 2: []}, [("select-3", 3605, 3606, "ok")])
+    other = Op("insert", 3607, 3608, "ok", {3: [12, 13]}, [("insert-4", 3607, 3608, "ok")])
+    kill = Op("kill -9 and restart", 3603.5, 3604.5, "ok", {})
+    history = History("abort", [insert, read, other], events=[kill], clock_offset=0.25)
+    history.save(tmp_path / "history.json")
+    history = History.load(tmp_path / "history.json")
+    assert (
+        explain(history, check(history))
+        == """\
+5 violations in 2 groups, `abort`
+
+lost-key, keys [1, 2]: a read missed a live key
+owned-key, keys [1, 2]: a read returned None, expected one of {10}
+  insert {1: [10], 2: [11]} ok
+    01:00:00.250000 .. 01:00:03.250000 insert-1 Code: 469. DB::Exception: key already exists
+    01:00:01.250000 .. 01:00:02.250000 insert-2 ok
+  key 1:
+> 01:00:00.250000 .. 01:00:02.250000 insert [10] ok, insert-1 Code: 469, insert-2 ok
+  01:00:03.750000 .. 01:00:04.750000 kill -9 and restart
+> 01:00:05.250000 .. 01:00:06.250000 read [] ok, select-3 ok
+
+owned-key, keys [3]: an INSERT that repeats a key was accepted
+  insert {3: [12, 13]} ok
+    01:00:07.250000 .. 01:00:08.250000 insert-4 ok
+  key 3:
+  01:00:03.750000 .. 01:00:04.750000 kill -9 and restart
+> 01:00:07.250000 .. 01:00:08.250000 insert [12, 13] ok, insert-4 ok"""
+    )
 
 
 def simulate(rng, action, bug=None):
