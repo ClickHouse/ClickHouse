@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: on this release, the entry of a `Replicated` database runs without the user (no `run_as_submitting_user`).
 # `TRUNCATE` and `DROP` of a materialized view run the query for its inner table with the access rights of the user.
 # The grant on the inner table itself is not required. But when the table under the inner name forwards the operation
 # to another table, as an `Alias` does for `TRUNCATE`, the grant on that table is required.
@@ -49,7 +51,7 @@ if [ "$inner_uuid" != "00000000-0000-0000-0000-000000000000" ]; then
 fi
 $CLICKHOUSE_CLIENT -q "DROP TABLE \`$inner_name\` SYNC"
 # The server warns about an explicit UUID when the database of the test is `Replicated`.
-$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'victim')"
+$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 --allow_experimental_alias_table_engine 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'victim')"
 
 echo "--- the user has no grant on the target of the alias"
 result -q "TRUNCATE TABLE victim"

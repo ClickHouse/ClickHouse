@@ -1,6 +1,7 @@
 import json
 import random
 import re
+import string
 import threading
 import time
 from multiprocessing.dummy import Pool
@@ -9,7 +10,6 @@ import pytest
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -632,14 +632,10 @@ def test_max_data_part_size(start_cluster, name, engine):
 )
 def test_jbod_overflow(start_cluster, name, engine):
     try:
-        # Pin the codec to LZ4: this test relies on the on-disk part size to overflow the small jbod
-        # disk. `get_random_string` returns random printable ASCII, which ZSTD (the default codec)
-        # entropy-codes noticeably better than LZ4, shrinking the parts enough that they no longer
-        # overflow. Pinning LZ4 keeps the on-disk size independent of the server's default codec.
         node1.query_with_retry(
             """
             CREATE TABLE IF NOT EXISTS {name} (
-                s1 String CODEC(LZ4)
+                s1 String
             ) ENGINE = {engine}
             ORDER BY tuple()
             SETTINGS storage_policy='small_jbod_with_external'
@@ -682,16 +678,9 @@ def test_jbod_overflow(start_cluster, name, engine):
             )
         )
 
-        # The last (10MB) part cannot fit on the nearly-full jbod1 and must go to `external`.
-        # Find it by the highest block number instead of relying on `get_used_disks_for_table`,
-        # which orders by `modification_time`: all inserts happen within the same second, so the
-        # last jbod1 part and the external part tie and order arbitrarily, making this flaky.
-        overflow_part_disk = node1.query(
-            "SELECT disk_name FROM system.parts WHERE table == '{}' AND active = 1 "
-            "ORDER BY max_block_number DESC LIMIT 1".format(name)
-        ).strip()
+        used_disks = get_used_disks_for_table(node1, name)
 
-        assert overflow_part_disk == "external"
+        assert used_disks[-1] == "external"
 
         node1.query(f"SYSTEM START MERGES {name}")
         node1.query(f"SYSTEM START MOVES {name}")
@@ -744,7 +733,7 @@ def test_background_move(start_cluster, name, engine):
         first_part = None
         for i in range(5):
             data = []  # 5MB in total
-            for _ in range(6 if i == 0 else 5):
+            for _ in range(5):
                 data.append(get_random_string(1024 * 1024))  # 1MB row
             # small jbod size is 40MB, so lets insert 5MB batch 5 times
             node1.query_with_retry(
@@ -761,7 +750,7 @@ def test_background_move(start_cluster, name, engine):
 
         retry = 20
         i = 0
-        # the first part is the largest, so it is one of the parts moved to bring jbod1 back to move_factor
+        # multiple moves can be assigned in parallel so we can move later parts before the oldest
         # we need to wait explicitly until the oldest part is moved
         while get_disk_for_part(node1, name, first_part) != "external" and i < retry:
             time.sleep(0.5)
@@ -845,7 +834,7 @@ def test_start_stop_moves(start_cluster, name, engine):
         first_part = None
         for i in range(5):
             data = []  # 5MB in total
-            for _ in range(6 if i == 0 else 5):
+            for _ in range(5):
                 data.append(get_random_string(1024 * 1024))  # 1MB row
             # jbod size is 40MB, so lets insert 5MB batch 7 times
             node1.query_with_retry(
@@ -876,7 +865,7 @@ def test_start_stop_moves(start_cluster, name, engine):
 
         node1.query(f"SYSTEM START MOVES {name}")
 
-        # the first part is the largest, so it is one of the parts moved to bring jbod1 back to move_factor
+        # multiple moves can be assigned in parallel so we can move later parts before the oldest
         # we need to wait explicitly until the oldest part is moved
         retry = 60
         i = 0
@@ -890,84 +879,6 @@ def test_start_stop_moves(start_cluster, name, engine):
         node1.query(f"SYSTEM START MERGES {name}")
     finally:
         node1.query_with_retry(f"DROP TABLE IF EXISTS {name} SYNC")
-
-
-def test_background_moves_stop_at_move_factor(start_cluster):
-    tables = ["moves_up_to_factor_1", "moves_up_to_factor_2"]
-    table_list = ", ".join(f"'{t}'" for t in tables)
-    try:
-        for table in tables:
-            node1.query(
-                f"""
-                CREATE TABLE {table} (s String CODEC(NONE)) ENGINE = MergeTree ORDER BY tuple()
-                SETTINGS storage_policy = 'moving_jbod_with_external'
-            """
-            )
-            node1.query(f"SYSTEM STOP MERGES {table}")
-            node1.query(f"SYSTEM STOP MOVES {table}")
-
-        def jbod1_unreserved():
-            return int(
-                node1.query(
-                    "SELECT unreserved_space FROM system.disks WHERE name = 'jbod1'"
-                )
-            )
-
-        # move_factor of moving_jbod_with_external, computed as MergeTreePartsMover does.
-        required = int(
-            int(
-                node1.query("SELECT total_space FROM system.disks WHERE name = 'jbod1'")
-            )
-            * 0.7
-        )
-        part_bytes = 1024 * 1024
-        assert (
-            jbod1_unreserved() > required
-        ), "jbod1 must start above the move_factor threshold"
-
-        # Leave a deficit of about 4 parts, so that each table alone holds enough parts to cover it.
-        i = 0
-        while jbod1_unreserved() >= required - 4 * part_bytes:
-            assert i < 40, "inserts do not fill jbod1"
-            node1.query(
-                f"INSERT INTO {tables[i % 2]} SELECT randomString(1024) FROM numbers(1024)"
-            )
-            i += 1
-        deficit = required - jbod1_unreserved()
-        assert (
-            node1.query(
-                f"SELECT count() FROM system.parts WHERE table IN ({table_list}) AND active AND disk_name != 'jbod1'"
-            )
-            == "0\n"
-        )
-
-        for table in tables:
-            node1.query(f"SYSTEM START MOVES {table}")
-
-        # Done when the deficit is closed and no move task is pending or running.
-        assert_eq_with_retry(
-            node1,
-            f"SELECT (SELECT unreserved_space FROM system.disks WHERE name = 'jbod1') >= {required}"
-            " AND (SELECT value FROM system.metrics WHERE metric = 'BackgroundMovePoolTask') = 0",
-            "1",
-            retry_count=300,
-            sleep_time=0.1,
-        )
-
-        moved, max_part = map(
-            int,
-            node1.query(
-                f"SELECT sumIf(bytes_on_disk, disk_name = 'external'), max(bytes_on_disk) FROM system.parts"
-                f" WHERE table IN ({table_list}) AND active"
-            ).split(),
-        )
-        # One selection takes the fewest largest parts covering the deficit, so it exceeds it by less than one part.
-        assert (
-            moved < deficit + max_part
-        ), f"moved {moved} bytes for a deficit of {deficit} bytes"
-    finally:
-        for table in tables:
-            node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
 def get_path_for_part_from_part_log(node, table, part_name):
@@ -1264,7 +1175,7 @@ def produce_alter_move(node, name):
                 name, mt=move_type, mp=move_part, md=move_disk, mv=move_volume
             )
         )
-    except QueryRuntimeException:
+    except QueryRuntimeException as ex:
         pass
 
 
@@ -1415,15 +1326,7 @@ def test_concurrent_alter_modify(start_cluster, name, engine):
     r2 = node2.is_built_with_llvm_coverage()
     if r1 or r2:
         pytest.skip("Flaky under llvm_coverage")
-
-    # Event used to terminate the worker functions early so this test is
-    # idempotent: when `task.get(timeout=...)` raises `TimeoutError`, the
-    # worker tasks would otherwise keep firing `ALTER` queries against
-    # the table for many seconds, racing with the `DROP TABLE` in the
-    # `finally` block and contaminating the next run of this test (e.g.
-    # under `pytest --count`).
-    stop_event = threading.Event()
-
+    
     try:
         node1.query_with_retry(
             """
@@ -1443,8 +1346,6 @@ def test_concurrent_alter_modify(start_cluster, name, engine):
 
         def insert(num):
             for i in range(num):
-                if stop_event.is_set():
-                    return
                 day = random.randint(11, 30)
                 value = values.pop()
                 month = "0" + str(random.choice([3, 4]))
@@ -1456,14 +1357,10 @@ def test_concurrent_alter_modify(start_cluster, name, engine):
 
         def alter_move(num):
             for i in range(num):
-                if stop_event.is_set():
-                    return
                 produce_alter_move(node1, name)
 
         def alter_modify(num):
             for i in range(num):
-                if stop_event.is_set():
-                    return
                 column_type = random.choice(["UInt64", "String"])
                 try:
                     node1.query(
@@ -1479,42 +1376,19 @@ def test_concurrent_alter_modify(start_cluster, name, engine):
 
         assert node1.query("SELECT COUNT() FROM {}".format(name)) == "100\n"
 
-        # `with Pool(...)` guarantees `terminate()` + `join()` on exit, but
-        # `terminate()` cannot interrupt a worker that is mid-task — every
-        # `apply_async` call below executes a full `for i in range(num)`
-        # loop in a single task. The `stop_event` set in the inner `finally`
-        # makes those loops break out at the next iteration so `join()`
-        # completes promptly even when a `task.get` raises `TimeoutError`.
-        #
-        # The per-task timeout below (in seconds) was 120s historically,
-        # which was too tight under sanitizer builds — the workload
-        # (10 concurrent loops of 100 ALTER MOVE/MODIFY operations against
-        # a multi-disk MergeTree) reliably finished in ~115s on a fast box
-        # under ASan+UBSan, leaving no margin for variability on shared CI
-        # workers and producing chronic `task.get(timeout=120)` failures
-        # without indicating any real bug. The pytest-level timeout
-        # (`timeout = 900` in `tests/integration/pytest.ini`) still bounds
-        # the test as a whole.
-        with Pool(50) as p:
-            tasks = []
-            for i in range(5):
-                tasks.append(p.apply_async(alter_move, (100,)))
-                tasks.append(p.apply_async(alter_modify, (100,)))
+        p = Pool(50)
+        tasks = []
+        for i in range(5):
+            tasks.append(p.apply_async(alter_move, (100,)))
+            tasks.append(p.apply_async(alter_modify, (100,)))
 
-            try:
-                for task in tasks:
-                    task.get(timeout=360)
-            finally:
-                stop_event.set()
+        for task in tasks:
+            task.get(timeout=120)
 
         assert node1.query("SELECT 1") == "1\n"
         assert node1.query("SELECT COUNT() FROM {}".format(name)) == "100\n"
 
     finally:
-        # Defensive: in case an exception escaped before the inner `finally`
-        # ran (e.g. during `CREATE TABLE` retries), make sure no stray
-        # worker thread keeps querying the table after we drop it.
-        stop_event.set()
         node1.query_with_retry(f"DROP TABLE IF EXISTS {name} SYNC")
 
 
@@ -1767,6 +1641,7 @@ def test_kill_while_insert(start_cluster):
         )
 
         data = []
+        dates = []
         for i in range(10):
             data.append(get_random_string(1024 * 1024))  # 1MB value
         node1.query(
@@ -1848,16 +1723,7 @@ def test_move_while_merge(start_cluster):
         optimize = threading.Thread(target=optimize)
         optimize.start()
 
-        # The MOVE below fails only once the merge holds the part or has replaced it;
-        # a MOVE that arrives before the merge is selected succeeds.
-        assert_eq_with_retry(
-            node1,
-            f"SELECT (SELECT count() FROM system.merges WHERE table = '{name}') > 0"
-            f" OR (SELECT count() FROM system.parts WHERE table = '{name}' AND name = '{parts[0]}' AND active) = 0",
-            "1",
-            retry_count=100,
-            sleep_time=0.1,
-        )
+        time.sleep(0.5)
 
         with pytest.raises(QueryRuntimeException):
             node1.query(

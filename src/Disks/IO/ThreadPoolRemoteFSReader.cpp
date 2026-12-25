@@ -55,13 +55,15 @@ namespace
         explicit AsyncReadIncrement(std::shared_ptr<AsyncReadCounters> counters_)
             : counters(counters_)
         {
-            AsyncReadCounters::incrementAndUpdateMax(
-                counters->current_parallel_read_tasks, counters->max_parallel_read_tasks);
+            std::lock_guard lock(counters->mutex);
+            if (++counters->current_parallel_read_tasks > counters->max_parallel_read_tasks)
+                counters->max_parallel_read_tasks = counters->current_parallel_read_tasks;
         }
 
         ~AsyncReadIncrement()
         {
-            counters->current_parallel_read_tasks.fetch_sub(1, std::memory_order_relaxed);
+            std::lock_guard lock(counters->mutex);
+            --counters->current_parallel_read_tasks;
         }
 
         std::shared_ptr<AsyncReadCounters> counters;
@@ -121,7 +123,7 @@ IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(Request request)
     return execute(request, /*seek_performed=*/false);
 }
 
-IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(const Request & request, bool seek_performed)
+IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(Request request, bool seek_performed)
 {
     CurrentMetrics::Increment metric_increment{CurrentMetrics::RemoteRead};
 

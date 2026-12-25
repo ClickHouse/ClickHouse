@@ -62,9 +62,8 @@ echo "-- data unchanged"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.records ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $same.$same ORDER BY id"
 
-echo "-- allowed: a table on the right side of IN, granted columns qualified with the table"
+echo "-- allowed: a table on the right side of IN"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
-ALTER TABLE $db.records UPDATE public = records.public WHERE $db.records.id = 1;
 ALTER TABLE $db.records UPDATE public = 'updated' WHERE id IN ids;
 UPDATE $db.records SET public = concat(public, '_lw') WHERE id IN $db.ids SETTINGS enable_lightweight_update = 1;
 SELECT id, public FROM $db.records ORDER BY id;

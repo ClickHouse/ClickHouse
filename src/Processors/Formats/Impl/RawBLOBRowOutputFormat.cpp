@@ -14,7 +14,7 @@ RawBLOBRowOutputFormat::RawBLOBRowOutputFormat(
     WriteBuffer & out_,
     SharedHeader header_,
     const FormatSettings & format_settings_)
-    : IRowOutputFormat(std::move(header_), out_)
+    : IRowOutputFormat(header_, out_)
     , format_settings(format_settings_)
 {
 }
@@ -38,7 +38,6 @@ void RawBLOBRowOutputFormat::writeField(const IColumn & column, const ISerializa
 }
 
 
-void registerOutputFormatRawBLOB(FormatFactory & factory);
 void registerOutputFormatRawBLOB(FormatFactory & factory)
 {
     factory.registerOutputFormat("RawBLOB", [](
@@ -49,9 +48,6 @@ void registerOutputFormatRawBLOB(FormatFactory & factory)
     {
         return std::make_shared<RawBLOBRowOutputFormat>(buf, std::make_shared<const Block>(sample), settings);
     });
-
-    /// The output is a verbatim copy of the column bytes, which are not guaranteed to be valid UTF-8 text.
-    factory.markOutputFormatMayProduceRawBytes("RawBLOB");
 }
 
 }

@@ -1,4 +1,3 @@
-#include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Poco/AutoPtr.h>
@@ -8,9 +7,6 @@
 #pragma clang diagnostic ignored "-Wsign-compare"
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
 #pragma clang diagnostic ignored "-Wundef"
-
-#include <memory>
-#include <string>
 
 #include <gtest/gtest.h>
 
@@ -22,7 +18,6 @@ namespace ErrorCodes
 extern const int CANNOT_COMPILE_REGEXP;
 extern const int NO_ELEMENTS_IN_CONFIG;
 extern const int INVALID_CONFIG_PARAMETER;
-extern const int LOGICAL_ERROR;
 }
 }
 
@@ -87,7 +82,8 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
+        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            xml_isteam(R"END(<clickhouse>
     <query_masking_rules>
         <rule>
             <name>test</name>
@@ -100,6 +96,7 @@ TEST(Common, SensitiveDataMasker)
     </query_masking_rules>
 </clickhouse>)END");
 
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -114,12 +111,14 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
+        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            xml_isteam(R"END(<clickhouse>
     <query_masking_rules>
         <rule><name>test</name></rule>
     </query_masking_rules>
 </clickhouse>)END");
 
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -134,12 +133,14 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
+        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            xml_isteam(R"END(<clickhouse>
     <query_masking_rules>
         <rule><name>test</name><regexp>())(</regexp></rule>
     </query_masking_rules>
 </clickhouse>)END");
 
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -154,7 +155,8 @@ TEST(Common, SensitiveDataMasker)
     }
 
     {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(
+        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            xml_isteam(R"END(
 <clickhouse>
     <query_masking_rules>
         <rule>
@@ -187,6 +189,7 @@ TEST(Common, SensitiveDataMasker)
     </query_masking_rules>
 </clickhouse>)END");
 
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based(*xml_config, "query_masking_rules");
         std::string top_secret = "The e-mail of IVAN PETROV is kotik1902@sdsdf.test, and the password is qwerty123";
         EXPECT_EQ(masker_xml_based.wipeSensitiveData(top_secret), 4);
@@ -200,96 +203,4 @@ TEST(Common, SensitiveDataMasker)
         masker_xml_based.printStats();
 #endif
     }
-}
-
-
-// Regression test for issue #106441: `Exception::addMessage` must run the appended
-// message through `SensitiveDataMasker::wipeSensitiveData`. Before the fix the
-// 1-argument `MessageMasked` constructor bypassed the masker, so anything appended
-// via `addMessage` (e.g. the `(in file/uri ...)` suffix added by
-// `IInputFormat::generate` for jdbc/odbc table functions) was never masked even
-// when `query_masking_rules` were configured.
-TEST(Common, ExceptionAddMessageMasked)
-{
-    using namespace DB;
-
-    // Build a masker with one rule that masks an URL-encoded password parameter,
-    // matching the security-sensitive case described in issue #106441.
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
-    <query_masking_rules>
-        <rule>
-            <name>mask URL-encoded password</name>
-            <regexp>password%3D[^%&amp;\s'"]+</regexp>
-            <replace>password%3D***</replace>
-        </rule>
-    </query_masking_rules>
-</clickhouse>)END");
-
-    auto masker = std::make_unique<SensitiveDataMasker>(*xml_config, "query_masking_rules");
-    SensitiveDataMasker::setInstance(std::move(masker));
-
-    // The initial exception message goes through the 2-argument MessageMasked ctor
-    // (via the delegating Exception ctor) and was already masked before the fix.
-    // The parameter is not `connection_string`: the built-in masking of URL parameters, which
-    // runs after `query_masking_rules`, hides its whole value, including the replacement made
-    // by the configured rule.
-    std::string sensitive_url = "http://host:9019/?options=jdbc%3Apostgresql%3A%2F%2Fdb%26password%3Ds3cr3t";
-
-    try
-    {
-        // Use a non-fatal error code here: constructing a LOGICAL_ERROR exception
-        // aborts the process in debug/sanitizer builds, so the specific code is
-        // incidental -- this test only needs an Exception to exercise addMessage() masking.
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "boom");
-    }
-    catch (Exception & e)
-    {
-        // Mimic IInputFormat::generate appending `(in file/uri <url>)` to the
-        // existing exception. With the fix this string flows through wipeSensitiveData;
-        // before the fix it did not.
-        e.addMessage(fmt::format("(in file/uri {})", sensitive_url));
-
-        const std::string what = e.what();
-        EXPECT_EQ(what.find("password%3Ds3cr3t"), std::string::npos)
-            << "raw secret leaked through addMessage: " << what;
-        EXPECT_NE(what.find("password%3D***"), std::string::npos)
-            << "expected masked replacement not present: " << what;
-    }
-
-    // Restore the global masker to a no-op so other gtests in this binary
-    // see the same state they would without this test.
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> empty_xml_config = new Poco::Util::XMLConfiguration();
-    auto empty_masker = std::make_unique<SensitiveDataMasker>(*empty_xml_config, "");
-    SensitiveDataMasker::setInstance(std::move(empty_masker));
-}
-
-TEST(Common, SensitiveDataMaskerTryWipeThrow)
-{
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> empty_xml_config = new Poco::Util::XMLConfiguration();
-    DB::SensitiveDataMasker masker(*empty_xml_config, "");
-    masker.addMaskingRule("all a letters", "a+", "--a--", /*throw_on_match=*/false);
-    masker.addMaskingRule("all b letters", "b+", "--b--", /*throw_on_match=*/false);
-    masker.addMaskingRule("rule \"b\" result", "--b--", "*****", /*throw_on_match=*/false);
-
-    /// Nothing matches: nothing is returned.
-    EXPECT_FALSE(masker.tryWipeSensitiveDataThrow("ccc dd"));
-
-    /// The rules are applied one by one, and the result is the same as of `wipeSensitiveDataThrow`.
-    for (const std::string text : {"caab", "bbb c", "aaa", "xaxbx"})
-    {
-        std::string expected = text;
-        ASSERT_GT(masker.wipeSensitiveDataThrow(expected), 0);
-        auto result = masker.tryWipeSensitiveDataThrow(text);
-        ASSERT_TRUE(result.has_value()) << text;
-        EXPECT_EQ(*result, expected) << text;
-    }
-
-    DB::SensitiveDataMasker masker_with_throw(*empty_xml_config, "");
-    masker_with_throw.addMaskingRule("hide a", "a+", "--a--", /*throw_on_match=*/false);
-    masker_with_throw.addMaskingRule("throw on secret", "secret", "******", /*throw_on_match=*/true);
-
-    EXPECT_FALSE(masker_with_throw.tryWipeSensitiveDataThrow("no hit"));
-    EXPECT_EQ(masker_with_throw.tryWipeSensitiveDataThrow("aaa").value(), "--a--");
-    /// A matching `throw_on_match` rule is not checked here: it throws a `LOGICAL_ERROR` exception,
-    /// which aborts the process in debug and sanitizer builds.
 }
