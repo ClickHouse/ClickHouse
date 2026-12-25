@@ -184,8 +184,11 @@ static Cost fullReadCost(const CostInputs & inputs)
 static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & inputs)
 {
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
-    if (!aggregating_step || !aggregating_step->getParams().keys.empty() || aggregating_step->canUseRadixUniqExact())
+    if (!aggregating_step || aggregating_step->isGroupingSets() || aggregating_step->canUseRadixUniqExact())
         return {0, 0};
+    /// The input has states and not the arguments, and the merge inserts the values of these states.
+    if (aggregating_step->getParams().only_merge)
+        return {estimateDistinctValuesInStates(*aggregating_step->getInputHeaders().front(), inputStats(inputs, 0)), 0};
     auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
     return {values, aggregating_step->getFinal() ? bytes : 0};
 }
@@ -195,9 +198,13 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
 {
     const auto [distinct_state_values, distinct_state_bytes] = distinctValuesInHashSets(inputs);
+    const Float64 bytes_per_group = inputs.output_stats.estimated_bytes_per_row;
+    Float64 written_groups = inputs.output_stats.estimated_row_count;
+    if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step))
+        written_groups = divide_by * aggregating_step->estimateWrittenGroups(written_groups / divide_by, bytes_per_group);
     Cost cost;
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
-                 + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
+                 + written_groups * bytes_per_group
                  + inputs.config.row_cost * distinct_state_values + distinct_state_bytes
                  + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;
