@@ -2783,7 +2783,7 @@ void ReplicatedMergeTreeQueue::markMutationDoneByPointer(const String & znode, M
     mutation.latest_fail_reason.clear();
     mutation.latest_fail_error_code_name.clear();
     alter_sequence.finishDataAlter(mutation.entry->alter_version, state_lock);
-    if (!mutation.parts_to_do.empty())
+    if (mutation.parts_to_do.size() != 0)
     {
         LOG_INFO(log, "Seems like we jumped over mutation {} when downloaded part with bigger mutation number. "
                       "It's OK, tasks for rest parts will be skipped, but probably a lot of mutations "
