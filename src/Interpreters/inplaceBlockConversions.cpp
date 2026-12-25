@@ -46,6 +46,8 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
@@ -486,7 +488,8 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTExpressionList & default_expr_list_accum,
     NameSet & added_columns,
-    bool null_as_default)
+    bool null_as_default,
+    const NameToNameMap & nested_sizes_sources)
 {
     checkStackSize();
 
@@ -583,7 +586,7 @@ void addDefaultRequiredExpressionsRecursively(
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
                 columns, default_expr_list_accum, added_columns,
-                null_as_default && next_column);
+                null_as_default && next_column, nested_sizes_sources);
         }
     }
     else if (columns.has(required_column_name))
@@ -591,8 +594,30 @@ void addDefaultRequiredExpressionsRecursively(
         /// In case of dictGet function we allow to use it with identifier dictGet(identifier, 'column_name', key_expression)
         /// and this identifier will be in required columns. If such column is not in ColumnsDescription we ignore it.
 
-        /// This column is required, but doesn't have default expression, so lets use "default default"
         const auto & column = columns.get(required_column_name);
+
+        /// A member of a `Nested` structure takes the sizes of the arrays from a member that has a default expression.
+        String nested_name = Nested::extractTableName(required_column_name);
+        const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
+        auto sizes_source_it = nested_sizes_sources.find(nested_name);
+        if (!is_column_in_query && array_type && nested_name != required_column_name && sizes_source_it != nested_sizes_sources.end())
+        {
+            const auto & sizes_source = sizes_source_it->second;
+            const auto & nested_type = array_type->getNestedType();
+            auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(nested_type->getName()));
+            auto replicate = makeASTFunction("replicate", std::move(default_value), make_intrusive<ASTIdentifier>(sizes_source));
+            auto expr = makeASTFunction("_CAST", std::move(replicate), make_intrusive<ASTLiteral>(column.type->getName()));
+            default_expr_list_accum.children.emplace_back(setAlias(expr, required_column_name));
+            added_columns.emplace(required_column_name);
+
+            addDefaultRequiredExpressionsRecursively(block,
+                sizes_source, columns.get(sizes_source).type,
+                columns, default_expr_list_accum, added_columns,
+                null_as_default, nested_sizes_sources);
+            return;
+        }
+
+        /// This column is required, but doesn't have default expression, so lets use "default default"
         auto default_value = column.type->getDefault();
         ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
         if (is_column_in_query && convert_null_to_default)
@@ -607,13 +632,15 @@ void addDefaultRequiredExpressionsRecursively(
 }
 
 
-ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
+ASTPtr defaultRequiredExpressions(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
+    const NameToNameMap & nested_sizes_sources)
 {
     auto default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, *default_expr_list, added_columns, null_as_default);
+        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, *default_expr_list, added_columns, null_as_default, nested_sizes_sources);
 
     if (default_expr_list->children.empty())
         return nullptr;
@@ -780,7 +807,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {});
     if (!expr_list)
         return nullptr;
     return resolveExpressionList(header, expr_list, context, columns).expression;
@@ -792,13 +819,136 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool save_unneeded_columns,
-    bool null_as_default)
+    bool null_as_default,
+    const NameToNameMap & nested_sizes_sources)
 {
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, columns);
+}
+
+/// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
+/// A name is resolved as the table resolves it: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn
+/// `a.x.y` belongs to `a.x`, not to `a`. Only a name the table does not know is matched against `available_columns`.
+static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Block & available_columns, const String & name)
+{
+    if (columns.has(name) || available_columns.has(name))
+        return name;
+
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+        return column->getNameInStorage();
+
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        if (const auto * available = available_columns.findByName(column_name);
+            available && available->type->tryGetSubcolumnType(subcolumn_name))
+            return String(column_name);
+    }
+    return name;
+}
+
+NameSet getColumnsReadByDefault(
+    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
+{
+    NameSet result;
+    NameSet visited{column_name};
+    VectorWithMemoryTracking<ASTPtr> expressions{column_defaults.at(column_name).expression};
+    while (!expressions.empty())
+    {
+        auto expression = expressions.back()->clone();
+        expressions.pop_back();
+
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(expression);
+        for (const auto & required : data.requiredColumns())
+        {
+            auto name = getColumnOfSubcolumn(columns, available_columns, required);
+            if (!visited.insert(name).second)
+                continue;
+
+            result.insert(name);
+            if (available_columns.has(name))
+                continue;
+            if (auto it = column_defaults.find(name); it != column_defaults.end())
+                expressions.push_back(it->second.expression);
+        }
+    }
+    return result;
+}
+
+NameToNameMap getNestedSizesSources(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
+{
+    NameSet nested_names_in_block;
+    for (const auto & column : block)
+        if (typeid_cast<const DataTypeArray *>(column.type.get()))
+            nested_names_in_block.insert(Nested::extractTableName(column.name));
+
+    NameSet required_names = required_columns.getNameSet();
+    MapWithMemoryTracking<String, Names> sources;
+    /// The missing members without a default of all nested structures, which may get sizes from a source as well.
+    NameSet members_without_default;
+    NameSet nested_names_without_default;
+    for (const auto & member : columns)
+    {
+        String nested_name = Nested::extractTableName(member.name);
+        if (!typeid_cast<const DataTypeArray *>(member.type.get()) || nested_name == member.name
+            || nested_names_in_block.contains(nested_name))
+            continue;
+
+        if (!member.default_desc.expression)
+        {
+            members_without_default.insert(member.name);
+            nested_names_without_default.insert(nested_name);
+        }
+        else if (required_names.contains(member.name)
+            && (member.default_desc.kind == ColumnDefaultKind::Default || member.default_desc.kind == ColumnDefaultKind::Materialized))
+            sources[nested_name].push_back(member.name);
+    }
+
+    if (sources.empty())
+        return {};
+
+    /// The analyzer builds a structure read as a whole, like `getSubcolumn(n, 'b')`, only from its physical members, not
+    /// from the aliases that the filled members become. So a structure that any default reads as a whole gets no source.
+    auto column_defaults = columns.getDefaults();
+    NameSet nested_names_read_whole;
+    for (const auto & [_, column_default] : column_defaults)
+    {
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(column_default.expression->clone());
+        for (const auto & name : data.requiredColumns())
+            if (nested_names_without_default.contains(name))
+                nested_names_read_whole.insert(name);
+    }
+
+    /// The members without a default get their sizes from the source, so the source must not read them. The default of
+    /// a column in `block` is followed only if `null_as_default` evaluates it for a `Nullable` input.
+    Block available_columns;
+    for (const auto & column : block)
+        if (const auto * column_in_table = columns.tryGet(column.name);
+            !column_in_table || !convertsNullToDefault(block, column.name, column_in_table->type, null_as_default))
+            available_columns.insert(column);
+
+    NameToNameMap result;
+    for (const auto & [nested_name, nested_sources] : sources)
+    {
+        if (!nested_names_without_default.contains(nested_name) || nested_names_read_whole.contains(nested_name))
+            continue;
+
+        for (const auto & source : nested_sources)
+        {
+            auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, available_columns);
+            if (std::ranges::none_of(read_columns, [&](const String & name) { return members_without_default.contains(name); }))
+            {
+                result.emplace(nested_name, source);
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class

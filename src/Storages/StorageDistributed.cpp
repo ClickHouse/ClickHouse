@@ -1330,7 +1330,7 @@ void StorageDistributed::read(
             /// At `FetchColumns` the planner builds the empty source from the table columns itself.
             if (processed_stage != QueryProcessingStage::FetchColumns)
             {
-                auto read_nothing = std::make_unique<ReadNothingStep>(header);
+                auto read_nothing = ReadNothingStep::create(header);
                 read_nothing->setStepDescription("Read from NullSource (Distributed)");
                 query_plan.addStep(std::move(read_nothing));
             }
@@ -2824,6 +2824,8 @@ void registerStorageDistributed(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3264,6 +3266,7 @@ void registerStorageRemote(StorageFactory & factory)
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(

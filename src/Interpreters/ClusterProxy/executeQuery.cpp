@@ -1359,8 +1359,7 @@ void executeQueryWithParallelReplicas(
     }
 }
 
-QueryPlanPtr createParallelReplicasPlan(
-    QueryPlanPtr plan_fragment, ContextPtr context, const std::function<QueryPlanPtr()> & make_local_plan_fragment)
+QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr context)
 {
     if (!plan_fragment->isInitialized())
         return nullptr;
@@ -1386,8 +1385,9 @@ QueryPlanPtr createParallelReplicasPlan(
         /// is sent (either locally from here or from remote replicas over the network).
         coordinator->setSnapshotReplicaNum(local_replica_index);
 
+        auto plan_fragment_clone = std::make_unique<QueryPlan>(plan_fragment->clone());
         auto local_plan
-            = createLocalPlanFragmentForParallelReplicas(new_context, make_local_plan_fragment(), coordinator, local_replica_index);
+            = createLocalPlanFragmentForParallelReplicas(new_context, std::move(plan_fragment_clone), coordinator, local_replica_index);
 
         auto remote_plan = createRemotePlanFragmentForParallelReplicas(
             new_context, std::move(plan_fragment), coordinator, cluster, connection_pools, local_replica_index);
