@@ -127,7 +127,7 @@ std::optional<GeoJSONRowOutputFormat::GeometryKind> GeoJSONRowOutputFormat::geom
 
 GeoJSONRowOutputFormat::GeoJSONRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : RowOutputFormatWithExceptionHandlerAdaptor<RowOutputFormatWithUTF8ValidationAdaptor, bool>(
-          header_, out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
+          std::move(header_), out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
     , settings(settings_)
 {
     /// Coordinates and numeric feature ids are plain JSON numbers and must never be quoted, even when
@@ -346,7 +346,7 @@ void GeoJSONRowOutputFormat::writeCoordinates(const IColumn & column, size_t row
     const auto & array = assert_cast<const ColumnArray &>(column);
     const IColumn & nested = array.getData();
     const auto & offsets = array.getOffsets();
-    const size_t begin = row_num == 0 ? 0 : offsets[row_num - 1];
+    const size_t begin = row_num == 0 ? 0 : offsets[static_cast<ssize_t>(row_num) - 1];
     const size_t end = offsets[row_num];
     const size_t count = end - begin;
 

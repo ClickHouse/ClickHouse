@@ -1,8 +1,5 @@
-#include "config.h"
-
-#if USE_ULID
-
 #include <Common/intExp10.h>
+#include <Common/ULID.h>
 #include <Core/DecimalFunctions.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -14,8 +11,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-
-#include <ulid.h>
 
 
 namespace DB
@@ -31,7 +26,7 @@ namespace ErrorCodes
 class FunctionULIDStringToDateTime final : public IFunction
 {
 public:
-    static constexpr size_t ULID_LENGTH = 26;
+    static constexpr size_t ULID_LENGTH = ULID::TEXT_LENGTH;
     static constexpr UInt32 DATETIME_SCALE = 3;
 
     static constexpr auto name = "ULIDStringToDateTime";
@@ -76,6 +71,8 @@ public:
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// An empty string is not a ULID.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -141,9 +138,7 @@ public:
 
     static DateTime64 decode(const UInt8 * data)
     {
-        /// Validate that all bytes are ASCII before passing to ulid_decode,
-        /// which uses char values as array indices. Signed chars with values
-        /// >= 128 would produce negative indices and out-of-bounds reads.
+        /// Report a non-ASCII byte separately, because it is likely an encoding problem rather than a typo.
         for (size_t i = 0; i < ULID_LENGTH; ++i)
         {
             if (data[i] >= 128)
@@ -153,9 +148,8 @@ public:
                     i);
         }
 
-        unsigned char buffer[16];
-        int ret = ulid_decode(buffer, reinterpret_cast<const char *>(data));
-        if (ret != 0)
+        ULID::Binary buffer;
+        if (!ULID::decode(reinterpret_cast<const char *>(data), buffer))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot parse ULID {}",
@@ -164,7 +158,7 @@ public:
 
         /// Timestamp in milliseconds is the first 48 bits of the decoded ULID
         Int64 ms = 0;
-        memcpy(reinterpret_cast<UInt8 *>(&ms) + 2, buffer, 6);
+        memcpy(reinterpret_cast<UInt8 *>(&ms) + 2, buffer.data(), 6);
 
         if constexpr (std::endian::native == std::endian::little)
             ms = std::byteswap(ms);
@@ -207,5 +201,3 @@ SELECT ULIDStringToDateTime('01GNB2S2FGN2P93QPXDNB4EN2R')
 }
 
 }
-
-#endif
