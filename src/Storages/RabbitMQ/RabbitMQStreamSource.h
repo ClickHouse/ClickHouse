@@ -6,7 +6,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Processors/ISource.h>
 #include <Storages/RabbitMQ/RabbitMQConnection.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/Logger.h>
 

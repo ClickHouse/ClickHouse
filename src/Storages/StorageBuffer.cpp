@@ -1565,6 +1565,9 @@ void StorageBuffer::writeBlockToDestination(
     if (query_context)
         insert_context->shareQueryMaxThreadsSnapshot(*query_context);
 
+    /// Receivers must not queue a flush: it holds a buffer lock or an async insert worker while it waits for them.
+    insert_context->setSetting("async_insert", false);
+
     /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
     /// absent ones.
     insert_context->checkAccess(AccessType::INSERT, destination_id);

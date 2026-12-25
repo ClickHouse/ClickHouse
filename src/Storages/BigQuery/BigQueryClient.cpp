@@ -268,10 +268,7 @@ void BigQueryClient::insertAll(const Poco::JSON::Array::Ptr & rows) const
     request.set("kind", String("bigquery#tableDataInsertAllRequest"));
     request.set("rows", rows);
 
-    std::ostringstream body;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request.stringify(body);
-
-    auto response = requestJSON(Poco::Net::HTTPRequest::HTTP_POST, tablePath() + "/insertAll", {{"prettyPrint", "false"}}, body.str());
+    auto response = requestJSON(Poco::Net::HTTPRequest::HTTP_POST, tablePath() + "/insertAll", {{"prettyPrint", "false"}}, request.stringify());
 
     if (response->has("insertErrors"))
     {
