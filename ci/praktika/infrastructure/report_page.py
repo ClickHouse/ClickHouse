@@ -22,15 +22,25 @@ class ReportPage:
         ext: Dict[str, Any] = field(default_factory=dict)
 
         def deploy(self, is_test: bool = False):
+            import os
+
             from ..s3 import S3
             from ..settings import Settings
             from ..utils import Utils
 
-            page_file = self.path
+            # Resolve the source at deploy time (project settings + cwd in effect):
+            # the component's explicit path, else the project's HTML_PAGE_FILE,
+            # else the praktika.html bundled with the installed package.
+            source = self.path or Settings.HTML_PAGE_FILE
+            if not os.path.isfile(source):
+                source = str(Path(__file__).parent.parent / "praktika.html")
+            print(f"ReportPage source resolved to: {source}")
+
+            page_file = source
             if is_test:
-                page_file = self.path.removesuffix(".html") + "_test.html"
+                page_file = source.removesuffix(".html") + "_test.html"
                 import shutil
-                shutil.copy(self.path, page_file)
+                shutil.copy(source, page_file)
 
             with open(page_file, "r", encoding="utf-8") as f:
                 html = f.read()
