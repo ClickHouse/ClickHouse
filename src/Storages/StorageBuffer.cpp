@@ -12,6 +12,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -1590,6 +1591,28 @@ void StorageBuffer::writeBlockToDestination(
             block_to_write.insert(block.getByName(dst_col.name));
     }
 
+    /// The buffer stores only physical columns. For matching schemas, keep the values that
+    /// cannot be recomputed after the `EPHEMERAL` inputs have been discarded.
+    bool insert_materialized = allow_materialized;
+    const auto & destination_columns = destination_metadata_snapshot->getColumns();
+    const auto buffer_metadata = getInMemoryMetadataPtr(getContext(), false);
+    if (!allow_materialized && !destination_columns.getEphemeral().empty() && destination_columns == buffer_metadata->getColumns())
+    {
+        MaterializedColumnDependencies dependencies(destination_columns, insert_context);
+        for (const auto & column : destination_columns.getMaterialized())
+        {
+            const auto * node = dependencies.findNode(column.name);
+            if (node && node->reads_ephemeral && block.has(column.name))
+            {
+                block_to_write.insert(block.getByName(column.name));
+                insert_materialized = true;
+            }
+        }
+    }
+
+    if (insert_materialized && !allow_materialized)
+        insert_context->setSetting("insert_allow_materialized_columns", true);
+
     if (block_to_write.columns() == 0)
     {
         LOG_ERROR(log, "Destination table {} have no common columns with block in buffer. Block of data is discarded.", destination_id.getNameForLogs());
@@ -1608,7 +1631,7 @@ void StorageBuffer::writeBlockToDestination(
     InterpreterInsertQuery interpreter(
         insert,
         insert_context,
-        allow_materialized,
+        insert_materialized,
         /* no_squash */ false,
         /* no_destination */ false,
         /* async_isnert */ false);
