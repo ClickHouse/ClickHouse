@@ -95,6 +95,7 @@ do
     sleep 0.1
 done
 timeout 60 $CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "EXECUTE AS ${TARGET_USER} SELECT 1 SETTINGS workload_admission_timeout_ms = 100" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
+echo "SHOW PROCESSLIST timeouts: $(timeout 60 $CLICKHOUSE_CLIENT --user "${OUTER_USER}" --workload_admission_timeout_ms 100 -q "EXECUTE AS ${TARGET_USER} SHOW PROCESSLIST FORMAT Null" 2>&1 | grep -c "QUERY_SLOT_ACQUISITION_TIMEOUT")"
 $CLICKHOUSE_CLIENT --user "${OUTER_USER}" --workload_admission_timeout_ms 5000 -q "EXECUTE AS ${TARGET_USER} KILL QUERY WHERE query_id = '${HOLDER}' SYNC FORMAT Null" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
 echo "running after KILL QUERY: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '${HOLDER}'")"
 
