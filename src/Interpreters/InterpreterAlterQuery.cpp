@@ -1344,13 +1344,12 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
-    /// exposes a column the user cannot read. The hosts of `ON CLUSTER` may have other columns than this host, so its
-    /// table is not consulted then.
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
     const StorageMetadataHandle metadata = storage && alter.cluster.empty()
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
-    /// The columns that earlier commands of this `ALTER` add, if nothing that exists can be read under their names.
-    /// This does not cover a `RENAME COLUMN` to such a name.
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
@@ -1387,9 +1386,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 
-        /// With `n.x` in the table, the names `n` and `n.y` of an added column may still read the existing `Nested`.
-        /// `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. Only a `MergeTree` table is known to have no data
-        /// beyond its columns: the shards of a `Distributed` table, like the hosts of `ON CLUSTER`, may have the column.
+        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. A `RENAME COLUMN` to an added name is not covered.
+        /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
         if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
         {
             const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;

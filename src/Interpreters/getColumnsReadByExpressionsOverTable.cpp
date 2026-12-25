@@ -47,18 +47,15 @@ struct CollectedNames
     /// subcolumn `x` of a column named `db`. So a table named like its database reads the column.
     std::vector<QualifiedTableName> in_operands;
 
-    /// The operands of `IN` written without a database. A mutation keeps such a name as it is when the session has a
-    /// temporary table of that name, and then the analyzer reads the column of that name first.
+    /// The operands of `IN` without a database: a mutation does not qualify the name of a temporary table, so it may be a column.
     NameSet in_operands_as_written;
 };
 
-/// A stored expression (`DEFAULT`, `ALIAS`, `TTL`) is analyzed against a placeholder with the columns of the table and one of
-/// these names, so there `dummy.s` is the column `s`.
+/// Stored expressions (`DEFAULT`, `ALIAS`, `TTL`) are analyzed against a table with one of these names: `dummy.s` is the column `s`.
 constexpr std::array<std::string_view, 4> placeholder_table_names
     = {"dummy", "dummy.dummy", "_analyze_expression_table", "_analyze_expression_db._analyze_expression_table"};
 
-/// Every reading of the name without the qualifier of the table: `tup.s` of `t.tup.s` and of `db.t.tup.s`. There may be two:
-/// `x.x.s` on the table `x.x` is `x.s` and `s`. With `enable_table_namespaces` the name of the table takes several parts.
+/// Every reading of a name without the qualifier of the table: on `x.x`, `x.x.s` is `x.s` and `s`. A table name may have dots.
 Strings withoutTableQualifier(const Strings & parts, const StorageID & table_id)
 {
     Strings names;
@@ -188,11 +185,8 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     const NameSet required = collected.identifiers.requiredColumns();
     Names names;
 
-    /// A name is read as the column of that name, as a subcolumn of a column above it (`n` for `n.a`), or as the
-    /// flattened `Nested` of the columns below it (`n.a`, `n.b` for `n`). Which one is decided when the expression is
-    /// analyzed, which may be after the columns were changed, so all of them are required. Only the column of a
-    /// subcolumn is not added: `getColumnNamesForSelectAccessCheck` maps the subcolumn to it, unless a grant names the
-    /// subcolumn itself.
+    /// A name can be a column, a subcolumn of a column above it, or a flattened `Nested` of the columns below it. Columns may change
+    /// before the analysis, so all are required. `getColumnNamesForSelectAccessCheck` maps a subcolumn to its own column.
     const auto add_columns_around = [&](const String & name)
     {
         const auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
@@ -229,8 +223,8 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
         }
     }
 
-    /// An operand of `IN` is read as a column when its database is a name of the table, `db.x` as `x`, or when a column is
-    /// named like its database, `db.x` as the subcolumn `x` of the column `db`.
+    /// An operand of `IN` is read as a column when the mutated table is named like its database, `db.x` as `x`, or when
+    /// a column is, `db.x` as the subcolumn `x` of the column `db`.
     for (const auto & operand : collected.in_operands)
     {
         for (const String & name : withoutTableQualifier({operand.database, operand.table}, table_id))
@@ -256,8 +250,8 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
 ///    or a revoked `tup.s`, as `getColumnNamesForSelectAccessCheck` lets such an entry take precedence;
 ///  - of a dotted name as written, before the prefix of the table was stripped, the same: `tt.s` and `db.t.col` are
 ///    also read as the subcolumn of a column `tt` or `db`, so `t.col` needs a grant on `t` here, not only on `col`;
-///  - of an operand of `IN`, `db.x`, the prefixes that an entry names, and `x` when `db` is a name of the table, since the
-///    operand is read as the column `x` then.
+///  - of an operand of `IN`, `db.x`, the prefixes that an entry names, and `x` when the table is named like the
+///    database, since the operand is read as the column `x` then.
 Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const StorageID & table_id, const ContextPtr & context)
 {
     const auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
@@ -308,14 +302,12 @@ bool isColumnOrSubcolumnOf(const String & name, const NameSet & columns)
     });
 }
 
-/// Whether `argument` is a bare name that a SQL function can have.
 bool canNameSQLFunction(const ASTPtr & argument, const ContextPtr & context)
 {
     const auto * identifier = argument->as<ASTIdentifier>();
     return identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().canHaveName(identifier->name(), context);
 }
 
-/// Whether `function` gives a name to a lambda, or calls or takes by name what can be a SQL function.
 bool hasBodyOutsideOfText(const ASTFunction & function, const ContextPtr & context)
 {
     if (function.name == "lambda")
@@ -328,7 +320,6 @@ bool hasBodyOutsideOfText(const ASTFunction & function, const ContextPtr & conte
     if (canBeUserDefinedSQLFunctionCall(function) && UserDefinedSQLFunctionFactory::instance().canHaveName(function.name, context))
         return true;
 
-    /// A column with this name does not make it a column: it can be dropped before the expression is analyzed.
     if (arguments.size() < 2 || !canNameSQLFunction(arguments[0], context))
         return false;
     const auto resolver = FunctionFactory::instance().tryGet(function.name, context);
