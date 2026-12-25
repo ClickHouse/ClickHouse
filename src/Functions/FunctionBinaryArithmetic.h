@@ -709,7 +709,7 @@ struct NumericKernels
     bool swap_left_constant;
     bool swap_right_constant;
 
-    bool shouldSwap(bool left_const, bool right_const) const
+    [[nodiscard]] bool shouldSwap(bool left_const, bool right_const) const
     {
         /// Two constants also use the vector loop, on a single row.
         if (left_const == right_const)
