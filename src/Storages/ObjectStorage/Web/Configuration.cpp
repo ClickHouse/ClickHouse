@@ -149,7 +149,7 @@ String StorageWebConfiguration::getHivePartitioningPath(const String & object_pa
     String decoded;
     try
     {
-        Poco::URI::decode(std::string(url_path.substr(0, url_path.find_first_of("?#"))), decoded);
+        Poco::URI::decode(url_path.substr(0, url_path.find_first_of("?#")), decoded);
     }
     catch (const Poco::SyntaxException &)
     {
