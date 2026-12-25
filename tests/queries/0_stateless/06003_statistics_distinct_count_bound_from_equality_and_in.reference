@@ -1,0 +1,57 @@
+-- x = 5: 1 value
+Join: t_dim[1000] ⋈ a[1]
+-- x = \'5\' on an integer column: 1 value
+Join: t_dim[1000] ⋈ a[1]
+-- x IN (1, 2, 3): 3 values
+Join: t_dim[1000] ⋈ a[3]
+-- x IN (1, 1, 2): 2 values
+Join: t_dim[1000] ⋈ a[2]
+-- n IN (1, NULL): NULL is not in the set, 1 value
+Join: t_dim[1000] ⋈ a[1]
+-- n IN (1, NULL) with transform_null_in = 1: nullIn is not estimated, no bound
+Join: t_dim[1000] ⋈ a[100]
+-- f = 0 over 0.0 and -0.0: 1 value
+Join: t_dim[1000] ⋈ a[1]
+-- x IN (1, 2, 3) AND x IN (2, 3, 4): the intersection, 2 values
+Join: t_dim[1000] ⋈ a[2]
+-- x IN (1, 2, 3) OR x = 10: 4 values
+Join: t_dim[1000] ⋈ a[4]
+-- x IN (1, 2, 3) AND y = 7: 3 values of x and 1 of y
+Join: t_dim[1000] ⋈ a[3]
+-- x IN (1, 2, 3) AND (y = 1 OR id = 5): 3 values
+Join: t_dim[1000] ⋈ a[3]
+-- x = 1 OR y = 2: no bound
+Join: t_dim[1000] ⋈ a[100]
+-- x != 1: no bound
+Join: t_dim[1000] ⋈ a[100]
+-- x NOT IN (1, 2, 3): no bound
+Join: t_dim[1000] ⋈ a[100]
+-- NOT (x IN (1, 2, 3) AND y = 7): no bound
+Join: t_dim[1000] ⋈ a[100]
+-- NOT (x = 5 AND toString(id) LIKE \'%1%\'): no bound
+Join: t_dim[1000] ⋈ a[100]
+-- intDiv(x, 10) = 5: no bound
+Join: t_dim[1000] ⋈ a[100]
+-- x IN (0, ..., 19): 20 values
+Join: t_dim[1000] ⋈ a[20]
+-- x IN (0, ..., 19) AND x IN (1, 2, 3): 3 values
+Join: t_dim[1000] ⋈ a[3]
+-- x NOT IN (0, ..., 19): no bound
+Join: t_dim[1000] ⋈ a[100]
+-- self join on x after x IN (1, 2, 3)
+Join: t1[300] ⋈ t2[300]
+ResultRows: 30000
+-- an equality on keys with the guess: 1 value on each side
+Join: f[100] ⋈ d[10]
+ResultRows: 1000
+-- IN with 2 values on keys with the guess: 2 values on each side
+Join: f[200] ⋈ d[20]
+ResultRows: 2000
+-- the true groups and rows
+3
+1
+1
+2
+30000
+400000
+800000

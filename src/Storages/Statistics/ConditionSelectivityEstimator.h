@@ -3,6 +3,8 @@
 #include <Storages/Statistics/RelationProfile.h>
 #include <Storages/Statistics/Statistics.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <Core/PlainRanges.h>
 #include <Interpreters/ActionsDAG.h>
@@ -91,6 +93,24 @@ public:
         Selectivity absorbed_and_selectivity{1.0, 0.0};
 
         [[nodiscard]] bool hasAbsorbed() const { return absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0; }
+
+        using DistinctCountBounds = UnorderedMapWithMemoryTracking<String, UInt64>;
+        /// Bounds that `column_ranges` do not show, see `getDistinctCountBounds`: those of `IN` with a set too large to be
+        /// turned into ranges, which is finalized instead, and those of the operands of a conjunction that had to be
+        /// finalized. A conjunctive merge takes them over; a disjunction and a negation drop them.
+        DistinctCountBounds distinct_count_bounds;
+        /// Columns whose `column_ranges` do not bound their distinct values, even if they are points: ranges of `IN` with a
+        /// set of another type than the column. A value of such a set can be equal to several values of the column, e.g.
+        /// `s IN (SELECT 1)` holds for both '1' and '01' of a `String` column. Every merge takes them over.
+        UnorderedSetWithMemoryTracking<String> columns_without_distinct_count_bound;
+
+        /// Upper bounds on the number of distinct non-NULL values of columns in the rows where the element is TRUE: `x = c`
+        /// leaves at most 1 value, and `x IN (c1, ..., cn)` at most n. A column whose ranges are all points has at most as
+        /// many values as points, if the ranges restrict every row: those of a conjunction or an atom do, those of a
+        /// disjunction only if it restricts a single column by ranges alone. A finalized element no longer represents its
+        /// ranges and gives only `distinct_count_bounds`. The bounds hold only if every atom is on a column and compares it
+        /// with constants of its type, which `extractAtomFromTree` ensures when it has the metadata.
+        [[nodiscard]] DistinctCountBounds getDistinctCountBounds() const;
 
         /// Carries no ranges and no null checks, so it contributes a bare number and nothing a merge
         /// could represent: an unknown atom, a `LIKE` estimated by a default, or a clause already
