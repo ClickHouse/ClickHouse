@@ -72,3 +72,45 @@ SELECT count(), sum(v), countIf(v = 2) FROM t_lwu_ver_type;
 SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_lwu_ver_type' AND active AND NOT startsWith(name, 'patch');
 
 DROP TABLE t_lwu_ver_type SYNC;
+
+-- The version column is in the PRIMARY KEY: patch granules are selected by comparing the primary index of
+-- the main part (still UInt8) with the one of the patch (UInt32). The settings of the primary key cache are
+-- pinned to keep the index written by INSERT in memory.
+CREATE TABLE t_lwu_ver_type (k UInt64, v UInt64, sign Int8, ver UInt8)
+ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY (k, ver)
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
+         patch_parts_version = 'v2', min_bytes_for_wide_part = 0, index_granularity = 8,
+         use_primary_key_cache = 0, prewarm_primary_key_cache = 0;
+
+SYSTEM STOP MERGES t_lwu_ver_type;
+
+-- Every key takes 25 granules, otherwise the index in memory does not keep the version column.
+INSERT INTO t_lwu_ver_type SELECT intDiv(number, 200), number, 1, number % 200 + 1 FROM numbers(10000);
+
+ALTER TABLE t_lwu_ver_type MODIFY COLUMN ver UInt32;
+
+UPDATE t_lwu_ver_type SET v = 0 WHERE v % 10 = 0;
+
+SELECT count(), sum(v) FROM t_lwu_ver_type;
+SELECT count(), sum(v) FROM t_lwu_ver_type WHERE k >= 25;
+
+DROP TABLE t_lwu_ver_type SYNC;
+
+-- The same, but the version column is the first one of the PRIMARY KEY.
+CREATE TABLE t_lwu_ver_type (k UInt64, v UInt64, sign Int8, ver UInt8)
+ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY (ver, k)
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
+         patch_parts_version = 'v2', min_bytes_for_wide_part = 0, index_granularity = 8,
+         use_primary_key_cache = 0, prewarm_primary_key_cache = 0;
+
+SYSTEM STOP MERGES t_lwu_ver_type;
+
+INSERT INTO t_lwu_ver_type SELECT number, number, 1, intDiv(number, 200) + 1 FROM numbers(10000);
+
+ALTER TABLE t_lwu_ver_type MODIFY COLUMN ver UInt32;
+
+UPDATE t_lwu_ver_type SET v = 0 WHERE v % 10 = 0;
+
+SELECT count(), sum(v) FROM t_lwu_ver_type;
+
+DROP TABLE t_lwu_ver_type SYNC;
