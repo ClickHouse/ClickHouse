@@ -32,6 +32,8 @@ SUPPORT_IS_DISABLED
 UNKNOWN_TABLE
 -- the same with ignore_materialized_views_with_dropped_target_table: still accepted on the initiator
 -- accepted on the initiator: rc=0 output_lines=0
+-- the same with the setting on the definer of a view writing through an alias: accepted and flushed
+-- accepted and flushed: rc=0 output_lines=0
 -- iceberg, inserts off, asynchronous insert that does not wait: refused, not acknowledged
 SUPPORT_IS_DISABLED
 -- rows queued by it: 0

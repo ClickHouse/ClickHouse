@@ -158,6 +158,20 @@ out=$(${CLICKHOUSE_CLIENT} --ignore_materialized_views_with_dropped_target_table
 echo "-- accepted on the initiator: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_gone_src"
 
+# An `Alias` starts an insert of its own, so behind a definer view the setting of the definer decides.
+GONE_USER="gone_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE USER ${GONE_USER} IDENTIFIED WITH no_password SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
+    GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${GONE_USER};
+    CREATE TABLE a_gone_src ENGINE = Alias('t_gone_src');
+    CREATE TABLE t_gone_outer (id Int32) ENGINE = Null;
+    CREATE MATERIALIZED VIEW mv_gone_alias TO a_gone_src
+        DEFINER = ${GONE_USER} SQL SECURITY DEFINER AS SELECT id FROM t_gone_outer;
+"
+echo '-- the same with the setting on the definer of a view writing through an alias: accepted and flushed'
+out=$(${CLICKHOUSE_CLIENT} --async_insert=1 --wait_for_async_insert=1 -q "INSERT INTO t_gone_outer VALUES (1)" 2>&1); rc=$?
+echo "-- accepted and flushed: rc=${rc} output_lines=$(printf '%s' "${out}" | grep -c . || true)"
+
 echo '-- iceberg, inserts off, asynchronous insert that does not wait: refused, not acknowledged'
 QID="${CLICKHOUSE_DATABASE}_iceberg_nowait"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=0 "${ASYNC_NOWAIT[@]}" --query_id="${QID}" \
@@ -306,9 +320,10 @@ ${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" -q "INSERT INTO mv_archive_column VALU
 # `SYNC`: a definer stays in use, and cannot be dropped, until its view is actually removed.
 ${CLICKHOUSE_CLIENT} -q "
     DROP VIEW mv_archive_no_insert SYNC; DROP VIEW mv_archive_column SYNC; DROP TABLE a_archive;
+    DROP VIEW mv_gone_alias SYNC; DROP TABLE a_gone_src; DROP TABLE t_gone_outer;
     DROP VIEW mv_iceberg_definer SYNC; DROP VIEW mv_delta; DROP VIEW mv_chain; DROP VIEW rmv_delta; DROP VIEW mv_gone;
     DROP TABLE a_src; DROP TABLE t_chain; DROP TABLE t_refresh_src; DROP TABLE t_gone_src; DROP TABLE t_src;
     DROP TABLE t_delta; DROP TABLE t_iceberg; DROP TABLE t_paimon; DROP TABLE t_sftp;
     DROP TABLE t_globs; DROP TABLE t_archive; DROP TABLE t_plain;
-    DROP USER ${DEFINER_USER}; DROP USER ${RESTRICTED_USER}; DROP USER ${COLUMN_USER};
+    DROP USER ${DEFINER_USER}; DROP USER ${RESTRICTED_USER}; DROP USER ${COLUMN_USER}; DROP USER ${GONE_USER};
 "

@@ -1,5 +1,4 @@
 #include <thread>
-#include <unordered_set>
 #include <Storages/StorageMaterializedView.h>
 
 #include <Storages/ColumnDefault.h>
@@ -56,6 +55,8 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -837,15 +838,25 @@ ContextPtr StorageMaterializedView::checkTargetInsertIsAllowed(const StoragePtr 
 
 void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePtr & table, ContextPtr query_context)
 {
-    const auto & settings = query_context->getSettingsRef();
-    if (settings[Setting::materialized_views_ignore_errors] || table->noPushingToViewsOnInserts())
-        return;
+    struct Destination
+    {
+        StoragePtr table;
+        ContextPtr context;
+        /// The context of the insert that writes `table`: its settings decide about the dependent views.
+        ContextPtr insert_context;
+    };
+    VectorWithMemoryTracking<Destination> destinations;
+    auto add_insert = [&](const StoragePtr & into, const ContextPtr & context)
+    {
+        if (!context->getSettingsRef()[Setting::materialized_views_ignore_errors] && !into->noPushingToViewsOnInserts())
+            destinations.push_back({into, context, context});
+    };
+    add_insert(table, query_context);
 
-    std::vector<std::pair<StoragePtr, ContextPtr>> destinations{{table, query_context}};
-    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     while (!destinations.empty())
     {
-        auto [destination, destination_context] = std::move(destinations.back());
+        auto [destination, destination_context, insert_context] = std::move(destinations.back());
         destinations.pop_back();
         const auto destination_id = destination->getStorageID();
         if (!visited.insert(destination_id).second)
@@ -855,14 +866,13 @@ void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePt
         if (const auto * destination_view = dynamic_cast<const StorageMaterializedView *>(destination.get()))
         {
             auto target = destination_view->getTargetTable();
-            destinations.emplace_back(target, destination_view->checkTargetInsertIsAllowed(target, destination_context));
+            destinations.push_back({target, destination_view->checkTargetInsertIsAllowed(target, destination_context), insert_context});
             continue;
         }
         if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()))
         {
-            auto alias_target = alias->tryGetTargetTable();
-            if (alias_target && !alias_target->noPushingToViewsOnInserts())
-                destinations.emplace_back(alias_target, destination_context);
+            if (auto alias_target = alias->tryGetTargetTable())
+                add_insert(alias_target, destination_context);
         }
 
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(destination_id))
@@ -876,11 +886,11 @@ void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePt
             if (view_metadata->getSelectQuery().select_table_id != destination_id)
                 continue;
             auto target = view->tryGetTargetTable();
-            if (!target && !settings[Setting::ignore_materialized_views_with_dropped_target_table])
+            if (!target && !insert_context->getSettingsRef()[Setting::ignore_materialized_views_with_dropped_target_table])
                 throw Exception(ErrorCodes::UNKNOWN_TABLE, "Target table '{}' of view '{}' doesn't exist", view->getTargetTableId(), view_id);
             if (!target || dynamic_cast<const StorageMaterializedView *>(target.get()))
                 continue;
-            destinations.emplace_back(target, view->checkTargetInsertIsAllowed(target, destination_context));
+            destinations.push_back({target, view->checkTargetInsertIsAllowed(target, destination_context), insert_context});
         }
     }
 }
