@@ -707,6 +707,11 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
 
+    /// A `String` compared with a `FixedString` is padded with zero bytes, so `s = toFixedString('a', 2)` holds for both
+    /// `'a'` and `'a\0'`: no converted value stands for the comparison (issue #116850).
+    if (!isConstantComparedInTypeOfExpression(expr_type, from_type))
+        return std::nullopt;
+
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
