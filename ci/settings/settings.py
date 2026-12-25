@@ -87,6 +87,9 @@ CLOUD_INFRASTRUCTURE_CONFIG_PATH = "./ci/infrastructure/projects.py"
 # Report viewer page kept outside the vendored ci/praktika so this copy can
 # diverge from praktika's and is not clobbered by framework syncs.
 HTML_PAGE_FILE = "./ci/assets/praktika.html"
+# Object name the report viewer page is uploaded under and referenced by in
+# report URLs (the praktika default is report.html).
+HTML_PAGE_NAME = "praktika.html"
 
 AWS_REGION = "us-east-1"
 AWS_PROFILE = "default"
