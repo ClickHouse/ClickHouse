@@ -9,6 +9,7 @@ SET join_algorithm = 'hash';
 SET hash_join_layout = 'serial';
 -- Materialized statistics let Cascades ship the join and both reads.
 SET use_statistics = 1, materialize_statistics_on_insert = 1;
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 0, "task_start_overhead": 0}';
 
 DROP TABLE IF EXISTS probe;
 DROP TABLE IF EXISTS build;
