@@ -200,6 +200,7 @@
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/PageCache.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedLockGuard.h>
@@ -6878,6 +6879,8 @@ void MergeTreeData::clearCachesOfTable() const
     if (auto cache = context->getIndexUncompressedCache())
         cache->removeEntriesUnderPaths(paths);
     if (auto cache = context->getMMappedFileCache())
+        cache->removeEntriesUnderPaths(paths);
+    if (auto cache = context->getPageCache())
         cache->removeEntriesUnderPaths(paths);
 }
 

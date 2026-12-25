@@ -144,6 +144,11 @@ public:
     bool autoResize(Int64 memory_usage, size_t memory_limit);
 
     void clear();
+
+    /// Remove the blocks of the files whose paths contain one of the given paths
+    /// (a file path in the cache starts with the name and the type of the disk).
+    void removeEntriesUnderPaths(const std::vector<std::string> & paths);
+
     [[nodiscard]] size_t sizeInBytes() const;
     /// The part of `sizeInBytes` that `autoResize` can give back, i.e. above `min_size_in_bytes`.
     [[nodiscard]] size_t releasableSizeInBytes() const;

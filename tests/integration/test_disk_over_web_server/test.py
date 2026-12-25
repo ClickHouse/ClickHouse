@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 
 from helpers.cluster import CLICKHOUSE_CI_MIN_TESTED_VERSION, ClickHouseCluster
@@ -397,6 +399,71 @@ def test_page_cache(cluster):
 
         node.query("DROP TABLE test{} SYNC".format(i))
         print(f"Ok {i}")
+
+
+def test_page_cache_table_with_same_uuid(cluster):
+    node1 = cluster.instances["node1"]
+    node2 = cluster.instances["node2"]
+    uuid = "12345678-abcd-abcd-abcd-12345678ab35"
+
+    def upload(first_id):
+        # `CODEC(NONE)` keeps the file sizes equal: the size of a block is a part of its cache key.
+        node1.query(
+            f"""
+            CREATE TABLE data_same_uuid UUID '{uuid}' (id UInt64 CODEC(NONE))
+            ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'def', min_bytes_for_wide_part = 1;
+            INSERT INTO data_same_uuid SELECT number + {first_id} FROM numbers(100);
+        """
+        )
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "/usr/bin/clickhouse static-files-disk-uploader --test-mode --url http://nginx:80/test1"
+                f" --metadata-path /store/{uuid[:3]}/{uuid}/",
+            ],
+            user="root",
+        )
+        node1.query("DROP TABLE data_same_uuid SYNC")
+
+    def create():
+        node2.query(
+            f"""
+            CREATE TABLE test_same_uuid UUID '{uuid}' (id UInt64 CODEC(NONE))
+            ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'web'
+        """
+        )
+
+    def read(use_page_cache):
+        query_id = f"same_uuid_{uuid4()}"
+        result = node2.query(
+            "SELECT sum(id % 1000) FROM test_same_uuid"
+            f" SETTINGS use_page_cache_for_disks_without_file_cache = {use_page_cache}, use_uncompressed_cache = 0",
+            query_id=query_id,
+        )
+        node2.query("SYSTEM FLUSH LOGS query_log")
+        hits = node2.query(
+            "SELECT ProfileEvents['PageCacheHits'] FROM system.query_log"
+            f" WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        )
+        return int(result), int(hits)
+
+    try:
+        upload(100)
+        create()
+        assert read(use_page_cache=1)[0] == 14950
+        result, hits = read(use_page_cache=1)
+        assert result == 14950
+        assert hits > 0
+        node2.query("DROP TABLE test_same_uuid SYNC")
+
+        upload(0)
+        create()
+        assert read(use_page_cache=0)[0] == 4950
+        assert read(use_page_cache=1)[0] == 4950
+    finally:
+        node2.query("DROP TABLE IF EXISTS test_same_uuid SYNC")
+        node1.query("DROP TABLE IF EXISTS data_same_uuid SYNC")
 
 
 def test_config_reload(cluster):
