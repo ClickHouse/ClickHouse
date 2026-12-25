@@ -35,15 +35,15 @@ SELECT k, count() FROM t_global_aggregation STREAM GROUP BY k LIMIT 1 SETTINGS m
 -- A query above takes every result row as a new row: the earlier rows of a key are not taken back.
 SELECT sum(c) FROM (SELECT k, count() AS c FROM t_global_aggregation STREAM GROUP BY k) LIMIT 4 SETTINGS max_threads = 1, max_block_size = 1;
 
--- The rows of a window aggregation can be aggregated again. A key comes once per window, so it is still one distinct key.
+-- The rows of a window aggregation can be aggregated again: every window gives a new row.
 CREATE TABLE t_global_aggregation_windows (ts DateTime('UTC'), k UInt64)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 
 INSERT INTO t_global_aggregation_windows VALUES ('2020-01-01 00:00:10', 1), ('2020-01-01 00:01:10', 1), ('2030-01-01 00:00:00', 0);
 
-SELECT uniqExact(k)
-FROM (SELECT k, count() FROM t_global_aggregation_windows STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k)
+SELECT sum(c)
+FROM (SELECT k, count() AS c FROM t_global_aggregation_windows STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k)
 LIMIT 2 SETTINGS max_threads = 1;
 
 DROP TABLE t_global_aggregation;

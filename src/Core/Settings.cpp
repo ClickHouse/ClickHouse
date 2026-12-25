@@ -12366,6 +12366,7 @@ Allow `SELECT ... FROM t STREAM [CURSOR '{...}']` continuous queries.
 When off, any table expression using the `STREAM` modifier is rejected
 at plan-build time. This is the umbrella gate for the streaming-queries
 feature; additional capabilities may be gated by their own settings.
+A `GROUP BY` without a window emits the current values of a group every time new rows arrive for it.
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"26.6", false, false, "New setting"}) \
      \
