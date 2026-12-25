@@ -6467,6 +6467,8 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 scope_it->second = IdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
             IdentifierResolveScope & alias_column_resolve_scope = scope_it->second;
             alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
+            /// The `WITH` names of the reading query are not visible in subqueries of the expression.
+            alias_column_resolve_scope.global_with_aliases = {};
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
             alias_column_resolve_scope.allow_compound_table_identifier_qualification = false;
 

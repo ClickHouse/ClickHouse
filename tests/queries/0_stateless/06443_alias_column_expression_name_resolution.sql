@@ -67,9 +67,10 @@ SELECT id, arrayMap(i -> (arrayMap((x -> x + 1) AS multiply, [i]), arrayMap(j ->
 SELECT id, arrayMap((x -> x + 1) AS multiply, [id]) FROM (SELECT id, double_price AS p FROM d) WHERE p > 0 ORDER BY id;
 
 -- The name of a lambda stays in the text, and in the names made from it, when no function called in its scope has the same name.
-SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS inc, items.qty)) FROM d ORDER BY id;
-SELECT id, double_price, formatRow('JSONEachRow', arrayMap(i -> arrayMap((x -> x + 1) AS multiply, [i]), items.qty)) FROM d ORDER BY id;
-SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS tuple, [id])) FROM d ORDER BY id;
+-- A shard makes these names from the query text, but not from a serialized query plan.
+SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS inc, items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
+SELECT id, double_price, formatRow('JSONEachRow', arrayMap(i -> arrayMap((x -> x + 1) AS multiply, [i]), items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
+SELECT id, formatRow('JSONEachRow', arrayMap((x -> x + 1) AS tuple, items.qty)) FROM d ORDER BY id SETTINGS serialize_query_plan = 0;
 SELECT r FROM remote('127.0.0.1', view(WITH (x -> x + 1) AS inc SELECT inc(number) AS r FROM numbers(2))) ORDER BY r;
 
 -- An inlined view and parallel replicas.
