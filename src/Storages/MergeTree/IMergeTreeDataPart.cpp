@@ -1232,6 +1232,27 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+void IMergeTreeDataPart::registerMarkCacheKey(UInt128 key) const
+{
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        registered_mark_cache_keys = makeServerOwned<MarkCacheKeys>();
+    registered_mark_cache_keys->insert(key);
+}
+
+void IMergeTreeDataPart::removeRegisteredMarksFromCache(MarkCache * mark_cache) const
+{
+    if (!mark_cache)
+        return;
+
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        return;
+    for (const auto & key : *registered_mark_cache_keys)
+        mark_cache->remove(key);
+    registered_mark_cache_keys->clear();
+}
+
 #if USE_ROCKSDB
 namespace
 {
@@ -2186,6 +2207,8 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
+
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
@@ -4214,23 +4237,40 @@ IMergeTreeDataPart::ColumnSizeByNameConstPtr IMergeTreeDataPart::getColumnSizes(
 
 ColumnSize IMergeTreeDataPart::getSubcolumnSize(const String & subcolumn_name) const
 {
-    /// First, check if we already calculated the size of this subcolumn and have it in cache.
-    if (auto size = subcolumns_sizes_cache.get(subcolumn_name))
-        return *size;
+    /// First, check if we already listed the streams of this subcolumn and have them in cache.
+    if (auto streams = tryGetCachedSubcolumnStreams(subcolumn_name))
+        return streams->size;
 
-    /// If not, calculate the size of the subcolumn on disk and put it to cache.
-    auto size = calculateSubcolumnSizes(NamesAndTypesList{getColumn(subcolumn_name)}).front();
-    subcolumns_sizes_cache.set(subcolumn_name, std::make_shared<ColumnSize>(size));
-    return size;
+    /// If not, list the streams of the subcolumn on disk and put them to cache.
+    auto streams = calculateSubcolumnStreams(NamesAndTypesList{getColumn(subcolumn_name)}).front();
+    subcolumns_streams_cache.set(subcolumn_name, std::make_shared<SubcolumnStreamsPtr>(streams));
+    return streams->size;
 }
 
 std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndTypesList & subcolumns) const
 {
-    auto sizes = calculateSubcolumnSizes(subcolumns);
+    auto streams = calculateSubcolumnStreams(subcolumns);
+    std::vector<ColumnSize> sizes;
+    sizes.reserve(streams.size());
     size_t i = 0;
     for (const auto & subcolumn : subcolumns)
-        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    {
+        sizes.push_back(streams[i]->size);
+        subcolumns_streams_cache.set(subcolumn.name, std::make_shared<SubcolumnStreamsPtr>(streams[i++]));
+    }
     return sizes;
+}
+
+SubcolumnStreamsPtr IMergeTreeDataPart::tryGetCachedSubcolumnStreams(const String & subcolumn_name) const
+{
+    if (auto streams = subcolumns_streams_cache.get(subcolumn_name))
+        return *streams;
+    return nullptr;
+}
+
+std::vector<SubcolumnStreamsPtr> IMergeTreeDataPart::calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const
+{
+    return std::vector<SubcolumnStreamsPtr>(subcolumns.size(), std::make_shared<SubcolumnStreams>());
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
@@ -4259,9 +4299,9 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
             continue;
         }
 
-        if (auto size = subcolumns_sizes_cache.get(column_name))
+        if (auto streams = tryGetCachedSubcolumnStreams(column_name))
         {
-            sizes.emplace_back(column_name, *size);
+            sizes.emplace_back(column_name, streams->size);
             continue;
         }
 
@@ -4546,6 +4586,25 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     if (it == projection_parts.end())
         return false;
     return it->second->is_broken;
+}
+
+bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    auto it = projection_parts.find(projection.name);
+    if (it == projection_parts.end())
+        return false;
+
+    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+    {
+        if (it->second->tryGetColumnForTable(column.name, table_columns))
+            return false;   /// the projection part has it
+        if (tryGetColumnForTable(column.name, table_columns))
+            return true;    /// the parent part has it, the projection part does not
+        if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+        return true;        /// not a table column, e.g. `sum(plus(d, 1))`
+    });
 }
 
 String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const

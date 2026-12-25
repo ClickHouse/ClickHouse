@@ -1,692 +1,584 @@
 ---
 sidebarTitle: 'Vector search with QBit'
 title: 'An introduction to vector search and QBit'
-description: 'Learn how QBit enables runtime-adjustable precision tuning for vector search queries in ClickHouse.'
+description: 'Find similar articles in ClickHouse, inspect the distribution of their embeddings, and measure how rotation, quantization and QBit affect search quality.'
 keywords: ['QBit', 'vector search', 'AI', 'embeddings', 'ANN']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-<Info>
-**In this guide, you will:**
+What to do with vectors? The short answer is to store all of them in ClickHouse.
 
-- Get introduced briefly to vector search
-- Learn about Approximate Nearest Neighbours (ANN) and Hierarchical Navigable Small World (HNSW)
-- Learn about Quantised Bit (QBit)
-- Use QBit to perform vector search using the DBPedia dataset
-</Info>
+Now let's do something with them. Open [embeddings.info](https://embeddings.info/), zoom in on the photos and click on one you like. If you click on a cat, you get more cats. You can spend quite a lot of time doing this.
 
-## Vector search primer {#vector-search-primer}
+There are about 100 million photos. What happens in ClickHouse when you click on one of them?
 
-In mathematics and physics, a vector is formally defined as an object that has both a magnitude and direction.
-This often takes the form of a line segment or an arrow through space and can be used to represent quantities such as velocity, force and acceleration.
-In computer science, a vector is a finite sequence of numbers.
-In other words, it’s a data structure that is used to store numeric values.
+## How do we find similar photos? {#vector-search-primer}
 
-In machine learning, vectors are the same data structures we talk about in computer science, but the numerical values stored in them have a special meaning.
-When we take a block of text or an image, and distill it down to the key concepts that it represents, this process is called encoding.
-The resulting output is a machine’s representation of those key concepts in numerical form.
-This is an embedding, and is stored in a vector.
-Said differently, when this contextual meaning is embedded in a vector, we can refer to it as an embedding.
+We could take the latitude and longitude of each photo and find its nearest neighbors on a map. We'd get photos taken in the same place. I'd like to find a cat in Amsterdam even if the cat I clicked on lives in Tokyo.
 
-Vector search is everywhere now.
-It powers music recommendations, retrieval-augmented generation (RAG) for large language models where external knowledge is fetched to improve answers, and even googling is powered by vector search to some extent.
+### What is an embedding? {#understanding-embeddings}
 
-Users often prefer regular databases with ad-hoc vector capabilities over fully specialized vector stores, despite specialized databases' advantages.
-ClickHouse supports [brute-force vector search](/reference/engines/table-engines/mergetree-family/annindexes#exact-nearest-neighbor-search) as well as [methods for approximate nearest neighbour (ANN) search](/reference/engines/table-engines/mergetree-family/annindexes#approximate-nearest-neighbor-search), including HNSW – the current standard for fast vector retrieval.
+So we need different coordinates. We give a photo to a model that produces, say, 768 numbers. We call this array of numbers a **vector embedding**. The model was trained to put similar images close to one another. What counts as similar depends on the training. For example, we can train a model to put a question close to a passage that answers it.
 
-### Understanding embeddings {#understanding-embeddings}
+Once we have the coordinates, the database part is simple. Take the vector of the photo we clicked on, calculate the distance to every other vector, sort by distance and take the first ten. This is [exact nearest neighbor search](/reference/engines/table-engines/mergetree-family/annindexes#exact-nearest-neighbor-search).
 
-Let's look at a simple example to understand how vector search works.
-Consider embeddings (vector representations) of words:
-
-<div className="ch-image-md">
+How much data did we just ask ClickHouse to read? At two bytes per coordinate, `100,000,000 × 768 × 2` is about **154 GB**. And I'd like to click on another cat.
 
 <Frame>
-
-![Fruit and animal embeddings visualization](/images/use-cases/AI_ML/QBit/diagram_4.jpg)
-
+  <iframe src="https://www.youtube.com/embed/P7OiRMXeJf8" title="What to do with vectors? Alexey Milovidov at the ClickHouse Amsterdam meetup" style={{ width: '100%', aspectRatio: '16 / 9', border: 0 }} loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen />
 </Frame>
 
-</div>
-
-Create the table below with some sample embeddings:
-
-```sql
-CREATE TABLE fruit_animal
-ENGINE = MergeTree
-ORDER BY word
-AS SELECT *
-FROM VALUES(
-  'word String, vec Array(Float64)',
-  ('apple', [-0.99105519, 1.28887844, -0.43526649, -0.98520696, 0.66154391]),
-  ('banana', [-0.69372815, 0.25587061, -0.88226235, -2.54593015, 0.05300475]),
-  ('orange', [0.93338752, 2.06571317, -0.54612565, -1.51625717, 0.69775337]),
-  ('dog', [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
-  ('horse', [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533])
-);
-```
-
-You can search for the most similar words to a given embedding:
-
-```sql
-SELECT word, L2Distance(
-  vec, [-0.88693672, 1.31532824, -0.51182908, -0.99652702, 0.59907770]
-) AS distance
-FROM fruit_animal
-ORDER BY distance
-LIMIT 5;
-```
-
-```response
-┌─word───┬────────────distance─┐
-│ apple  │ 0.14639757188169716 │
-│ banana │  1.9989613690076786 │
-│ orange │   2.039041552613732 │
-│ horse  │  2.7555776805484813 │
-│ dog    │   3.382295083120104 │
-└────────┴─────────────────────┘
-```
-
-The query embedding is closest to "apple" (smallest distance), which makes sense if we look at the two embeddings side by side:
-
-```response
-apple:           [-0.99105519,1.28887844,-0.43526649,-0.98520696,0.66154391]
-query embedding: [-0.88693672,1.31532824,-0.51182908,-0.99652702,0.5990777]
-```
-
-## Approximate Nearest Neighbours (ANN) {#approximate-nearest-neighbours}
-
-For large datasets, brute-force search becomes too slow.
-This is where Approximate Nearest Neighbours methods come in.
-
-### Quantisation {#quantisation}
-
-Quantisation involves downcasting to smaller numeric types.
-Smaller numbers mean smaller data, and smaller data means faster distance calculations.
-ClickHouse's vectorized query execution engine can fit more values into processor registers per operation, increasing throughput directly.
-
-You have two options:
-
-1. **Keep the quantised copy alongside the original column** - This doubles storage, but it's safe as we can always fall back to full precision
-2. **Replace the original values entirely** (by downcasting on insertion) - This saves space and I/O, but it's a one-way door
-
-### Hierarchical Navigable Small World (HNSW) {#hnsw}
-
-<div className="ch-image-md">
-
-<Frame>
-
-![HNSW layer structure](/images/use-cases/AI_ML/QBit/diagram_1.jpg)
-
-</Frame>
-
-</div>
-
-HNSW is built from multiple layers of nodes (vectors). Each node is randomly assigned to one or more layers, with the chance of appearing in higher layers decreasing exponentially.
-
-When performing a search, we start from a node at the top layer and move greedily towards the closest neighbours. Once no closer node can be found, we descend to the next, denser layer.
-
-Because of this layered design, HNSW achieves logarithmic search complexity with respect to the number of nodes.
-
-<Warning>
-**HNSW limitation**
-
-The main bottleneck is memory. ClickHouse uses the [usearch](https://github.com/unum-cloud/usearch) implementation of HNSW, which is an in-memory data structure that doesn't support splitting.
-As a result, larger datasets require proportionally more RAM.
-</Warning>
-
-### Comparison of approaches {#comparison-approaches}
-
-| Category | Brute-force | HNSW | QBit |
-|----------|-------------|------|------|
-| **Precision** | Perfect | Great | Flexible |
-| **Speed** | Slow | Fast | Flexible |
-| **Others** | Quantized: more space or irreversible precision | Index has to fit in memory and has to be built | Still O(#records) |
-
-## QBit deep dive {#qbit-deepdive}
-
-### Quantised Bit (QBit) {#quantised-bit}
-
-QBit is a new data structure that can store `BFloat16`, `Float32`, and `Float64` values by taking advantage of how floating-point numbers are represented – as bits.
-Instead of storing each number as a whole, QBit splits the values into **bit planes**: every first bit, every second bit, every third bit, and so on.
-
-<div className="ch-image-md">
-
-<Frame>
-
-![QBit bit planes concept](/images/use-cases/AI_ML/QBit/diagram_2.jpg)
-
-</Frame>
-
-</div>
-
-This approach solves the main limitation of traditional quantisation. There's no need to store duplicated data or risk making values meaningless. It also avoids the RAM bottlenecks of HNSW, since QBit works directly with the stored data rather than maintaining an in-memory index.
-
-<Tip>
-**Benefit**
-
-**Most importantly, no upfront decisions are required.**
-Precision and performance can be adjusted dynamically at query time, allowing users to explore the balance between accuracy and speed with minimal friction.
-</Tip>
-
-<Info>
-**Limitation**
-
-Although QBit speeds up vector search, its computational complexity remains O(n). In other words: if your dataset is small enough for an HNSW index to fit comfortably in RAM, that is still the fastest choice.
-</Info>
-
-### The data type {#the-data-type}
-
-Here's how to create a QBit column:
-
-```sql
-CREATE TABLE fruit_animal
-(
-  word String,
-  vec QBit(Float64, 5)
-)
-ENGINE = MergeTree
-ORDER BY word;
-
-INSERT INTO fruit_animal VALUES
-('apple',  [-0.99105519, 1.28887844, -0.43526649, -0.98520696, 0.66154391]),
-('banana', [-0.69372815, 0.25587061, -0.88226235, -2.54593015, 0.05300475]),
-('orange', [0.93338752, 2.06571317, -0.54612565, -1.51625717, 0.69775337]),
-('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
-('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
-```
-
-<Note>
-In versions 25.10 to 25.12, enable the `QBit` type with `SET allow_experimental_qbit_type = 1;` before creating the table.
-</Note>
-
-<div className="ch-image-md">
-
-<Frame>
-
-![QBit data structure transposition](/images/use-cases/AI_ML/QBit/diagram_5.jpg)
-
-</Frame>
-
-</div>
-
-When data is inserted into a QBit column, it is transposed so that all first bits line up together, all second bits line up together, and so on. We call these **groups**.
-
-Each group is stored in a separate `FixedString(N)` column: fixed-length strings of N bytes stored consecutively in memory with no separators between them. All such groups are then bundled together into a single `Tuple`, which forms the underlying structure of QBit.
-
-**Example:** If we start with a vector of 8×Float64 elements, each group will contain 8 bits. Because a Float64 has 64 bits, we end up with 64 groups (one for each bit). Therefore, the internal layout of `QBit(Float64, 8)` looks like a Tuple of 64×FixedString(1) columns.
-
-<Tip>
-If the original vector length doesn't divide evenly by 8, the structure is padded with invisible elements to make it align to 8. This ensures compatibility with FixedString, which operates strictly on full bytes.
-</Tip>
-
-### The distance calculation {#the-distance-calculation}
-
-To query with QBit, use the [`L2DistanceTransposed`](/reference/functions/regular-functions/distance-functions#L2DistanceTransposed) function with a precision parameter:
-
-```sql
-SELECT
-  word,
-  L2DistanceTransposed(vec, [-0.88693672, 1.31532824, -0.51182908, -0.99652702, 0.59907770], 16) AS distance
-FROM fruit_animal
-ORDER BY distance;
-```
-
-```response
-┌─word───┬────────────distance─┐
-│ apple  │ 0.15196434766705247 │
-│ banana │   1.966091150410285 │
-│ orange │  1.9864477714218596 │
-│ horse  │  2.7306267946594005 │
-│ dog    │  3.2849989362383165 │
-└────────┴─────────────────────┘
-```
-
-The third parameter (16) specifies the precision level in bits.
-
-### I/O Optimisation {#io-optimisation}
-
-<div className="ch-image-md">
-
-<Frame>
-
-![QBit I/O optimization](/images/use-cases/AI_ML/QBit/diagram_3.jpg)
-
-</Frame>
-
-</div>
-
-Before we can calculate distances, the required data must be read from disk and then untransposed (converted back from the grouped bit representation into full vectors). Because QBit stores values bit-transposed by precision level, ClickHouse can read only the top bit planes needed to reconstruct numbers up to the desired precision.
-
-In the query above, we use a precision level of 16. Since a Float64 has 64 bits, we only read the first 16 bit planes, **skipping 75% of the data**.
-
-<div className="ch-image-md">
-
-<Frame>
-
-![QBit reconstruction](/images/use-cases/AI_ML/QBit/diagram_6.jpg)
-
-</Frame>
-
-</div>
-
-After reading, we reconstruct only the top portion of each number from the loaded bit planes, leaving the unread bits zeroed out.
-
-### Calculation optimisation {#calculation-optimisation}
-
-<div className="ch-image-md">
-
-<Frame>
-
-![Downcasting comparison](/images/use-cases/AI_ML/QBit/diagram_7.jpg)
-
-</Frame>
-
-</div>
-
-One might ask whether casting to a smaller type, such as Float32 or BFloat16, could eliminate this unused portion. It does work, but explicit casts are expensive when applied to every row.
-
-Instead, we can downcast only the reference vector and treat the QBit data as if it contained narrower values ("forgetting" the existence of some columns), since its layout often corresponds to a truncated version of those types.
-
-#### BFloat16 Optimization {#bfloat16-optimization}
-
-BFloat16 is a Float32 truncated by half. It keeps the same sign bit and 8-bit exponent, but only the upper 7 bits of the 23-bit mantissa. Because of this, reading the first 16 bit planes from a QBit column effectively reproduces the layout of BFloat16 values. So in this case, we can (and do) safely convert the reference vector to BFloat16.
-
-#### Float64 Complexity {#float64-complexity}
-
-Float64, however, is a different story. It uses an 11-bit exponent and a 52-bit mantissa, meaning it's not simply a Float32 with twice the bits. Its structure and exponent bias are completely different. Downcasting a Float64 to a smaller format like Float32 requires an actual IEEE-754 conversion, where each value is rounded to the nearest representable Float32. This rounding step is computationally expensive.
-
-<Tip>
-If you're interested in a deep-dive of performance elements of QBit, see ["Let’s vectorize"](https://clickhouse.com/blog/qbit-vector-search#lets-vectorise)
-</Tip>
+Watch [What to do with vectors?](https://www.youtube.com/watch?v=P7OiRMXeJf8) with the [slides](https://presentations.clickhouse.com/2026-embeddings/). Jump to [the photo collection](https://www.youtube.com/watch?v=P7OiRMXeJf8&t=1602s) or [preparing embeddings for search](https://www.youtube.com/watch?v=P7OiRMXeJf8&t=2732s).
 
 ## Example with DBpedia {#example}
 
-Let's see QBit in action with a real-world example using the DBpedia dataset, which contains 1 million Wikipedia articles represented as Float32 embeddings.
+How much of this data can we leave unread and still find the same neighbors? Let's do the experiment on a smaller dataset that you can download in one query.
 
-### Setup {#setup}
+### Load the embeddings {#setup}
 
-First, create the table 
+We'll take the first Parquet file of [DBpedia article embeddings](https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M). The expensive part is already done. Each article comes with 1,536 coordinates calculated by the `text-embedding-3-large` model.
+
+Use ClickHouse 26.7 or later for the functions in this example. The download is about 350 MiB. Store the original vectors as `Array(BFloat16)`. We'll come back to them to check our results.
 
 ```sql
 CREATE TABLE dbpedia
 (
-  id      String,
-  title   String,
-  text    String,
-  vector  Array(Float32) CODEC(NONE)
-) ENGINE = MergeTree ORDER BY (id);
+    id String,
+    title String,
+    vector Array(BFloat16) CODEC(NONE)
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO dbpedia
+SELECT _id, title, `text-embedding-3-large-1536-embedding`
+FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/0.parquet', Parquet)
+SETTINGS max_http_get_redirects = 5;
 ```
 
-Insert the data from your command line:
+### Check the embeddings {#check-embeddings}
 
-```bash
-for i in $(seq 0 25); do
-  echo "Processing file ${i}..."
-  clickhouse client -q "INSERT INTO dbpedia SELECT _id, title, text, \"text-embedding-3-large-1536-embedding\" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/${i}.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;"
-  echo "File ${i} complete."
-done
-```
-
-<Tip>
-Inserting the data could take a while.
-Time for a coffee break!
-</Tip>
-
-Alternatively, individual SQL statements can be run as shown below to load each of the 25 Parquet files:
-
-```sql
-INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedding" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/0.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;
-INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedding" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/1.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;
-...
-INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedding" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/25.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;
-```
-
-Verify that 1 million rows are seen in the dbpedia table:
-
-```sql
-SELECT count(*)
-FROM dbpedia
-```
-
-```response
-┌─count()─┐
-│ 1000000 │
-└─────────┘
-```
-
-Next, add a QBit column:
-
-```sql
--- Assuming you have a table with Float32 embeddings
-ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
-ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
-```
-
-<Note>
-In versions 25.10 to 25.12, enable the `QBit` type with `SET allow_experimental_qbit_type = 1;` before adding the column.
-</Note>
-
-### Search query {#search-query}
-
-We'll look for concepts most related to all space-related search terms: Moon, Apollo 11, Space Shuttle, Astronaut, Rocket:
+What do we know about these numbers? Many models return vectors of length one. Here we have two different meanings of *length*. `length` tells us how many numbers are in the array. `L2Norm` tells us the length of the arrow they describe, the square root of the sum of their squares.
 
 ```sql
 SELECT
-    title,
-    text,
-    COUNT(DISTINCT concept) AS num_concepts_matched,
-    MIN(distance) AS min_distance,
-    AVG(distance) AS avg_distance
-FROM (
-         (
-             SELECT title, text, 'Moon' AS concept,
-                    L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Moon'), 5) AS distance
-             FROM dbpedia
-             WHERE title != 'Moon'
-             ORDER BY distance ASC
-                 LIMIT 1000
-         )
-         UNION ALL
-         (
-             SELECT title, text, 'Apollo 11' AS concept,
-                    L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Apollo 11'), 5) AS distance
-             FROM dbpedia
-             WHERE title != 'Apollo 11'
-             ORDER BY distance ASC
-                 LIMIT 1000
-         )
-         UNION ALL
-         (
-             SELECT title, text, 'Space Shuttle' AS concept,
-                    L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Space Shuttle'), 5) AS distance
-             FROM dbpedia
-             WHERE title != 'Space Shuttle'
-             ORDER BY distance ASC
-                 LIMIT 1000
-         )
-         UNION ALL
-         (
-             SELECT title, text, 'Astronaut' AS concept,
-                    L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Astronaut'), 5) AS distance
-             FROM dbpedia
-             WHERE title != 'Astronaut'
-             ORDER BY distance ASC
-                 LIMIT 1000
-         )
-         UNION ALL
-         (
-             SELECT title, text, 'Rocket' AS concept,
-                    L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Rocket'), 5) AS distance
-             FROM dbpedia
-             WHERE title != 'Rocket'
-             ORDER BY distance ASC
-                 LIMIT 1000
-         )
-     )
-WHERE title NOT IN ('Moon', 'Apollo 11', 'Space Shuttle', 'Astronaut', 'Rocket')
-GROUP BY title, text
-HAVING num_concepts_matched >= 3
-ORDER BY num_concepts_matched DESC, min_distance ASC
-    LIMIT 10;
+    count() AS articles,
+    uniqExact(id) AS ids,
+    min(length(vector)) AS min_dim,
+    max(length(vector)) AS max_dim,
+    countIf(NOT isFinite(L2Norm(vector)) OR L2Norm(vector) = 0) AS invalid,
+    round(min(L2Norm(vector)), 5) AS min_norm,
+    round(max(L2Norm(vector)), 5) AS max_norm
+FROM dbpedia;
 ```
-
-The query searches the top 1000 semantically similar entries to each of the five concepts.
-It returns entries that appear in at least three of those results, ranked by how many concepts they match and their minimum distance to any of them (excluding the originals).
-
-Using just 5 bits (1 sign + 4 exponent bits, zero mantissa):
 
 ```response
-Row 1:
-──────
-title:                Aintree railway station
-text:                 For a guide to the various Aintree stations that have existed and their relationship to each other see Aintree Stations.Aintree railway station is a railway station in Aintree, Merseyside, England.  It is on the Ormskirk branch of the Merseyrail network's Northern Line.  Until 1968 it was known as Aintree Sefton Arms after a nearby public house. The station's design reflects the fact it is the closest station to Aintree Racecourse, where the annual Grand National horse race takes place.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 2:
-──────
-title:                AP German Language
-text:                 Advanced Placement German Language (also known as AP German Language or AP German) is a course and examination provided by the College Board through the Advanced Placement Program. This course  is designed to give high school students the opportunity to receive credit in a college-level German language course.Originally the College Board had offered two AP German exams, one with AP German Language and another with AP German Literature.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 3:
-──────
-title:                Adelospondyli
-text:                 Adelospondyli is an order of elongate, presumably aquatic, Carboniferous amphibians.  The skull is solidly roofed, and elongate, with the orbits located very far forward.  The limbs are well developed.  Most adelospondyls belong to the family Adelogyrinidae, although the adelospondyl Acherontiscus has been placed in its own family, Acherontiscidae. The group is restricted to the Mississippian (Serpukhovian Age) of Scotland.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 4:
-──────
-title:                Adrien-Henri de Jussieu
-text:                 Adrien-Henri de Jussieu (23 December 1797 – 29 June 1853) was a French botanist.Born in Paris as the son of botanist Antoine Laurent de Jussieu, he received the degree of Doctor of Medicine in 1824 with a treatise of the plant family Euphorbiaceae.  When his father retired in 1826, he succeeded him at the Jardin des Plantes; in 1845 he became professor of organography of plants.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 5:
-──────
-title:                Alan Taylor (footballer, born 1953)
-text:                 Alan Taylor (born 14 November 1953) is an English former professional footballer best known for his goalscoring exploits with West Ham United in their FA Cup success of 1975, culminating in two goals in that season's final.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 6:
-──────
-title:                Abstract algebraic logic
-text:                 In mathematical logic, abstract algebraic logic is the study of the algebraization of deductive systemsarising as an abstraction of the well-known Lindenbaum-Tarski algebra, and how the resulting algebras are related to logical systems.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 7:
-──────
-title:                Ahsan Saleem Hyat
-text:                 General Ahsan Saleem Hayat (Urdu: احسن سلیم حیات; born 10 January 1948), is a retired four-star general who served as the vice chief of army staff of the Pakistan Army from 2004 until his retirement in 2007. Prior to that, he served as the operational field commander of the V Corps in Sindh Province and was a full-tenured professor of war studies at the National Defence University. He was succeeded by General Ashfaq Parvez Kayani on 8 October 2007.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 8:
-──────
-title:                Al Wafa al Igatha al Islamia
-text:                 There is another organization named Al Wafa (Israel), a charity, in Israel, devoted to womenThere is another organization Jamaiat Al-Wafa LiRayat Al-Musenin which is proscribed by the Israeli government.Al Wafa is an Islamic charity listed in Executive Order 13224 as an entity that supports terrorism.United States intelligence officials state that it was founded in Afghanistan by Adil Zamil Abdull Mohssin Al Zamil,Abdul Aziz al-Matrafi and Samar Khand.According to Saad Madai Saad al-Azmi's Combatant Status Review Tribunal Al Wafa is located in the Wazir Akhbar Khan area ofAfghanistan.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 9:
-───────
-title:                Alex Baumann
-text:                 Alexander Baumann, OC OOnt (born April 21, 1964) is a Canadian former competitive swimmer who won two gold medals and set two world records at the 1984 Summer Olympics in Los Angeles.Born in Prague (former Czechoslovakia), Baumann was raised in Canada after his family moved there in 1969 following the Prague Spring.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-Row 10:
-───────
-title:                Alberni-Clayoquot Regional District
-text:                 The Alberni-Clayoquot Regional District (2006 population 30,664) of British Columbia is located on west central Vancouver Island.  Adjacent regional districts it shares borders with are the Strathcona and Comox Valley Regional Districts to the north, and the Nanaimo and Cowichan Valley Regional Districts to the east. The regional district offices are located in Port Alberni.
-num_concepts_matched: 5
-min_distance:         0.9971279086553189
-avg_distance:         0.9972260772085877
-
-10 rows in set. Elapsed: 0.542 sec. Processed 5.01 million rows, 1.86 GB (9.24 million rows/s., 3.43 GB/s.)
-Peak memory usage: 327.04 MiB.
+   ┌─articles─┬───ids─┬─min_dim─┬─max_dim─┬─invalid─┬─min_norm─┬─max_norm─┐
+1. │    38462 │ 38462 │    1536 │    1536 │       0 │  0.99675 │  0.99772 │
+   └──────────┴───────┴─────────┴─────────┴─────────┴──────────┴──────────┘
 ```
 
-**Performance:** 10 rows in set. Elapsed: 0.271 sec. Processed 8.46 million rows, 4.54 GB (31.19 million rows/s., 16.75 GB/s.) Peak memory usage: **739.82 MiB**.
+All 38,462 articles have distinct IDs. Every array has 1,536 elements, and every arrow has length very close to one. If you're using your own data, check for nonfinite values and zero vectors. A zero vector has no direction.
 
-<Accordion title="Compare performance with brute-force search">
+### What is close to Amsterdam? {#exact-search}
+
+Where can the tip of an arrow of length one be? In two dimensions, it's on a circle. In three dimensions, it's on a sphere. In 1,536 dimensions, it's still on a sphere. Fortunately, we don't have to draw it.
+
+Take any two arrows starting at the center of the sphere. The smaller the angle between them, the closer their tips are. `cosineDistance` returns one minus the cosine of that angle. Two arrows pointing in the same direction have distance zero. For unit vectors, sorting by cosine distance gives the same order as sorting by the straight-line distance between the tips.
+
+Let's take the article about *Amsterdam*. Obviously, the closest article will be *Amsterdam* itself, so let's exclude it.
+
 ```sql
-SELECT 
-    title,
-    text,
-    COUNT(DISTINCT concept) AS num_concepts_matched,
-    MIN(distance) AS min_distance,
-    AVG(distance) AS avg_distance
-FROM (
-    (
-        SELECT title, text, 'Moon' AS concept,
-               L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Moon'), 5) AS distance
-        FROM dbpedia
-        WHERE title != 'Moon'
-        ORDER BY distance ASC
-        LIMIT 1000
-    )
-    UNION ALL
-    (
-        SELECT title, text, 'Apollo 11' AS concept,
-               L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Apollo 11'), 5) AS distance
-        FROM dbpedia
-        WHERE title != 'Apollo 11'
-        ORDER BY distance ASC
-        LIMIT 1000
-    )
-    UNION ALL
-    (
-        SELECT title, text, 'Space Shuttle' AS concept,
-               L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Space Shuttle'), 5) AS distance
-        FROM dbpedia
-        WHERE title != 'Space Shuttle'
-        ORDER BY distance ASC
-        LIMIT 1000
-    )
-    UNION ALL
-    (
-        SELECT title, text, 'Astronaut' AS concept,
-               L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Astronaut'), 5) AS distance
-        FROM dbpedia
-        WHERE title != 'Astronaut'
-        ORDER BY distance ASC
-        LIMIT 1000
-    )
-    UNION ALL
-    (
-        SELECT title, text, 'Rocket' AS concept,
-               L2DistanceTransposed(qbit, (SELECT vector FROM dbpedia WHERE title = 'Rocket'), 5) AS distance
-        FROM dbpedia
-        WHERE title != 'Rocket'
-        ORDER BY distance ASC
-        LIMIT 1000
-    )
-)
-WHERE title NOT IN ('Moon', 'Apollo 11', 'Space Shuttle', 'Astronaut', 'Rocket')
-GROUP BY title, text
-HAVING num_concepts_matched >= 3
-ORDER BY num_concepts_matched DESC, min_distance ASC
+WITH
+    '<dbpedia:Amsterdam>' AS query_id,
+    (SELECT vector FROM dbpedia WHERE id = query_id) AS q
+SELECT title, round(cosineDistance(vector, q), 4) AS distance
+FROM dbpedia
+WHERE id != query_id
+ORDER BY cosineDistance(vector, q), id
 LIMIT 10;
 ```
 
 ```response
-Row 1:
-──────
-title:                Apollo program
-text:                 The Apollo program, also known as Project Apollo, was the third United States human spaceflight program carried out by the National Aeronautics and Space Administration (NASA), which accomplished landing the first humans on the Moon from 1969 to 1972. First conceived during Dwight D. Eisenhower's administration as a three-man spacecraft to follow the one-man Project Mercury which put the first Americans in space, Apollo was later dedicated to President John F.
-num_concepts_matched: 4
-min_distance:         0.82420665
-avg_distance:         1.0207901149988174
-
-Row 2:
-──────
-title:                Apollo 8
-text:                 Apollo 8, the second human spaceflight mission in the United States Apollo space program, was launched on December 21, 1968, and became the first manned spacecraft to leave Earth orbit, reach the Earth's Moon, orbit it and return safely to Earth.
-num_concepts_matched: 4
-min_distance:         0.8285278
-avg_distance:         1.0357224345207214
-
-Row 3:
-──────
-title:                Lunar Orbiter 1
-text:                 The Lunar Orbiter 1 robotic (unmanned) spacecraft, part of the Lunar Orbiter Program, was the first American spacecraft to orbit the Moon.  It was designed primarily to photograph smooth areas of the lunar surface for selection and verification of safe landing sites for the Surveyor and Apollo missions. It was also equipped to collect selenodetic, radiation intensity, and micrometeoroid impact data.The spacecraft was placed in an Earth parking orbit on August 10, 1966 at 19:31 (UTC).
-num_concepts_matched: 4
-min_distance:         0.94581836
-avg_distance:         1.0584313124418259
-
-Row 4:
-──────
-title:                Apollo (spacecraft)
-text:                 The Apollo spacecraft was composed of three parts designed to accomplish the American Apollo program's goal of landing astronauts on the Moon by the end of the 1960s and returning them safely to Earth.  The expendable (single-use) spacecraft consisted of a combined Command/Service Module (CSM) and a Lunar Module (LM).
-num_concepts_matched: 4
-min_distance:         0.9643517
-avg_distance:         1.0367188602685928
-
-Row 5:
-──────
-title:                Surveyor 1
-text:                 Surveyor 1 was the first lunar soft-lander in the unmanned  Surveyor program of the National Aeronautics and Space Administration (NASA, United States). This lunar soft-lander gathered data about the lunar surface that would be needed for the manned Apollo Moon landings that began in 1969.
-num_concepts_matched: 4
-min_distance:         0.9738264
-avg_distance:         1.0988530814647675
-
-Row 6:
-──────
-title:                Spaceflight
-text:                 Spaceflight (also written space flight) is ballistic flight into or through outer space. Spaceflight can occur with spacecraft with or without humans on board. Examples of human spaceflight include the Russian Soyuz program, the U.S. Space shuttle program, as well as the ongoing International Space Station. Examples of unmanned spaceflight include space probes that leave Earth orbit, as well as satellites in orbit around Earth, such as communications satellites.
-num_concepts_matched: 4
-min_distance:         0.9831049
-avg_distance:         1.060678943991661
-
-Row 7:
-──────
-title:                Skylab
-text:                 Skylab was a space station launched and operated by NASA and was the United States' first space station. Skylab orbited the Earth from 1973 to 1979, and included a workshop, a solar observatory, and other systems. It was launched unmanned by a modified Saturn V rocket, with a weight of 169,950 pounds (77 t).  Three manned missions to the station, conducted between 1973 and 1974 using the Apollo Command/Service Module (CSM) atop the smaller Saturn IB, each delivered a three-astronaut crew.
-num_concepts_matched: 4
-min_distance:         0.99155205
-avg_distance:         1.0769911855459213
-
-Row 8:
-──────
-title:                Orbital spaceflight
-text:                 An orbital spaceflight (or orbital flight) is a spaceflight in which a spacecraft is placed on a trajectory where it could remain in space for at least one orbit. To do this around the Earth, it must be on a free trajectory which has an altitude at perigee (altitude at closest approach) above 100 kilometers (62 mi) (this is, by at least one convention, the boundary of space).  To remain in orbit at this altitude requires an orbital speed of ~7.8 km/s.
-num_concepts_matched: 4
-min_distance:         1.0075209
-avg_distance:         1.085978478193283
-
-Row 9:
-───────
-title:                Dragon (spacecraft)
-text:                 Dragon is a partially reusable spacecraft developed by SpaceX, an American private space transportation company based in Hawthorne, California. Dragon is launched into space by the SpaceX Falcon 9 two-stage-to-orbit launch vehicle, and SpaceX is developing a crewed version called the Dragon V2.During its maiden flight in December 2010, Dragon became the first commercially built and operated spacecraft to be recovered successfully from orbit.
-num_concepts_matched: 4
-min_distance:         1.0222818
-avg_distance:         1.0942841172218323
-
-Row 10:
-───────
-title:                Space capsule
-text:                 A space capsule is an often manned spacecraft which has a simple shape for the main section, without any wings or other features to create lift during atmospheric reentry.Capsules have been used in most of the manned space programs to date, including the world's first manned spacecraft Vostok and Mercury, as well as in later Soviet Voskhod, Soyuz, Zond/L1, L3, TKS, US Gemini, Apollo Command Module, Chinese Shenzhou and US, Russian and Indian manned spacecraft currently being developed.
-num_concepts_matched: 4
-min_distance:         1.0262821
-avg_distance:         1.0882147550582886
+    ┌─title───────────────────────┬─distance─┐
+ 1. │ Mokum                       │   0.5623 │
+ 2. │ Amsterdam Treaty            │   0.5679 │
+ 3. │ Amstelhoek                  │   0.5752 │
+ 4. │ Dordrecht                   │   0.5926 │
+ 5. │ Wassenaar                   │   0.5975 │
+ 6. │ Achterdam                   │   0.6047 │
+ 7. │ Sint-Amands                 │   0.6064 │
+ 8. │ Amsterdam Internet Exchange │   0.6076 │
+ 9. │ Manama                      │   0.6098 │
+10. │ Dronten                     │     0.61 │
+    └─────────────────────────────┴──────────┘
 ```
 
-**Performance:** 10 rows in set. Elapsed: 1.157 sec. Processed 10.00 million rows, 32.76 GB (8.64 million rows/s., 28.32 GB/s.) Peak memory usage: **6.05 GiB**.
-</Accordion>
-### Key Insight {#key-insight}
+*Mokum* is a nickname for Amsterdam. A search for the word “Amsterdam” in the titles would have missed the very first result.
 
-The results? Not just good. Surprisingly good. It's not obvious that floating points stripped of their entire mantissa and half their exponent still hold meaningful information.
+Keep this list. In particular, remember *Dordrecht*, in fourth place.
 
-**The key insight behind QBit is that vector search still works if we ignore insignificant bits.**
+### Can we draw 1,536 dimensions? {#dbpedia-map}
 
-Memory usage reduced from **6.05 GB to 740 MB** while maintaining excellent semantic search quality!
+I said we didn't have to draw the sphere. But I'd still like to see what's inside. Let's pick two articles, *Amsterdam* and, since we started with cats, *Fishing cat*.
 
-## Conclusion {#result}
+For every other article we have two numbers we can plot. Take its similarity to *Fishing cat* as the horizontal coordinate and its similarity to *Amsterdam* as the vertical coordinate. Similarity is `1 − cosineDistance`, so the most similar articles appear on the right and at the top, respectively. We're comparing the text of the articles. The photos are just for illustration.
 
-QBit is a column type that stores floats as bit planes.
-It lets you choose how many bits to read during vector search, tuning recall and performance without changing the data.
-Each vector search method has its own parameters that decide trade-offs for recall, accuracy, and performance.
-Normally, these have to be chosen up-front.
-If you get them wrong, a lot of time and resources are wasted, and changing direction later becomes painful.
-With QBit, no early decisions are needed.
-You can adjust precision and speed trade-off directly at query time, exploring the right balance as you go.
+<Frame>
 
----
+![Cosine similarities of 38,460 DBpedia articles. Mokum is at the top, Channel catfish is farthest right, and Katwoude is between the two groups. Photos show the fishing cat and its nearest search result, a channel catfish.](/images/use-cases/AI_ML/QBit/dbpedia-articles.webp)
 
-*Adapted from the [blog post](https://clickhouse.com/blog/qbit-vector-search) by Raufs Dunamalijevs, published October 28, 2025*
+</Frame>
+
+*Photos resized from [Fishing Cat](https://commons.wikimedia.org/wiki/File:Prionailurus_viverrinus_01.jpg) by Kelinahandbasket ([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)) and [Channel Catfish](https://www.flickr.com/photos/51986662@N05/51171356287/) by Sam Stukel, USFWS (public domain).*
+
+At the top we have *Mokum*, as expected. And what's the closest thing to a fishing cat? Apparently, a catfish. You can check this by replacing `<dbpedia:Amsterdam>` with `<dbpedia:Fishing_cat>` in the previous query.
+
+Now look at the few points sticking out toward the upper right. What could possibly be similar to **both** a fishing cat and Amsterdam? Let's sort by the smaller of the two similarities. An article needs a high score on both axes to come out on top.
+
+```sql
+WITH
+    (SELECT vector FROM dbpedia WHERE id = '<dbpedia:Amsterdam>') AS city,
+    (SELECT vector FROM dbpedia WHERE id = '<dbpedia:Fishing_cat>') AS cat,
+    1 - cosineDistance(vector, cat) AS x,
+    1 - cosineDistance(vector, city) AS y
+SELECT title, round(y, 3) AS amsterdam, round(x, 3) AS fishing_cat
+FROM dbpedia
+WHERE id NOT IN ('<dbpedia:Amsterdam>', '<dbpedia:Fishing_cat>')
+ORDER BY least(x, y) DESC, id
+LIMIT 4;
+```
+
+```response
+   ┌─title──────────────────────────────┬─amsterdam─┬─fishing_cat─┐
+1. │ Katwoude                           │      0.31 │       0.259 │
+2. │ Katwijk                            │     0.322 │       0.223 │
+3. │ Pursat                             │     0.223 │       0.217 │
+4. │ Live in Amsterdam (Fishbone album) │     0.374 │       0.216 │
+   └────────────────────────────────────┴───────────┴─────────────┘
+```
+
+Two places in the Netherlands starting with *Kat*, a city in Cambodia and a live album by *Fishbone*. I'll leave it to you to decide how good the model is. When we measure search quality below, we'll ask a narrower question. Can we reproduce the neighbors this model gave us while reading less data?
+
+## QBit deep dive {#qbit-deepdive}
+
+Each of our articles takes `1,536 × 2 = 3,072` bytes just for the vector. Suppose we want to read only an eighth of that. That leaves us 384 bytes per article. How would you spend these bytes?
+
+We can take four bits from each of the first 768 coordinates. Or we can take just two bits, but from all 1,536 coordinates. Which is better? With [`QBit`](/reference/data-types/qbit) we can try both on the same column. First we have to decide what to put in these bits.
+
+### How much does each coordinate tell us? {#coordinate-distribution}
+
+Imagine that one coordinate has exactly the same value for every article. Would you spend any bits on it? Whatever two articles you choose, the difference along this axis is always zero.
+
+Let's check. Take the first coordinate from every article and calculate its average and standard deviation. The average tells us whether the values are centered around zero. The standard deviation tells us how much they vary from article to article. Now do the same for the second coordinate, the third, and so on.
+
+In ClickHouse we can do this for all coordinates at once. `avgForEach` gives us 1,536 averages and `stddevPopForEach` gives us 1,536 standard deviations. We'll use `L2Normalize` to divide each vector by its norm, so all the arrows have length one.
+
+```sql
+WITH
+    L2Normalize(vector) AS v,
+    stddevPopForEach(v) AS spread
+SELECT
+    round(arrayMax(arrayMap(abs, avgForEach(v))), 4) AS max_abs_mean,
+    indexOf(spread, arrayMin(spread)) AS narrowest,
+    round(arrayMin(spread), 4) AS min_stddev,
+    indexOf(spread, arrayMax(spread)) AS widest,
+    round(arrayMax(spread), 4) AS max_stddev
+FROM dbpedia;
+```
+
+```response
+   ┌─max_abs_mean─┬─narrowest─┬─min_stddev─┬─widest─┬─max_stddev─┐
+1. │       0.0616 │      1343 │     0.0001 │     58 │      0.039 │
+   └──────────────┴───────────┴────────────┴────────┴────────────┘
+```
+
+Coordinate 1,343 comes pretty close to our imaginary constant. Its standard deviation is `0.0001`. For coordinate 58 it's `0.039`, about **390 times as large**. Round both to the nearest hundredth and we get 31 different values for coordinate 58. For coordinate 1,343 we get zero for every single article.
+
+We could work out a different rounding scheme for each coordinate. Can we do something simpler?
+
+### Why rotate the embeddings? {#rotation}
+
+Let's go back to two dimensions. Take the green arrow A in the picture. Its coordinates are `(1, 0)`. If we keep only the second coordinate, what remains of the arrow? Zero.
+
+Now turn the whole picture by 45 degrees. The green arrow has two equal coordinates, each about `0.71`. And what happened to the angle between the green and purple arrows? Absolutely nothing. We can change the coordinates of **every article in the database** and get exactly the same neighbors, provided we turn the query along with them.
+
+<Frame>
+
+![Rotating both arrows by 45 degrees changes their coordinates and preserves the 37-degree angle between them.](/images/use-cases/AI_ML/QBit/vector-rotation.svg)
+
+</Frame>
+
+How do we do this with numbers? Take the difference and the sum of the two coordinates. For A we get `(1, 1)`. We've made the arrow longer by a factor of `√2`, so we divide both numbers by `√2`. For B we get `(0.8 − 0.6, 0.8 + 0.6) / √2`, or approximately `(0.14, 0.99)`.
+
+Notice something about B. It started with two fairly even coordinates, and now almost all of its length is along the vertical axis. A turn that works beautifully for A can do the opposite for B. So which way should we turn a space with 1,536 dimensions?
+
+### How do we rotate 1,536 dimensions? {#hadamard-transform}
+
+The useful part of our calculation was that each output coordinate got a contribution from **both** input coordinates. Let's do the same in 1,536 dimensions. Add up all 1,536 numbers, some with a plus sign and some with a minus sign, and divide by `√1536`. That's one new coordinate. For the next one, use a different pattern of pluses and minuses.
+
+We need a little care here. If we use the same pattern twice, we get the same coordinate twice and lose a dimension. Look at the two patterns we used in the picture, `(+ −)` and `(+ +)`. They agree in one position and disagree in the other.
+
+In 1,536 dimensions we can choose 1,536 patterns so that any two agree in exactly 768 positions and disagree in the other 768. Multiply the corresponding signs and add them up. We get 768 ones and 768 minus ones, which cancel out. This means our new axes are perpendicular, just like the old ones. Dividing by `√1536` makes each axis a unit vector. We have a new coordinate system that preserves lengths and angles. The square array of plus and minus ones is called a **Hadamard matrix**.
+
+Why introduce randomness? Suppose all the input coordinates happen to be equal and the first pattern consists entirely of pluses. All the numbers add up in the first coordinate and cancel out in every other one. We're back to the green arrow pointing along a single axis.
+
+Before taking the sums, let's toss a coin for each input coordinate and flip its sign if we get heads. We toss the coins **once**. If we flipped coordinate 58, we flip coordinate 58 for every article and for the query. Now our sums are much less likely to line up with a pattern in the data. This is the **randomized Hadamard transform**.
+
+ClickHouse has a function for this, `randomHadamardTransform`. Its second argument is a seed that lets us reproduce the coin tosses. In two dimensions, seed `3` flips the sign of the second coordinate. So the sum becomes `x − y` and the difference becomes `x + y`. That's exactly the turn in the picture. Let's check it.
+
+```sql
+WITH
+    [1., 0.] AS a,
+    [0.8, 0.6] AS b,
+    randomHadamardTransform(a, 3) AS ra,
+    randomHadamardTransform(b, 3) AS rb
+SELECT
+    arrayMap(x -> round(x, 2), ra) AS rotated_a,
+    arrayMap(x -> round(x, 2), rb) AS rotated_b,
+    round(cosineDistance(a, b), 2) AS before_rotation,
+    round(cosineDistance(ra, rb), 2) AS after_rotation;
+```
+
+```response
+   ┌─rotated_a───┬─rotated_b───┬─before_rotation─┬─after_rotation─┐
+1. │ [0.71,0.71] │ [0.14,0.99] │             0.2 │            0.2 │
+   └─────────────┴─────────────┴─────────────────┴────────────────┘
+```
+
+Now we can try it on the articles. We'll pick a seed, say `42`, and keep it for the rest of the example. Let's repeat the measurement that gave us a factor of 390.
+
+```sql
+WITH
+    randomHadamardTransform(L2Normalize(vector), 42) AS v,
+    stddevPopForEach(v) AS spread
+SELECT
+    round(arrayMax(arrayMap(abs, avgForEach(v))), 4) AS max_abs_mean,
+    round(arrayMin(spread), 4) AS min_stddev,
+    round(arrayMax(spread), 4) AS max_stddev
+FROM dbpedia;
+```
+
+```response
+   ┌─max_abs_mean─┬─min_stddev─┬─max_stddev─┐
+1. │       0.0281 │     0.0216 │     0.0287 │
+   └──────────────┴────────────┴────────────┘
+```
+
+The largest absolute mean fell from `0.0616` to `0.0281`. The standard deviations now range from `0.0216` to `0.0287`. Here's what happened to all 1,536 of them. Each dot represents one coordinate measured across all 38,462 articles.
+
+<Frame>
+
+![Standard deviations of the original coordinates range from 0.0001 to 0.039 and form three distinct bands. After rotation they cluster between 0.0216 and 0.0287.](/images/use-cases/AI_ML/QBit/coordinate-spread.svg)
+
+</Frame>
+
+### What do the three steps tell us? {#dbpedia-dimensions}
+
+Look at the left half of the picture. Something happens at coordinate 512 and again at 1,024. We know that the squares of all 1,536 coordinates add up to one. How much of that one comes from the first 512 coordinates? If all three groups contributed equally, we'd expect a third from each.
+
+```sql
+WITH L2Normalize(vector) AS v
+SELECT stage,
+    round(100 * avg(arraySum(x -> x * x, arraySlice(coords, 1, 512))), 2) AS first,
+    round(100 * avg(arraySum(x -> x * x, arraySlice(coords, 513, 512))), 2) AS middle,
+    round(100 * avg(arraySum(x -> x * x, arraySlice(coords, 1025, 512))), 2) AS last
+FROM dbpedia
+ARRAY JOIN ['original', 'rotated'] AS stage, [v, randomHadamardTransform(v, 42)] AS coords
+GROUP BY stage ORDER BY stage;
+```
+
+```response
+   ┌─stage────┬─first─┬─middle─┬──last─┐
+1. │ original │ 45.88 │  31.51 │ 22.61 │
+2. │ rotated  │ 33.06 │  33.26 │ 33.68 │
+   └──────────┴───────┴────────┴───────┘
+```
+
+The first third accounts for twice as much of the squared length as the last third. After rotation, all three contribute about 33%. Does that make our search better? If we plan to read only the first few hundred coordinates, we may have just thrown away an advantage. We'll test this [with and without rotation](#result).
+
+### How do we fit a coordinate into eight bits? {#quantisation}
+
+We've done a lot of work and so far we've saved exactly zero bytes. We still have 1,536 floating-point numbers.
+
+Let's keep a small table of 256 numbers and replace each coordinate with the index of the closest number in the table. An index fits in one byte. This is **quantization**. Which 256 numbers should we put in the table?
+
+If most of our values are close to zero, it makes sense to put more entries there. How do we know where the values will be? Each rotated coordinate is a sum of many terms with randomly chosen signs. When no single term dominates, these sums tend to follow a bell curve, the normal distribution.
+
+We can even estimate its width. The squares of the coordinates of a unit vector add up to one. So their average is `1 / 1536`, and the square root of that average is `1 / √1536`, about `0.0255`. This is close to what we just measured.
+
+ClickHouse has a ready-made table for a normal distribution with mean zero and standard deviation **one**. To use it, we'll multiply the coordinates by `√1536`. Let's see how well the scaled values match this distribution on the first 1,000 articles. This time we'll use `ARRAY JOIN` to collect all 1,536,000 numbers into a single distribution for each stage.
+
+```sql
+WITH L2Normalize(vector) AS v
+SELECT stage, round(avg(x), 3) AS mean, round(stddevPop(x), 3) AS sigma,
+    round(quantileExact(0.999)(abs(x)), 2) AS p999,
+    round(max(abs(x)), 2) AS peak
+FROM (SELECT vector FROM dbpedia ORDER BY id LIMIT 1000)
+ARRAY JOIN ['original', 'rotated'] AS stage, [v, randomHadamardTransform(v, 42)] AS coords
+ARRAY JOIN (coords * sqrt(1536)) AS x
+GROUP BY stage ORDER BY stage;
+```
+
+```response
+   ┌─stage────┬──mean─┬─sigma─┬─p999─┬─peak─┐
+1. │ original │ 0.001 │     1 │ 3.59 │ 7.52 │
+2. │ rotated  │ -0.01 │     1 │ 3.27 │ 4.73 │
+   └──────────┴───────┴───────┴──────┴──────┘
+```
+
+For a standard normal distribution, 99.9% of the values lie between about `−3.29` and `3.29`. The corresponding cutoff here went from `3.59` to `3.27`. The largest absolute value went from `7.52` to `4.73`. Even though both rows have a standard deviation of one, the original vectors have more extreme values.
+
+### What if we forget to multiply? {#quantize-vectors}
+
+The function `quantizeBFloat16ToInt8` looks up each coordinate in this table and returns a code from `−128` to `127`. Let's count how many different codes we actually get.
+
+```sql
+WITH randomHadamardTransform(L2Normalize(vector), 42) AS rotated
+SELECT
+    uniqExactArray(quantizeBFloat16ToInt8(rotated::Array(BFloat16))) AS unscaled_codes,
+    uniqExactArray(quantizeBFloat16ToInt8((rotated * sqrt(1536))::Array(BFloat16))) AS scaled_codes
+FROM (SELECT vector FROM dbpedia ORDER BY id LIMIT 1000);
+```
+
+```response
+   ┌─unscaled_codes─┬─scaled_codes─┐
+1. │             26 │          256 │
+   └────────────────┴──────────────┘
+```
+
+Only 26 out of 256! We paid for eight bits and used a tiny part of the table. Multiplying by `√1536` gives us all 256 codes on the same sample. We can use `dequantizeInt8ToBFloat16` to look up their approximate values again.
+
+### How bit planes work {#quantised-bit}
+
+We now have one byte per coordinate. How do we read only four bits of each byte? If we store an `Array(Int8)`, we have to read the whole array to throw away half the bits.
+
+Here are the first eight codes for *Amsterdam*. Read down the first column. `00011100` is 28 in binary. Now read across the first row. You get the highest bit of each code.
+
+<Frame>
+
+![The first eight Int8 codes for Amsterdam written vertically in binary. Reading the top four rows gives the four most significant bits of every code.](/images/use-cases/AI_ML/QBit/amsterdam-bit-planes.svg)
+
+</Frame>
+
+[`QBit`](/reference/data-types/qbit) stores the bits in each row together. Each row is called a **bit plane**. Now we can read the first four planes and leave the other four on disk.
+
+### Which bits do we want to read? {#the-data-type}
+
+You might ask why we went to the trouble of converting the numbers to `Int8`. Couldn't we put the original `BFloat16` values into `QBit` and read the first four bits?
+
+We can, using `cosineDistanceTransposed`. But the first bit of a `BFloat16` is the sign and the next eight are the exponent. With four bits we get the sign and only three bits of the exponent. Many small positive numbers look exactly the same to us.
+
+With our `Int8` codes, one bit tells us the sign, two bits distinguish four intervals, and four bits distinguish 16 intervals. The intervals are narrower near zero, right where most of our numbers are. At eight bits we get back the entire code. The rounding that took place when we chose that code still applies.
+
+Let's store all eight bits. We also want to be able to read the first 768 coordinates. The third parameter of `QBit(Int8, 1536, 256)` is the **stride**. It divides the vector into six groups of 256 coordinates, each with its own bit planes. We'll need only the first three groups.
+
+```sql
+CREATE TABLE dbpedia_qbit
+(
+    id String,
+    codes QBit(Int8, 1536, 256) CODEC(NONE)
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO dbpedia_qbit
+WITH randomHadamardTransform(L2Normalize(vector), 42) AS rotated
+SELECT id, quantizeBFloat16ToInt8((rotated * sqrt(1536))::Array(BFloat16))
+FROM dbpedia;
+```
+
+## Search for Amsterdam again {#search-query}
+
+Let's read four bit planes from each of the first three groups. That's `4 × 3 × 256 / 8 = 384` bytes per article. We pass the number of bits (`4`) and coordinates (`768`) as the last two arguments of `cosineDistanceTransposedQuantized`. The function reconstructs approximate coordinate values as it computes the distance.
+
+We rotate the query with the same seed, `42`. There's only one query vector, so we can afford to keep it in floating point. Multiplying it by `√1536` would change its length and leave its direction alone, so we can skip that multiplication for cosine distance.
+
+```sql
+WITH
+    '<dbpedia:Amsterdam>' AS query_id,
+    (SELECT vector FROM dbpedia WHERE id = query_id) AS q,
+    randomHadamardTransform(L2Normalize(q), 42) AS target
+SELECT title, round(distance, 4) AS approx_distance
+FROM
+(
+    SELECT id, cosineDistanceTransposedQuantized(codes, target, 4, 768) AS distance
+    FROM dbpedia_qbit
+    WHERE id != query_id
+    ORDER BY distance, id
+    LIMIT 10
+)
+INNER JOIN dbpedia USING (id)
+ORDER BY distance, id;
+```
+
+```response
+    ┌─title────────────────────────────────┬─approx_distance─┐
+ 1. │ Mokum                                │          0.5429 │
+ 2. │ Amsterdam Treaty                     │          0.5727 │
+ 3. │ Amstelhoek                           │          0.5732 │
+ 4. │ St. Martin's Cathedral, Utrecht      │          0.6102 │
+ 5. │ Manama                               │          0.6105 │
+ 6. │ Amsterdam Internet Exchange          │          0.6144 │
+ 7. │ Achterdam                            │          0.6153 │
+ 8. │ Sint-Amands                          │          0.6156 │
+ 9. │ Same-sex marriage in the Netherlands │          0.6162 │
+10. │ Koninklijke Militaire Academie       │          0.6178 │
+    └──────────────────────────────────────┴─────────────────┘
+```
+
+*Mokum* is still first. The next two articles are also the same. But where is *Dordrecht*? And we've lost *Wassenaar* and *Dronten* as well. We recovered seven of the original ten neighbors. This fraction, `7 / 10`, is called **recall@10**.
+
+### If we want ten results, why ask for ten? {#reranking}
+
+What if *Dordrecht* came eleventh? Let's ask for 100 articles. We still read the same four bits of the same 768 coordinates. Now we can afford to look up the original vectors for these 100 articles, calculate the exact distances and sort again. This second pass is called **reranking**.
+
+To see where each article came from, we'll keep the candidate IDs in order. `groupArraySorted(100)` takes the 100 smallest `(distance, id)` pairs, `arrayMap` extracts the IDs and `indexOf` gives us the position of each article in that list.
+
+```sql
+WITH
+    '<dbpedia:Amsterdam>' AS query_id,
+    (SELECT vector FROM dbpedia WHERE id = query_id) AS q,
+    randomHadamardTransform(L2Normalize(q), 42) AS target,
+    (
+        SELECT arrayMap(t -> t.2, groupArraySorted(100)((
+            cosineDistanceTransposedQuantized(codes, target, 4, 768), id)))
+        FROM dbpedia_qbit
+        WHERE id != query_id
+    ) AS candidates
+SELECT title, indexOf(candidates, id) AS approx_rank,
+    round(cosineDistance(vector, q), 4) AS distance
+FROM dbpedia
+WHERE id IN candidates
+ORDER BY cosineDistance(vector, q), id
+LIMIT 10;
+```
+
+```response
+    ┌─title───────────────────────┬─approx_rank─┬─distance─┐
+ 1. │ Mokum                       │           1 │   0.5623 │
+ 2. │ Amsterdam Treaty            │           2 │   0.5679 │
+ 3. │ Amstelhoek                  │           3 │   0.5752 │
+ 4. │ Dordrecht                   │          16 │   0.5926 │
+ 5. │ Wassenaar                   │          14 │   0.5975 │
+ 6. │ Achterdam                   │           7 │   0.6047 │
+ 7. │ Sint-Amands                 │           8 │   0.6064 │
+ 8. │ Amsterdam Internet Exchange │           6 │   0.6076 │
+ 9. │ Manama                      │           5 │   0.6098 │
+10. │ Dronten                     │          17 │     0.61 │
+    └─────────────────────────────┴─────────────┴──────────┘
+```
+
+There it is. *Dordrecht* came sixteenth. *Wassenaar* and *Dronten* came fourteenth and seventeenth. We got the entire original list back in the right order.
+
+<Note>
+The example uses cosine distance. If vector length carries information, normalizing the vectors can change the ranking by L2 distance or dot product. For `L2DistanceTransposedQuantized` and `dotProductTransposedQuantized`, keep the query and the stored vectors on the same scale.
+</Note>
+
+### How often does this work? {#measure-recall}
+
+Maybe we just got lucky with Amsterdam. Let's take 20 articles, chosen reproducibly by sorting on a hash of the ID. For each one we'll find the exact ten nearest neighbors and the approximate top 100. How many of the exact ten are in the first ten positions? How many are anywhere in the 100?
+
+The second count tells us how many we get back after reranking. Even a perfect second pass can't recover an article that never made it into the first 100.
+
+```sql
+WITH queries AS
+(
+    SELECT id AS query_id, vector AS q,
+        randomHadamardTransform(L2Normalize(vector), 42) AS target
+    FROM dbpedia ORDER BY cityHash64(id) LIMIT 20
+), ranked AS
+(
+    SELECT query_id,
+        arrayMap(t -> t.2, groupArraySorted(10)((cosineDistance(vector, q), id))) AS truth,
+        arrayMap(t -> t.2, groupArraySorted(100)((
+            cosineDistanceTransposedQuantized(codes, target, 4, 768), id))) AS candidates
+    FROM dbpedia INNER JOIN dbpedia_qbit USING (id)
+    CROSS JOIN queries
+    WHERE id != query_id
+    GROUP BY query_id
+)
+SELECT
+    avg(length(arrayIntersect(truth, arraySlice(candidates, 1, 10))) / 10) AS recall_at_10,
+    avg(length(arrayIntersect(truth, candidates)) / 10) AS recall_after_reranking
+FROM ranked SETTINGS max_block_size = 1024, max_threads = 4;
+```
+
+```response
+   ┌─recall_at_10─┬─recall_after_reranking─┐
+1. │        0.755 │                      1 │
+   └──────────────┴────────────────────────┘
+```
+
+Change the last two arguments of `cosineDistanceTransposedQuantized` and run the query again. You can read from one to eight bits and any multiple of the stride up to 1,536 dimensions. Omit the last argument to use all dimensions.
+
+Here are the results on the first DBpedia file with ClickHouse 26.12. The byte count is `bits × dimensions / 8` for the vector data in the first pass. Actual I/O also depends on the other columns, storage layout, compression and reranking.
+
+| Bits | Dimensions | Vector bytes per row | Recall@10 | After reranking 100 |
+|---:|---:|---:|---:|---:|
+| 1 | 256 | 32 | 40% | 77.5% |
+| 4 | 768 | 384 | 75.5% | 100% |
+| 2 | 1,536 | 384 | 87% | 100% |
+| 4 | 1,536 | 768 | 93% | 100% |
+| 8 | 1,536 | 1,536 | 99.5% | 100% |
+
+### How would you spend 384 bytes? {#result}
+
+Two bits on all the coordinates gave us 87% recall. Four bits on half of them gave us 75.5%. After reranking, both found all ten neighbors for every one of these queries. At 32 bytes per article we lost some neighbors even after reranking.
+
+And did we actually need to rotate the vectors? Remember the [three steps](#dbpedia-dimensions). Let's repeat the experiment in the original order. Create a second table with the same schema and replace `randomHadamardTransform(L2Normalize(vector), 42)` with `L2Normalize(vector)` in **both** the insert and the evaluation query. Keep the `√1536` scaling when inserting and use the new table in the `JOIN`.
+
+Here are all the combinations we can try with our stride of 256. Each cell gives the percentage of the 200 exact neighbors we found before reranking. The outlined cells all cost 384 bytes per article.
+
+<Frame>
+
+![DBpedia recall at 10 for one to eight bits and six dimension counts. Of the four options at 384 bytes, two bits across all dimensions gives the highest recall in both the original and rotated order.](/images/use-cases/AI_ML/QBit/dbpedia-recall.svg)
+
+</Frame>
+
+Read across the four-bit row. With the first 512 coordinates we got 73% in the original order and 67% after rotation. With all 1,536 coordinates the difference shrank to half a percentage point, from 92.5% to 93%. At one bit across all dimensions, rotation improved recall from 76.5% to 79.5%.
+
+Now read down the column for 768 rotated coordinates. Going from four to eight bits doubles the amount of data we read and buys us just two more correct neighbors out of 200. No number of extra bits can tell us what was in the other 768 coordinates.
+
+Some models are trained so that a prefix of the vector is useful on its own. These are called *Matryoshka embeddings*. If your model does this, try the original ordering before mixing the coordinates. Repeat the comparison with your own queries. A difference of half a percentage point here is just one neighbor.
+
+### Back to the photos {#photo-recall}
+
+We can do the same experiment on the photos we started with. How much did we gain by putting `Int8` codes into `QBit`? Let's keep the rotation and all 768 dimensions fixed and change just the number of bits we read.
+
+The [ClickHouse embeddings benchmark](https://github.com/ClickHouse/embeddings/blob/main/scripts/recall_bench.py) ran 20 queries on 100,000 photos embedded with Nomic. At four bits, we're once again reading 384 bytes per vector. With `BFloat16` we found 67% of the exact neighbors. With `Int8` we found 90%.
+
+<Frame>
+
+![Recall at 10 for rotated Nomic embeddings. At four bits per coordinate Int8 recovers 90% of exact neighbors and BFloat16 recovers 67%.](/images/use-cases/AI_ML/QBit/nomic-recall.svg)
+
+</Frame>
+
+Try it on the [interactive recall heatmap](https://embeddings.info/recall.html). Select **100k**, **nomic**, **rotated** and **Recall@10**, then switch between **Int8** and **BFloat16**. The column for 768 dimensions gives the values in the chart. Now try a different model.
+
+## Approximate nearest neighbor search {#approximate-nearest-neighbours}
+
+One thing hasn't changed. Every time we click on a photo, we still compare it with every other photo. We've reduced how much we read per vector. Can we also visit fewer vectors?
+
+### Hierarchical Navigable Small World (HNSW) {#hnsw}
+
+A [vector similarity index](/reference/engines/table-engines/mergetree-family/annindexes#approximate-nearest-neighbor-search) connects neighboring vectors in a graph. Imagine starting at an arbitrary photo and following links to photos closer to the one we clicked on. A sparse upper layer lets us cover large distances in a few steps. As we descend through the layers we get more neighbors to choose from and can refine the search.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![HNSW graph with progressively more vectors in each lower layer](/images/use-cases/AI_ML/QBit/diagram_1.jpg)
+
+</Frame>
+
+</div>
+
+### Which approach should I use? {#comparison-approaches}
+
+| Approach | How it finds neighbors | Main cost |
+|---|---|---|
+| Exact scan | Compare every eligible vector at full precision | Read all coordinates |
+| `QBit` scan | Compare every eligible vector using selected bits and dimensions | Work grows linearly with the number of eligible rows |
+| HNSW | Traverse a graph to find likely neighbors | Build the index and keep it in memory |
+
+Start with an exact scan on a sample of your data. Keep the results. Then try four bits on all dimensions and measure recall, bytes read and latency on the queries you actually want to run. If a scan is fast enough, you're done. If it still reads too much, try fewer bits or dimensions, rerank a longer list, or measure how much an index helps.

@@ -2,11 +2,10 @@
 #include <Columns/IColumn.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorDump.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/SortDescription.h>
-
-#include <absl/container/inlined_vector.h>
 
 
 namespace DB
@@ -93,7 +92,7 @@ void CheckSortedTransform::transform(Chunk & chunk)
         int direction;
         int nulls_direction;
     };
-    absl::InlinedVector<KeyColumn, 4> key_columns;
+    InlinedVectorWithMemoryTracking<KeyColumn, 4> key_columns;
     for (const auto & elem : sort_description_map)
         key_columns.push_back({chunk_columns[elem.column_number].get(), elem.base.direction, elem.base.nulls_direction});
 
