@@ -63,6 +63,7 @@ SELECT countSubstrings(create_table_query, '${p}_partial:definer') > 0, (SELECT 
 SELECT x FROM $memory_db.v3;
 ALTER TABLE $memory_db.v4 MODIFY SQL SECURITY INVOKER DEFINER = ${p}_partial_invoker, UPDATE x = 1 WHERE 1; -- { serverError NOT_IMPLEMENTED }
 SELECT countSubstrings(create_table_query, '${p}_partial_invoker:definer') > 0, (SELECT count() FROM system.users WHERE name = '${p}_partial_invoker:definer') FROM system.tables WHERE database = '$memory_db' AND name = 'v4';
+DROP TABLE $db.t, $db.t_log, $db.replaced, $db.v;
 DROP DATABASE $memory_db;
 DROP USER IF EXISTS ${user_list}${clone_list%, };
 EOF
