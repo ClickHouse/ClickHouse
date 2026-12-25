@@ -144,7 +144,6 @@ SecureFiberStreamSocketImpl::SecureFiberStreamSocketImpl(
     : Poco::Net::SecureStreamSocketImpl(accepted_socket, context)
 {
     setBioMethod(silkBioMethod());
-    setMutex(std::make_unique<SilkRecursiveMutex>());
     /// Arm the server-side handshake; it runs on the first I/O over the silk fiber BIO.
     acceptSSL();
 }

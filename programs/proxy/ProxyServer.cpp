@@ -38,6 +38,7 @@ namespace ErrorCodes
 {
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int SYSTEM_ERROR;
 }
 }
 
@@ -409,7 +410,8 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
     silk::initialize();
     silk::FiberScheduler::Options options;
     options.fiberStackSize = config.fiber_stack_size;
-    silk::FiberScheduler::initialize(&options);
+    if (const int r = silk::FiberScheduler::initialize(&options))
+        ErrnoException::throwWithErrno(ErrorCodes::SYSTEM_ERROR, r, "Cannot initialize the silk fiber scheduler");
     silk_initialized = true;
 
     health->start();
