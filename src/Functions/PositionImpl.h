@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <Common/Volnitsky.h>
 
@@ -342,6 +343,9 @@ struct PositionImpl
 
         const std::function<void()> check_cancellation = makeCancellationCheck(name);
         CancellationBudget budget(check_cancellation);
+        /// `constantConstantScalar` constructs a searcher, and the constructor of this one reads the whole needle.
+        static constexpr bool searcher_reads_needle
+            = std::is_same_v<typename Impl::SearcherInSmallHaystack, UTF8CaseInsensitiveStringSearcher>;
 
         size_t haystack_size = Impl::countChars(data.data(), data.data() + data.size());
 
@@ -355,7 +359,7 @@ struct PositionImpl
                 res[i] = 0;
                 continue;
             }
-            budget.charge(data.size() + needle.size());
+            budget.charge(data.size() + (searcher_reads_needle ? needle.size() : 0));
             constantConstantScalar(data, needle, start, res[i]);
         }
     }
