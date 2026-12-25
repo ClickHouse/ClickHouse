@@ -14,6 +14,7 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
+#include <Poco/DOM/DOMBuilder.h>
 #include <Poco/SAX/InputSource.h>
 #include <Poco/XML/FileInput.h>
 #include <Poco/XML/XMLWriter.h>
@@ -56,6 +57,7 @@ namespace ErrorCodes
 {
     extern const int FILE_DOESNT_EXIST;
     extern const int CANNOT_LOAD_CONFIG;
+    extern const int TOO_DEEP_RECURSION;
 #if USE_SSL
     extern const int BAD_ARGUMENTS;
 #endif
@@ -498,7 +500,8 @@ void ConfigProcessor::doIncludesRecursive(
     Node * node,
     zkutil::ZooKeeperNodeCache * zk_node_cache,
     const Coordination::EventPtr & zk_changed_event,
-    std::unordered_set<std::string> * contributing_zk_paths)
+    std::unordered_set<std::string> * contributing_zk_paths,
+    size_t depth)
 {
     if (node->nodeType() == Node::TEXT_NODE)
     {
@@ -521,6 +524,12 @@ void ConfigProcessor::doIncludesRecursive(
 
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
+
+    /// Elements of a document are not nested this deep, so substitutions are, and most likely one includes itself.
+    if (depth >= DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "Element <{}> is nested deeper than {} levels after substitutions, probably a substitution includes itself",
+            node->nodeName(), DOMBuilder::MAX_DEPTH);
 
     std::map<std::string, const Node *> attr_nodes;
     NamedNodeMapPtr attributes = node->attributes();
@@ -761,7 +770,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (included_something)
         doIncludesRecursive(
             config, include_from, substitutions, throw_on_bad_incl,
-            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths);
+            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
     else
     {
         NodeListPtr children = node->childNodes();
@@ -771,7 +780,7 @@ void ConfigProcessor::doIncludesRecursive(
             next_child = child->nextSibling();
             doIncludesRecursive(
                 config, include_from, substitutions, throw_on_bad_incl,
-                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths);
+                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
         }
     }
 }

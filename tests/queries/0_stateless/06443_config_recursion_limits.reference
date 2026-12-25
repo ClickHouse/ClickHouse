@@ -1,0 +1,14 @@
+--- a substitution that includes itself
+TOO_DEEP_RECURSION: Element <a> is nested deeper than 500 levels after substitutions, probably a substitution includes itself
+--- a cycle of two substitutions
+TOO_DEEP_RECURSION: Element <x> is nested deeper than 500 levels after substitutions, probably a substitution includes itself
+--- a cycle with 10 elements between the substitutions
+TOO_DEEP_RECURSION: Element <x> is nested deeper than 500 levels after substitutions, probably a substitution includes itself
+--- nested elements: 500, 501, 200000
+ok
+SAXParseException: Too many nested elements in 'deep.xml', line 1 column 1518
+SAXParseException: Too many nested elements in 'deep.xml', line 1 column 1518
+--- substitutions that are not a cycle
+1
+end
+v
