@@ -20,6 +20,7 @@
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -555,7 +556,8 @@ void AggregatingStep::buildRadixUniqExact(
     const AggregatingTransformParamsPtr & transform_params,
     size_t max_threads,
     size_t new_temporary_data_merge_threads,
-    const StatsCollectingParams & stats_collecting_params) const
+    const StatsCollectingParams & stats_collecting_params,
+    bool spill_on_request) const
 {
     const auto & aggregator_params = transform_params->params;
     const auto & aggregate = aggregator_params.aggregates[0];
@@ -574,7 +576,8 @@ void AggregatingStep::buildRadixUniqExact(
         {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
          .min_bytes = aggregator_params.min_bytes_before_external_group_by,
          .min_free_disk_space = aggregator_params.min_free_disk_space,
-         .tmp_data_scope = aggregator_params.tmp_data_scope});
+         .tmp_data_scope = aggregator_params.tmp_data_scope,
+         .spill_on_request = spill_on_request});
 
     const size_t key_position = input_header.getPositionByName(argument.name);
     auto result_header = std::make_shared<const Block>(output_header);
@@ -588,7 +591,7 @@ void AggregatingStep::buildRadixUniqExact(
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
     /// aggregation merges its temporary data with.
     size_t num_builders = std::min(max_threads, state->numBuckets());
-    if (aggregator_params.max_bytes_before_external_group_by && aggregator_params.tmp_data_scope)
+    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
         num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
     pipeline.transform([&](OutputPortRawPtrs ports)
     {
@@ -801,7 +804,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (use_radix_uniq_exact)
     {
-        buildRadixUniqExact(pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params);
+        buildRadixUniqExact(
+            pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params,
+            settings.isSchedulerSpillingEnabled());
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }
@@ -1838,6 +1843,26 @@ QueryPlanStepPtr AggregatingStep::clone() const
     step->uniq_exact_in_order_disjoint_streams = uniq_exact_in_order_disjoint_streams;
     step->order_decided_before_projections = order_decided_before_projections;
     return step;
+}
+
+Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const
+{
+    /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
+    const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
+    if (!final || !can_have_buckets)
+        return groups;
+
+    /// Each thread has its own hash table. In the worst case, no group is in two of them.
+    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.max_threads, 1));
+    if (!params.reachesTwoLevelThreshold(
+            QueryPlanOptimizations::toUInt64Saturating(groups_of_table),
+            QueryPlanOptimizations::toUInt64Saturating(groups * bytes_per_group)))
+        return groups;
+
+    constexpr Float64 buckets = 256;
+    if (!params.selectsBestGroups(QueryPlanOptimizations::toUInt64Saturating(groups / buckets)))
+        return groups;
+    return std::min(groups, buckets * Float64(std::max(params.bucket_top_k, params.result_bucket_top_k)));
 }
 
 void AggregatingStep::setFinal(bool new_value)
