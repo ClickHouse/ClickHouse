@@ -57,6 +57,7 @@ from ci.praktika.gh import GH
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.settings import Settings
+from ci.settings.settings import GH_STATUS_BADGE_URL
 
 REVIEW_FILE = "./ci/tmp/codex_review.md"
 GH_PREFIX = "env -u GH_CONFIG_DIR"
@@ -134,14 +135,16 @@ def _pr_repository(info):
 
 
 def status_badge(name, alt):
-    """The `name` status badge of `Settings.GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    """The `name` status badge of `GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
     variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
     follow an HTML comment on the same line, where Markdown is not parsed.
 
     Kept here, not in the vendored `ci/praktika/gh.py`: `status_badge` is a ClickHouse-local helper (it
     renders `ci/assets/badges` via the ClickHouse-only `GH_STATUS_BADGE_URL`), so it lives outside the
-    framework copy that praktika syncs overwrite."""
-    base = Settings.GH_STATUS_BADGE_URL
+    framework copy that praktika syncs overwrite. `GH_STATUS_BADGE_URL` is read straight from
+    `ci/settings/settings.py` rather than through the praktika `Settings` proxy, which only exposes the
+    framework's own whitelisted settings."""
+    base = GH_STATUS_BADGE_URL
     if not base:
         return f"<b>{alt}</b>"
     if "{ref}" in base:
