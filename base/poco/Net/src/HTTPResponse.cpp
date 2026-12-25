@@ -151,6 +151,12 @@ void HTTPResponse::setStatus(HTTPStatus status)
 }
 
 
+bool HTTPResponse::isInterim() const
+{
+	return _status >= 100 && _status < 200 && _status != HTTP_SWITCHING_PROTOCOLS;
+}
+
+
 void HTTPResponse::setStatus(const std::string& status)
 {
 	setStatus((HTTPStatus) NumberParser::parse(status));
@@ -216,20 +222,6 @@ void HTTPResponse::getHeaders(std::map<std::string, std::string> & headers) cons
     {
         headers.emplace(it.first, it.second);
     }
-}
-
-
-void HTTPResponse::write(std::ostream& ostr) const
-{
-	beginWrite(ostr);
-	ostr << "\r\n";
-}
-
-
-void HTTPResponse::beginWrite(std::ostream& ostr) const
-{
-	ostr << getVersion() << " " << static_cast<int>(_status) << " " << _reason << "\r\n";
-	HTTPMessage::write(ostr);
 }
 
 

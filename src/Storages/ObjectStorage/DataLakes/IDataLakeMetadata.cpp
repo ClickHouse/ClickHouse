@@ -100,7 +100,7 @@ ObjectIterator IDataLakeMetadata::createKeysIterator(
         std::move(data_files_), object_storage_, callback_, std::nullopt, std::move(schema_transforms_));
 }
 
-void IDataLakeMetadata::checkInsertIsPossible(ContextPtr)
+void IDataLakeMetadata::checkInsertIsPossible(ContextPtr, const std::shared_ptr<DataLake::ICatalog> &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
 }

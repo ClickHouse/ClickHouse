@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-msan, no-replicated-database
-# Tag no-fasttest: delta-kernel, Iceberg and Paimon pull in extra dependencies.
+# Tag no-fasttest: delta-kernel, Iceberg, Paimon and SFTP pull in extra dependencies.
 # Tag no-msan: delta-kernel-rs (Rust) is not built under MSan, so DeltaLakeLocal is absent.
 # Tag no-replicated-database: kept for PaimonLocal, which no other test exercises without it.
 
@@ -213,6 +213,14 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_paimon_storage_engine=1 \
     -q "INSERT INTO t_paimon VALUES (1)" 2>&1 \
     | grep -o -m1 'Writes are not supported for engine'
 
+# The SFTP engine has no writer either, and it is not a data lake. Its refusal needs no SFTP server.
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_sftp (k UInt64) ENGINE = SFTP('sftp://user@127.0.0.1:1/file.csv', 'CSV')"
+echo '-- sftp, asynchronous insert that does not wait: refused, not acknowledged'
+QID="${CLICKHOUSE_DATABASE}_sftp_nowait"
+${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" --query_id="${QID}" -q "INSERT INTO t_sftp VALUES (1)" 2>&1 \
+    | grep -o -m1 'Writes are not supported for engine'
+echo "-- rows queued by it: $(queued_rows t_sftp "${QID}")"
+
 # Plain object storage is refused for a path it cannot write to at all, which is decided from the
 # path alone, before anything is written.
 ${CLICKHOUSE_CLIENT} -q "
@@ -300,7 +308,7 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP VIEW mv_archive_no_insert SYNC; DROP VIEW mv_archive_column SYNC; DROP TABLE a_archive;
     DROP VIEW mv_iceberg_definer SYNC; DROP VIEW mv_delta; DROP VIEW mv_chain; DROP VIEW rmv_delta; DROP VIEW mv_gone;
     DROP TABLE a_src; DROP TABLE t_chain; DROP TABLE t_refresh_src; DROP TABLE t_gone_src; DROP TABLE t_src;
-    DROP TABLE t_delta; DROP TABLE t_iceberg; DROP TABLE t_paimon;
+    DROP TABLE t_delta; DROP TABLE t_iceberg; DROP TABLE t_paimon; DROP TABLE t_sftp;
     DROP TABLE t_globs; DROP TABLE t_archive; DROP TABLE t_plain;
     DROP USER ${DEFINER_USER}; DROP USER ${RESTRICTED_USER}; DROP USER ${COLUMN_USER};
 "

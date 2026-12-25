@@ -73,7 +73,7 @@ public:
 
     static bool supportsTotalBytes(ContextPtr, ObjectStorageType) { return true; }
 
-    static void checkInsertIsPossible(ContextPtr);
+    static void checkInsertIsPossible(ContextPtr, const std::shared_ptr<DataLake::ICatalog> &);
 
     /// CREATE TABLE entry point: validate the declared columns, write commit 0
     /// (fresh) or attach to an existing `_delta_log`, and register the table in the catalog when present.
@@ -101,12 +101,6 @@ public:
         ContextPtr context) const override;
 
     DeltaLake::KernelHelperPtr getKernelHelper() const { return kernel_helper; }
-
-    DeltaLake::TableChangesPtr getTableChanges(
-        const DeltaLake::TableChangesVersionRange & version_range,
-        const Block & header,
-        const std::optional<FormatSettings> & format_settings,
-        ContextPtr context) const;
 
     SinkToStoragePtr write(
         SharedHeader sample_block,
@@ -141,6 +135,8 @@ private:
         const ColumnsDescription & columns,
         ASTPtr partition_by,
         bool delta_log_exists);
+
+    [[nodiscard]] DeltaLake::TableChangesPtr getTableChanges(const DeltaLake::TableChangesVersionRange & version_range) const;
 
     /// No version means latest version.
     DeltaLake::TableSnapshotPtr getTableSnapshot(

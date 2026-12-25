@@ -48,6 +48,9 @@ Writes are not supported for engine
 -- rows queued by it: 0
 -- paimon, synchronous insert: unchanged
 Writes are not supported for engine
+-- sftp, asynchronous insert that does not wait: refused, not acknowledged
+Writes are not supported for engine
+-- rows queued by it: 0
 -- plain object storage, globbed path, asynchronous insert that does not wait
 Table is in readonly mode
 -- rows queued by it: 0

@@ -93,6 +93,22 @@ public:
 
     void checkInsertIsAllowed(ContextPtr context) const override;
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert) override;
+
+    /// nullptr if the sinks from `createSink` finish their part of the insert themselves.
+    static StorageWriteSessionPtr createWriteSession(
+        const StorageObjectStorageConfigurationPtr & configuration,
+        const ObjectStoragePtr & object_storage,
+        const StorageID & storage_id,
+        const std::optional<FormatSettings> & format_settings,
+        const std::shared_ptr<DataLake::ICatalog> & catalog,
+        const StorageMetadataPtr & metadata_snapshot,
+        const ContextPtr & local_context);
+
     static SinkToStoragePtr createSink(
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
@@ -104,7 +120,9 @@ public:
         const PartitionedWriteAccessCheck & write_access_check);
 
     static void checkInsertIsPossible(
-        const StorageObjectStorageConfigurationPtr & configuration, const ContextPtr & context);
+        const StorageObjectStorageConfigurationPtr & configuration,
+        const std::shared_ptr<DataLake::ICatalog> & catalog,
+        const ContextPtr & context);
 
     void truncate(
         const ASTPtr & query,
@@ -193,6 +211,9 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
+    /// `OPTIMIZE` of an object storage table compacts the whole table and removes no rows, so the modifiers that ask otherwise are refused.
+    static void checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name);
+
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
@@ -201,6 +222,8 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
     bool optimize(
         const ASTPtr & /*query*/,
@@ -213,6 +236,8 @@ public:
         ContextPtr context) override;
 
     bool supportsDelete() const override;
+
+    bool supportsTruncate() const override;
 
     bool supportsParallelInsert() const override;
 
@@ -273,6 +298,8 @@ protected:
 
     /// Resolve the deferred hive partitioning sample path. Requires listing the object storage.
     void resolveHivePartitioningSamplePathIfDeferred(const ContextPtr & query_context);
+    /// `http_forbid_headers` can change after the table is loaded.
+    void checkHeadersAndFormat(const ContextPtr & context) const;
 
     VirtualColumnsDescription createVirtualColumns(ColumnsDescription & columns, const std::string & sample_path, const ContextPtr & context) const;
 
@@ -296,6 +323,8 @@ protected:
     const bool distributed_processing;
     bool supports_prewhere = false;
     bool supports_tuple_elements = false;
+    /// Set only in the constructor: the format stays `auto`, see `checkHeadersAndFormat`.
+    bool format_unresolved = false;
     bool is_table_function = false;
     bool has_cluster_variant = false;
 

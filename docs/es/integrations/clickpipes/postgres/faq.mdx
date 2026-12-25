@@ -200,12 +200,39 @@ Actualmente, no admitimos la definición de mapeos personalizados de tipos de da
   ### ¿Cómo se replican las columnas `json` y `jsonb` desde Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 </div>
 
-Las columnas `json` y `jsonb` se replican como tipo String en ClickHouse debido a incompatibilidades con el [tipo JSON nativo](/es/reference/data-types/newjson). Por ejemplo:
+De forma predeterminada, las columnas `json` y `jsonb` se replican como `String` en ClickHouse. Para manejarlas en etapas posteriores, puedes usar [funciones JSON](/es/reference/functions/regular-functions/json-functions) directamente sobre las columnas. Para mejorar el rendimiento de las consultas, también puedes usar una vista materializada para extraer campos específicos en columnas tipadas.
 
-* PostgreSQL permite cualquier valor JSON válido en el nivel superior (cadenas, números, arrays), mientras que el tipo JSON de ClickHouse solo admite objetos.
-* Las claves que contienen puntos (p. ej., &quot;app.kubernetes.io/name&quot;) también son interpretadas por el tipo JSON de ClickHouse como rutas anidadas, lo que podría alterar la estructura de los datos.
+También puedes replicarlas como el [tipo JSON nativo](/es/reference/data-types/newjson) de ClickHouse, de modo que los campos puedan consultarse como subcolumnas.
 
-Para manejar cadenas JSON en etapas posteriores de un ClickPipe de Postgres CDC, puedes usar [funciones JSON](/es/reference/functions/regular-functions/json-functions) directamente sobre las columnas para extraer los datos y trabajar con ellos. Para mejorar el rendimiento de las consultas, también puedes usar una vista materializada para extraer campos específicos en columnas tipadas, o para convertir la columna al tipo JSON nativo (ten en cuenta que la conversión podría fallar si encuentra una incompatibilidad de tipos entre plataformas).
+#### JSON nativo {#postgres-native-json}
+
+<Note>
+  El mapeo de tipos JSON nativo solo puede configurarse al crear el ClickPipe. Para cambiarlo en un ClickPipe existente, debe recrearlo.
+</Note>
+
+Para habilitar el mapeo de tipos JSON nativo, active **Sync JSON values in native JSON format** al configurar las tablas de un nuevo ClickPipe. Con [OpenAPI](/es/integrations/clickpipes/programmatic-access/openapi), establezca `useJsonNativeFormat` en `true` en la configuración de la fuente de Postgres. Con [Terraform](/es/integrations/clickpipes/programmatic-access/terraform), establezca `use_json_native_format` en `true` en `source.postgres.settings` (provider 3.45.0 o posterior).
+
+| Tipo de Postgres    | JSON nativo desactivado (predeterminado) | JSON nativo activado | JSON nativo activado, columnas que admiten valores nulos habilitadas |
+| ------------------- | ---------------------------------------- | -------------------- | -------------------------------------------------------------------- |
+| `json`, `jsonb`     | `String`                                 | `JSON`               | `Nullable(JSON)`                                                     |
+| `json[]`, `jsonb[]` | `String`                                 | `Array(JSON)`        | `Array(Nullable(JSON))`                                              |
+
+El tipo JSON de ClickHouse solo acepta objetos en el nivel superior, mientras que Postgres admite cualquier valor JSON. ClickPipes encapsula cualquier valor que no sea un objeto como `{"_value": ...}`. Lo mismo ocurre con cada elemento de un array `json[]` o `jsonb[]`:
+
+| Valor de origen              | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Igual que `JSON`    |
+| `null` de JSON               | `{}`                                                             | `{}`                |
+| `NULL` de SQL                | `{}`                                                             | `NULL`              |
+
+Un array `NULL` de SQL se replica como `[]`. En una columna `Array(JSON)`, los elementos nulos se replican como `{}`, de modo que `[null, null]` se convierte en `[{}, {}]`.
+
+Por ejemplo, para una columna `jsonb` llamada `preferences` y una columna `jsonb[]` llamada `tags`, los campos de los objetos se convierten en subcolumnas y los valores encapsulados quedan en `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### ¿Qué sucede con las inserciones cuando se pausa un mirror? {#what-happens-to-inserts-when-a-mirror-is-paused}
