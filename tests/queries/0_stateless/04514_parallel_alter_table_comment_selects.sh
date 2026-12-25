@@ -95,3 +95,8 @@ run_phase "--use_reader_executor 1"
 
 # If the server survived every race phase, it still answers.
 $CLICKHOUSE_CLIENT -q "SELECT 1"
+
+$CLICKHOUSE_CLIENT -q "
+  DROP TABLE ${CLICKHOUSE_DATABASE}.t;
+  DROP TABLE ${CLICKHOUSE_DATABASE}.dst;
+"
