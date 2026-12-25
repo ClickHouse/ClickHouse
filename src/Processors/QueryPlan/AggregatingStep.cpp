@@ -555,7 +555,8 @@ void AggregatingStep::buildRadixUniqExact(
     const AggregatingTransformParamsPtr & transform_params,
     size_t max_threads,
     size_t new_temporary_data_merge_threads,
-    const StatsCollectingParams & stats_collecting_params) const
+    const StatsCollectingParams & stats_collecting_params,
+    bool spill_on_request) const
 {
     const auto & aggregator_params = transform_params->params;
     const auto & aggregate = aggregator_params.aggregates[0];
@@ -574,7 +575,8 @@ void AggregatingStep::buildRadixUniqExact(
         {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
          .min_bytes = aggregator_params.min_bytes_before_external_group_by,
          .min_free_disk_space = aggregator_params.min_free_disk_space,
-         .tmp_data_scope = aggregator_params.tmp_data_scope});
+         .tmp_data_scope = aggregator_params.tmp_data_scope,
+         .spill_on_request = spill_on_request});
 
     const size_t key_position = input_header.getPositionByName(argument.name);
     auto result_header = std::make_shared<const Block>(output_header);
@@ -588,7 +590,7 @@ void AggregatingStep::buildRadixUniqExact(
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
     /// aggregation merges its temporary data with.
     size_t num_builders = std::min(max_threads, state->numBuckets());
-    if (aggregator_params.max_bytes_before_external_group_by && aggregator_params.tmp_data_scope)
+    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
         num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
     pipeline.transform([&](OutputPortRawPtrs ports)
     {
@@ -801,7 +803,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (use_radix_uniq_exact)
     {
-        buildRadixUniqExact(pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params);
+        buildRadixUniqExact(
+            pipeline, transform_params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params,
+            settings.isSchedulerSpillingEnabled());
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }

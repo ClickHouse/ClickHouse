@@ -261,7 +261,7 @@ bool UTF8CaseInsensitiveSearcherImpl::compare(const UInt8 * /*haystack*/, const 
 #if defined(__AVX2__) || CH_SIMD_ARM
     constexpr size_t N = sizeof(Vec);
 
-    if (likely(!force_fallback) && pos + N <= haystack_end)
+    if (likely(!force_fallback) && static_cast<size_t>(haystack_end - pos) >= N)
     {
         const auto v_haystack = vecLoad(pos);
         const auto v_against_l = vecCmpeq(v_haystack, cachel);
@@ -337,7 +337,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     {
         /// The first load scans N bytes for first-char matches; the second loads N bytes
         /// from the match position (at most N-1 bytes ahead). Check 2*N upfront to cover both.
-        if (haystack + 2 * N <= haystack_end)
+        if (static_cast<size_t>(haystack_end - haystack) >= 2 * N)
         {
             const auto v_haystack = vecLoad(haystack);
             const auto v_against_l = vecCmpeq(v_haystack, patl);
@@ -374,7 +374,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
                         return haystack;
                 }
 
-                haystack += UTF8::seqLength(*haystack);
+                haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
                 continue;
             }
         }
@@ -388,7 +388,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
                 return haystack;
         }
 
-        haystack += UTF8::seqLength(*haystack);
+        haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
     }
 
     return haystack_end;
@@ -406,7 +406,7 @@ scalar:
                 return haystack;
         }
 
-        haystack += UTF8::seqLength(*haystack);
+        haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
     }
 
     return haystack_end;
