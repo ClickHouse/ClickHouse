@@ -39,12 +39,10 @@ public:
 
 private:
     static void insertDefaultValue(IColumn & column, const IColumn & sample_column);
-    /// Converts a value to the type and appends it to the column. The name of the column is for the messages of exceptions.
     void insertValue(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
     void insertArray(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
     void insertTuple(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
     void insertMap(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
-    /// Parses the text as a whole value of the type.
     void insertText(IColumn & column, const DataTypePtr & type, std::string_view text);
 
     Chunk generate() override;
