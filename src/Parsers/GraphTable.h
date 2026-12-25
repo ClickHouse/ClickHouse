@@ -19,7 +19,7 @@ struct GraphTable
         String kind;
         bool reversed = false;
 
-        bool isEdge() const { return kind != "vertex"; }
+        [[nodiscard]] bool isEdge() const { return kind != "vertex"; }
     };
 
     using Pattern = VectorWithMemoryTracking<Term>;

@@ -468,9 +468,10 @@ FROM table
 
 ## Property graph queries with GRAPH_TABLE {#graph-table}
 
-`GRAPH_TABLE` is an experimental subset of SQL/PGQ. It matches graph patterns against existing tables and returns rows that you can join, aggregate or filter in the enclosing `SELECT`. It requires the analyzer.
+`GRAPH_TABLE` is an experimental subset of SQL/PGQ. It matches graph patterns against existing tables and returns rows that you can join, aggregate or filter in the enclosing `SELECT`. It requires the analyzer and `enable_property_graph = 1`.
 
 ```sql
+SET enable_property_graph = 1;
 CREATE TABLE people (id UInt64, name String) ENGINE = Memory;
 CREATE TABLE follows (src UInt64, dst UInt64, since Date) ENGINE = Memory;
 INSERT INTO people VALUES (1, 'Ada'), (2, 'Lin'), (3, 'Sam');
@@ -489,10 +490,11 @@ SELECT * FROM GRAPH_TABLE(social
     COLUMNS (b.name AS person, e.since));
 ```
 
-This query returns `Lin` and `2025-02-01`. The graph stores only the mapping in the `PropertyGraph` engine. Changes to the source tables are visible in subsequent queries. Unqualified table names refer to the graph's database. You need `SELECT` on the graph and access to the source columns used by the query, including keys.
+This query returns `Lin` and `2025-02-01`. The graph stores only the mapping in the `PropertyGraph` engine. Changes to the source tables are visible in subsequent queries. Unqualified table names refer to the graph's database at creation time. You need `SELECT` on the graph and access to the source columns used by the query, including keys.
 
 - `VERTEX TABLES` and `EDGE TABLES` accept comma-separated tables with optional `AS` aliases. Use these aliases in `REFERENCES`. By default each table's label is its alias or table name. The `EDGE TABLES` clause is optional.
 - Declare a unique, non-null `KEY` for each vertex table. Keys can contain multiple columns. Endpoint columns match the referenced key in declaration order. ClickHouse does not enforce uniqueness or referential integrity. Edges missing either endpoint do not match. Parallel edges produce separate matches.
+- If you guarantee that every edge always references existing vertices, you can append `OPTIONS (TRUSTED MODE)` after `EDGE TABLES (...)`. This lets ClickHouse skip vertex lookups when the edge columns supply all required keys. ClickHouse trusts this guarantee even after changes to the source tables. Dangling edges can give incorrect results in this mode. Column access checks and row policies still apply.
 - `PROPERTIES (col, ...)` exposes a list of columns. `NO PROPERTIES` hides all columns from graph expressions. The default is `PROPERTIES ALL COLUMNS`.
 - `MATCH` supports vertices `(a:Person)` or `(a IS Person)`, outgoing `-[e]->`, incoming `<-[e]-` and undirected `-[e]-` edges. Variables and labels are optional. Reusing a variable connects paths or closes a cycle. Separate paths with commas. An undirected self-loop matches once.
 - In `WHERE` and `COLUMNS`, qualify properties with their variable. Use `AS` to give projected columns distinct names. Fixed-length patterns expand to joins and, for multiple possible table mappings, `UNION ALL`.

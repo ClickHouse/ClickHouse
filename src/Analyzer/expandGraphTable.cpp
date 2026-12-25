@@ -15,8 +15,10 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/GraphTable.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StoragePropertyGraph.h>
 #include <Storages/StorageTableProxy.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Common/checkStackSize.h>
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -25,7 +27,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 max_expanded_ast_elements;
+    extern const SettingsOverflowMode set_overflow_mode;
 }
 
 namespace ErrorCodes
@@ -62,7 +66,8 @@ void nameAnonymousElements(Pattern & pattern)
 }
 
 /// Validate user expressions before adding the join predicates. Keys need not be exposed as properties.
-void checkProperties(const ASTPtr & ast, const Bindings & bindings)
+/// Return whether every referenced vertex property is its single-column key.
+bool checkProperties(const ASTPtr & ast, const Bindings & bindings, NameSet * variables = nullptr)
 {
     checkStackSize();
     if (const auto * id = ast->as<ASTIdentifier>())
@@ -70,23 +75,32 @@ void checkProperties(const ASTPtr & ast, const Bindings & bindings)
         const auto & parts = id->name_parts;
         if (parts.size() != 2 || !bindings.contains(parts.front()))
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Expected a graph variable and property, got {}", id->formatForErrorMessage());
-        const auto & properties = bindings.at(parts.front())->properties;
-        if (properties && std::ranges::find(*properties, parts.back()) == properties->end())
+        const auto & element = *bindings.at(parts.front());
+        if (element.properties && std::ranges::find(*element.properties, parts.back()) == element.properties->end())
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Unknown property {} of graph variable {}", parts.back(), parts.front());
+        if (variables)
+            variables->insert(parts.front());
+        return element.isEdge() || (element.key.size() == 1 && element.key.front() == parts.back());
     }
     if (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>() || ast->as<ASTColumnsRegexpMatcher>() || ast->as<ASTColumnsListMatcher>()
         || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>() || ast->as<ASTSubquery>())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Graph expressions must reference individual properties");
+    bool keys_only = true;
     for (const auto & child : ast->children)
-        checkProperties(child, bindings);
+        keys_only &= checkProperties(child, bindings, variables);
+    return keys_only;
 }
 
-ASTPtr conjunction(ASTs predicates)
+ASTPtr takeConjunction(ASTs & predicates)
 {
     if (predicates.size() == 1)
-        return predicates.front();
+    {
+        auto result = predicates.front();
+        predicates.clear();
+        return result;
+    }
     auto result = makeASTFunction("and");
-    result->arguments->children = std::move(predicates);
+    result->arguments->children.swap(predicates);
     return result;
 }
 
@@ -96,10 +110,16 @@ ASTPtr equalKeys(const String & left, const Names & left_key, const String & rig
     for (size_t i = 0; i < left_key.size(); ++i)
         predicates.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>(Strings{left, left_key[i]}),
             make_intrusive<ASTIdentifier>(Strings{right, right_key[i]})));
-    return conjunction(std::move(predicates));
+    return takeConjunction(predicates);
 }
 
-void addTable(ASTTablesInSelectQuery & tables, const ASTPtr & identifier, const String & alias, const ASTPtr & condition = {}, bool anti = false)
+void addTable(
+    ASTTablesInSelectQuery & tables,
+    const ASTPtr & identifier,
+    const String & alias,
+    const ASTPtr & condition = {},
+    JoinStrictness strictness = JoinStrictness::All,
+    JoinKind kind = JoinKind::Inner)
 {
     auto table = make_intrusive<ASTTablesInSelectQueryElement>();
     if (!tables.children.empty())
@@ -107,8 +127,8 @@ void addTable(ASTTablesInSelectQuery & tables, const ASTPtr & identifier, const 
         auto join = make_intrusive<ASTTableJoin>();
         if (condition)
         {
-            join->kind = anti ? JoinKind::Left : JoinKind::Inner;
-            join->strictness = anti ? JoinStrictness::Anti : JoinStrictness::All;
+            join->kind = kind;
+            join->strictness = strictness;
             join->set(join->on_expression, condition);
         }
         else
@@ -117,33 +137,22 @@ void addTable(ASTTablesInSelectQuery & tables, const ASTPtr & identifier, const 
     }
     auto expression = make_intrusive<ASTTableExpression>();
     identifier->setAlias(alias);
-    expression->set(expression->database_and_table_name, identifier);
+    if (identifier->as<ASTSubquery>())
+        expression->set(expression->subquery, identifier);
+    else
+        expression->set(expression->database_and_table_name, identifier);
     table->set(table->table_expression, expression);
     tables.children.push_back(table);
 }
 
-/// Each distinct variable contributes one table. A repeated variable closes a cycle or connects two paths.
-ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const ASTs & columns, const ASTPtr & filter)
+ASTPtr columnRef(const String & variable, const String & column)
 {
-    auto select = make_intrusive<ASTSelectQuery>();
-    auto projection = make_intrusive<ASTExpressionList>();
-    for (const auto & column : columns)
-    {
-        checkProperties(column, bindings);
-        auto expression = column->clone();
-        if (const auto * id = expression->as<ASTIdentifier>(); id && !id->hasAlias())
-            expression->setAlias(id->shortName());
-        projection->children.push_back(expression);
-    }
-    select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
-    ASTs predicates;
-    if (filter)
-    {
-        checkProperties(filter, bindings);
-        predicates.push_back(filter->clone());
-    }
+    return make_intrusive<ASTIdentifier>(Strings{variable, column});
+}
 
-    auto tables = make_intrusive<ASTTablesInSelectQuery>();
+/// Each distinct variable contributes one table. A repeated variable closes a cycle or connects two paths.
+void joinElements(const Pattern & pattern, const Bindings & bindings, ASTTablesInSelectQuery & tables, ASTs & predicates)
+{
     NameSet joined;
     for (size_t i = 0; i < pattern.size(); ++i)
     {
@@ -156,9 +165,6 @@ ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const AST
             const auto & left = pattern[i - 1].variable;
             const auto & endpoint = term.reversed ? element.destination : element.source;
             condition = equalKeys(left, bindings.at(left)->key, variable, endpoint.key);
-            /// Both orientations match a loop. Emit it only in the forward arm.
-            if (term.kind == "undirected" && term.reversed && element.source.vertex == element.destination.vertex)
-                predicates.push_back(makeASTFunction("not", equalKeys(variable, element.source.key, variable, element.destination.key)));
         }
         else if (i && pattern[i - 1].isEdge())
         {
@@ -174,22 +180,342 @@ ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const AST
                 predicates.push_back(condition);
             continue;
         }
-        addTable(*tables, make_intrusive<ASTTableIdentifier>(element.database, element.table), variable, condition);
+        addTable(tables, make_intrusive<ASTTableIdentifier>(element.database, element.table), variable, condition);
     }
-    select->setExpression(ASTSelectQuery::Expression::TABLES, tables);
-    if (!predicates.empty())
-        select->setExpression(ASTSelectQuery::Expression::WHERE, conjunction(std::move(predicates)));
-    return select;
 }
 
-ASTPtr columnRef(const String & variable, const String & column)
+/// An edge key can stand in for its vertex key only if the two have identical types and
+/// equality preserves the value. In particular, don't substitute nullable keys or floats.
+class GraphSources
 {
-    return make_intrusive<ASTIdentifier>(Strings{variable, column});
+public:
+    GraphSources(const ContextPtr & context_, bool trusted_)
+        : context(context_), trusted(trusted_)
+    {
+    }
+
+    bool canReadKeys(const Pattern & pattern, const Bindings & bindings)
+    {
+        if (pattern.size() < 3)
+            return false;
+        NameSet edges;
+        for (size_t i = 1; i < pattern.size(); i += 2)
+        {
+            const auto & term = pattern[i];
+            if (!term.isEdge() || !edges.insert(term.variable).second)
+                return false;
+            const auto & edge = *bindings.at(term.variable);
+            const auto & left = *bindings.at(pattern[i - 1].variable);
+            const auto & right = *bindings.at(pattern[i + 1].variable);
+            if (!matches(edge, edge.source, term.reversed ? right : left) || !matches(edge, edge.destination, term.reversed ? left : right))
+                return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool hasTableFilters() const { return !context->getSettingsRef()[Setting::additional_table_filters].value.empty(); }
+
+    [[nodiscard]] bool canSkipVertices(const Bindings & bindings) const
+    {
+        return trusted && !hasTableFilters() && std::ranges::all_of(bindings, [&](const auto & entry)
+        {
+            return metadata.at(entry.second).can_skip;
+        });
+    }
+
+    bool canSkipTraversalChecks(const Pattern & pattern, const Bindings & bindings)
+    {
+        return trusted && canReadKeys(pattern, bindings) && canSkipVertices(bindings);
+    }
+
+    /// Each edge has two endpoints. If the average fan-out is below two, scanning a
+    /// vertex table can be cheaper than building a set of every vertex for a filtered path.
+    [[nodiscard]] bool isSparse(const Element & vertex, const Element & edge) const
+    {
+        const auto & vertex_rows = metadata.at(&vertex).rows;
+        const auto & edge_rows = metadata.at(&edge).rows;
+        return vertex_rows && edge_rows && *vertex_rows > *edge_rows / 2;
+    }
+
+    [[nodiscard]] bool canUseSet(const Bindings & bindings, const Element & vertex) const
+    {
+        return metadata.at(&vertex).rows && !hasTableFilters()
+            && context->getSettingsRef()[Setting::set_overflow_mode] == OverflowMode::THROW
+            && std::ranges::all_of(bindings, [&](const auto & entry) { return entry.second->isEdge() || entry.second == &vertex; });
+    }
+
+private:
+    struct Source
+    {
+        StorageMetadataHandle metadata;
+        std::optional<UInt64> rows;
+        bool can_skip = false;
+    };
+
+    const ContextPtr & context;
+    const bool trusted;
+    MapWithMemoryTracking<const Element *, Source> metadata;
+
+    const ColumnsDescription & columns(const Element & element)
+    {
+        auto & result = metadata[&element];
+        if (!result.metadata)
+        {
+            const StorageID id(element.database, element.table);
+            auto table = DatabaseCatalog::instance().getTable(id, context);
+            if (auto proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
+                table = proxy->getNested();
+            result.metadata = table->getInMemoryMetadataPtr(context, false);
+            /// Only elide lookups on plain tables. A view or a policy can hide vertices
+            /// even if all foreign keys in the underlying data are valid.
+            const bool local_table = table->isMergeTree() || table->getName() == "Memory";
+
+            result.can_skip = trusted && local_table
+                && !MergeTreeData::hasEnabledMaskingPolicies(id, context)
+                && (element.isEdge() || !getEffectiveRowPolicyFilter(*table, id, context));
+            if (local_table && !result.can_skip)
+                result.rows = table->totalRows(context);
+            if (result.can_skip)
+            {
+                /// A key can disappear from the query entirely, e.g. for `count`.
+                if (element.isEdge())
+                {
+                    context->checkAccess(AccessType::SELECT, id, element.source.key);
+                    context->checkAccess(AccessType::SELECT, id, element.destination.key);
+                }
+                else
+                    context->checkAccess(AccessType::SELECT, id, element.key);
+            }
+        }
+        return result.metadata->getColumns();
+    }
+
+    bool matches(const Element & edge, const StoragePropertyGraph::Endpoint & endpoint, const Element & vertex)
+    {
+        if (vertex.key.size() != 1)
+            return false;
+        auto key = columns(vertex).tryGetPhysical(vertex.key.front());
+        auto foreign_key = columns(edge).tryGetPhysical(endpoint.key.front());
+        return key && foreign_key && (isInteger(key->type) || isUUID(key->type) || isString(key->type))
+            && key->type->equals(*foreign_key->type) && key->type->getName() == foreign_key->type->getName();
+    }
+};
+
+struct KeyReference
+{
+    String variable;
+    String column;
+};
+using KeyReferences = MapWithMemoryTracking<String, KeyReference>;
+
+void substituteKeys(ASTPtr & expression, const KeyReferences & keys)
+{
+    checkStackSize();
+    if (const auto * id = expression->as<ASTIdentifier>())
+    {
+        if (auto it = keys.find(id->name_parts.front()); it != keys.end())
+            expression = setAlias(columnRef(it->second.variable, it->second.column), id->tryGetAlias());
+        return;
+    }
+    for (auto & child : expression->children)
+        substituteKeys(child, keys);
+}
+
+void substituteProjectionKeys(ASTs & expressions, const KeyReferences & keys)
+{
+    for (auto & expression : expressions)
+    {
+        /// Keep the public name of expressions such as `a.id + b.id` across the rewrite.
+        if (expression->as<ASTFunction>() && !expression->hasAlias())
+            expression->setAlias(expression->getColumnName());
+        substituteKeys(expression, keys);
+    }
+}
+
+/// Identical `IN` subqueries share one prepared set, including across both ends of an edge.
+ASTPtr vertexSet(const Element & vertex, const String & alias, const ASTPtr & filter = {})
+{
+    auto select = make_intrusive<ASTSelectQuery>();
+    auto projection = make_intrusive<ASTExpressionList>();
+    projection->children.push_back(columnRef(alias, vertex.key.front()));
+    select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
+    auto tables = make_intrusive<ASTTablesInSelectQuery>();
+    addTable(*tables, make_intrusive<ASTTableIdentifier>(vertex.database, vertex.table), alias);
+    if (filter)
+        select->setExpression(ASTSelectQuery::Expression::WHERE, filter->clone());
+    select->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+    return make_intrusive<ASTSubquery>(makeASTUnionAll({select}));
+}
+
+/// Join edges directly on their shared endpoints. Each vertex variable maps to one edge column.
+KeyReferences joinEdges(
+    const Pattern & pattern, const Bindings & bindings, ASTTablesInSelectQuery & tables, ASTs & predicates, const NameSet & filtered)
+{
+    /// Put the filtered end on the build side when both edge scans have the same estimate.
+    const bool backwards = filtered.contains(pattern.front().variable) || filtered.contains(pattern[1].variable);
+    KeyReferences keys;
+    for (size_t step = 1; step < pattern.size(); step += 2)
+    {
+        size_t i = backwards ? pattern.size() - 1 - step : step;
+        const auto & term = pattern[i];
+        const auto & edge = *bindings.at(term.variable);
+        ASTs conditions;
+        auto bind = [&](const String & vertex, const Names & key)
+        {
+            auto [it, inserted] = keys.emplace(vertex, KeyReference{term.variable, key.front()});
+            if (inserted)
+                return;
+            const auto & other = it->second;
+            auto condition = makeASTFunction("equals", columnRef(other.variable, other.column), columnRef(term.variable, key.front()));
+            (other.variable == term.variable ? predicates : conditions).push_back(condition);
+        };
+        bind(pattern[backwards ? i + 1 : i - 1].variable, (term.reversed != backwards ? edge.destination : edge.source).key);
+        bind(pattern[backwards ? i - 1 : i + 1].variable, (term.reversed != backwards ? edge.source : edge.destination).key);
+        auto table = make_intrusive<ASTTableIdentifier>(edge.database, edge.table);
+        addTable(tables, table, term.variable, conditions.empty() ? ASTPtr{} : takeConjunction(conditions));
+    }
+    return keys;
+}
+
+/// Evaluating a non-deterministic expression once per vertex instead of once per match could change the result.
+bool isKeyComparison(const ASTPtr & filter)
+{
+    const auto * function = filter->as<ASTFunction>();
+    if (!function || !function->arguments || function->parameters || function->isWindowFunction())
+        return false;
+    const auto & name = function->name;
+    const auto & args = function->arguments->children;
+    return (name == "equals" || name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
+        && args.size() == 2 && args[0]->as<ASTIdentifier>() && args[1]->as<ASTLiteral>();
+}
+
+/// For a selective path through a sparse graph, probe with the vertices. A `RIGHT SEMI JOIN`
+/// builds its hash table on the matching paths and preserves parallel edges. Each enclosing
+/// query exposes the same keys, so the original projection is evaluated after all checks.
+void probeWithVertices(
+    ASTPtr & tables, ASTs & predicates, KeyReferences & keys, const Element & vertex, const String & checked)
+{
+    const String path = "__pgq_path";
+    const String probe = "__pgq_vertex";
+    auto projection = make_intrusive<ASTExpressionList>();
+    for (auto & [_, key] : keys)
+    {
+        auto alias = "__pgq_key_" + std::to_string(projection->children.size());
+        projection->children.push_back(setAlias(columnRef(key.variable, key.column), alias));
+        key = {path, alias};
+    }
+    for (const auto & [variable, key] : keys)
+    {
+        if (variable == checked)
+            continue;
+        auto select = make_intrusive<ASTSelectQuery>();
+        select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
+        select->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
+        if (!predicates.empty())
+            select->setExpression(ASTSelectQuery::Expression::WHERE, takeConjunction(predicates));
+        auto outer = make_intrusive<ASTTablesInSelectQuery>();
+        addTable(*outer, make_intrusive<ASTTableIdentifier>(vertex.database, vertex.table), probe);
+        addTable(*outer, make_intrusive<ASTSubquery>(makeASTUnionAll({select})), path,
+            equalKeys(probe, vertex.key, path, {key.column}), JoinStrictness::Semi, JoinKind::Right);
+        tables = outer;
+        auto all_keys = make_intrusive<ASTQualifiedAsterisk>();
+        all_keys->set(all_keys->qualifier, make_intrusive<ASTIdentifier>(path));
+        projection = make_intrusive<ASTExpressionList>();
+        projection->children.push_back(all_keys);
+    }
+}
+
+ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const ASTs & columns, const ASTPtr & filter, GraphSources & sources)
+{
+    auto select = make_intrusive<ASTSelectQuery>();
+    auto projection = make_intrusive<ASTExpressionList>();
+    bool keys_only = true;
+    NameSet projected;
+    for (const auto & column : columns)
+    {
+        keys_only &= checkProperties(column, bindings, &projected);
+        auto expression = column->clone();
+        if (const auto * id = expression->as<ASTIdentifier>(); id && !id->hasAlias())
+            expression->setAlias(id->shortName());
+        projection->children.push_back(expression);
+    }
+    select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
+    ASTs predicates;
+    NameSet filtered;
+    if (filter)
+        keys_only &= checkProperties(filter, bindings, &filtered);
+
+    /// Both orientations match a loop. Emit it only in the forward arm.
+    for (const auto & term : pattern)
+    {
+        if (term.kind != "undirected" || !term.reversed)
+            continue;
+        const auto & edge = *bindings.at(term.variable);
+        if (edge.source.vertex == edge.destination.vertex)
+            predicates.push_back(makeASTFunction("not", equalKeys(term.variable, edge.source.key, term.variable, edge.destination.key)));
+    }
+    ASTPtr tables = make_intrusive<ASTTablesInSelectQuery>();
+    auto & joins = tables->as<ASTTablesInSelectQuery &>();
+    auto remaining_filter = filter ? filter->clone() : nullptr;
+    if (keys_only && sources.canReadKeys(pattern, bindings))
+    {
+        auto keys = joinEdges(pattern, bindings, joins, predicates, filtered);
+        if (!sources.canSkipVertices(bindings))
+        {
+            const auto & vertex = *bindings.at(pattern.front().variable);
+            const bool sparse = sources.isSparse(vertex, *bindings.at(pattern[1].variable));
+            const bool use_set = sources.canUseSet(bindings, vertex);
+            const bool selective = filter && filtered.size() == 1 && keys.contains(*filtered.begin()) && isKeyComparison(filter);
+            const bool cycle = !filter && pattern.front().variable == pattern.back().variable;
+            if (sparse && use_set && keys.size() > 1 && (selective || cycle)
+                && std::ranges::all_of(projected, [&](const auto & variable) { return keys.contains(variable); }))
+            {
+                String checked;
+                if (selective)
+                {
+                    checked = *filtered.begin();
+                    const auto & key = keys.at(checked);
+                    predicates.push_back(makeASTFunction("in", columnRef(key.variable, key.column), vertexSet(vertex, checked, filter)));
+                    remaining_filter.reset();
+                }
+                probeWithVertices(tables, predicates, keys, vertex, checked);
+            }
+            else
+            {
+                for (const auto & [variable, key] : keys)
+                {
+                    const auto & source = *bindings.at(variable);
+                    if (use_set && !sparse)
+                        predicates.push_back(makeASTFunction("in", columnRef(key.variable, key.column), vertexSet(source, "__pgq_vertex")));
+                    else
+                        addTable(joins, make_intrusive<ASTTableIdentifier>(source.database, source.table), variable,
+                            equalKeys(key.variable, {key.column}, variable, source.key), JoinStrictness::Semi, JoinKind::Left);
+                }
+            }
+        }
+        substituteProjectionKeys(projection->children, keys);
+        if (remaining_filter)
+            substituteKeys(remaining_filter, keys);
+    }
+    else
+        joinElements(pattern, bindings, joins, predicates);
+    if (remaining_filter)
+        predicates.push_back(remaining_filter);
+    select->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
+    if (!predicates.empty())
+        select->setExpression(ASTSelectQuery::Expression::WHERE, takeConjunction(predicates));
+    return select;
 }
 
 /// Breadth-first search. Every row of the frontier has the same distance, so alternative routes to
 /// a pair in this iteration yield identical rows. The anti join excludes every earlier distance.
-ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const ASTs & columns, const ASTPtr & filter, const Traversal & traversal)
+ASTPtr buildShortest(
+    const Pattern & pattern,
+    const Bindings & bindings,
+    const ASTs & columns,
+    const ASTPtr & filter,
+    const Traversal & traversal,
+    GraphSources & sources)
 {
     const auto & start = pattern.front().variable;
     const auto & finish = pattern.back().variable;
@@ -213,6 +539,9 @@ ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const A
     const auto walk = unique_name("__pgq_walk");
     const auto hop = unique_name("__pgq_hop");
     const auto next_vertex = unique_name("__pgq_next");
+    const bool trusted = sources.canSkipTraversalChecks(pattern, bindings);
+    const auto & next_table = trusted ? hop : next_vertex;
+    const auto & next_key = trusted ? target : vertex.key;
 
     auto member = [&](bool seed)
     {
@@ -241,17 +570,17 @@ ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const A
         {
             auto condition = seed ? equalKeys(start, vertex.key, hop, source) : equalKeys("frontier", {"dst"}, hop, source);
             addTable(*tables, make_intrusive<ASTTableIdentifier>(edge.database, edge.table), hop, condition);
-            /// Check every intermediate vertex exists, including when referential integrity isn't enforced.
-            addTable(*tables, vertex_table(), next_vertex, equalKeys(hop, target, next_vertex, vertex.key));
+            if (!trusted)
+                addTable(*tables, vertex_table(), next_vertex, equalKeys(hop, target, next_vertex, vertex.key));
         }
         if (!seed)
         {
             auto seen = makeASTFunction("and", equalKeys("frontier", {"src"}, "seen", {"src"}),
-                equalKeys(next_vertex, vertex.key, "seen", {"dst"}));
-            addTable(*tables, make_intrusive<ASTTableIdentifier>(walk + "_settled"), "seen", seen, true);
+                equalKeys(next_table, next_key, "seen", {"dst"}));
+            addTable(*tables, make_intrusive<ASTTableIdentifier>(walk + "_settled"), "seen", seen, JoinStrictness::Anti, JoinKind::Left);
         }
         project(seed ? columnRef(start, key) : columnRef("frontier", "src"), "src");
-        project(columnRef(zero ? start : next_vertex, key), "dst");
+        project(zero ? columnRef(start, key) : columnRef(next_table, next_key.front()), "dst");
         if (seed)
             project(makeASTFunction("toUInt64", make_intrusive<ASTLiteral>(UInt64(!zero))), "distance");
         else
@@ -271,11 +600,10 @@ ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const A
 
     auto tables = make_intrusive<ASTTablesInSelectQuery>();
     addTable(*tables, make_intrusive<ASTTableIdentifier>(walk), walk);
-    addTable(*tables, vertex_table(), start, equalKeys(walk, {"src"}, start, vertex.key));
-    addTable(*tables, vertex_table(), finish, equalKeys(walk, {"dst"}, finish, vertex.key));
 
     Bindings endpoints{{start, &vertex}, {finish, &vertex}};
     auto projection = make_intrusive<ASTExpressionList>();
+    bool keys_only = true;
     for (const auto & column : columns)
     {
         auto expression = column->clone();
@@ -289,22 +617,35 @@ ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const A
         }
         else
         {
-            checkProperties(expression, endpoints);
+            keys_only &= checkProperties(expression, endpoints);
             if (const auto * id = expression->as<ASTIdentifier>(); id && !id->hasAlias())
                 expression->setAlias(id->shortName());
         }
         projection->children.push_back(expression);
+    }
+    auto result_filter = filter ? filter->clone() : nullptr;
+    if (result_filter)
+        keys_only &= checkProperties(result_filter, endpoints);
+    if (keys_only && !sources.hasTableFilters())
+    {
+        /// The seed and each hop already checked endpoint existence and visibility.
+        KeyReferences keys{{start, {walk, "src"}}, {finish, {walk, "dst"}}};
+        substituteProjectionKeys(projection->children, keys);
+        if (result_filter)
+            substituteKeys(result_filter, keys);
+    }
+    else
+    {
+        addTable(*tables, vertex_table(), start, equalKeys(walk, {"src"}, start, vertex.key));
+        addTable(*tables, vertex_table(), finish, equalKeys(walk, {"dst"}, finish, vertex.key));
     }
     auto select = make_intrusive<ASTSelectQuery>();
     select->recursive_with = true;
     select->setExpression(ASTSelectQuery::Expression::WITH, with);
     select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
     select->setExpression(ASTSelectQuery::Expression::TABLES, tables);
-    if (filter)
-    {
-        checkProperties(filter, endpoints);
-        select->setExpression(ASTSelectQuery::Expression::WHERE, filter->clone());
-    }
+    if (result_filter)
+        select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(result_filter));
     return select;
 }
 
@@ -313,13 +654,14 @@ ASTPtr buildShortest(const Pattern & pattern, const Bindings & bindings, const A
 class GraphExpansion
 {
 public:
-    GraphExpansion(const Elements & elements_, GraphTable & graph, size_t limit_)
-        : elements(elements_)
+    GraphExpansion(const StoragePropertyGraph & storage, GraphTable & graph, const ContextPtr & context)
+        : elements(storage.getElements())
+        , sources(context, storage.isTrusted())
         , pattern(graph.pattern)
         , traversal(graph.traversal)
         , columns(graph.columns->children)
         , filter(graph.filter)
-        , limit(limit_)
+        , limit(context->getSettingsRef()[Setting::max_expanded_ast_elements])
     {
         nameAnonymousElements(pattern);
     }
@@ -334,6 +676,7 @@ public:
 
 private:
     const Elements & elements;
+    GraphSources sources;
     Pattern & pattern;
     const std::optional<Traversal> & traversal;
     const ASTs & columns;
@@ -357,7 +700,8 @@ private:
         {
             if (traversal && !selects.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "ANY SHORTEST must resolve to one edge table");
-            auto select = traversal ? buildShortest(pattern, bindings, columns, filter, *traversal) : buildSelect(pattern, bindings, columns, filter);
+            auto select = traversal ? buildShortest(pattern, bindings, columns, filter, *traversal, sources)
+                                    : buildSelect(pattern, bindings, columns, filter, sources);
             account(select->size());
             selects.push_back(select);
             return;
@@ -406,6 +750,7 @@ private:
 
 ASTPtr expandGraphTable(const ASTPtr & function, const ContextPtr & context)
 {
+    StoragePropertyGraph::checkEnabled(context);
     auto query = GraphTable::tryRead(function->as<ASTFunction &>());
     if (!query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected GRAPH_TABLE(graph MATCH pattern COLUMNS (...))");
@@ -418,7 +763,7 @@ ASTPtr expandGraphTable(const ASTPtr & function, const ContextPtr & context)
     if (!graph)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} is not a property graph", id.getNameForLogs());
 
-    auto result = GraphExpansion(graph->getElements(), *query, context->getSettingsRef()[Setting::max_expanded_ast_elements]).expand();
+    auto result = GraphExpansion(*graph, *query, context).expand();
     result->setAlias(function->tryGetAlias());
     return result;
 }

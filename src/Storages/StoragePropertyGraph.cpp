@@ -1,4 +1,5 @@
 #include <Access/Common/AccessFlags.h>
+#include <Core/Settings.h>
 #include <Storages/StoragePropertyGraph.h>
 #include <Storages/StorageFactory.h>
 #include <Interpreters/Context.h>
@@ -9,10 +10,16 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool enable_property_graph;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -93,22 +100,35 @@ void checkColumns(const StoragePropertyGraph::Element & element, const ContextPt
 
 StoragePtr createPropertyGraph(const StorageFactory::Arguments & args)
 {
+    if (isFreshDefinition(args.mode))
+        StoragePropertyGraph::checkEnabled(args.getLocalContext());
+
     if (args.engine_args.empty() || !args.columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A property graph requires vertex tables and no column declarations");
 
     StoragePropertyGraph::Elements elements;
+    bool trusted = false;
     for (const auto & arg : args.engine_args)
     {
         const auto & function = getFunction(arg);
         const bool edge = function.name == "edge";
-        const auto & fields = function.arguments->children;
+        auto & fields = function.arguments->children;
+        if (function.name == "trustedMode" && fields.empty() && !elements.empty() && &arg == &args.engine_args.back())
+        {
+            trusted = true;
+            continue;
+        }
         if ((!edge && function.name != "vertex") || fields.size() != (edge ? 8 : 6))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid property graph element table {}", arg->formatForErrorMessage());
 
         StoragePropertyGraph::Element element;
         element.database = getName(fields[0], true);
         if (element.database.empty())
+        {
+            /// Persist the source database so moving the graph cannot rebind it on reload.
             element.database = args.table_id.database_name;
+            fields[0] = make_intrusive<ASTLiteral>(element.database);
+        }
         element.table = getName(fields[1]);
         auto alias = getName(fields[2]);
         element.key = getNames(fields[3], "graphKey");
@@ -132,13 +152,19 @@ StoragePtr createPropertyGraph(const StorageFactory::Arguments & args)
         if (!elements.emplace(alias, std::move(element)).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate property graph element table {}", alias);
     }
-    return std::make_shared<StoragePropertyGraph>(args.table_id, std::move(elements));
+    return std::make_shared<StoragePropertyGraph>(args.table_id, std::move(elements), trusted);
 }
 
 }
 
-StoragePropertyGraph::StoragePropertyGraph(const StorageID & id, Elements elements_)
-    : IStorage(id), elements(std::move(elements_))
+void StoragePropertyGraph::checkEnabled(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::enable_property_graph])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Property graphs are experimental. Set enable_property_graph = 1 to enable them");
+}
+
+StoragePropertyGraph::StoragePropertyGraph(const StorageID & id, Elements elements_, bool trusted_)
+    : IStorage(id), elements(std::move(elements_)), trusted(trusted_)
 {
 }
 

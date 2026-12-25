@@ -675,9 +675,6 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
 {
     StorageID table_id(database->getDatabaseName(), query.getTable(), create.uuid);
 
-    if (query.is_property_graph && (!isTableWithEngine(create) || create.storage->engine->name != "PropertyGraph"))
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a property graph", table_id.getNameForLogs());
-
     if (query.is_view)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table_id.getNameForLogs());
 
@@ -686,6 +683,9 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
 
     if (!query.no_access_check)
         context_->checkAccess(AccessType::DROP_TABLE, table_id);
+
+    if (query.is_property_graph && (!isTableWithEngine(create) || create.storage->engine->name != "PropertyGraph"))
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a property graph", table_id.getNameForLogs());
 
     bool is_drop_or_detach_database = !current_query_ptr->as<ASTDropQuery>()->table;
     if (isDropIgnoredRandomly(query, is_drop_or_detach_database))

@@ -1,4 +1,5 @@
 SET enable_analyzer = 1;
+SET enable_property_graph = 1;
 
 DROP VIEW IF EXISTS pgq_reach;
 DROP PROPERTY GRAPH IF EXISTS social;

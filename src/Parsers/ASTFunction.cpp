@@ -585,7 +585,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     if (kind == Kind::TABLE_FUNCTION && name == "GRAPH_TABLE")
     {
         if (auto graph = GraphTable::tryRead(*this))
-            return graph->format(ostr, settings, state, frame);
+        {
+            graph->format(ostr, settings, state, frame);
+            return;
+        }
     }
     if (kind == Kind::CODEC || kind == Kind::STATISTICS || kind == Kind::BACKUP_NAME)
         frame.allow_operators = false;

@@ -12188,6 +12188,10 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL | FEATURE_GATE) \
+    DECLARE(Bool, enable_property_graph, false, R"(
+Enables experimental SQL/PGQ property graph definitions with `CREATE PROPERTY GRAPH` and graph queries with `GRAPH_TABLE`.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting for SQL/PGQ property graphs."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \

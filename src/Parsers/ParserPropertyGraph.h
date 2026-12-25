@@ -9,7 +9,7 @@ namespace DB
 class ParserCreatePropertyGraph : public IParserBase
 {
 protected:
-    const char * getName() const override { return "CREATE PROPERTY GRAPH"; }
+    [[nodiscard]] const char * getName() const override { return "CREATE PROPERTY GRAPH"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -17,7 +17,7 @@ protected:
 class ParserGraphTable : public IParserBase
 {
 protected:
-    const char * getName() const override { return "GRAPH_TABLE"; }
+    [[nodiscard]] const char * getName() const override { return "GRAPH_TABLE"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

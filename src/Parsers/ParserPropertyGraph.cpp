@@ -203,6 +203,14 @@ bool ParserCreatePropertyGraph::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         return false;
     if (ParserKeyword(Keyword::EDGE_TABLES).ignore(pos, expected) && !tables(true))
         return false;
+    if (ParserKeyword(Keyword::OPTIONS).ignore(pos, expected))
+    {
+        if (!ParserToken(TokenType::OpeningRoundBracket).ignore(pos, expected)
+            || !ParserKeyword(Keyword::TRUSTED_MODE).ignore(pos, expected)
+            || !ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return false;
+        engine->arguments->children.push_back(makeASTFunction("trustedMode"));
+    }
 
     auto storage = make_intrusive<ASTStorage>();
     storage->set(storage->engine, engine);

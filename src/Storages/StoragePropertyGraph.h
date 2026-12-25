@@ -26,17 +26,20 @@ public:
         Endpoint source;
         Endpoint destination;
 
-        bool isEdge() const { return !source.vertex.empty(); }
+        [[nodiscard]] bool isEdge() const { return !source.vertex.empty(); }
     };
 
     using Elements = MapWithMemoryTracking<String, Element>;
-    StoragePropertyGraph(const StorageID & id, Elements elements_);
-    String getName() const override { return "PropertyGraph"; }
-    bool supportsTruncate() const override { return false; }
-    const Elements & getElements() const { return elements; }
+    static void checkEnabled(const ContextPtr & context);
+    StoragePropertyGraph(const StorageID & id, Elements elements_, bool trusted_);
+    [[nodiscard]] String getName() const override { return "PropertyGraph"; }
+    [[nodiscard]] bool supportsTruncate() const override { return false; }
+    [[nodiscard]] const Elements & getElements() const { return elements; }
+    [[nodiscard]] bool isTrusted() const { return trusted; }
 
 private:
     const Elements elements;
+    const bool trusted;
 };
 
 }
