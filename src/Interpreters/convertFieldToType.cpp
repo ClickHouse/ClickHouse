@@ -26,7 +26,7 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeQBit.h>
-#include <DataTypes/Utils.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
@@ -853,7 +853,8 @@ bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & ty
     if (!from_type_hint || !from_type_hint->equals(type))
         return false;
     if (strict)
-        return !typeTreeContainsBool(type) || from_type_hint->getName() == type.getName();
+        return from_type_hint->getName() == type.getName()
+            || !anyInTypeTree(type, [](const IDataType & node) { return node.getName() == "Bool"; });
     if (!convert_inexact_floats)
         return true;
     return !containsBool(type);

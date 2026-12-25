@@ -22,9 +22,6 @@ namespace DB
   */
 bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
-/// Whether `type` or a type nested in it is `Bool`, which `equals` does not tell from `UInt8`.
-bool typeTreeContainsBool(const IDataType & type);
-
 /** Returns true if converting a column from `from` to `to` keeps the order of its values AND maps distinct
   * values to distinct ones. A stream sorted by the `from` column is still sorted after the conversion, and
   * so are the runs of equal values that DISTINCT and LIMIT BY over a sorted stream rely on.

@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -59,9 +60,10 @@ std::pair<Int512, Int512> decimalNativeRange(TypeIndex type)
 
 }
 
-bool typeTreeContainsBool(const IDataType & type)
+/// `UInt8` equals these types, but a cast into them turns every nonzero value into 1.
+static bool isBoolOrSimpleAggregateFunctionOfBool(const IDataType & type)
 {
-    return anyInTypeTree(type, [](const IDataType & node) { return WhichDataType(node).isUInt8() && node.getName() == "Bool"; });
+    return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type);
 }
 
 static bool canBeSafelyCastImpl(const DataTypePtr & from_type, const DataTypePtr & to_type)
@@ -70,13 +72,13 @@ static bool canBeSafelyCastImpl(const DataTypePtr & from_type, const DataTypePtr
     bool to_type_was_nullable = isNullableOrLowCardinalityNullable(to_type);
     auto to_type_unwrapped = removeNullable(removeLowCardinality(to_type));
 
-    /// `UInt8` equals `Bool`, but `Bool` holds only 0 and 1.
-    if (from_which_type.isUInt8() && !isBool(from_type) && isBool(to_type_unwrapped))
-        return false;
-
     if (from_type->equals(*to_type_unwrapped)
-        && (from_type->getName() == to_type_unwrapped->getName() || !typeTreeContainsBool(*to_type_unwrapped)))
+        && (from_type->getName() == to_type_unwrapped->getName()
+            || !anyInTypeTree(*to_type_unwrapped, isBoolOrSimpleAggregateFunctionOfBool)))
         return true;
+
+    if (from_which_type.isUInt8() && !isBool(from_type) && isBoolOrSimpleAggregateFunctionOfBool(*to_type_unwrapped))
+        return false;
 
     auto to_which_type = WhichDataType(to_type_unwrapped->getTypeId());
 
