@@ -1068,8 +1068,7 @@ static void buildORCSearchArgumentImpl(
                 builder.startOr();
             rpn_stack.pop_back();
 
-            /// `and(x1, ..., xn)` is n - 1 nested binary operators in the RPN. Their operands are added to one node, so the depth of
-            /// the recursion, here and in `SearchArgumentBuilder::build`, does not depend on n.
+            /// In the RPN, `and(x1, ..., xn)` is n - 1 nested binary operators, so its depth grows with n.
             size_t operands = 2;
             while (operands > 0)
             {
