@@ -934,7 +934,12 @@ using EphemeralNodeHolderPtr = EphemeralNodeHolder::Ptr;
 
 String getSequentialNodeName(const String & prefix, UInt64 number);
 
+/// Checks the default ZooKeeper section. It may be given the bootstrap config, whose `from_zk` substitutions are not resolved yet:
+/// the default ZooKeeper is the one they are fetched from.
 void validateZooKeeperConfig(const Poco::Util::AbstractConfiguration & config);
+
+/// Checks every `auxiliary_zookeepers` entry. Needs the resolved config: an entry may take a value from `from_zk`.
+void validateAuxiliaryZooKeepersConfig(const Poco::Util::AbstractConfiguration & config);
 
 bool hasZooKeeperConfig(const Poco::Util::AbstractConfiguration & config);
 

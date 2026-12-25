@@ -2887,6 +2887,9 @@ try
             /// after it, `system.server_settings`, which builds the arguments from the live config, would fail until the file is fixed,
             /// and `reloadAuxiliaryZooKeepersConfigIfChanged` below would throw for an auxiliary ZooKeeper already in use.
             zkutil::validateZooKeeperConfig(*reload_config);
+            /// Not done with the bootstrap config at startup, where `from_zk` is not resolved yet: the initial load of
+            /// `main_config_reloader` comes here too.
+            zkutil::validateAuxiliaryZooKeepersConfig(*reload_config);
             /// The same for a `remote_servers` replica host, read from the file-only config like `setClustersConfig` below:
             /// found there, it would leave neither the old clusters nor the new ones, and a retry of the same file would be skipped.
             Clusters::validateHosts(*loaded_config);

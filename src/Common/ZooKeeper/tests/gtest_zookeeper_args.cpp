@@ -216,9 +216,9 @@ TEST(ZooKeeperArgs, RejectsInvalidKeeperServerHostname)
     EXPECT_NE(message.find("keeper_server.raft_configuration.server.hostname"), std::string::npos) << message;
 }
 
-/// `validateZooKeeperConfig` runs at startup and before a config reload replaces the live config. It must check every
-/// auxiliary ZooKeeper too: one already in use reads its arguments again only after the replacement.
-TEST(ZooKeeperArgs, ValidateZooKeeperConfigChecksAuxiliaryZooKeepers)
+/// `validateAuxiliaryZooKeepersConfig` runs before a config reload replaces the live config (and on the initial load).
+/// It must check every auxiliary ZooKeeper: one already in use reads its arguments again only after the replacement.
+TEST(ZooKeeperArgs, ValidateAuxiliaryZooKeepersConfig)
 {
     auto config_with_auxiliary_host = [](const std::string & host)
     {
@@ -231,11 +231,11 @@ TEST(ZooKeeperArgs, ValidateZooKeeperConfigChecksAuxiliaryZooKeepers)
             host));
     };
 
-    zkutil::validateZooKeeperConfig(*config_with_auxiliary_host("keeper_1"));
+    zkutil::validateAuxiliaryZooKeepersConfig(*config_with_auxiliary_host("keeper_1"));
 
     try
     {
-        zkutil::validateZooKeeperConfig(*config_with_auxiliary_host("127.0.0.1 "));
+        zkutil::validateAuxiliaryZooKeepersConfig(*config_with_auxiliary_host("127.0.0.1 "));
         FAIL() << "an invalid auxiliary ZooKeeper host was accepted";
     }
     catch (const DB::Exception & e)
@@ -243,4 +243,15 @@ TEST(ZooKeeperArgs, ValidateZooKeeperConfigChecksAuxiliaryZooKeepers)
         EXPECT_EQ(e.code(), DB::ErrorCodes::INVALID_CONFIG_PARAMETER) << e.message();
         EXPECT_NE(e.message().find("auxiliary_zookeepers.second.node.host"), std::string::npos) << e.message();
     }
+}
+
+/// `validateZooKeeperConfig` also gets the bootstrap config, before the `from_zk` substitutions are fetched from the default
+/// ZooKeeper: there an auxiliary host from `from_zk` is still an empty element, and must not be rejected.
+TEST(ZooKeeperArgs, ValidateZooKeeperConfigAcceptsAuxiliaryHostFromZooKeeper)
+{
+    auto bootstrap_config = configFromXML(
+        R"(<clickhouse><zookeeper><node><host>localhost</host><port>2181</port></node></zookeeper>
+            <auxiliary_zookeepers><aux><node><host from_zk="/aux_host"/><port>2181</port></node></aux></auxiliary_zookeepers>
+        </clickhouse>)");
+    zkutil::validateZooKeeperConfig(*bootstrap_config);
 }

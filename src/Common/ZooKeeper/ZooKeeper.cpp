@@ -2264,7 +2264,10 @@ void validateZooKeeperConfig(const Poco::Util::AbstractConfiguration & config)
     {
         [[maybe_unused]] ZooKeeperArgs args(config, getZooKeeperConfigName(config));
     }
+}
 
+void validateAuxiliaryZooKeepersConfig(const Poco::Util::AbstractConfiguration & config)
+{
     Poco::Util::AbstractConfiguration::Keys auxiliary_names;
     config.keys("auxiliary_zookeepers", auxiliary_names);
     for (const auto & name : auxiliary_names)
