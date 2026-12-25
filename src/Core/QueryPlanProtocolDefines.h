@@ -156,4 +156,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUER
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that carries the `read_in_order_use_buffering` and
+/// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
+/// a worker takes their defaults.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }
