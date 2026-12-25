@@ -15,6 +15,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTRenameQuery.h>
@@ -284,6 +285,16 @@ StorageTimeSeries::StorageTimeSeries(
 
         targets = buildTargets(*normalized_create_query, table_id, local_context, mode, is_restore_from_backup);
 
+        if (const auto * inner_columns = normalized_create_query->getTargetInnerColumns(ViewTarget::Tags); inner_columns && inner_columns->columns)
+        {
+            for (const auto & child : inner_columns->columns->children)
+            {
+                const auto * column = child->as<ASTColumnDeclaration>();
+                if (column && (column->name == TimeSeriesColumnNames::ID) && column->getDefaultExpression())
+                    id_default_expression = column->getDefaultExpression()->clone();
+            }
+        }
+
         /// Re-derive columns from the normalized AST rather than trusting the `columns` argument.
         /// For CREATE / RESTORE the query arrives already normalized.
         /// However for ATTACH InterpreterCreateQuery doesn't normalize the create query,
@@ -329,8 +340,15 @@ bool StorageTimeSeries::hasDeterministicIDs(const ContextPtr & local_context) co
     if (!tags_table)
         return false;
 
-    /// `TimeSeriesSink` fills all the other columns itself, so only the DEFAULT of `id` is ever used.
     auto tags_metadata = tags_table->getInMemoryMetadataPtr(local_context, false);
+
+    /// The inner table can be altered by its own name, and its old rows keep their identifiers.
+    auto id_default = tags_metadata->columns.getDefault(TimeSeriesColumnNames::ID);
+    if (!id_default_expression || !id_default || !id_default->expression
+        || (id_default->expression->formatWithSecretsOneLine() != id_default_expression->formatWithSecretsOneLine()))
+        return false;
+
+    /// `TimeSeriesSink` fills all the other columns itself, so only the DEFAULT of `id` is ever used.
     return getNonDeterministicDefaults(
         {TimeSeriesColumnNames::ID},
         tags_metadata->columns,
@@ -1728,6 +1746,9 @@ TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))
 The `id` column can be of any comparable non-Nullable type. The `id` types declared in the samples and tags inner tables must match.
 
 If no `DEFAULT` expression is given for the `id` column, ClickHouse will choose the `DEFAULT` expression automatically based on the `id` type, but only if the `id` type is one of `UUID`, `UInt64`, `UInt128`, `FixedString(16)`, the same types wrapped in `LowCardinality`, or a tuple of two of those types. For such a tuple the automatically chosen expression calculates a hash of the metric name in the first component and a hash of all the tags in the second component.
+
+All the samples of a time series should have the same identifier: since version 27.1, PromQL queries can group the samples by `id`.
+If the `DEFAULT` expression is not deterministic, or was altered in the inner tags table later, these queries group the samples by the tags instead, which is slower.
 
 A `LowCardinality` identifier type, e.g. `Tuple(UInt64, LowCardinality(UUID))`, keeps the identifiers dictionary-encoded: the samples table stores small per-block dictionaries with dictionary indexes instead of repeating the full identifier in every row. It is the default type of tables of [version](#schema-versioning) )DOCS_MD" + last_low_cardinality_default_id_version + R"DOCS_MD( or earlier.
 

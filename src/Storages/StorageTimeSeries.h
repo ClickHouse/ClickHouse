@@ -51,7 +51,7 @@ public:
     UInt64 getVersion() const;
 
     /// Whether the time series with the same tags always get the same identifier. It's not so if the DEFAULT expression
-    /// of the `id` column calls a non-deterministic function, such as `generateUUIDv4`.
+    /// of the `id` column calls a non-deterministic function, such as `generateUUIDv4`, or if it was altered after this table was created.
     bool hasDeterministicIDs(const ContextPtr & local_context) const;
 
     /// Returns the target table (works for both inner and external targets).
@@ -189,6 +189,9 @@ private:
 
     std::vector<Target> targets;
     bool has_inner_tables = false;
+
+    /// The DEFAULT expression of the `id` column of the inner tags table in the definition of this table, null if there is none.
+    ASTPtr id_default_expression;
 
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);
