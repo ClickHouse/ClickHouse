@@ -16,6 +16,7 @@
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB::AWS
@@ -245,9 +246,9 @@ void HTTPRequest::setEndpoint(const String & endpoint)
         {
             size_t equals = parameter.find('=');
             if (equals == std::string_view::npos)
-                query[decodeURIComponent(parameter)] = std::nullopt;
+                query.add(decodeURIComponent(parameter), std::nullopt);
             else
-                query[decodeURIComponent(parameter.substr(0, equals))] = decodeURIComponent(parameter.substr(equals + 1));
+                query.add(decodeURIComponent(parameter.substr(0, equals)), decodeURIComponent(parameter.substr(equals + 1)));
         }
         if (ampersand == std::string_view::npos)
             break;
@@ -290,6 +291,29 @@ void HTTPRequest::setContentLength()
         headers["content-length"] = "0";
     else
         headers.erase("content-length");
+}
+
+std::optional<String> & HTTPQuery::operator[](const String & name)
+{
+    auto [first, last] = parameters.equal_range(name);
+    if (first == last)
+        return parameters.emplace_hint(last, name, std::nullopt)->second;
+    parameters.erase(std::next(first), last);
+    return first->second;
+}
+
+void HTTPQuery::add(String name, std::optional<String> value)
+{
+    /// The new value goes after the other values of the name.
+    parameters.emplace(std::move(name), std::move(value));
+}
+
+const std::optional<String> & HTTPQuery::at(const String & name) const
+{
+    auto it = parameters.find(name);
+    if (it == parameters.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No parameter {} in the query", name);
+    return it->second;
 }
 
 String HTTPRequest::getAuthority() const

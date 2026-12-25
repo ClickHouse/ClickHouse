@@ -88,7 +88,7 @@ void parseQueryString(std::string_view query_string, DB::AWS::HTTPQuery & query)
             size_t equals = parameter.find('=');
             String name = DB::AWS::decodeURIComponent(parameter.substr(0, equals));
             String value = equals == std::string_view::npos ? String{} : DB::AWS::decodeURIComponent(parameter.substr(equals + 1));
-            query[std::move(name)] = std::move(value);
+            query.add(std::move(name), std::move(value));
         }
 
         if (ampersand == std::string_view::npos)

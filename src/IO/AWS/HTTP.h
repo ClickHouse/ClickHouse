@@ -45,7 +45,37 @@ std::string_view toString(HTTPMethod method);
 using HTTPHeaders = MapWithMemoryTracking<String, String, std::less<>>;
 
 /// The parameters of the query string, not encoded. A parameter without a value is sent as a bare name.
-using HTTPQuery = MapWithMemoryTracking<String, std::optional<String>>;
+/// A name can repeat, as in `?tenant=a&tenant=b` of an endpoint behind a gateway: all of its values are sent and
+/// signed, in the order they were added. The parameters that ClickHouse sets itself are unique, and are set with `operator[]`.
+class HTTPQuery
+{
+public:
+    using Container = MultiMapWithMemoryTracking<String, std::optional<String>>;
+    using value_type = Container::value_type;
+    using const_iterator = Container::const_iterator;
+    using node_type = Container::node_type;
+
+    /// The value of the only parameter with this name: it is added if there is none, and the other values are removed.
+    std::optional<String> & operator[](const String & name);
+    /// Adds one more value of the name, and keeps the ones there are.
+    void add(String name, std::optional<String> value);
+
+    /// The first value of the name. Throws if there is no such parameter.
+    const std::optional<String> & at(const String & name) const;
+    bool contains(const String & name) const { return parameters.contains(name); }
+    /// Removes the first parameter with this name and returns it, or an empty node if there is none.
+    node_type extract(const String & name) { return parameters.extract(name); }
+
+    size_t size() const { return parameters.size(); }
+    bool empty() const { return parameters.empty(); }
+    void clear() { parameters.clear(); }
+
+    const_iterator begin() const { return parameters.begin(); }
+    const_iterator end() const { return parameters.end(); }
+
+private:
+    Container parameters;
+};
 
 /// Percent-encodes every byte except the unreserved characters of RFC 3986: letters, digits, `-`, `.`, `_` and `~`.
 /// This is the encoding that the Signature Version 4 prescribes.

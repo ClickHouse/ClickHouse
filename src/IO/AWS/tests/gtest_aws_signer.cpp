@@ -224,6 +224,20 @@ TEST(AWSSigner, SuiteGetVanillaQueryOrderKeyCase)
         suiteAuthorization("host;x-amz-date", "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"));
 }
 
+TEST(AWSSigner, SuiteGetVanillaQueryOrderValue)
+{
+    /// A repeated name is signed with all of its values, ordered by them (published).
+    auto request = suiteRequest(AWS::HTTPMethod::Get, "/");
+    request.query.add("Param1", "value2");
+    request.query.add("Param1", "value1");
+
+    AWS::signRequest(request, suite_credentials, suiteParameters());
+
+    EXPECT_EQ(
+        request.getHeader("authorization"),
+        suiteAuthorization("host;x-amz-date", "5772eed61e12b33fae39ee5e7012498b51d56abc0abb7c60486157bd471c4694"));
+}
+
 TEST(AWSSigner, SuiteGetHeaderValueTrim)
 {
     auto request = suiteRequest(AWS::HTTPMethod::Get, "/");

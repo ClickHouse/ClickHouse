@@ -185,6 +185,16 @@ TEST(AWSHTTP, SetEndpoint)
         EXPECT_EQ(request.getTarget(), "/glue/?a%20b=c%2Fd&flag&tenant=demo");
     }
     {
+        /// A repeated name keeps all of its values, in their order, as the AWS SDK did.
+        AWS::HTTPRequest request;
+        request.setEndpoint("http://127.0.0.1:9000/glue/?tenant=b&x=1&tenant=a");
+        ASSERT_EQ(request.query.size(), 3u);
+        EXPECT_EQ(request.getTarget(), "/glue/?tenant=b&tenant=a&x=1");
+        /// `operator[]` sets the only value of a name.
+        request.query["tenant"] = "c";
+        EXPECT_EQ(request.getTarget(), "/glue/?tenant=c&x=1");
+    }
+    {
         AWS::HTTPRequest request;
         request.setEndpoint("http://[::1]:9000/x");
         EXPECT_EQ(request.host, "[::1]");
