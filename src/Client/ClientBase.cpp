@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -3857,6 +3858,14 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database") && client_context->getSettingsRef()[Setting::database].value.empty())
+            {
+                /// A reset can reveal a different server default. Discard the profile value from the
+                /// handshake so `applySettingsFromServerIfNeeded` cannot reapply it to the client.
+                settings_from_server.removeSetting("database");
+                syncDefaultDatabase();
+            }
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4771,14 +4780,20 @@ bool ClientBase::processQueryText(const String & text)
 String ClientBase::getPrompt() const
 {
     String pattern = prompt;
+    std::string_view database = default_database;
 
     /// A non-default dialect is shown in parentheses, after the server display name if the prompt
     /// contains it, e.g. `clickhouse-cloud (polyglot) :) `.
     String dialect_indicator;
     if (client_context)
     {
-        if (const Dialect dialect = client_context->getSettingsRef()[Setting::dialect]; dialect != Dialect::clickhouse)
-            dialect_indicator = "(" + client_context->getSettingsRef()[Setting::dialect].toString() + ")";
+        const auto & settings = client_context->getSettingsRef();
+        if (const Dialect dialect = settings[Setting::dialect]; dialect != Dialect::clickhouse)
+            dialect_indicator = "(" + settings[Setting::dialect].toString() + ")";
+
+        /// As in `executeQuery`, a non-empty `database` setting overrides the database selected at connection time or by `USE`.
+        if (const String & database_setting = settings[Setting::database]; !database_setting.empty())
+            database = database_setting;
     }
 
     const bool has_display_name = pattern.contains("{display_name}");
@@ -4792,7 +4807,7 @@ String ClientBase::getPrompt() const
     }
 
     boost::replace_all(pattern, "{display_name}", display_name);
-    boost::replace_all(pattern, "{database}", default_database.empty() ? "default" : default_database);
+    boost::replace_all(pattern, "{database}", database.empty() ? "default" : database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -7430,6 +7445,10 @@ bool ClientBase::processHelpCommand(const String & word_arg)
 
 void ClientBase::syncDefaultDatabase()
 {
+    /// Only a prompt with `{database}` needs the round trip, and an explicit connection database is already known.
+    if (!is_interactive || !connection_parameters.default_database.empty() || !prompt.contains("{database}"))
+        return;
+
     /// Only the prompt depends on the result, so a failure to ask must not prevent the client from starting.
     try
     {

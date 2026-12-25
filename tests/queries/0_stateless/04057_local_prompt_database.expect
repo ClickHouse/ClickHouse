@@ -1,7 +1,7 @@
 #!/usr/bin/expect -f
 
 # Test that {database} macro in the clickhouse-local prompt reflects the current database
-# and updates dynamically after USE statements.
+# and updates dynamically after `USE` and `SET database`.
 # https://github.com/ClickHouse/ClickHouse/issues/49118
 
 set basedir [file dirname $argv0]
@@ -27,7 +27,22 @@ expect_after {
 
 # Test 1: {database} in prompt shows the database clickhouse-local starts in
 # ("default") when the --database flag is not passed.
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --prompt 'db=<{database}>' --history_file=$history_file"
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --progress no --progress-table off --prompt 'db=<{database}>' --history_file=$history_file"
+expect -exact "db=<default> :) "
+
+# `SET database` persists across queries, including one with its own `SETTINGS database`.
+send -- "SET database = 'system';\r"
+expect "\nOk."
+expect -exact "db=<system> :) "
+send -- "SELECT currentDatabase() SETTINGS database = 'default' FORMAT TSV;\r"
+expect -exact "\ndefault\r\n"
+expect -exact "db=<system> :) "
+send -- "SELECT currentDatabase() FORMAT TSV;\r"
+expect -exact "\nsystem\r\n"
+expect -exact "db=<system> :) "
+
+send -- "SET database = '';\r"
+expect "\nOk."
 expect -exact "db=<default> :) "
 
 # Test 2: {database} updates in the prompt after a USE statement.

@@ -1,7 +1,7 @@
 #!/usr/bin/expect -f
 
 # Test that {database} macro in the clickhouse-client prompt reflects the current database
-# and updates dynamically after USE statements.
+# and updates dynamically after `USE` and `SET database`.
 # https://github.com/ClickHouse/ClickHouse/issues/49118
 
 set basedir [file dirname $argv0]
@@ -31,24 +31,44 @@ if {[info exists env(CLICKHOUSE_DATABASE)]} {
     set database "test"
 }
 
-# Test 1: {database} in prompt shows the database set via --database flag.
-# CLICKHOUSE_CLIENT_EXPECT_OPT includes --database=$CLICKHOUSE_DATABASE.
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --prompt 'db=<{database}>' --history_file=$history_file"
-expect -exact "db=<$database> :) "
+proc check_database {name} {
+    expect -exact "db=<$name> :) "
+    send -- "SELECT currentDatabase() FORMAT TSV;\r"
+    expect -exact "\n$name\r\n"
+    expect -exact "db=<$name> :) "
+}
 
-# Test 2: {database} updates in the prompt after a USE statement.
+# `CLICKHOUSE_CLIENT_EXPECT_OPT` includes `--database=$CLICKHOUSE_DATABASE`.
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --prompt 'db=<{database}>' --history_file=$history_file"
+check_database $database
+
 send -- "USE system;\r"
 expect "\nOk."
-expect -exact "db=<system> :) "
+check_database system
+
+# Resetting `database` restores the database selected by `USE`.
+send -- "SET database = 'default';\r"
+expect "\nOk."
+check_database default
+
+send -- "SET database = DEFAULT;\r"
+expect "\nOk."
+check_database system
 
 send -- "\4"
 expect eof
 
-# Test 3: {database} shows the server's current database when --database flag is not passed.
-# syncDefaultDatabase() fires SELECT currentDatabase() after the handshake and writes
-# the result into default_database, so the prompt reflects the server-side default.
-spawn bash -c "source $basedir/../shell_config.sh ; opts=\$(echo \"\$CLICKHOUSE_CLIENT_EXPECT_OPT\" | sed 's/--database=\[^ \]*//g') ; \$CLICKHOUSE_CLIENT_BINARY \$opts --prompt 'db=<{database}>' --history_file=$history_file"
-expect -exact "db=<default> :) "
+# Without `--database`, the user's `database` setting can hide the server default until reset.
+set user "user_04056_$database"
+exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --query \"DROP USER IF EXISTS $user; CREATE USER $user IDENTIFIED WITH no_password SETTINGS database = 'system'\""
+spawn bash -c "source $basedir/../shell_config.sh ; opts=\$(echo \"\$CLICKHOUSE_CLIENT_EXPECT_OPT\" | sed 's/--database=\[^ \]*//g') ; \$CLICKHOUSE_CLIENT_BINARY \$opts --user $user --prompt 'db=<{database}>' --history_file=$history_file"
+check_database system
+
+send -- "SET database = DEFAULT;\r"
+expect "\nOk."
+check_database default
 
 send -- "\4"
 expect eof
+
+exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --query 'DROP USER $user'"
