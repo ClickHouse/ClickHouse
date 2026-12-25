@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
@@ -127,6 +128,7 @@ struct SpecialParserType
     bool is_array = false;
     bool is_tuple = false;
     bool is_map = false;
+    bool has_bool = false;
     /// Type and nullability
     VectorWithMemoryTracking<std::pair<Field::Types::Which, bool>> nested_types;
 
@@ -161,6 +163,10 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
 {
     size_t elements_num = nested_types.size();
     info.special_parser.nested_types.reserve(elements_num);
+    info.special_parser.has_bool = anyInTypeTree(*info.type, [](const IDataType & type)
+    {
+        return type.getTypeId() == TypeIndex::UInt8 && type.getName() == "Bool";
+    });
 
     for (auto & nested_type : nested_types)
     {
@@ -646,7 +652,10 @@ bool ConstantExpressionTemplate::tryParseExpression(
             return false;
 
         const DataTypePtr & type = structure->literals.getByPosition(cur_column).type;
-        if (format_settings.values.accurate_types_of_literals && !structure->special_parser[cur_column].useDefaultParser())
+        /// The quoted `Bool` reader also accepts numbers and strings like 'yes'. Reusing a
+        /// collection template for those literals would change their values when cast to `String`.
+        const auto & parser = structure->special_parser[cur_column];
+        if (parser.has_bool || (format_settings.values.accurate_types_of_literals && !parser.useDefaultParser()))
         {
             if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings, match_fresh_deduction, lexed))
                 return false;
