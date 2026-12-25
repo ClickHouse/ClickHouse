@@ -405,6 +405,20 @@ SELECT c0 FROM file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parqu
 SELECT c0 FROM file(currentDatabase() || '_04065_geo_outer_null.parquet', 'Parquet', 'c0 Tuple(inner Nullable(Tuple(g Geometry)))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 SELECT c0 FROM file(currentDatabase() || '_04065_geo_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Nullable(Tuple(g Geometry)))))') SETTINGS input_format_null_as_default = 0;
 
+-- A Variant element is an OPTIONAL group of two leaves, so a NULL Variant in a present struct stays distinct
+-- from a NULL struct, also when the Variant is the only element.
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_variant.parquet', 'Parquet', 'c0 Nullable(Tuple(a Variant(String, UUID), b Int8))')
+    VALUES (('x', 1)), (NULL), ((NULL, 2)), (('00000000-0000-0000-0000-000000000003', 3));
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_variant_only.parquet', 'Parquet', 'c0 Nullable(Tuple(a Variant(String, UUID)))')
+    VALUES (('x')), (NULL), ((NULL));
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_variant_nested.parquet', 'Parquet', 'arr Array(Nullable(Tuple(a Variant(String, UUID)))), m Map(String, Nullable(Tuple(a Variant(String, UUID))))')
+    VALUES ([('x'), NULL, (NULL)], {'x':('x'), 'null':NULL, 'null element':(NULL)}), ([], {});
+SELECT c0, c0 IS NULL, variantType(c0.a) FROM file(currentDatabase() || '_04065_variant.parquet', 'Parquet', 'c0 Nullable(Tuple(a Variant(String, UUID), b Int8))');
+SELECT c0 FROM file(currentDatabase() || '_04065_variant.parquet', 'Parquet', 'c0 Nullable(Tuple(a Variant(String, UUID), b Int8))') SETTINGS input_format_null_as_default = 0;
+SELECT c0, c0 IS NULL FROM file(currentDatabase() || '_04065_variant_only.parquet', 'Parquet', 'c0 Nullable(Tuple(a Variant(String, UUID)))');
+SELECT arr, m FROM file(currentDatabase() || '_04065_variant_nested.parquet', 'Parquet', 'arr Array(Nullable(Tuple(a Variant(String, UUID)))), m Map(String, Nullable(Tuple(a Variant(String, UUID))))');
+SELECT c0, toTypeName(c0) FROM file(currentDatabase() || '_04065_variant.parquet', 'Parquet');
+
 -- An array between two nullable groups: the outer group's map is keyed on its own level, so a NULL
 -- struct stays distinct from a struct holding an empty array.
 INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_between.parquet', 'Parquet', 'c0 Nullable(Tuple(b Array(Nullable(Tuple(c UInt32)))))')
