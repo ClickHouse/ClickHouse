@@ -1,0 +1,6 @@
+Keys in the order of the hash table of an inner GROUP BY
+20000000	20000000
+Keys that the hash function spreads unevenly
+16000000
+06490_keys_in_hash_order	1
+06490_unevenly_spread_keys	1
