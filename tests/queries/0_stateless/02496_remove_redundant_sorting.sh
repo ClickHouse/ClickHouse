@@ -4,7 +4,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
+# `FlattenRedundantSubqueriesPass` keeps the subqueries with `enable_parallel_replicas`, which the test runner randomizes.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy --enable_parallel_replicas=0"
 DISABLE_OPTIMIZATION="SET query_plan_optimize_join_order_randomize=0;SET query_plan_remove_redundant_sorting=0"
 ENABLE_OPTIMIZATION="SET query_plan_optimize_join_order_randomize=0;SET query_plan_remove_redundant_sorting=1"
 

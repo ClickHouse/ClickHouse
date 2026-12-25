@@ -57,7 +57,7 @@ Expression ((Project names + Projection))
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+              Expression ((Before GROUP BY + Change column names to column identifiers))
                 ReadFromMergeTree (ParallelRead default.t_distinct_split)
 -- 4. a filter below the aggregation: the same plan over the filter
 Expression ((Project names + Projection))

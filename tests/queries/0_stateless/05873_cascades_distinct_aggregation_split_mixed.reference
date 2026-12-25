@@ -142,7 +142,7 @@ Expression ((Project names + Projection))
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+              Expression ((Before GROUP BY + Change column names to column identifiers))
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- only the NULL row
 Expression ((Project names + Projection))

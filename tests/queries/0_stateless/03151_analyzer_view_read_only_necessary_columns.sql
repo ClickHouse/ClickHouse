@@ -1,3 +1,5 @@
+-- `FlattenRedundantSubqueriesPass` keeps the subqueries with `enable_parallel_replicas`, which the test runner randomizes.
+SET enable_parallel_replicas = 0;
 SET explain_query_plan_default = 'legacy';
 DROP TABLE IF EXISTS test_table;
 CREATE TABLE test_table

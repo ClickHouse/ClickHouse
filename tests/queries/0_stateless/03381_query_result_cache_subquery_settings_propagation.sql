@@ -24,8 +24,9 @@ SYSTEM DROP QUERY CACHE;
 
 -- Test 3: query_cache_for_subqueries enables Planner-level caching of subqueries.
 -- The top-level node is cached separately by `executeQuery` (is_subquery = 0).
+-- `optimize_flatten_redundant_subqueries` would remove the subquery.
 SELECT number FROM (SELECT number FROM numbers(10))
-SETTINGS use_query_cache = true, query_cache_for_subqueries = true;
+SETTINGS use_query_cache = true, query_cache_for_subqueries = true, optimize_flatten_redundant_subqueries = false;
 SELECT count(*) FROM system.query_cache WHERE is_subquery = 1;
 -- Expected: 1 (only the inner subquery node)
 

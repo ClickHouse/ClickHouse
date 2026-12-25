@@ -490,7 +490,7 @@ Expression ((Project names + Projection))
     Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
       Offset
         Sorting (Sorting for ORDER BY)
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+          Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
             ReadFromStorage (Values)
 -- execute
 0
