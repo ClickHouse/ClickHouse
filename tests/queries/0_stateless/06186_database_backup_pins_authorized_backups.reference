@@ -1,0 +1,38 @@
+--- the database stores the backups it was created over
+created
+CREATE DATABASE db_view
+ENGINE = Backup('db', S3('[HIDDEN]'))
+SETTINGS backup_metadata_sha256 = '<sha256>'
+full
+--- re-pointed to an incremental backup whose base the user cannot read
+Code: 1031
+attached
+--- re-pointed to a backup whose metadata was written over to claim the UUID of the backup the database was created over
+Code: 1031
+attached
+--- MODIFY COMMENT keeps the pin
+CREATE DATABASE db_view
+ENGINE = Backup('db', S3('[HIDDEN]'))
+SETTINGS backup_metadata_sha256 = '<sha256>'
+COMMENT 'commented'
+Code: 1031
+attached
+Code: 344
+--- an explicit pin of other backups is refused
+Code: 1031
+Code: 1031
+0
+--- ON CLUSTER: the hosts, which run with no user, get the authorized backups in the query
+created
+CREATE DATABASE db_on_cluster
+ENGINE = Backup('db', S3('[HIDDEN]'))
+SETTINGS backup_metadata_sha256 = '<sha256>'
+--- RESTORE of the definition opens only the pinned backups
+Code: 1031
+restored
+full
+--- created again over another backup, the database reads it through the storage policy of the same name
+2
+created
+3
+the same storage policy
