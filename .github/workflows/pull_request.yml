@@ -1097,7 +1097,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_release)' --workflow "PR" --ci --timestamp
 
   build_arm_release:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4

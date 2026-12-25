@@ -681,7 +681,7 @@ class JobConfigs:
                 ArtifactNames.RPM_ARM_RELEASE,
                 ArtifactNames.TGZ_ARM_RELEASE,
             ],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     cfi_build_job = common_build_job_config.parametrize(
@@ -730,7 +730,7 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.ARM_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_ARM_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     extra_validation_build_jobs = common_build_job_config.set_post_hooks(
