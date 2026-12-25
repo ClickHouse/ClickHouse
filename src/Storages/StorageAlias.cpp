@@ -24,6 +24,7 @@
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 #include <Common/logger_useful.h>
@@ -37,6 +38,11 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsBool optimize_throw_if_noop;
+}
+
+namespace FailPoints
+{
+    extern const char alias_read_pause_before_target_lookup[];
 }
 
 namespace ErrorCodes
@@ -390,6 +396,8 @@ void StorageAlias::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::alias_read_pause_before_target_lookup);
+
     /// Any grant on the target implies `SHOW_TABLES` on it, so this denies a user with no access to the target before
     /// the lookup, which could otherwise tell them whether the target exists or fail to load its metadata.
     /// The column-level check below needs the target's metadata, so it is done once the target is known.

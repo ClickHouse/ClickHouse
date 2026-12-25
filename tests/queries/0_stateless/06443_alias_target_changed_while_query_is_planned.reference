@@ -1,0 +1,17 @@
+String to FixedString
+INCOMPATIBLE_COLUMNS
+The same query after the exchange
+FixedString(16)	1
+The same column types
+another string
+ALTER of a column that the query reads
+INCOMPATIBLE_COLUMNS
+Distributed to MergeTree
+INCOMPATIBLE_COLUMNS
+MergeTree to Distributed
+INCOMPATIBLE_COLUMNS
+Distributed with a sharding key, the query needs one shard
+1
+Distributed with a sharding key to Distributed without it, the query needs both shards
+1
+1
