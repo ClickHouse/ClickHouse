@@ -181,6 +181,18 @@ void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state
     }
 }
 
+namespace
+{
+
+/// The operator form of these functions is a syntax construct with its own meaning,
+/// so it differs from an ordinary call to a function of the same name.
+bool isOperatorSemanticallySignificant(std::string_view function_name)
+{
+    return function_name == function_composition_name || function_name == "__unique";
+}
+
+}
+
 bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*compare_options*/) const
 {
     const auto & rhs_typed = assert_cast<const FunctionNode &>(rhs);
@@ -188,9 +200,9 @@ bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
         return false;
 
     /// is_operator is ignored here because it affects only AST formatting, except for the function
-    /// composition operator `f | g`: the operator and an ordinary call to a function of the same
-    /// name are different expressions.
-    if (function_name == function_composition_name && is_operator != rhs_typed.is_operator)
+    /// composition operator `f | g` and the `UNIQUE` predicate: the operator and an ordinary call
+    /// to a function of the same name are different expressions.
+    if (isOperatorSemanticallySignificant(function_name) && is_operator != rhs_typed.is_operator)
         return false;
 
     if (isResolved() != rhs_typed.isResolved())
@@ -221,8 +233,8 @@ void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
     hash_state.update(nulls_action);
 
     /// is_operator is ignored here because it affects only AST formatting, except for the function
-    /// composition operator, see `isEqualImpl`.
-    if (function_name == function_composition_name)
+    /// composition operator and the `UNIQUE` predicate, see `isEqualImpl`.
+    if (isOperatorSemanticallySignificant(function_name))
         hash_state.update(is_operator);
 
     if (!isResolved())
@@ -244,6 +256,7 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     result_function->nulls_action = nulls_action;
     result_function->wrap_with_nullable = wrap_with_nullable;
     result_function->is_operator = is_operator;
+    result_function->is_builtin = is_builtin;
 
     return result_function;
 }

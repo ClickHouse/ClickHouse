@@ -651,8 +651,12 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     ExpandedASTBudget & budget,
     const Scope * outer_scope)
 {
+    /// `UNIQUE(subquery)` is parsed into the operator `__unique`, which is a syntax construct rather than
+    /// a call of a function with this name. A user defined function named `__unique` must not replace it.
+    /// An ordinary call `__unique(...)` is expanded as usual. The check goes before the recursion check,
+    /// so that the predicate in the body of a user defined function named `__unique` is not mistaken for a recursive call.
     /// The `f | g` operator is not a call of a SQL function named `__compose`.
-    if (isFunctionComposition(function))
+    if ((function.name == "__unique" && function.isOperator()) || isFunctionComposition(function))
         return nullptr;
 
     if (udf_in_replace_process.contains(function.name))
