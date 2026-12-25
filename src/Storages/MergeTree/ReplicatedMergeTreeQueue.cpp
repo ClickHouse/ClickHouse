@@ -2468,7 +2468,8 @@ MutationCommands ReplicatedMergeTreeQueue::MutationsSnapshot::getOnFlyMutationCo
     MutationCommands result;
 
     /// Patch parts can have only RENAME commands to apply on-fly.
-    bool seen_all_data_mutations = (!hasDataMutations() && !hasAlterMutations()) || part->info.isPatch();
+    bool seen_all_data_mutations
+        = (!hasDataMutations() && !hasAlterMutations() && !params.need_mutation_order) || part->info.isPatch();
     bool seen_all_metadata_mutations = part_metadata_version >= params.metadata_version;
 
     if (seen_all_data_mutations && seen_all_metadata_mutations)

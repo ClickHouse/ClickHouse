@@ -305,17 +305,30 @@ const NameSet * IMergeTreeReader::tryGetNestedSizesSourcesInPart(const String & 
         for (const auto & column : getColumns())
             requested_nested_names.insert(Nested::extractTableName(column.getNameInStorage()));
 
+        const auto & columns = storage_snapshot->metadata->getColumns();
         /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
-        auto sizes_sources = getNestedSizesSources(
-            requested_nested_names,
-            storage_snapshot->metadata->getColumns(),
-            data_part_info_for_read->getColumnsDescription(),
-            data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
-            (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
+        const auto * conversions = data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get();
+
+        std::map<std::optional<UInt64>, NameSet> nested_names_by_version;
+        if (settings.mutation_version || !conversions)
+            nested_names_by_version.emplace(settings.mutation_version, std::move(requested_nested_names));
+        else
+            nested_names_by_version = conversions->splitNestedByFirstRead(requested_nested_names, columns);
 
         nested_sizes_sources_in_part.emplace();
-        for (auto & sizes_source : sizes_sources)
-            (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
+        for (const auto & [mutation_version, nested_names] : nested_names_by_version)
+        {
+            auto sizes_sources = getNestedSizesSources(
+                nested_names,
+                columns,
+                data_part_info_for_read->getColumnsDescription(),
+                conversions,
+                (*storage_settings)[MergeTreeSetting::share_nested_offsets],
+                mutation_version);
+
+            for (auto & sizes_source : sizes_sources)
+                (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
+        }
     }
 
     auto it = nested_sizes_sources_in_part->find(nested_name);
@@ -1322,7 +1335,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column)
 
     /// Find column that has maximal number of matching
     /// offsets columns with required_column.
-    for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
+    for (const auto & part_column : Nested::convertToSubcolumns(data_part_info_for_read->getColumnsDescription().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
         if (name_in_storage != required_name_in_storage || !sizes_sources->contains(part_column.name))

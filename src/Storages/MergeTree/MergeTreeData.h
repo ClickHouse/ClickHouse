@@ -683,6 +683,8 @@ public:
             bool need_data_mutations = false;
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
+            /// Include the mutations that are not applied as well, see `MutationCommand::only_for_order`.
+            bool need_mutation_order = false;
             bool has_lightweight_delete_parts = false;
         };
 

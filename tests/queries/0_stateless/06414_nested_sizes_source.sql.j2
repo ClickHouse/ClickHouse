@@ -97,6 +97,55 @@ SELECT '{{ command }} of the only stored member, after it materialized', id, `n.
 DROP TABLE t_sizes_last;
 {% endfor %}
 
+-- A mutation before the ALTER still sees the sizes that the ALTER takes away, and a mutation after it does not, whether they
+-- are queued together or executed one by one.
+{% for command in ['MODIFY COLUMN `n.a` String', 'DROP COLUMN `n.a`'] %}
+{% for before, after in [('UPDATE x = 10 + length(`n.b`) WHERE 1', 'UPDATE x = x * 10 + length(`n.b`) WHERE 1'), ('DELETE WHERE length(`n.b`) = 0', 'UPDATE x = x + 1 WHERE 1')] %}
+{% for queued, sync in [(1, 0), (0, 2)] %}
+DROP TABLE IF EXISTS t_sizes_order;
+CREATE TABLE t_sizes_order (id UInt64, x UInt64, `n.a` Array(UInt32))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_order VALUES (1, 0, [1, 2]), (2, 0, []);
+ALTER TABLE t_sizes_order ADD COLUMN `n.b` Array(UInt32);
+
+{% if queued %}SYSTEM STOP MERGES t_sizes_order;{% endif %}
+
+ALTER TABLE t_sizes_order {{ before }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};
+ALTER TABLE t_sizes_order {{ command }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};
+ALTER TABLE t_sizes_order {{ after }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};
+{% if queued %}
+SELECT '{{ before }}, {{ command }}, on the fly', id, x, `n.b` FROM t_sizes_order ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+SYSTEM START MERGES t_sizes_order;
+{% endif %}
+ALTER TABLE t_sizes_order DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT '{{ before }}, {{ command }}, {{ 'queued' if queued else 'one by one' }}', id, x FROM t_sizes_order ORDER BY id;
+
+DROP TABLE t_sizes_order;
+{% endfor %}
+{% endfor %}
+{% endfor %}
+
+-- A member added after the ALTER never had the sizes that it took away, so an older mutation that reads no member of the
+-- `Nested` does not bring them back.
+DROP TABLE IF EXISTS t_sizes_late;
+CREATE TABLE t_sizes_late (id UInt64, `n.a` Array(UInt32))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_late VALUES (1, [1, 2]), (2, [3]);
+
+SYSTEM STOP MERGES t_sizes_late;
+ALTER TABLE t_sizes_late DELETE WHERE id = 2 SETTINGS mutations_sync = 0;
+ALTER TABLE t_sizes_late DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_late ADD COLUMN `n.b` Array(UInt32);
+
+SELECT 'added after the ALTER, pending', id, `n.b` FROM t_sizes_late ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+SYSTEM START MERGES t_sizes_late;
+ALTER TABLE t_sizes_late DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'added after the ALTER, after it materialized', id, `n.b` FROM t_sizes_late ORDER BY id;
+
+DROP TABLE t_sizes_late;
+
 -- A subcolumn that a stored column lacks takes the sizes of that column, whatever its type, and the two read every shared
 -- stream once: the part is read in several blocks, and with a prefetch.
 DROP TABLE IF EXISTS t_sizes_subcolumn;

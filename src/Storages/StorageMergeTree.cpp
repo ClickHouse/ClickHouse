@@ -17,6 +17,7 @@
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/NestedUtils.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
@@ -3497,7 +3498,13 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
 
             /// `MutateTask` removes a dropped (or cleared) column, index or projection from the result part after all
             /// other commands, so a later mutation that writes it again must not be squashed into the same task.
-            if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename(); }))
+            /// Neither must a later mutation read the array sizes of a `Nested` member that is not an array anymore.
+            if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command)
+                {
+                    return command.isDropOrRename()
+                        || (command.type == MutationCommand::READ_COLUMN && !isArray(command.data_type)
+                            && !Nested::splitName(command.column_name).second.empty());
+                }))
                 break;
         }
 
