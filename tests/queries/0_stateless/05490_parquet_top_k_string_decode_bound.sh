@@ -217,4 +217,5 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT s FROM t_05490 WHERE s != '' ORDER BY s DESC LIMIT 5 SETTINGS ${QCC}, ${ON};
     SELECT count(), sum(length(s)) FROM t_05490 WHERE s != '' SETTINGS ${QCC}, use_top_k_dynamic_filtering = 0;
     SELECT s FROM t_05490 WHERE s != '' AND k % 3 != 0 ORDER BY s DESC LIMIT 5 SETTINGS ${QCC}, ${ON};
-    SELECT count(), sum(length(s)) FROM t_05490 WHERE s != '' AND k % 3 != 0 SETTINGS ${QCC}, use_top_k_dynamic_filtering = 0;"
+    SELECT count(), sum(length(s)) FROM t_05490 WHERE s != '' AND k % 3 != 0 SETTINGS ${QCC}, use_top_k_dynamic_filtering = 0;
+    DROP TABLE t_05490;"
