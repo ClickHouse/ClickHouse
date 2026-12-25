@@ -14,7 +14,9 @@
 #include <Coordination/KeeperStorage.h>
 
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
 
 #include <Common/FailPoint.h>
@@ -3035,6 +3037,127 @@ TEST_P(CoordinationTestWithCompression, TestSnapshotWithoutNodesAlwaysThrows)
     const auto restored_storage = DB::KeeperStorage::create(500, "", this->keeper_context, /*initialize_system_nodes=*/false);
     EXPECT_THROW(
         manager.deserializeSnapshotFromBuffer(debuf, *restored_storage, /*allow_orphaned_nodes_removal=*/true), DB::Exception);
+}
+
+/// A snapshot comes from a disk or from the leader, so a node that Keeper cannot have written must be reported as
+/// corrupted data. The setters of `KeeperNodeStats` and the loaders of the storages only assert that a node is well-formed.
+TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
+{
+    using Stats = DB::KeeperNodeStats;
+
+    /// The snapshot is not compressed, so its bytes can be changed. Its format does not depend on the storage
+    /// implementation: write it from the in-memory one, and load it into the tested one.
+    const auto write_snapshot = [&](auto && change_nodes)
+    {
+        const auto storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+        change_nodes(*storage->nodes_storage);
+        const DB::KeeperStorageSnapshot snapshot(storage.get(), 0, nullptr, DB::SnapshotVersion::V9);
+        DB::WriteBufferFromOwnString out;
+        DB::KeeperStorageSnapshot::serialize(snapshot, out, this->keeper_context);
+        return out.str();
+    };
+    const auto add_node = [](DB::KeeperNodesStorage & nodes, std::string_view path, const Stats & stats = {})
+    {
+        ASSERT_TRUE(nodes.addCommittedNodeIfNotExists(path, stats, /*data=*/"", /*update_parent_num_children=*/false, /*out_digest=*/nullptr));
+    };
+    const auto load_snapshot = [&](const std::string & snapshot)
+    {
+        DB::KeeperSnapshotReader reader(std::make_unique<DB::ReadBufferFromMemory>(snapshot), this->keeper_context);
+        auto storage = DB::KeeperStorage::create(500, "", this->keeper_context, /*initialize_system_nodes=*/false);
+        storage->loadFromSnapshot(reader);
+        return storage;
+    };
+    const auto expect_corrupted = [&](const std::string & snapshot, const std::string & expected_message)
+    {
+        SCOPED_TRACE(expected_message);
+        try
+        {
+            load_snapshot(snapshot);
+            ADD_FAILURE() << "The snapshot was loaded";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+            EXPECT_NE(e.message().find(expected_message), std::string::npos) << e.message();
+        }
+    };
+
+    /// `KeeperNodeStats` cannot hold a `ctime` that does not fit, so write another one and replace its bytes.
+    const auto snapshot_with_ctime = [&](int64_t ctime)
+    {
+        static constexpr int64_t written_ctime = 0x0112233445566778;
+        std::string snapshot = write_snapshot([&](auto & nodes)
+        {
+            Stats stats;
+            stats.setCTime(written_ctime);
+            add_node(nodes, "/node", stats);
+        });
+        const std::string_view written_bytes(reinterpret_cast<const char *>(&written_ctime), sizeof(written_ctime));
+        const size_t position = snapshot.find(written_bytes);
+        EXPECT_NE(position, std::string::npos);
+        EXPECT_EQ(snapshot.find(written_bytes, position + 1), std::string::npos);
+        snapshot.replace(position, sizeof(ctime), reinterpret_cast<const char *>(&ctime), sizeof(ctime));
+        return snapshot;
+    };
+    static constexpr int64_t max_ctime = (1LL << 60) - 1;
+    static constexpr int64_t min_ctime = -(1LL << 60);
+    for (int64_t ctime : {max_ctime, min_ctime})
+    {
+        Stats stats;
+        ASSERT_TRUE(load_snapshot(snapshot_with_ctime(ctime))->nodes_storage->getCommittedNodeSimple("/node", &stats, /*out_data=*/nullptr));
+        EXPECT_EQ(stats.getCTime(), ctime);
+    }
+    /// The last one is from an input of `keeper_snapshot_changelog_fuzzer`.
+    for (int64_t ctime : {max_ctime + 1, min_ctime - 1, int64_t{0x3efa000001a21c00}})
+        expect_corrupted(snapshot_with_ctime(ctime), fmt::format("Node /node of the snapshot has ctime {}", ctime));
+
+    for (uint64_t flag : {Stats::EPHEMERAL, Stats::CONTAINER})
+    {
+        Stats stats;
+        stats.ctime_and_flags = flag | Stats::TTL;
+        stats.ephemeral_or_seq_num_or_ttl = 1000;
+        expect_corrupted(
+            write_snapshot([&](auto & nodes) { add_node(nodes, "/node", stats); }),
+            "Node /node of the snapshot has both a TTL and an ephemeral owner");
+    }
+
+    /// Without `/keeper` in the snapshot, the loader adds it to the children of the root.
+    for (uint64_t flag : {Stats::EPHEMERAL, Stats::TTL})
+    {
+        Stats stats;
+        stats.ctime_and_flags = flag;
+        stats.ephemeral_or_seq_num_or_ttl = 1000;
+        expect_corrupted(
+            write_snapshot([&](auto & nodes)
+            {
+                nodes.removeCommittedNode(DB::keeper_system_path);
+                nodes.updateCommittedNode("/", &stats, /*new_data=*/std::nullopt, /*out_digest=*/nullptr);
+            }),
+            "Root node / of the snapshot");
+    }
+
+    /// `parentNodePath("xa")` is `xa`, so a walk up from it never reaches the root. The orphan `/a/b` starts such walks.
+    expect_corrupted(
+        write_snapshot([&](auto & nodes)
+        {
+            add_node(nodes, "/a");
+            add_node(nodes, "/a/b");
+            nodes.removeCommittedNode("/a");
+            add_node(nodes, "xa");
+        }),
+        "Node path xa of the snapshot does not start with '/'");
+
+    /// A release build can write a negative number of children, and it loads such a snapshot.
+    const auto storage = load_snapshot(write_snapshot([&](auto & nodes)
+    {
+        nodes.removeCommittedNode(DB::keeper_system_path);
+        Stats stats;
+        stats.num_children = -1;
+        nodes.updateCommittedNode("/", &stats, /*new_data=*/std::nullopt, /*out_digest=*/nullptr);
+    }));
+    Stats root_stats;
+    ASSERT_TRUE(storage->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
+    EXPECT_EQ(root_stats.getNumChildren(), 0);
 }
 
 /// Test that ephemeral tracking is cleaned up when orphaned ephemeral nodes are removed.
