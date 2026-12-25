@@ -337,13 +337,18 @@ The representation is set by `chart_output`:
   so at least the lines of the plot keep their shape there. For a web page, use the `svg` representation.
 - `svg`: a standalone SVG document without scripts and external resources. It has a light and a dark theme,
   chosen by the preferences of the viewer, and shows the values under the mouse pointer.
+  Every mark of a series (a bar, a point, a line, a value next to a bar) has the class `m<N>`, and the key and the name
+  of its legend item have the class `k<N>`, where `N` is the number of the series from zero, so a page that embeds
+  the picture can find the marks of a series, for example, to hide them when its legend item is clicked,
+  as the Web UI does.
 - `auto` (the default): `unicode` if the output is a terminal, and `svg` otherwise.
   So a query in `clickhouse-client` shows the chart in the terminal, and the same query with `INTO OUTFILE 'chart.svg'`
   or over the HTTP interface gives an image. Over HTTP, the `Content-Type` is `image/svg+xml`.
   The format is also chosen by the `.svg` extension of the output file, so the `FORMAT` clause can be omitted.
 
 The Web UI (`/play`) shows the image of a query with `FORMAT Chart` in the whole width of the result,
-and the image is resized along with the window. With `chart_output = 'unicode'` it shows the text.
+and the image is resized along with the window. The image is a part of the page there,
+so it shows the values under the mouse pointer as well. With `chart_output = 'unicode'` it shows the text.
 
 The size of the text is set by `chart_text_width` and `chart_text_height`, in characters and lines,
 and the size of the image by `chart_image_width` and `chart_image_height`, in pixels.
@@ -481,11 +486,11 @@ GROUP BY month, OS
 ORDER BY month, OS
 INTO OUTFILE 'hits.svg'
 FORMAT Chart
-SETTINGS chart_title = 'Hits by operating system'
+SETTINGS chart_series = 'OS', chart_title = 'Hits by operating system'
 ```
 
-The first column is the X axis, the only other column that is not numeric (`OS`) splits the rows into series,
-and the type is `line`, because X is a date.
+The first column is the X axis. Setting `chart_series` to `OS` splits the rows into series by operating system
+instead of plotting the numeric `OS` codes as a measure. The chart type is `line` because X is a date.
 
 ### Explicit roles {#explicit-roles}
 

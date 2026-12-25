@@ -90,7 +90,7 @@ using ModelPtr = std::unique_ptr<IModel>;
 
 
 template <typename... Ts>
-static UInt64 hash(Ts... xs)
+static UInt64 hash(const Ts &... xs)
 {
     SipHash hash;
     (hash.update(xs), ...);
@@ -1028,7 +1028,7 @@ private:
     {
         size_t length = UTF8::seqLength(*pos);
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             length = end - pos;
         length = std::min(length, sizeof(CodePoint));
 
@@ -1046,7 +1046,7 @@ private:
             : (code & 0xFFFFFF00) ? 2
             : 1;
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             return false;
 
         memcpy(pos, &code, length);
@@ -1453,7 +1453,7 @@ public:
 
         ColumnPtr new_nested_column = nested_model->generate(nested_column);
 
-        return ColumnNullable::create(IColumn::mutate(std::move(new_nested_column)), IColumn::mutate(column_nullable.getNullMapColumnPtr()));
+        return ColumnNullable::create(new_nested_column, column_nullable.tryGetNullMapColumnPtr());
     }
 
     void updateSeed() override

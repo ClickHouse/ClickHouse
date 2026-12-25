@@ -88,7 +88,7 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<FuseFunctionsVisitor>;
     using Base::Base;
 
-    explicit FuseFunctionsVisitor(const std::unordered_set<String> names_to_collect_, ContextPtr context)
+    explicit FuseFunctionsVisitor(const std::unordered_set<String> & names_to_collect_, ContextPtr context)
         : Base(std::move(context))
         , names_to_collect(names_to_collect_)
     {}
@@ -118,7 +118,7 @@ public:
         argument_to_functions_mapping[*argument_with_source].insert(&node);
     }
 
-    using ArgumentWithSource = std::pair<QueryTreeNodePtrWithHash, QueryTreeNodePtr>;
+    using ArgumentWithSource = std::pair<QueryTreeNodePtrWithLocalHash, QueryTreeNodePtr>;
 
     std::optional<ArgumentWithSource> createArgumentWithSource(const QueryTreeNodePtr & argument)
     {

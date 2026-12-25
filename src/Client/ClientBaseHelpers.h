@@ -1,15 +1,22 @@
 #pragma once
 
 #include <functional>
+#include <iosfwd>
 #include <string_view>
 #include <vector>
 #include <Client/LineEditor/Color.h>
 #include <Core/Types.h>
 
 
+namespace boost::program_options
+{
+class options_description;
+}
+
 namespace DB
 {
 
+class ASTInsertQuery;
 class Context;
 struct Settings;
 
@@ -51,6 +58,20 @@ String highlighted(const String & query, const Context & context, bool rainbow_p
 
 String formatQuery(String query);
 
+/// The end of the data of an `INSERT` that is written in the text of the queries right after the query (`insert_ast`,
+/// parsed from a text that ends at `all_queries_end`). The parser does not read the data, so the next query of the
+/// text is found this way: the rows of `VALUES` are skipped up to a semicolon, and the data in another format ends
+/// at an empty line. Without either of them, the data is the rest of the text.
+const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end);
+
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback);
+
+/// Some libraries print only to a `std::ostream`: `boost::program_options` prints the description of the options,
+/// and Poco prints the usage of a program. This gives `print` a stream and returns what was printed to it,
+/// to be written to a `WriteBuffer`. It is the only place where the client uses a standard stream for its output.
+String printToString(const std::function<void(std::ostream &)> & print);
+
+/// The description of the options as `boost::program_options` prints it, for the help message.
+String formatOptionsDescription(const boost::program_options::options_description & description);
 
 }

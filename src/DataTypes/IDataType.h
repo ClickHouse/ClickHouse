@@ -102,7 +102,8 @@ public:
     bool hasSubcolumn(std::string_view subcolumn_name) const;
 
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name) const;
-    DataTypePtr getSubcolumnType(std::string_view subcolumn_name) const;
+    /// `initial_array_level` is as in `getSubcolumn`.
+    DataTypePtr getSubcolumnType(std::string_view subcolumn_name, size_t initial_array_level = 0) const;
 
     /// The same, resolved against the given serialization of this type instead of the default one.
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const;
@@ -651,6 +652,13 @@ inline bool isBool(const DataTypePtr & data_type)
 inline bool isNullableOrLowCardinalityNullable(const DataTypePtr & data_type)
 {
     return data_type->isNullable() || data_type->isLowCardinalityNullable();
+}
+
+/// Whether two types are the same, unlike `equals`, which ignores custom names (`Bool`, `SimpleAggregateFunction`) and where
+/// `Nullable` is inside an aggregate function state. A type is parsed back from its name, so equal names are the same type.
+inline bool isSameType(const IDataType & lhs, const IDataType & rhs)
+{
+    return lhs.getName() == rhs.getName();
 }
 
 /// A type that holds no value other than NULL. onlyNull() alone is not enough:
