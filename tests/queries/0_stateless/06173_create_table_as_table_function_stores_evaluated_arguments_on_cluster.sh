@@ -41,9 +41,9 @@ $CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode=none -q "
     CREATE TABLE with_columns ON CLUSTER test_shard_localhost (x String) AS url(${url}, 'CSV', 'x String');
 "
 
-# The engine, and whether the definition has the URL of the user.
+# The engine, and whether the definition still has the expression of the URL.
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, engine, position(create_table_query, 'http://127.0.0.1') > 0
+    SELECT name, engine, position(create_table_query, 'currentUser') > 0
     FROM system.tables WHERE database = currentDatabase() ORDER BY name"
 
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM without_columns UNION ALL SELECT * FROM with_columns"

@@ -34,11 +34,11 @@ $CLICKHOUSE_CLIENT -q "
 # For the user the expression is an HTTP URL, for anybody else it is the file.
 url="if(currentUser() = '${user}', 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1', 'file://${data_file}')"
 
-# The engine, whether the definition has the URL of the user, and whether it still has an expression.
+# The engine, whether the definition still has the expression of the URL, and whether it still has the expression of a header.
 function describe()
 {
     $CLICKHOUSE_CLIENT -q "
-        SELECT name, engine, position(create_table_query, 'http://127.0.0.1') > 0, position(create_table_query, 'concat') > 0
+        SELECT name, engine, position(create_table_query, 'currentUser') > 0, position(create_table_query, 'concat') > 0
         FROM system.tables WHERE database = currentDatabase() AND name = '$1'"
 }
 
