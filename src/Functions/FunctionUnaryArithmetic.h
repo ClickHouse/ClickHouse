@@ -7,6 +7,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -140,6 +142,8 @@ class FunctionUnaryArithmetic : public IFunction
     static constexpr bool is_bit_count = IsUnaryOperation<Op>::bit_count;
     static constexpr bool is_sign_function = IsUnaryOperation<Op>::sign;
 
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
+
     ContextPtr context;
 
     template <typename F>
@@ -208,6 +212,16 @@ public:
         return false;
     }
 
+    /// Only the operations on native numbers that are known not to throw are described: `factorial`, for example, can.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        constexpr std::string_view name_view = Name::name;
+        if ((name_view != "negate" && name_view != "abs" && name_view != "sign") || arguments.size() != 1
+            || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
+            return {};
+        return false;
+    }
+
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     /// Per-Op opt-in to declarative signatures:
@@ -272,11 +286,8 @@ public:
                 /// the sum of `bitCount` apply to each chars.
                 else
                 {
-                    /// UInt16 can save bitCount of FixedString less than 8192,
-                    /// it's should enough for almost all cases, and the setting
-                    /// `allow_suspicious_fixed_string_types` is disabled by default.
                     if constexpr (is_bit_count)
-                        result = make_intrusive<DataTypeUInt16>();
+                        result = make_intrusive<DataTypeUInt32>();
                     else
                         result = make_intrusive<DataType>(type.getN());
                 }
@@ -343,7 +354,7 @@ public:
                         {
                             auto size = col->size();
 
-                            auto col_res = ColumnUInt16::create(size);
+                            auto col_res = ColumnUInt32::create(size);
                             auto & vec_res = col_res->getData();
                             vec_res.resize(col->size());
 
@@ -351,7 +362,7 @@ public:
                             auto n = col->getN();
                             for (size_t i = 0; i < size; ++i)
                             {
-                                vec_res[i] = static_cast<UInt16>(
+                                vec_res[i] = static_cast<UInt32>(
                                     StringUnaryOperationReduceImpl<Op<UInt8>>::vector(chars.data() + n * i, chars.data() + n * (i + 1)));
                             }
                             result_column = std::move(col_res);

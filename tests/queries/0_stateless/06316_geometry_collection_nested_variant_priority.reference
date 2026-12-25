@@ -1,0 +1,3 @@
+Map(String, Array(Array(Array(Point))))	{'shape':[[[(0,0),(1,0),(1,1),(0,0)]]]}
+Array(Array(Array(Array(Point))))	[[[[(0,0),(1,0),(1,1),(0,0)]]]]
+Tuple(Array(Array(Array(Point))), UInt8)	([[[(0,0),(1,0),(1,1),(0,0)]]],1)

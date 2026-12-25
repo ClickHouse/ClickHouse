@@ -3,7 +3,7 @@
 #include <base/types.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Storages/SelectQueryInfo.h>

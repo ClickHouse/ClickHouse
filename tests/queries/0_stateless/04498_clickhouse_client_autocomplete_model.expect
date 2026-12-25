@@ -21,7 +21,8 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
-match_max 100000
+# With `-d`, for the client that is spawned below: without it the buffer of the client stays 2000 characters.
+match_max -d 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -46,6 +47,21 @@ proc type_line {text} {
     send -- $text
     set column [expr {[string length $text] + 4}]
     expect -ex "\033\[${column}G"
+}
+
+# The same, when the test also has to see a hint (a regular expression) before a key acts on it. The line is drawn
+# as well when only a part of the text has been read, and a part of the text can have the same hint as the whole
+# text, so the hint has to be in the redraw that puts the cursor after the whole text: within one redraw nothing
+# between the hints and the position of the cursor has `?`, and the next redraw begins with `\e[?2026h`.
+# The column is given for a text with a character that takes two columns.
+proc type_line_with_hint {text hint {column ""}} {
+    send -- $text
+    if {$column eq ""} {
+        set column [expr {[string length $text] + 4}]
+    }
+    set pattern $hint
+    append pattern {[^?]*\e\[} $column G
+    expect -re $pattern
 }
 
 # The hints need the highlighting and the suggestions, so they are not turned off here.
@@ -119,18 +135,19 @@ run_query "(13) AS typed" {\e\[1mtyped\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
 
 # A quoted identifier that is being typed is completed as well, also when it has a space inside. Its last word is
 # what the hint continues. The hint is the only one, and is shown in the line, or the first one of a list, if the words
-# that begin with `al` are loaded already: Down and Tab take it in both cases.
+# that begin with `al` are loaded already: Down and Tab take it in both cases. The text without its last letter
+# has the same hint, and Down and Tab do not act on the hints of an earlier text.
 run_query "SELECT 14 AS `quoted alias`" {\e\[1mquoted alias\e\[0m}
-send -- "SELECT 15 AS `quoted al"
-expect -re {\e\[0;90m(al)?ias`}
+type_line_with_hint "SELECT 15 AS `quoted al" {\e\[0;90m(al)?ias`}
 send -- "$DOWN\t"
 run_query "" {\e\[1mquoted alias\e\[0m[^\r\n]*\r\n[^\r\n]*15}
 
 # The line editor counts the word being typed in code points, and the model takes it in bytes: an identifier of
-# characters that take several bytes each is completed as well.
+# characters that take several bytes each is completed as well. The text up to the backtick has the same hint.
+# The character takes two columns: the cursor is in the column 20, after the three columns of the prompt, the
+# fourteen of the text before the character and the two of the character.
 run_query "SELECT 16 AS `数据`" {\e\[1m数据\e\[0m}
-send -- "SELECT 17 AS `数"
-expect -re {\e\[0;90m(数)?据`}
+type_line_with_hint "SELECT 17 AS `数" {\e\[0;90m(数)?据`} 20
 send -- "$DOWN\t"
 run_query "" {\e\[1m数据\e\[0m[^\r\n]*\r\n[^\r\n]*17}
 

@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The structure of `mergeTreeTextIndex` depends on the tokenizer of the source index, so resolving it
 # (e.g. `DESCRIBE`) is gated like reading it: `SHOW TABLES` on the source table before the index is looked up
-# (the grant that also reveals the index definition in `system.data_skipping_indices`), then `SELECT` on the
+# (the grant that also lists the index in `system.data_skipping_indices`), then `SELECT` on the
 # indexed columns before anything derived from the index is returned.
 
 user_name="${CLICKHOUSE_DATABASE}_test_user_05219"
