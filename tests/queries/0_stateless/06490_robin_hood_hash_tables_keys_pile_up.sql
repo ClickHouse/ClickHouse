@@ -12,9 +12,9 @@ SET group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 
 SET max_bytes_before_external_group_by = 1000000000000, max_bytes_ratio_before_external_group_by = 0, max_rows_to_read = 0;
 
 SELECT 'Keys in the order of the hash table of an inner GROUP BY';
--- 20 million keys is about 78 thousand keys per bucket of the inner hash table, which has 131072 cells there.
+-- 17 million keys is about 66 thousand keys per bucket of the inner hash table, which has 131072 cells there.
 -- The outer hash table gets them in the order of these cells while its bucket has 65536 cells.
-SELECT count(), sum(s) FROM (SELECT k, sum(c) AS s FROM (SELECT number AS k, count() AS c FROM numbers(20000000) GROUP BY k) GROUP BY k)
+SELECT count(), sum(s) FROM (SELECT k, sum(c) AS s FROM (SELECT number AS k, count() AS c FROM numbers(17000000) GROUP BY k) GROUP BY k)
 SETTINGS log_comment = '06490_keys_in_hash_order';
 
 SELECT 'Keys that the hash function spreads unevenly';
