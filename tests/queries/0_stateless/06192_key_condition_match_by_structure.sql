@@ -40,7 +40,8 @@ CREATE TABLE t_hash (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(x, toUInt1
 INSERT INTO t_hash SELECT number FROM numbers(1000);
 
 SELECT 'hash, same type, by structure', count() FROM t_hash WHERE cityHash64(x, toUInt128(1)) = cityHash64(toUInt64(7), toUInt128(1)) SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
-SELECT 'hash, same type, by name', count() FROM t_hash WHERE cityHash64(x, toUInt128(1)) = cityHash64(toUInt64(7), toUInt128(1)) SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+-- The name of the folded constant differs from the stored key, but the key in the form of the query's rewrite passes matches it.
+SELECT 'hash, same type, by name', count() FROM t_hash WHERE cityHash64(x, toUInt128(1)) = cityHash64(toUInt64(7), toUInt128(1)) SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
 SELECT 'hash, UInt8 constant, by structure', count() FROM t_hash WHERE cityHash64(x, toUInt8(1)) = cityHash64(toUInt64(7), toUInt8(1)) SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SELECT 'hash, UInt8 constant', count() FROM t_hash WHERE cityHash64(x, toUInt8(1)) = cityHash64(toUInt64(7), toUInt8(1)) SETTINGS analyze_index_match_key_by_structure = 1;
 SELECT 'hash, UInt8 constant, without index', count() FROM t_hash WHERE cityHash64(x, toUInt8(1)) = cityHash64(toUInt64(7), toUInt8(1)) SETTINGS use_primary_key = 0;

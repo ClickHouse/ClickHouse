@@ -1755,27 +1755,41 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
     return names;
 }
 
-std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(
+    const ExpressionActions & key_expr, const ExpressionActions * alternative_key_expr, const ColumnIndices & key_columns)
 {
     auto result = std::make_shared<KeyStructure>();
     /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
     result->classes = std::make_unique<ActionsDAGStructuralClasses>(
         ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
 
-    const auto & key_dag = key_expr.getActionsDAG();
-    result->classes->addNodes(key_dag);
+    /// The alternative key expression is the same key in the form the query's rewrite passes give it (e.g. `if` instead of
+    /// `multiIf`, a subcolumn instead of a map element), so a rewritten filter matches it by structure. Its nodes are added
+    /// after the nodes of the key expression, so a node of the key expression comes first in its class.
+    std::vector<const ActionsDAG *> dags{&key_expr.getActionsDAG()};
+    if (alternative_key_expr)
+        dags.push_back(&alternative_key_expr->getActionsDAG());
+
+    for (const auto * dag : dags)
+        result->classes->addNodes(*dag);
+
     /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
-    for (const auto & node : key_dag.getNodes())
+    for (const auto * dag : dags)
     {
-        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
-        if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
-            nodes.push_back(&node);
+        for (const auto & node : dag->getNodes())
+        {
+            auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+            if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
+                nodes.push_back(&node);
+        }
     }
 
-    for (const auto * output : key_dag.getOutputs())
-        if (key_columns.contains(output->result_name))
-            result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
+    /// The outputs of the alternative key expression are registered in `key_columns` under their own names.
+    for (const auto * dag : dags)
+        for (const auto * output : dag->getOutputs())
+            if (key_columns.contains(output->result_name))
+                result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
 
     return result;
 }
@@ -2071,11 +2085,12 @@ KeyCondition::KeyCondition(
     }
 
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
+    auto key_structure = match_by_structure ? makeKeyStructure(*key_expr_, alternative_key_expr.get(), key_columns) : nullptr;
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .alternative_key_expr = std::move(alternative_key_expr),
         .key_subexpr_names = std::move(key_subexpr_names),
-        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        .key_structure = std::move(key_structure),
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
@@ -3223,13 +3238,13 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
     bool first_match_only) const
 {
     std::vector<DeterministicKeyDag> result
-        = collectKeyWrappingDagsFromKeyExpr(*info.key_expr, /*is_alternative_key_expr=*/ false, expr_name, first_match_only);
+        = collectKeyWrappingDagsFromKeyExpr(*info.key_expr, /*is_alternative_key_expr=*/ false, key_subexpression, first_match_only);
 
     /// The filter expression can be in the analyzer-rewritten form: search the alternative key expression too.
     if (info.alternative_key_expr)
         mergeAlternativeKeyCandidates(
             result,
-            collectKeyWrappingDagsFromKeyExpr(*info.alternative_key_expr, /*is_alternative_key_expr=*/ true, expr_name, first_match_only),
+            collectKeyWrappingDagsFromKeyExpr(*info.alternative_key_expr, /*is_alternative_key_expr=*/ true, key_subexpression, first_match_only),
             first_match_only);
 
     return result;
@@ -3238,7 +3253,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingDagsFromKeyExpr(
     const ExpressionActions & key_expr,
     bool is_alternative_key_expr,
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     bool first_match_only) const
 {
     const auto & dag = key_expr.getActionsDAG();
@@ -3976,9 +3991,6 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     if (dags.empty())
         return {};
 
-    /// The input of every sub-DAG.
-    const String & expr_name = key_subexpression->name;
-
     std::vector<TransformedConstant> result;
     result.reserve(dags.size());
 
@@ -4017,13 +4029,13 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         /// even a relaxed atom would be a superset of the matching rows. Such a candidate cannot constrain
         /// the key column.
         if (anyFieldSatisfies(transform_input, isFloatZeroField)
-            && !deterministicTransformMapsFloatZerosAlike(candidate.dag, transform_input_type, expr_name))
+            && !deterministicTransformMapsFloatZerosAlike(candidate.dag, transform_input_type, candidate.dag.input_name))
             continue;
 
         ColumnPtr transformed_const_column;
         DataTypePtr transformed_const_type;
         if (!executeDeterministicDag(
-                candidate.dag, transform_input_column, transform_input_type, expr_name,
+                candidate.dag, transform_input_column, transform_input_type, candidate.dag.input_name,
                 transformed_const_column, transformed_const_type))
             continue;
 
@@ -4042,7 +4054,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         const bool requires_relaxed_atom = transform_input_has_nan
             || deterministicTransformMayHideNull(candidate.dag.input_type, candidate.key_column_type, nested_null_is_ordinary_value)
             || !normalization_is_exact
-            || !isDeterministicTransformInjective(candidate.dag.actions->getActionsDAG(), expr_name, candidate.dag.output_name);
+            || !isDeterministicTransformInjective(candidate.dag.actions->getActionsDAG(), candidate.dag.input_name, candidate.dag.output_name);
 
         Field transformed_value = (*transformed_const_column)[0];
 
@@ -5540,14 +5552,14 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
     std::vector<KeyWrappingChain> result = collectKeyWrappingChainsFromKeyExpr(
-        context, *info.key_expr, /*is_alternative_key_expr=*/ false, expr_name, first_match_only, allow_key_function);
+        context, *info.key_expr, /*is_alternative_key_expr=*/ false, key_subexpression, first_match_only, allow_key_function);
 
     /// The filter expression can be in the analyzer-rewritten form: search the alternative key expression too.
     if (info.alternative_key_expr)
         mergeAlternativeKeyCandidates(
             result,
             collectKeyWrappingChainsFromKeyExpr(
-                context, *info.alternative_key_expr, /*is_alternative_key_expr=*/ true, expr_name, first_match_only, allow_key_function),
+                context, *info.alternative_key_expr, /*is_alternative_key_expr=*/ true, key_subexpression, first_match_only, allow_key_function),
             first_match_only);
 
     return result;
@@ -5557,7 +5569,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
     ContextPtr context,
     const ExpressionActions & key_expr,
     bool is_alternative_key_expr,
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     bool first_match_only,
     const std::function<bool(const IFunctionBase &, const IDataType &)> & allow_key_function) const
 {

@@ -834,7 +834,8 @@ private:
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
     /// The classes of the key nodes for the matching by structure.
-    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+    static std::shared_ptr<KeyStructure> makeKeyStructure(
+        const ExpressionActions & key_expr, const ExpressionActions * alternative_key_expr, const ColumnIndices & key_columns);
 
     /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
     /// a `moduloLegacy` of a partition key.
@@ -862,7 +863,7 @@ private:
         ContextPtr context,
         const ExpressionActions & key_expr,
         bool is_alternative_key_expr,
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         bool first_match_only,
         const std::function<bool(const IFunctionBase &, const IDataType &)> & allow_key_function) const;
 
@@ -923,7 +924,7 @@ private:
     [[nodiscard]] std::vector<DeterministicKeyDag> collectKeyWrappingDagsFromKeyExpr(
         const ExpressionActions & key_expr,
         bool is_alternative_key_expr,
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         bool first_match_only) const;
 
     /// Finds the first key column computable from `node` through deterministic functions. The set
