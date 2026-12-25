@@ -112,10 +112,6 @@ public:
     /// that polls), and the one who counts the polls without messages counts the time that a block waits for them.
     size_t lastPollAttempts() const { return std::max<size_t>(1, last_poll_elapsed_ms / std::max<size_t>(1, poll_timeout)); }
 
-    /// `kafka_commit_every_batch`: `consume` commits the previous poll before fetching the next,
-    /// so the earlier polls of a block are already committed while it is still being filled.
-    bool commitsBetweenPolls() const { return intermediate_commit; }
-
     void storeLastReadMessageOffset();
     void resetToLastCommitted(const char * msg);
 

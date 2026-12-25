@@ -128,10 +128,8 @@ Chunk KafkaSource::generateImpl()
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
         /// A memory limit is a state of the server, not a property of the message, so reporting it
-        /// as a bad message would drop a well-formed one. Rethrowing is only safe while nothing is
-        /// committed: `kafka_commit_every_batch` commits the earlier polls of this block already.
-        const bool memory_limit_of_the_server = rethrow_memory_limit
-            && isMemoryAllocationError(e) && !consumer->commitsBetweenPolls();
+        /// as a bad message would drop a well-formed one that fits into a smaller batch.
+        const bool memory_limit_of_the_server = rethrow_memory_limit && isMemoryAllocationError(e);
 
         if (!memory_limit_of_the_server)
             ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);

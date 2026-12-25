@@ -1,5 +1,6 @@
 """Kafka reduces its streaming batch size after a memory limit error instead of failing forever."""
 
+import json
 import logging
 import time
 
@@ -647,6 +648,14 @@ def test_message_unreadable_alone_is_a_bad_message(kafka_cluster, mode):
         assert messages_failed_event() - failed_before == 1
         # (4, 2) to (2, 1) to (1, 1), and no further.
         assert reductions_event() - reductions_before == 2
+        # The errors of the two larger sizes were rethrown, and still name the message being read.
+        recorded = instance.query(
+            "SELECT countIf(arrayExists(x -> position(x, 'while parsing Kafka message (topic:') > 0,"
+            " `exceptions.text`)) FROM system.kafka_consumers WHERE table = 'kafka'"
+        ).strip()
+        assert int(recorded) >= 1, instance.query(
+            "SELECT * FROM system.kafka_consumers FORMAT Vertical"
+        )
 
 
 def test_concurrent_failures_reduce_one_step_at_a_time(kafka_cluster):
@@ -707,19 +716,23 @@ def test_concurrent_failures_reduce_one_step_at_a_time(kafka_cluster):
         assert distinct == expected, (reductions, distinct)
 
 
-def test_memory_error_on_select_names_the_message(kafka_cluster):
-    """A direct `SELECT` runs the same callback but has no background cycle around it to record the
-    failure, so the exception it raises is the only report: it has to name the message being read
-    and reach the per-consumer buffer that `system.kafka_consumers` exposes.
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_select_leaves_memory_error_to_the_mode(kafka_cluster, mode):
+    """Nothing retries a direct `SELECT` at a smaller size, so the configured mode takes its memory
+    errors at any batch size: a message that cannot be read does not hide the ones behind it.
     """
-    instance.rotate_logs()
-    topic_name = f"kafka_mem_select_{k.random_string(6)}"
+    topic_name = f"kafka_mem_select_{mode}_{k.random_string(6)}"
+    failed_before = messages_failed_event()
+    streams_error = mode == "stream"
 
     with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
         k.kafka_produce(
             kafka_cluster,
             topic_name,
-            [row_binary_message(0, b"", declared_size=15 * 1024**3)],
+            [
+                row_binary_message(0, b"", declared_size=15 * 1024**3),
+                row_binary_message(1, b"v"),
+            ],
         )
         # No materialized view: reading from a Kafka table that has one is rejected outright.
         instance.query(f"""
@@ -729,26 +742,35 @@ def test_memory_error_on_select_names_the_message(kafka_cluster):
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = '{topic_name}',
                          kafka_format = 'RowBinary',
+                         kafka_handle_error_mode = '{mode}',
+                         kafka_commit_on_select = 1,
                          format_binary_max_string_size = 0,
                          kafka_flush_interval_ms = 60000;
             """)
 
-        # The message declares a 15 GiB string, so the limit of the query is reached while the
-        # message is being parsed, which is where the callback runs.
-        error = instance.query_and_get_error(
-            f"SELECT * FROM test.kafka SETTINGS max_memory_usage = {1024**3}"
-        )
-        logging.debug("Direct select error: %s", error)
-        assert "MEMORY_LIMIT_EXCEEDED" in error, error
-        # The per-query tracker, not the server-wide one, which is raised before any message is read
-        # and would leave the assertions below measuring a query that never reached the callback.
-        assert "Query memory limit exceeded" in error, error
-        assert "while parsing Kafka message (topic:" in error, error
+        # The two messages may come in one poll or in two, and a `SELECT` ends after a poll that
+        # gave it a row.
+        rows = []
+        deadline = time.monotonic() + 120
+        while [1, "v", ""] not in rows and time.monotonic() < deadline:
+            result = instance.query(
+                f"SELECT key, value, {'_error' if streams_error else chr(39) * 2} FROM test.kafka"
+                f" SETTINGS max_memory_usage = {1024**3} FORMAT JSONCompactEachRow"
+            )
+            rows += [json.loads(line) for line in result.splitlines()]
+        logging.debug("Rows read: %s", rows)
+        assert rows and rows[-1] == [1, "v", ""], rows
 
-        recorded = instance.query(
-            "SELECT countIf(arrayExists(x -> position(x, 'while parsing Kafka message') > 0,"
-            " `exceptions.text`)) FROM system.kafka_consumers WHERE table = 'kafka'"
-        ).strip()
-        assert int(recorded) >= 1, instance.query(
-            "SELECT * FROM system.kafka_consumers FORMAT Vertical"
-        )
+        if streams_error:
+            errors = [row[2] for row in rows[:-1]]
+        else:
+            assert len(rows) == 1, rows
+            instance.query("SYSTEM FLUSH LOGS")
+            errors = instance.query(
+                "SELECT error FROM system.dead_letter_queue"
+                f" WHERE table = 'kafka' AND kafka_topic_name = '{topic_name}'"
+            )
+            errors = errors.strip().splitlines()
+        # The tracker of the query, not the server-wide one, so the error is that of the message.
+        assert len(errors) == 1 and "Query memory limit exceeded" in errors[0], errors
+        assert messages_failed_event() - failed_before == 1

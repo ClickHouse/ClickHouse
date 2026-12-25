@@ -829,8 +829,10 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     const size_t used_level = reduction_level.load();
     const size_t block_size = halveTimes(getMaxBlockSize(), used_level);
     const size_t poll_batch_size = halveTimes(getPollMaxBatchSize(), used_level);
-    /// At one message per cycle a smaller batch cannot help, so `kafka_handle_error_mode` takes a memory error.
-    const bool can_reduce = block_size > 1 || poll_batch_size > 1;
+    /// At one message per cycle a smaller batch cannot help. With `kafka_commit_every_batch` the earlier
+    /// polls of a block are committed while it is still being filled and nothing rewinds them, so a retry
+    /// would not bring their messages back. In both cases `kafka_handle_error_mode` takes a memory error.
+    const bool can_reduce = !intermediate_commit && (block_size > 1 || poll_batch_size > 1);
 
     if (used_level)
         LOG_DEBUG(
@@ -915,10 +917,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
         }
         catch (const Exception & e)
         {
-            /// With `kafka_commit_every_batch` the offsets of a partially consumed block are already
-            /// committed and are not rewound here, so the messages that did not make it into the views
-            /// are lost rather than retried and a smaller batch would not help.
-            if (!isMemoryAllocationError(e) || intermediate_commit || !can_reduce)
+            if (!can_reduce || !isMemoryAllocationError(e))
                 throw;
 
             /// A concurrent cycle (`kafka_thread_per_consumer`) may have already halved the size this

@@ -32,7 +32,7 @@ public:
         std::optional<UInt64> cancel_epoch_ = {},
         std::optional<FormatSettings> format_settings_ = {},
         size_t poll_batch_size_ = 0,
-        bool rethrow_memory_limit_ = true);
+        bool rethrow_memory_limit_ = false);
     ~KafkaSource() override;
 
     String getName() const override { return storage.getName(); }
@@ -53,7 +53,8 @@ private:
     UInt64 max_block_size;
     /// `0` means keep the consumer's configured `kafka_poll_max_batch_size`.
     size_t poll_batch_size;
-    /// `false` leaves a memory limit error to `kafka_handle_error_mode` like any other error.
+    /// For a caller that retries the messages in a smaller batch. Without a retry a memory limit error
+    /// goes to `kafka_handle_error_mode` like any other error.
     bool rethrow_memory_limit;
 
     KafkaConsumerPtr consumer;
