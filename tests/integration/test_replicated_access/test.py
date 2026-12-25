@@ -54,7 +54,7 @@ def prepare_test():
 def test_initiator_user_in_ddl(started_cluster):
     node1.query("INSERT INTO secret VALUES ('super_secret')")
 
-    node1.query("GRANT ALTER ON table TO test")
+    node1.query("GRANT ALTER, SELECT ON table TO test")
     node1.query("GRANT CLUSTER ON *.* TO test")
 
     query = """

@@ -1,0 +1,24 @@
+-- denied: expressions reading columns without SELECT
+-- denied: a matcher in a projection or a constraint
+-- denied: a column with the internal name of the table
+-- denied: a name that can become a SQL function
+-- denied: ON CLUSTER
+-- allowed: granted columns, count(*), ASSUME, a column of the same statement
+-- allowed: UPDATE that reads a field through a matcher, or a column named one
+(\'s_1\',\'p_1\')
+field_1
+-- allowed after GRANT: the columns by name, then the matcher with the whole table
+index	a1
+index	a2
+index	a7
+index	a8
+index	g1
+index	g2
+projection	a10
+projection	a3
+projection	a4
+projection	a9
+projection	g3
+constraint	a5	length(public) > 0
+constraint	a6	secret != \'\'
+constraint	existing	id < 1000

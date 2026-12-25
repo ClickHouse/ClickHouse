@@ -16,7 +16,8 @@ namespace DB
 ///    right side of `IN` with the database, and `db.x` is the column `x` of a table named `db`, or the subcolumn `x` of a
 ///    column `db`, when there is no such table;
 ///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
-///  - the names in `columns_to_skip`, and their subcolumns, are left out.
+///  - the names in `columns_to_skip`, and their subcolumns, are left out;
+///  - `one.col` is also checked as `col` when `one` is in `other_table_names`, the names of the table besides its own.
 ///
 /// Note: `metadata` is null when this host does not have the table, or must not rely on its copy of it (`ON CLUSTER`:
 /// the other hosts may have other columns). Then every name is checked as written and by the prefixes that a grant
@@ -26,10 +27,14 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
-    const NameSet & columns_to_skip = {});
+    const NameSet & columns_to_skip = {},
+    const Strings & other_table_names = {});
 
 /// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
 /// The text does not show which columns these read, so `SELECT` on the whole table is needed.
 bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
+
+/// Whether `expressions` read columns through `*` or `COLUMNS(...)`, so without naming them. `count(*)` reads none.
+bool readColumnsThroughMatcher(const ASTs & expressions, const StorageID & table_id);
 
 }

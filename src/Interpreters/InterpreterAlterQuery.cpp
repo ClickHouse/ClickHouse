@@ -43,6 +43,8 @@
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
@@ -1320,6 +1322,25 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
             }
             return expressions;
         }
+        case ASTAlterCommand::ADD_INDEX:
+        {
+            return {command.index_decl->as<const ASTIndexDeclaration &>().getExpression()};
+        }
+        case ASTAlterCommand::ADD_PROJECTION:
+        {
+            /// One expression, because the clauses of the query share their aliases.
+            const auto & declaration = command.projection_decl->as<const ASTProjectionDeclaration &>();
+            return {(declaration.query ? declaration.query : declaration.index)->ptr()};
+        }
+        case ASTAlterCommand::ADD_CONSTRAINT:
+        case ASTAlterCommand::MODIFY_CONSTRAINT:
+        {
+            /// `ASSUME` is never evaluated.
+            const auto & declaration = command.constraint_decl->as<const ASTConstraintDeclaration &>();
+            if (declaration.type != ASTConstraintDeclaration::Type::CHECK)
+                return {};
+            return {declaration.expr->ptr()};
+        }
         default:
             return {};
     }
@@ -1378,11 +1399,19 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
         {
+            const StorageID table_id(alter.getDatabase(), alter.getTable());
+            /// The table that the query of a projection is analyzed over is named `system.one`.
+            const Strings other_table_names
+                = command.type == ASTAlterCommand::ADD_PROJECTION ? Strings{"one", "system.one"} : Strings{};
             const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+                expressions, table_id, metadata, getContext(), columns_added_by_statement, other_table_names);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
-            if (mayReadAnyColumn(expressions, getContext()))
+
+            /// A stored matcher also reads the columns that are added later.
+            const bool stores_matcher
+                = (command.projection_decl || command.constraint_decl) && readColumnsThroughMatcher(expressions, table_id);
+            if (stores_matcher || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 

@@ -72,7 +72,8 @@ private:
 
     /// The expressions that `command` evaluates over the table: the `DEFAULT` / `ALIAS` / `MATERIALIZED` / `TTL`
     /// expressions of a column, the assigned values and the condition of `UPDATE`, the condition of `DELETE`,
-    /// and the parts of `MODIFY TTL`. They need `SELECT` on the columns they read.
+    /// the parts of `MODIFY TTL`, and what an added index, projection or `CHECK` constraint computes.
+    /// They need `SELECT` on the columns they read.
     static ASTs getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind);
 
     BlockIO executeToTable(const ASTAlterQuery & alter);

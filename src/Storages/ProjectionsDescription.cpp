@@ -185,6 +185,7 @@ namespace
 class StorageProjectionSource final : public IStorage
 {
 public:
+    /// The access check in `InterpreterAlterQuery::getRequiredAccess` knows this name, keep them the same.
     StorageProjectionSource(const ColumnsDescription & columns_description, VirtualColumnsDescription virtuals)
         : IStorage({DatabaseCatalog::SYSTEM_DATABASE, "one"})
     {

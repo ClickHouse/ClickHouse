@@ -30,6 +30,8 @@ ${CLICKHOUSE_CLIENT} --query "GRANT ALTER ADD CONSTRAINT, ALTER DROP CONSTRAINT 
 ${CLICKHOUSE_CLIENT} --query "GRANT ALTER MODIFY CONSTRAINT ON ${table} TO ${user_modify}"
 # The parent group privilege.
 ${CLICKHOUSE_CLIENT} --query "GRANT ALTER CONSTRAINT ON ${table} TO ${user_group}"
+# The new `CHECK` reads the column.
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(a) ON ${table} TO ${user_no_modify}, ${user_modify}, ${user_group}"
 
 echo "no modify privilege:"
 ${CLICKHOUSE_CLIENT} --user "${user_no_modify}" --query "ALTER TABLE ${table} MODIFY CONSTRAINT c CHECK a < 100" 2>&1 | grep -o -m1 "ACCESS_DENIED"
