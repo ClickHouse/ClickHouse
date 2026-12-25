@@ -28,7 +28,7 @@ mkfifo "${FIFO}"
 python3 - > "${FIFO}" 2>/dev/null <<'PY' &
 import base64, hashlib, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 from xml.sax.saxutils import escape
 
@@ -205,12 +205,14 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = handle_request
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-print(server.server_address[1], flush=True)
+other = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # another endpoint over the same objects
+Thread(target=other.serve_forever, daemon=True).start()
+print(server.server_address[1], other.server_address[1], flush=True)
 server.serve_forever()
 PY
 FAKE_PID=$!
 trap 'kill ${FAKE_PID} 2>/dev/null; wait ${FAKE_PID} 2>/dev/null; rm -rf "${DIR}"' EXIT
-read -r PORT < "${FIFO}"   # blocks until the fake service is bound and has announced its port
+read -r PORT OTHER_PORT < "${FIFO}"   # blocks until the fake service is bound and has announced its ports
 URL="http://127.0.0.1:${PORT}"
 
 cat > "${DIR}/config.xml" <<EOF
@@ -241,12 +243,18 @@ check() {
     echo "    $(${CLICKHOUSE_CURL} -sS "${URL}/stats")"
 }
 
-run "
-CREATE TABLE data (n UInt64, s String CODEC(NONE)) ENGINE = MergeTree ORDER BY n
-SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, disk = disk(name = 'native_gcs', type = object_storage,
-    object_storage_type = gcs, metadata_type = local, endpoint = '${URL}/bucket/disk/', no_sign_request = true);
-INSERT INTO data SELECT number, randomString(1000) FROM numbers(2000);
+GCS_DISK="disk(name = 'native_gcs', type = object_storage, object_storage_type = gcs, metadata_type = local,
+    endpoint = '${URL}/bucket/disk/', no_sign_request = true)"
+ENCRYPTED_DISK="disk(name = 'encrypted_gcs', type = encrypted, key = '1234567812345678', disk = ${GCS_DISK})"
+NESTED_DISK="disk(name = 'nested_encrypted_gcs', type = encrypted, key = '8765432187654321', disk = ${ENCRYPTED_DISK})"
+
+for table_and_disk in "data ${GCS_DISK}" "encrypted ${ENCRYPTED_DISK}" "nested ${NESTED_DISK}"; do
+    run "
+CREATE TABLE ${table_and_disk%% *} (n UInt64, s String CODEC(NONE)) ENGINE = MergeTree ORDER BY n
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, disk = ${table_and_disk#* };
+INSERT INTO ${table_and_disk%% *} SELECT number, randomString(1000) FROM numbers(2000);
 "
+done
 ${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
 
 check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret')"
@@ -260,6 +268,21 @@ check "backup with encryption header" "BACKUP TABLE data TO S3('${URL}/encrypted
 check "backup, allow_s3_native_copy = 0" \
     "BACKUP TABLE data TO S3('${URL}/bucket/streamed', 'key', 'secret') SETTINGS allow_s3_native_copy = 0"
 
+# The same objects, but through another endpoint: the disk must not copy them to a bucket of its own endpoint.
+check "backup to another endpoint" "BACKUP TABLE data TO S3('http://127.0.0.1:${OTHER_PORT}/backups/other', 'key', 'secret')"
+
+# The objects of a disk with one encryption layer are what the backup stores, but not with two.
+check "backup of an encrypted disk" "BACKUP TABLE encrypted TO S3('${URL}/backups/encrypted', 'key', 'secret')"
+check "restore to an encrypted disk" \
+    "RESTORE TABLE encrypted AS restored_encrypted FROM S3('${URL}/backups/encrypted', 'key', 'secret')"
+check "backup of a doubly encrypted disk" "BACKUP TABLE nested TO S3('${URL}/backups/nested', 'key', 'secret')"
+check "restore to a doubly encrypted disk" \
+    "RESTORE TABLE nested AS restored_nested FROM S3('${URL}/backups/nested', 'key', 'secret')"
+check "backup of a doubly encrypted disk without server-side copy" \
+    "BACKUP TABLE nested TO S3('${URL}/backups/nested_streamed', 'key', 'secret') SETTINGS allow_s3_native_copy = 0"
+check "restore it to a doubly encrypted disk" \
+    "RESTORE TABLE nested AS restored_nested_streamed FROM S3('${URL}/backups/nested_streamed', 'key', 'secret')"
+
 # The credentials of the disk have no access to the bucket of the backup, the credentials of the backup do.
 check "backup to a bucket the disk cannot access" "BACKUP TABLE data TO S3('${URL}/forbidden/backup', 'key', 'secret')"
 check "restore from a bucket the disk cannot access" \
@@ -270,6 +293,7 @@ check "restore with credentials that cannot read the data" \
     "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')" | head -1
 
 echo "the restored tables are equal to the original one:"
-run "
-SELECT (SELECT (count(), sum(cityHash64(n, s))) FROM data) = (SELECT (count(), sum(cityHash64(n, s))) FROM restored),
-       (SELECT (count(), sum(cityHash64(n, s))) FROM data) = (SELECT (count(), sum(cityHash64(n, s))) FROM restored_through_buffers)"
+for pair in "data restored" "data restored_through_buffers" "encrypted restored_encrypted" "nested restored_nested" \
+    "nested restored_nested_streamed"; do
+    run "SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* })"
+done

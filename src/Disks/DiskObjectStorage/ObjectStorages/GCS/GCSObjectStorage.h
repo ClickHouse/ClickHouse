@@ -101,13 +101,22 @@ public:
 
     /// Whether the requests of this storage go to `endpoint` (scheme, host and port, without a bucket), so that an
     /// object of a bucket addressed through that endpoint, e.g. by the S3-compatible API, can be copied server-side.
+    /// Only an early exit: `tryCopyObjectBetweenBuckets` checks it again on the client it copies with.
     bool isSameEndpoint(const String & endpoint) const;
 
-    /// Copies a whole object between two buckets of the endpoint of this storage on the server side, with the
-    /// credentials of this storage. For a bucket that is not behind an `IObjectStorage`, e.g. a backup destination.
-    /// An empty `storage_class` means the default one of the destination bucket.
-    /// Returns false if the destination class cannot be determined or the service refuses the copy to these credentials.
+    /// The storage class that a regular upload to `bucket` gets, for `tryCopyObjectBetweenBuckets`. Null if it cannot be
+    /// told: the credentials of this storage may not read the metadata of the bucket (`storage.buckets.get`, which the
+    /// object-level roles do not include), or the bucket has Autoclass.
+    std::optional<String> tryGetDefaultStorageClass(const String & bucket, const google::cloud::Options & request_options) const;
+
+    /// Copies a whole object between two buckets at `endpoint` on the server side, with the client and the credentials
+    /// of this storage, but neither its bucket nor its key prefix. For a bucket that is not behind an `IObjectStorage`,
+    /// e.g. a backup destination accessed through the S3-compatible API. `storage_class` must not be empty: a rewrite
+    /// would inherit the class of the source otherwise. `request_options` override the retry policy of this storage.
+    /// Returns false if the requests of this storage do not go to `endpoint`, or the service refuses the copy to these
+    /// credentials.
     bool tryCopyObjectBetweenBuckets(
+        const String & endpoint,
         const String & src_bucket,
         const String & src_key,
         const String & dest_bucket,
@@ -115,7 +124,8 @@ public:
         size_t size,
         const String & storage_class,
         const std::optional<ObjectAttributes> & attributes,
-        const BlobStorageLogWriterPtr & blob_storage_log) const;
+        const BlobStorageLogWriterPtr & blob_storage_log,
+        const google::cloud::Options & request_options) const;
 
     void shutdown() override { }
     void startup() override { }

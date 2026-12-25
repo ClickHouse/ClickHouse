@@ -726,4 +726,12 @@ private:
 
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 
+/// The innermost object storage under all decorators (see `getUnderlying`), or `object_storage` itself.
+inline ObjectStoragePtr getInnermostObjectStorage(ObjectStoragePtr object_storage)
+{
+    while (auto underlying = object_storage->getUnderlying())
+        object_storage = std::move(underlying);
+    return object_storage;
+}
+
 }

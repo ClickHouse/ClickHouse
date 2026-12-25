@@ -5,6 +5,7 @@
 #if USE_GOOGLE_CLOUD
 
 #include <base/types.h>
+#include <google/cloud/options.h>
 #include <google/cloud/status.h>
 
 #include <optional>
@@ -14,6 +15,17 @@ namespace DB
 
 /// True if the status denotes a missing object (HTTP 404 / gRPC NOT_FOUND).
 bool isGCSNotFoundError(const google::cloud::Status & status);
+
+/// True if the service refused a request to these credentials, rather than failed to serve it. `kInvalidArgument` is the
+/// answer when a bucket needs something the client does not send, e.g. a project to bill for a "requester pays" bucket.
+/// `copyS3File` treats the same errors the same way.
+bool isGCSRefusal(const google::cloud::Status & status);
+
+/// Per-call options of a request that retries up to `max_attempts` times with an exponential backoff between
+/// `initial_backoff_ms` and `max_backoff_ms`, and stops retrying once the query of the current thread is cancelled
+/// (unlike the retry loop of the SDK itself, which does not see cancellation). For the requests of `BACKUP` and `RESTORE`,
+/// which must ride out the same transient errors as the S3 client of the backup.
+google::cloud::Options makeGCSRetryOptions(UInt64 max_attempts, UInt64 initial_backoff_ms, UInt64 max_backoff_ms);
 
 /// Translate a failed google-cloud-cpp Status into a ClickHouse exception (GOOGLE_CLOUD_ERROR).
 /// `context` is appended for diagnostics (e.g. "while reading 'key' in bucket 'b'").

@@ -10,10 +10,28 @@ backup with encryption header: BACKUP_CREATED
     server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
 backup, allow_s3_native_copy = 0: BACKUP_CREATED
     server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+backup to another endpoint: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+backup of an encrypted disk: BACKUP_CREATED
+    server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+restore to an encrypted disk: RESTORED
+    server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+backup of a doubly encrypted disk: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+restore to a doubly encrypted disk: RESTORED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+backup of a doubly encrypted disk without server-side copy: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+restore it to a doubly encrypted disk: RESTORED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
 backup to a bucket the disk cannot access: BACKUP_CREATED
     server-side copies: no, refused: yes, data files downloaded: 1, uploaded: 1
 restore from a bucket the disk cannot access: RESTORED
     server-side copies: no, refused: yes, data files downloaded: 1, uploaded: 1
 restore with credentials that cannot read the data: S3_ERROR
 the restored tables are equal to the original one:
-1	1
+restored	1
+restored_through_buffers	1
+restored_encrypted	1
+restored_nested	1
+restored_nested_streamed	1

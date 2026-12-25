@@ -13,6 +13,9 @@
 #include <IO/S3/S3Capabilities.h>
 
 #include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -36,6 +39,22 @@ private:
     mutable std::mutex clients_mutex;
     /// Disk name to client entry;
     std::unordered_map<std::string, Entry> clients TSA_GUARDED_BY(clients_mutex);
+};
+
+/// What the server-side copies between a backup and a disk on the native Google Cloud Storage client need beside the S3
+/// settings of the backup: the retry settings of the backup, which the requests of the disk client get instead of its own,
+/// and the default storage classes of the destination buckets, looked up once per backup instead of once per file.
+struct GCSNativeCopyState
+{
+    explicit GCSNativeCopyState(const ContextPtr & context);
+
+    UInt64 retry_attempts = 0;
+    UInt64 retry_initial_backoff_ms = 0;
+    UInt64 retry_max_backoff_ms = 0;
+
+    std::mutex mutex;
+    /// The name of the disk whose credentials looked it up, and the bucket, to the storage class, or null if it cannot be told.
+    std::map<std::pair<String, String>, std::optional<String>> default_storage_classes TSA_GUARDED_BY(mutex);
 };
 
 /// Represents a backup stored to AWS S3.
@@ -87,6 +106,7 @@ private:
     S3Settings s3_settings;
     std::shared_ptr<S3::Client> client;
     S3BackupDiskClientFactory disk_client_factory;
+    GCSNativeCopyState gcs_native_copy_state;
 };
 
 
@@ -157,6 +177,7 @@ private:
     std::shared_ptr<S3::Client> client;
     S3Capabilities s3_capabilities;
     S3BackupDiskClientFactory disk_client_factory;
+    GCSNativeCopyState gcs_native_copy_state;
     BlobStorageLogWriterPtr blob_storage_log;
 };
 
