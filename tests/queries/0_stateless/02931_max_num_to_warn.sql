@@ -1,4 +1,5 @@
--- Tags: no-parallel, zookeeper, no-flaky-check
+-- Tags: no-parallel, zookeeper, no-flaky-check, no-shared-merge-tree
+-- no-shared-merge-tree: `max_replicated_table_num_to_warn` counts `ReplicatedMergeTree` tables only, so the replicated warning is not raised when they are replaced with `SharedMergeTree`.
 
 DROP DATABASE IF EXISTS test_max_num_to_warn_02931;
 DROP DATABASE IF EXISTS test_max_num_to_warn_1;
