@@ -10,12 +10,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <base/find_symbols.h>
-
-#include <absl/container/inlined_vector.h>
 
 #include <array>
 #include <cstring>
@@ -767,7 +766,6 @@ private:
         return countBytesInFilter(null_map, row_begin, row_end) * min_rows_per_null > row_end - row_begin;
     }
 
-    /// Not inlined, so that the row loops are compiled as in IAggregateFunctionHelper.
     template <bool places_are_non_null>
     NO_INLINE void addBatchRowByRow(
         size_t row_begin,
@@ -778,12 +776,22 @@ private:
         Arena * arena,
         ssize_t if_argument_pos) const
     {
-        if constexpr (places_are_non_null)
-            IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatchWithNonNullPlaces(
-                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
-        else
-            IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatch(
-                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
+        const IColumn * nested_column = &column->getNestedColumn();
+        auto null_map_data = column->tryGetNullMapData();
+        const UInt8 * null_map = null_map_data ? null_map_data->data() : nullptr;
+        const UInt8 * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
+        const IAggregateFunction & nested = *this->nested_function;
+
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if ((flags && !flags[i]) || (!places_are_non_null && !places[i]) || (null_map && null_map[i]))
+                continue;
+
+            AggregateDataPtr place = places[i] + place_offset;
+            this->setFlag(place);
+            nested.add(this->nestedPlace(place), &nested_column, i, arena);
+        }
     }
 
     template <typename Func>
@@ -1144,7 +1152,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         /// This container stores the columns we really pass to the nested function.
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
 
         for (size_t i = 0; i < number_of_arguments; ++i)
         {
@@ -1231,7 +1239,7 @@ public:
     {
         /// We are going to merge all the flags into a single one to be able to call the nested batching functions
         VectorWithMemoryTracking<const UInt8 *> nullable_filters;
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
 
         std::unique_ptr<UInt8[]> final_flags;
         const UInt8 * final_flags_ptr = nullptr;
@@ -1421,8 +1429,8 @@ private:
         if (row_begin >= row_end)
             return;
 
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
-        absl::InlinedVector<const UInt8 *, 5> null_maps;
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const UInt8 *, 5> null_maps;
         for (size_t i = 0; i < number_of_arguments; ++i)
         {
             if (is_nullable[i])

@@ -190,6 +190,18 @@ function restore_keeper_feature_flags()
         sudo sed -i "/<feature_flags>/,/<\/feature_flags>/s|<${flag%=*}>[01]</${flag%=*}>|<${flag%=*}>${flag#*=}</${flag%=*}>|" \
             /etc/clickhouse-server/config.d/keeper_port.xml
     done
+
+    # A feature flag that the previous release does not know is not in its config (see `remove_keeper_config` in
+    # tests/config/install.sh), so the upgraded server does not get it either: a new feature flag is enabled when
+    # all servers of the Keeper cluster are upgraded, not by the upgrade itself.
+    local name
+    for flag in $(read_keeper_feature_flags); do
+        name=${flag%=*}
+        if [[ " $1 " != *" $name="* ]]; then
+            sudo sed -i "/<feature_flags>/,/<\/feature_flags>/{/<$name>[01]<\/$name>/d}" \
+                /etc/clickhouse-server/config.d/keeper_port.xml
+        fi
+    done
 }
 
 keeper_feature_flags=$(read_keeper_feature_flags)
@@ -287,6 +299,15 @@ fi
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 
+# The previous release's copy of `05443_elasticsearch_query_function` detaches `es_query_persisted_collection`, which uses a named
+# collection, without `PERMANENTLY`, so an interrupted run leaves it detached and its cleanup drops the collection. Mark every leftover of
+# the table detached permanently, except in a `Replicated` database as above, as the test does on master. The copies of 27.1 do it.
+if previous_release_at_most 26.12 "the permanent detach of the table of 05443 that uses its named collection"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name es_query_persisted_collection.sql \
+        -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
+fi
+
 # The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
 # `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
 # server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
@@ -295,6 +316,16 @@ if previous_release_at_most 26.12 "the named collections of the databases that 0
 then
     grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
         | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
+
+# The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
+# (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
+# table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
+# release's tests leave detached permanently, except in a `Replicated` database as above.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
+        | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 fi
 
 detached_objects=unknown
@@ -714,6 +745,52 @@ fi
 [ -s /test_output/undropped_row_policy_errors.txt ] || rm -f /test_output/undropped_row_policy_errors.txt
 [ -s /test_output/unreadable_row_policy_tables.txt ] || rm -f /test_output/unreadable_row_policy_tables.txt
 
+# The new server refuses to load a table whose dynamic disk uses `include`, `from_env` or `from_zk`
+# (https://github.com/ClickHouse/ClickHouse/pull/139731), and the previous release's
+# `05495_custom_disk_identity_across_credentials_setting` never drops its `t_named`, `t_named_2` and `t_unnamed` on
+# such a disk. Detach them permanently through the old server, which in a `Replicated` database also removes them
+# from Keeper. They are found in the metadata files, because `system.tables` hides the arguments of a disk.
+# The previous release 26.12 or newer has no 05495.
+if previous_release_at_most 26.11 "the permanent detach of the leftover tables of 05495"
+then
+    echo "Detach permanently the leftover tables of 05495, whose dynamic disk the new server refuses"
+    dynamic_disk_tables=$(find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
+        \( -name t_named.sql -o -name t_named_2.sql -o -name t_unnamed.sql \) \
+        -exec grep -lsE "common_key_prefix_for_azure( = |, )'from_env PATH'" {} + \
+        | sed 's|^/var/lib/clickhouse/metadata/||' | paste -sd ' ') ||:
+    if [ -n "$dynamic_disk_tables" ]
+    then
+        encoded_dynamic_disk_tables=$(timeout 1m clickhouse-client --param_files="$dynamic_disk_tables" --query "
+            SELECT
+                base64Encode(decodeURLComponent(splitByChar('/', file)[1])),
+                base64Encode(decodeURLComponent(replaceRegexpOne(splitByChar('/', file)[2], '\\\\.sql\$', '')))
+            FROM (SELECT arrayJoin(splitByChar(' ', {files:String})) AS file)
+            FORMAT TSV" 2>> /test_output/undetached_dynamic_disk_tables.txt) ||:
+
+        while IFS=$'\t' read -r encoded_database encoded_table
+        do
+            [ -n "$encoded_database" ] || continue
+            timeout 5m clickhouse-client \
+                --param_database="$(base64 -d <<< "$encoded_database")" \
+                --param_table="$(base64 -d <<< "$encoded_table")" \
+                --query "DETACH TABLE {database:Identifier}.{table:Identifier} PERMANENTLY" \
+                2>> /test_output/undetached_dynamic_disk_tables.txt ||:
+        done <<< "$encoded_dynamic_disk_tables"
+
+        for dynamic_disk_table in $dynamic_disk_tables
+        do
+            [ -e "/var/lib/clickhouse/metadata/$dynamic_disk_table.detached" ] \
+                || echo "$dynamic_disk_table is not detached permanently" >> /test_output/undetached_dynamic_disk_tables.txt
+        done
+    fi
+
+    if [ -s /test_output/undetached_dynamic_disk_tables.txt ]
+    then
+        printf "Cannot detach permanently the leftover tables of 05495 (see undetached_dynamic_disk_tables.txt)$FAIL%s\n" "$(head_escaped /test_output/undetached_dynamic_disk_tables.txt)" >> /test_output/test_results.tsv
+    fi
+    [ -s /test_output/undetached_dynamic_disk_tables.txt ] || rm -f /test_output/undetached_dynamic_disk_tables.txt
+fi
+
 # The errors that the previous release logs after this restart are the reference of the error scan at the end, so
 # this restart comes after every step that changes the state the upgraded server loads. Only the mutation below is
 # submitted after it, because a restart lifts its `SYSTEM STOP MERGES`. 60 s, as for the upgraded server.
@@ -911,28 +988,7 @@ echo "<clickhouse>
 
 cat /etc/clickhouse-server/users.d/compatibility.xml
 
-# List of allowed reasons why the server cannot start up
-# ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
-# 1. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
-#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
-#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
-#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
-#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
-#    previous release is 26.12 or newer: its tests do not create such tables.
-check_allow_list() {
-    local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q --text \
-        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
-        "$log"
-    then
-        # cleanup errors
-        echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
-        # Finishing tests because following checks would fail
-        exit 0
-    fi
-}
-
-start_server || check_allow_list || (echo "Failed to start server" && exit 1)
+start_server || (echo "Failed to start server" && exit 1)
 
 clickhouse-client --receive_timeout 30 --query "SELECT 'Server successfully started', 'OK', NULL, ''" >> /test_output/test_results.tsv \
     || (rg --text "<Error>.*Application" /var/log/clickhouse-server/clickhouse-server.log > /test_output/application_errors.txt \
@@ -1244,7 +1300,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
-    | grep -av -e "<Error> test_[a-z0-9_]*\.keys_\(wide\|compact_marks\|compact_nomarks\) ([0-9a-f-]*): Table definition is incorrect\. Column 'json JSON(SHARED .* has two streams (json\.object_typed_shared_data\.paths\.a%2Eb and json\.object_typed_shared_data\.paths\.a%2Eb) with collision in file name" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.keys_\(wide\|compact_marks\|compact_nomarks\)\( ([0-9a-f-]*)\)\?: Table definition is incorrect\. Column 'json JSON(SHARED .* has two streams (json\.object_typed_shared_data\.paths\.a%2Eb and json\.object_typed_shared_data\.paths\.a%2Eb) with collision in file name" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ] \
