@@ -144,6 +144,8 @@ namespace FailPoints
 {
     extern const char mt_mutate_task_pause_in_prepare[];
     extern const char mt_mutate_task_pause_after_ttl_mode_selection[];
+    extern const char mt_mutate_task_pause_after_pipeline_cancel_hook[];
+    extern const char mt_mutate_task_pause_in_pipeline_cancel_hook[];
     extern const char mutate_task_random_sleep_in_prepare[];
     extern const char merge_task_projection_stage_pause[];
     extern const char mt_mutate_task_can_skip_conversion_to_nullable_force_null_column_desc[];
@@ -3133,7 +3135,7 @@ static void finalizeMutatedPart(
 
 }
 
-struct MutationContext : public std::enable_shared_from_this<MutationContext>
+struct MutationContext
 {
     MergeTreeData * data{};
     MergeTreeDataMergerMutator * mutator{};
@@ -3142,12 +3144,12 @@ struct MutationContext : public std::enable_shared_from_this<MutationContext>
     MergeListEntry * mutate_entry{};
     /// The `PipelineCancelState` this context registered its cancellation hook with, kept as a
     /// `shared_ptr` so the teardown helpers (`clearPipelineCancelHook`, `resetMutatingPipeline`,
-    /// `cancelMutatingExecutor`) do not depend on the merge list entry still being alive: the raw
-    /// `mutate_entry` generally outlives the context, but a concurrent teardown can destroy the entry
-    /// while this context runs its destructor on the cancellation thread. Holding the state directly
-    /// makes the entry lifetime non-load-bearing. Initialized once in the `MutateTask` constructor
-    /// (before the task becomes externally cancellable), so the member is never written or read from
-    /// two threads without synchronization.
+    /// `cancelMutatingExecutor`) do not depend on the merge list entry still being alive. Holding the
+    /// state directly makes the entry lifetime non-load-bearing. The hook captures only this state,
+    /// never the context, so a delayed cancellation callback cannot extend the context lifetime past
+    /// the owning task and its table lock. Initialized once in the `MutateTask` constructor (before
+    /// the task becomes externally cancellable), so the member is never written or read from two
+    /// threads without synchronization.
     PipelineCancelStatePtr cancel_state;
 
     LoggerPtr log{getLogger("MutateTask")};
@@ -3276,24 +3278,28 @@ struct MutationContext : public std::enable_shared_from_this<MutationContext>
 
     /// Register a hook that cancels the running mutation pipeline when the merge list entry
     /// is cancelled (e.g. KILL MUTATION). The hook captures the cancel state by value (not the
-    /// merge list entry), so it can be invoked from another thread even after the entry has been
-    /// destroyed, and it locks only the state's own mutex. The context is captured weakly to avoid
-    /// a reference cycle: the context owns a reference to the merge list entry, so capturing it
-    /// strongly would keep the entry alive forever even after the hook has served its purpose.
-    /// Uses the context's own `cancel_state` copy (initialized in the constructor), which is never
-    /// written again, so `cancel_state` observes the state without any synchronization.
+    /// context or the merge list entry), so it can be invoked from another thread even after the
+    /// task and its table have been destroyed, and it locks only the state's own mutex. The
+    /// executor is reached through `state->cancel_executor`, which `resetMutatingPipeline()`
+    /// clears under the same mutex before destroying the executor. Uses the context's own
+    /// `cancel_state` copy (initialized in the constructor), which is never written again, so
+    /// `cancel_state` observes the state without any synchronization.
     void setPipelineCancelHook()
     {
         auto state = cancel_state;
-        std::lock_guard lock{state->mutex};
-        state->hook = [state, weak_ctx = weak_from_this()]()
         {
-            /// `cancel_state` (set together with the captured `state`) keeps `state` alive while the
-            /// context it belongs to is alive; `cancelMutatingExecutor` locks `state->mutex`, so access
-            /// to the executor is guarded against the teardown in `resetMutatingPipeline()`.
-            if (auto ctx = weak_ctx.lock())
-                ctx->cancelMutatingExecutor();
-        };
+            std::lock_guard lock{state->mutex};
+            chassert(mutating_executor);
+            state->cancel_executor = [executor = mutating_executor.get()] { executor->cancel(); };
+            state->hook = [state]()
+            {
+                FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_in_pipeline_cancel_hook);
+                std::lock_guard hook_lock{state->mutex};
+                if (state->cancel_executor)
+                    state->cancel_executor();
+            };
+        }
+        FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_after_pipeline_cancel_hook);
     }
 
     void clearPipelineCancelHook() const
@@ -3302,6 +3308,7 @@ struct MutationContext : public std::enable_shared_from_this<MutationContext>
         {
             std::lock_guard lock{cancel_state->mutex};
             cancel_state->hook = {};
+            cancel_state->cancel_executor = {};
         }
     }
 
@@ -3313,6 +3320,7 @@ struct MutationContext : public std::enable_shared_from_this<MutationContext>
         if (cancel_state)
         {
             std::lock_guard lock{cancel_state->mutex};
+            cancel_state->cancel_executor = {};
             mutating_executor.reset();
             mutating_pipeline.reset();
         }
@@ -3334,13 +3342,14 @@ struct MutationContext : public std::enable_shared_from_this<MutationContext>
     }
 
     /// The hook installed in `setPipelineCancelHook` captures the `PipelineCancelState` by value
-    /// (so it can outlive the merge list entry and be invoked from another thread); because the hook
-    /// is stored inside that very state, it forms a reference cycle. On the success path the cycle is
-    /// broken by `finalize()` clearing the hook, but on the cancel/kill/shutdown paths it is not, and
-    /// the whole object graph (state, merge list entry, this context) leaks. This destructor clears
-    /// the hook and releases the pipeline on every teardown path, using the context's own
-    /// `cancel_state` member rather than the raw `mutate_entry`, so it stays safe even when a
-    /// concurrent teardown has already destroyed the entry.
+    /// (so it can outlive the task and be invoked from another thread); because the hook is stored
+    /// inside that very state, it forms a reference cycle. On the success path the cycle is broken
+    /// by `finalize()` clearing the hook, but on the cancel/kill/shutdown paths it is not, and the
+    /// state would leak. This destructor clears the hook and releases the pipeline on every teardown
+    /// path, using the context's own `cancel_state` member rather than the raw `mutate_entry`, so it
+    /// stays safe even when a concurrent teardown has already destroyed the entry. It must run while
+    /// the owning task still holds its table lock (the task destroys its context before releasing
+    /// that lock), because `temporary_directory_lock` borrows the table.
     ~MutationContext()
     {
         clearPipelineCancelHook();

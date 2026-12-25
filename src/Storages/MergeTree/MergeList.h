@@ -88,6 +88,11 @@ struct PipelineCancelState
 {
     mutable std::mutex mutex;
     std::function<void()> hook;
+    /// Cancels the pipeline executor published by the owning task. Guarded by `mutex` and cleared
+    /// before the executor is destroyed. The hook captures only this state (never the owning task
+    /// context), so a cancellation callback that outlives the task never promotes the context or
+    /// accesses its borrowed table state.
+    std::function<void()> cancel_executor;
 };
 using PipelineCancelStatePtr = std::shared_ptr<PipelineCancelState>;
 
