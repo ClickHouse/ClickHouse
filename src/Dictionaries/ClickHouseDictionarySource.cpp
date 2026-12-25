@@ -142,7 +142,7 @@ BlockIO ClickHouseDictionarySource::loadIds(const VectorWithMemoryTracking<UInt6
 
 BlockIO ClickHouseDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
-    String query = query_builder->composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::IN_WITH_TUPLES);
+    String query = query_builder->composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::CLICKHOUSE_IN_WITH_TUPLES);
     return createStreamForQuery(query);
 }
 
@@ -260,7 +260,7 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
         /// a part of its definition like the `WHERE` of its source. A definer who is not allowed to change one makes the
         /// query fail: clamping it away would load other rows than the dictionary defines.
         const auto & settings_of_dictionary = context->getSettingsRef();
-        for (const auto * name : {"additional_table_filters", "url_base", "s3_base"})
+        for (const auto * name : {"additional_table_filters", "additional_result_filter", "url_base", "s3_base"})
         {
             if (!settings_of_dictionary.isChanged(name))
                 continue;
@@ -597,7 +597,7 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 
 `SQL SECURITY INVOKER` is not supported: the data of a dictionary is loaded once and is shared by all its readers. Use `CREATE OR REPLACE DICTIONARY` to change the clause.
 
-The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exceptions are `additional_table_filters`, `url_base` and `s3_base`. If the definer is not allowed to change one of them, the dictionary fails to load. Otherwise it would load rows that its filters exclude, or read a source other than the one its definition names.
+The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exceptions are `additional_table_filters`, `additional_result_filter`, `url_base` and `s3_base`. If the definer is not allowed to change one of them, the dictionary fails to load. Otherwise it would load rows that its filters exclude, or read a source other than the one its definition names.
 
 If the clause is omitted, the result depends on the [`dictionaries_without_credentials_use_sql_security`](/reference/settings/server-settings/settings/access-control#access_control_improvements) setting in the `access_control_improvements` section of the server configuration:
 
@@ -606,7 +606,7 @@ If the clause is omitted, the result depends on the [`dictionaries_without_crede
 
 A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup. If the dictionary exists already, `RESTORE` accepts it with this clause, but not with another definer or with `SQL SECURITY NONE`, unless `allow_different_table_def` is set.
 
-The exception is `RESTORE ... ON CLUSTER`. Its hosts run the query without that user, unless `ON CLUSTER` queries are executed as their initiator (the `distributed_ddl_use_initial_user_and_roles` server setting with `distributed_ddl_entry_format_version` 8 or higher), so they restore such a dictionary as it is in the backup: without the clause, reading as the `default` user.
+The exception is `RESTORE ... ON CLUSTER`. Its hosts run the query without that user, unless `ON CLUSTER` queries are executed as their initiator (the `distributed_ddl_use_initial_user_and_roles` server setting; before version 27.1, also `distributed_ddl_entry_format_version` 8 or higher), so they restore such a dictionary as it is in the backup: without the clause, reading as the `default` user.
 
 The clause can be specified only for a ClickHouse source that reads from the same server and has no `user` and `password`, neither in the definition nor in its named collection. Otherwise `CREATE DICTIONARY` fails with a `BAD_ARGUMENTS` error, and the setting does not add the clause: such a source authenticates as before.
 
