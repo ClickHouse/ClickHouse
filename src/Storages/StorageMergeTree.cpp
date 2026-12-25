@@ -1715,55 +1715,62 @@ void StorageMergeTree::alter(
 
 
 /// While exists, marks parts as 'currently_merging_mutating_parts' and reserves free space on filesystem.
+/// Does neither if the space for the result of a merge cannot be reserved.
 CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
     FutureMergedMutatedPartPtr future_part_,
     size_t total_size,
     StorageMergeTree & storage_,
-    const StorageMetadataPtr & metadata_snapshot,
-    bool is_mutation)
+    const StorageMetadataPtr & metadata_snapshot)
     : future_part(future_part_), storage(storage_)
 {
     /// Assume mutex is already locked, because this method is called from mergeTask.
 
-    /// if we mutate part, than we should reserve space on the same disk, because mutations possible can create hardlinks
-    if (is_mutation)
+    IMergeTreeDataPart::TTLInfos ttl_infos;
+    size_t max_volume_index = 0;
+    for (auto & part_ptr : future_part->parts)
     {
-        reserved_space = StorageMergeTree::tryReserveSpace(total_size, future_part->parts[0]->getDataPartStorage());
+        ttl_infos.update(part_ptr->ttl_infos);
+        auto disk_name = part_ptr->getDataPartStorage().getDiskName();
+        size_t volume_index = storage.getStoragePolicy()->getVolumeIndexByDiskName(disk_name);
+        max_volume_index = std::max(max_volume_index, volume_index);
     }
-    else
-    {
-        IMergeTreeDataPart::TTLInfos ttl_infos;
-        size_t max_volume_index = 0;
-        for (auto & part_ptr : future_part->parts)
-        {
-            ttl_infos.update(part_ptr->ttl_infos);
-            auto disk_name = part_ptr->getDataPartStorage().getDiskName();
-            size_t volume_index = storage.getStoragePolicy()->getVolumeIndexByDiskName(disk_name);
-            max_volume_index = std::max(max_volume_index, volume_index);
-        }
 
-        reserved_space = storage.balancedReservation(
-            metadata_snapshot,
-            total_size,
-            max_volume_index,
-            future_part->name,
-            future_part->part_info,
-            future_part->parts,
-            &tagger,
-            &ttl_infos);
+    reserved_space = storage.balancedReservation(
+        metadata_snapshot,
+        total_size,
+        max_volume_index,
+        future_part->name,
+        future_part->part_info,
+        future_part->parts,
+        &tagger,
+        &ttl_infos);
 
-        if (!reserved_space)
-            reserved_space
-                = storage.tryReserveSpacePreferringTTLRules(metadata_snapshot, total_size, ttl_infos, time(nullptr), max_volume_index);
-    }
+    if (!reserved_space)
+        reserved_space
+            = storage.tryReserveSpacePreferringTTLRules(metadata_snapshot, total_size, ttl_infos, time(nullptr), max_volume_index);
 
     if (!reserved_space)
     {
-        if (is_mutation)
-            throw Exception(ErrorCodes::NOT_ENOUGH_SPACE, "Not enough space for mutating part '{}'", future_part->parts[0]->name);
-        throw Exception(ErrorCodes::NOT_ENOUGH_SPACE, "Not enough space for merging parts");
+        /// The parts are not tagged, so there is nothing to finalize. Besides, `finalize` would lock the mutex that is already locked.
+        finalized = true;
+        return;
     }
 
+    tagParts(/*is_mutation=*/ false);
+}
+
+CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
+    FutureMergedMutatedPartPtr future_part_, ReservationSharedPtr reservation, StorageMergeTree & storage_)
+    : future_part(future_part_), reserved_space(std::move(reservation)), storage(storage_)
+{
+    /// Assume mutex is already locked, because this method is called from mergeTask.
+    chassert(reserved_space);
+
+    tagParts(/*is_mutation=*/ true);
+}
+
+void CurrentlyMergingPartsTagger::tagParts(bool is_mutation)
+{
     future_part->updatePath(storage, reserved_space.get());
 
     for (const auto & part : future_part->parts)
@@ -2905,15 +2912,25 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         if (isTTLMergeType(future_part->merge_type))
             ttl_merge_slot = MergeList::TTLMergeSlot(getContext()->getMergeList());
 
-        /// Test hook: a selected merge that fails before it starts, as when the parts cannot be
-        /// tagged or the disk space for the result cannot be reserved.
+        /// Test hook: a selected merge that fails before it starts, as when the parts cannot be tagged.
         fiu_do_on(FailPoints::mt_fail_selected_merge_before_start_once,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
         });
 
         uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
-        auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot, false);
+        auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot);
+
+        /// The merge is selected by the free space of the disk that has the most of it, but the result usually has to be written
+        /// to the volume of the source parts or to a later one. If there is no space there, do not throw an exception,
+        /// otherwise the background job would never get to the selection of mutations.
+        if (!tagger->reserved_space)
+            return std::unexpected(SelectMergeFailure{
+                .reason = SelectMergeFailure::Reason::NOT_ENOUGH_SPACE,
+                .explanation = PreformattedMessage::create(
+                    "Not enough space for merging parts from {} to {}, the estimated size of the result is {}",
+                    future_part->parts.front()->name, future_part->parts.back()->name, ReadableSize(needed_disk_space)),
+            });
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
@@ -3191,6 +3208,11 @@ bool StorageMergeTree::merge(
         if (!merge_select_result.has_value())
         {
             auto error = std::move(merge_select_result.error());
+
+            /// Unlike a background merge, `OPTIMIZE` reports the lack of space to the user.
+            if (error.reason == SelectMergeFailure::Reason::NOT_ENOUGH_SPACE)
+                throw Exception(std::move(error.explanation), ErrorCodes::NOT_ENOUGH_SPACE);
+
             out_disable_reason = std::move(error.explanation);
 
             /// If there is nothing to merge then we treat this merge as successful (needed for optimize final optimization).
@@ -3270,7 +3292,9 @@ bool StorageMergeTree::partIsAssignedToBackgroundOperation(const DataPartPtr & p
 }
 
 MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
-    const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & /* disable_reason */, TableLockHolder & /* table_lock_holder */,
+    const StorageMetadataPtr & /* metadata_snapshot */,
+    PreformattedMessage & /* disable_reason */,
+    TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/)
 {
     current_parts_postpone_reasons.clear();
@@ -3333,6 +3357,10 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     std::unordered_map<String, std::set<Int64>> patch_versions_by_partition;
     for (const auto & patch : getPatchPartsVectorForInternalUsage())
         patch_versions_by_partition[patch->info.getOriginalPartitionId()].insert(patch->info.getDataVersion());
+
+    /// The smallest space that could not be reserved on each disk. A full disk can hold thousands of parts, and an attempt
+    /// to reserve space is a system call and a log message under the mutex, so do not repeat it for each of them.
+    UnorderedMapWithMemoryTracking<String, UInt64> refused_space_by_disk;
 
     for (const auto & part : getDataPartsVectorForInternalUsage())
     {
@@ -3454,6 +3482,34 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
                 current_parts_postpone_reasons[part->name] = PostponeReasons::VERSION_NOT_VISIBLE;
                 continue;
             }
+        }
+
+        /// `max_source_part_size` is computed for the disk with the most free space, but the result of a mutation has to be written
+        /// to the disk of the source part. If the space cannot be reserved there, put the part aside. Do not throw an exception,
+        /// otherwise the parts after this one would never be mutated. Do it before evaluating the commands, which is expensive.
+        const String disk_name = part->getDataPartStorage().getDiskName();
+        const UInt64 needed_disk_space = CompactionStatistics::estimateNeededDiskSpace({part}, false);
+        ReservationSharedPtr reservation;
+
+        if (auto it = refused_space_by_disk.find(disk_name); it == refused_space_by_disk.end() || needed_disk_space < it->second)
+        {
+            reservation = tryReserveSpace(needed_disk_space, part->getDataPartStorage());
+            if (!reservation)
+            {
+                LOG_WARNING(
+                    LogFrequencyLimiter(log.load(), 300),
+                    "Cannot reserve space on disk {} to mutate part {} of size {}. Will not mutate such parts yet",
+                    disk_name,
+                    part->name,
+                    ReadableSize(part->getBytesOnDisk()));
+                refused_space_by_disk[disk_name] = needed_disk_space;
+            }
+        }
+
+        if (!reservation)
+        {
+            current_parts_postpone_reasons[part->name] = PostponeReasons::CANNOT_RESERVE_SPACE;
+            continue;
         }
 
         const std::set<Int64> * patch_versions = nullptr;
@@ -3596,7 +3652,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             future_part->name = part->getNewName(new_part_info);
             future_part->part_format = part->getFormat();
 
-            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpace({part}, false), *this, metadata_snapshot, true);
+            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, std::move(reservation), *this);
             return std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), commands, txn, mutation_ids);
         }
     }
@@ -3692,6 +3748,8 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         {
             if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
+            else if (merge_select_result.error().reason == SelectMergeFailure::Reason::NOT_ENOUGH_SPACE)
+                LOG_WARNING(LogFrequencyLimiter(log.load(), 300), "Cannot start merge: {}", merge_select_result.error().explanation.text);
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
         }

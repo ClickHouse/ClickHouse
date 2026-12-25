@@ -1,0 +1,10 @@
+1	cold	10
+2	hot	1
+No space on the cold disk
+1	0	10
+2	1	1
+0	10	['Cannot reserve space on the disk of the part']
+There is space again
+1	10	10
+2	1	1
+1	0	{}
