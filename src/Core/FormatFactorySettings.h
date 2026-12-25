@@ -446,7 +446,7 @@ The `PCAP` input format stops filling a block once the packet bytes it stores re
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
     DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
-Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `NULL` for the counts and the times of such a file, and empty arrays. If the setting is disabled, such a file causes an exception.
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
 )", 0, \
         {"27.1", false, false, "New setting: read an `MCAP` file that is truncated."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(

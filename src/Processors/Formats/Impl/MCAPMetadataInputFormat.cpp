@@ -10,6 +10,7 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -36,6 +37,7 @@ enum MCAPMetadataColumn : size_t
 {
     COL_PROFILE,
     COL_LIBRARY,
+    COL_IS_TRUNCATED,
     COL_NUM_MESSAGES,
     COL_NUM_CHUNKS,
     COL_MESSAGE_START_TIME,
@@ -72,6 +74,7 @@ const NamesAndTypes & getHeaderForMCAPMetadata()
         NamesAndTypes res(magic_enum::enum_count<MCAPMetadataColumn>());
         res[COL_PROFILE] = {"profile", string};
         res[COL_LIBRARY] = {"library", string};
+        res[COL_IS_TRUNCATED] = {"is_truncated", DataTypeFactory::instance().get("Bool")};
         res[COL_NUM_MESSAGES] = {"num_messages", nullable(uint64)};
         res[COL_NUM_CHUNKS] = {"num_chunks", nullable(make_intrusive<DataTypeUInt32>())};
         res[COL_MESSAGE_START_TIME] = {"message_start_time", nullable(time)};
@@ -238,6 +241,9 @@ void insertValue(IColumn & to, MCAPMetadataColumn column, MCAPFile & file, const
         case COL_LIBRARY:
             to.insert(toField(readHeader(file).library));
             break;
+        case COL_IS_TRUNCATED:
+            to.insert(summary.is_file_truncated);
+            break;
         case COL_NUM_MESSAGES:
             to.insert(statistics ? Field(statistics->message_count) : Field());
             break;
@@ -364,6 +370,7 @@ The input must support seek, for example a local file, an object in an object st
 
 - `profile` (`String`) - conventions that the writer follows, for example `ros2`
 - `library` (`String`) - name and version of the library that wrote the file
+- `is_truncated` (`Bool`) - whether the file has no end, for example because the recording was interrupted. Such a file causes an exception if the setting `input_format_mcap_allow_truncated_file` is disabled
 - `num_messages` (`Nullable(UInt64)`) - number of messages
 - `num_chunks` (`Nullable(UInt32)`) - number of chunks
 - `message_start_time`, `message_end_time` (`Nullable(DateTime64(9))`) - time when the first and the last message were recorded, `NULL` if there are no messages
@@ -475,7 +482,7 @@ LEFT ARRAY JOIN channels AS channel;
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its counts and times are `NULL` and its arrays are empty. If the setting is disabled, such a file causes an exception. | `false` |
+| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its `is_truncated` is `true`, its counts and times are `NULL`, and its arrays are empty. If the setting is disabled, such a file causes an exception. | `false` |
 )DOCS_MD"});
 }
 

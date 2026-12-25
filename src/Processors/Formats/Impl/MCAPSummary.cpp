@@ -136,7 +136,8 @@ bool isTruncated(MCAPFile & file)
 MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_truncated_file)
 {
     MCAPSummary summary;
-    if (isTruncated(file))
+    summary.is_file_truncated = isTruncated(file);
+    if (summary.is_file_truncated)
     {
         checkMCAPMagic(file.read({0, std::min<UInt64>(file.size(), mcap_magic.size())}));
         if (!allow_truncated_file)

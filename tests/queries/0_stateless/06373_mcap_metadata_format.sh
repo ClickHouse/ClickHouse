@@ -31,7 +31,7 @@ SELECT topics FROM file('$DATA_DIR/attachments.mcap', MCAPMetadata, 'topics Arra
 for read_method in pread read; do
     echo "--- optional parts of the summary section, storage_file_read_method = $read_method ---"
     $CLICKHOUSE_LOCAL --session_timezone UTC --storage_file_read_method "$read_method" -q "
-    SELECT _file, profile, num_messages, num_chunks, message_start_time, message_end_time,
+    SELECT _file, profile, is_truncated, num_messages, num_chunks, message_start_time, message_end_time,
         schemas.name, channels.topic, channels.num_messages, length(chunks), length(attachments), length(metadata)
     FROM file('$TMP_DIR/valid/*.mcap', MCAPMetadata) ORDER BY _file"
 done
