@@ -573,8 +573,12 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 namespace
 {
 
+/// Collect the names a fresh name must not collide with: short identifiers and alias declarations, e.g. `y_1` in `(1 AS y_1)`.
 void collectShortIdentifierNames(const ASTPtr & ast, std::unordered_set<String> & names)
 {
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(alias);
+
     if (auto * identifier = ast->as<ASTIdentifier>())
     {
         if (identifier->isShort())
