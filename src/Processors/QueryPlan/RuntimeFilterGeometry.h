@@ -8,10 +8,6 @@ struct QueryPlanSerializationSettings;
 class ReadBuffer;
 class WriteBuffer;
 
-/// First plan version that can carry runtime filter exchanges (step version 1 of `BuildRuntimeFilter`),
-/// the `MergeRuntimeFilters` step and the `join_runtime_filter_exact_bytes_limit` plan setting.
-static constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES = 20;
-
 /// Sizing and self-disabling parameters of a runtime filter. Partials merge only when their geometry
 /// matches, and a receiver checks each arrived state against the plan's geometry.
 struct RuntimeFilterGeometry
@@ -32,8 +28,9 @@ struct RuntimeFilterGeometry
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
     static RuntimeFilterGeometry fromSettings(const QueryPlanSerializationSettings & settings);
 
-    void write(WriteBuffer & out) const;
-    static RuntimeFilterGeometry read(ReadBuffer & in);
+    /// The layout in a task follows the task serialization version `task_version` (`DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION`).
+    void write(WriteBuffer & out, UInt64 task_version) const;
+    static RuntimeFilterGeometry read(ReadBuffer & in, UInt64 task_version);
 
     /// Throws if a geometry read from the wire is out of bounds.
     void validateTransported() const;

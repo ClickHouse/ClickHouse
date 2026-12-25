@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/simd.h>
 #include <base/types.h>
 
 #include <Poco/Unicode.h>
@@ -16,7 +17,7 @@
 #    include <immintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #    include <arm_neon.h>
 #endif
 
@@ -84,7 +85,7 @@ public:
         /// Also covers needles longer than the haystack (the loop body never runs).
         if (haystack_size < needle_size + 8)
         {
-            for (const UInt8 * pos = haystack; pos + needle_size <= haystack_end; ++pos)
+            for (const UInt8 * pos = haystack; static_cast<size_t>(haystack_end - pos) >= needle_size; ++pos)
             {
                 sz_cptr_t c = needle;
                 sz_cptr_t p = reinterpret_cast<sz_cptr_t>(pos);
@@ -124,7 +125,7 @@ private:
     static uint8_t lowerASCII(uint8_t c) { return (c >= 'A' && c <= 'Z') ? (c | 0x20) : c; }
     static uint8_t upperASCII(uint8_t c) { return (c >= 'a' && c <= 'z') ? (c & ~0x20) : c; }
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
 #ifdef __AVX2__
     using Vec = __m256i;
     static Vec vecLoad(const void * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
@@ -132,7 +133,7 @@ private:
     static Vec vecOr(Vec a, Vec b) { return _mm256_or_si256(a, b); }
     static int vecMovemask(Vec v) { return _mm256_movemask_epi8(v); }
     static Vec vecSet1(uint8_t v) { return _mm256_set1_epi8(static_cast<int8_t>(v)); }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     using Vec = uint8x16_t;
     static Vec vecLoad(const void * p) { return vld1q_u8(reinterpret_cast<const uint8_t *>(p)); }
     static Vec vecCmpeq(Vec a, Vec b) { return vceqq_u8(a, b); }
@@ -174,7 +175,7 @@ public:
         l = lowerASCII(*needle);
         u = upperASCII(*needle);
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
         patl = vecSet1(l);
         patu = vecSet1(u);
 
@@ -202,8 +203,8 @@ public:
         if (needle == needle_end)
             return true;
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
-        if (pos + N <= haystack_end)
+#if defined(__AVX2__) || CH_SIMD_ARM
+        if (static_cast<size_t>(haystack_end - pos) >= N)
         {
             const auto v_haystack = vecLoad(pos);
             const auto v_against_l = vecCmpeq(v_haystack, cachel);
@@ -272,7 +273,7 @@ public:
         /// Also covers needles longer than the haystack (the loop body never runs).
         if (haystack_size < needle_size + 16)
         {
-            for (const UInt8 * pos = haystack; pos + needle_size <= haystack_end; ++pos)
+            for (const UInt8 * pos = haystack; static_cast<size_t>(haystack_end - pos) >= needle_size; ++pos)
             {
                 if (*pos == l || *pos == u)
                 {
@@ -290,10 +291,11 @@ public:
             return haystack_end;
         }
 
-        while (haystack < haystack_end)
+        const UInt8 * const last_start = haystack_end - needle_size;
+        while (haystack <= last_start)
         {
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
-            if (haystack + N <= haystack_end)
+#if defined(__AVX2__) || CH_SIMD_ARM
+            if (static_cast<size_t>(haystack_end - haystack) >= N)
             {
                 const auto v_haystack = vecLoad(haystack);
                 const auto v_against_l = vecCmpeq(v_haystack, patl);
@@ -310,8 +312,10 @@ public:
 
                 const auto offset = __builtin_ctz(mask);
                 haystack += offset;
+                if (haystack > last_start)
+                    return haystack_end;
 
-                if (haystack + N <= haystack_end)
+                if (static_cast<size_t>(haystack_end - haystack) >= N)
                 {
                     const auto v_haystack_offset = vecLoad(haystack);
                     const auto v_against_l_offset = vecCmpeq(v_haystack_offset, cachel);
@@ -345,9 +349,6 @@ public:
                 }
             }
 #endif
-
-            if (haystack == haystack_end)
-                return haystack_end;
 
             if (*haystack == l || *haystack == u)
             {
@@ -425,11 +426,13 @@ private:
     const uint8_t * const needle;
     const size_t needle_size;
     const uint8_t * const needle_end = needle + needle_size;
+    /// A match covers exactly one haystack code point per needle code point (a needle that is not valid UTF-8 never matches).
+    const size_t needle_code_points;
     bool first_needle_symbol_is_ascii = false;
     uint8_t l = 0;
     uint8_t u = 0;
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
 #ifdef __AVX2__
     using Vec = __m256i;
     static Vec vecLoad(const void * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
@@ -437,7 +440,7 @@ private:
     static Vec vecOr(Vec a, Vec b) { return _mm256_or_si256(a, b); }
     static int vecMovemask(Vec v) { return _mm256_movemask_epi8(v); }
     static Vec vecSet1(uint8_t v) { return _mm256_set1_epi8(static_cast<int8_t>(v)); }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     using Vec = uint8x16_t;
     static Vec vecLoad(const void * p) { return vld1q_u8(reinterpret_cast<const uint8_t *>(p)); }
     static Vec vecCmpeq(Vec a, Vec b) { return vceqq_u8(a, b); }
