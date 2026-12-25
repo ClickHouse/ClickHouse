@@ -33,13 +33,12 @@ NON_REPLICATED_POSTPONE_MERGE_LOG = (
 FAILED_MERGE_LOG = "Exception is in merge_task."
 FAILING_MUTATION_QUERY = "ALTER TABLE test_table DELETE WHERE x IN (SELECT throwIf(1)) SETTINGS allow_nondeterministic_mutations = 1"
 
-# Bounds for the merge retry rate over one window. With the backoff, the delay is at its 60s cap
-# by then, so a window has one failure, or two when counting them makes it longer than the delay.
-# Without it, 92 and 102 were measured on an idle 96-core machine, and the unpaced bound is about
-# 8x below that because this module is re-run under ASan and UBSan, where the unpaced cycle is
-# dominated by exception construction and stack-trace symbolization.
-RATE_WINDOW_SECONDS = 60
-PACED_MAX_FAILURES = 2
+# max_postpone_time_for_failed_merges_ms in backoff_policy.xml.
+MERGE_BACKOFF_CAP_MS = 16000
+
+# Without the backoff, 41 to 54 failed merges were measured in a window, under ASan and UBSan as
+# well.
+RATE_WINDOW_SECONDS = 30
 UNPACED_MIN_FAILURES = 12
 
 all_nodes = [node_with_backoff, node_no_backoff]
@@ -165,19 +164,17 @@ def prepare_table_with_failing_merge(node, extra_settings=None):
 def test_merge_exponential_backoff_with_merge_tree(started_cluster, node, found_in_log):
     prepare_table_with_failing_merge(node)
 
-    # The backoff starts at 2ms and doubles per failure until it reaches the 60s cap, so from
-    # the 16th failure on, as 2^16 ms is more than 60s, the delay is at its ceiling. Wait
-    # for that many on both nodes, so that both the absence check and the rate window below
-    # are made after the same amount of merge activity and with the ladder fully climbed. The
-    # ladder itself takes about 66s, and the loop exits as soon as the count is reached, so the
-    # timeout below is sized for the ASan and UBSan lane rather than for the ladder.
+    # The backoff starts at 2ms and doubles per failure until it reaches the 16s cap, so from
+    # the 14th failure on, as 2^14 ms is more than 16s, the delay is at its ceiling. Wait
+    # for that many on both nodes, so that the absence check is made after the same amount of
+    # merge activity. That takes about 22s with the backoff.
     start_time = time.monotonic()
     while (
-        int(node.count_in_log(FAILED_MERGE_LOG)) < 16
-        and time.monotonic() < start_time + 420
+        int(node.count_in_log(FAILED_MERGE_LOG)) < 14
+        and time.monotonic() < start_time + 120
     ):
         time.sleep(1)
-    assert int(node.count_in_log(FAILED_MERGE_LOG)) >= 16
+    assert int(node.count_in_log(FAILED_MERGE_LOG)) >= 14
 
     if found_in_log:
         # A failed merge postpones every one of its source parts.
@@ -196,15 +193,19 @@ def test_merge_exponential_backoff_with_merge_tree(started_cluster, node, found_
 
     # The postpone line alone does not pin the retry RATE, which is the only thing the policy
     # changes for the user: a policy that rejected one selection and then retried at a small
-    # constant delay would log it just the same. So count the failures over one window.
-    before = int(node.count_in_log(FAILED_MERGE_LOG))
-    time.sleep(RATE_WINDOW_SECONDS)
-    delta = int(node.count_in_log(FAILED_MERGE_LOG)) - before
+    # constant delay would log it just the same.
     if found_in_log:
+        # A failure is logged before its delay starts, so a delay at the cap is never shorter.
+        assert wait_for_more_merge_failures(node, 14, timeout=60) > 14
+        times = failure_times_ms(node, "test_table", "MergeParts")
+        delay = times[14] - times[13]
         assert (
-            delta <= PACED_MAX_FAILURES
-        ), f"backoff did not pace the retries: {delta} in {RATE_WINDOW_SECONDS}s"
+            delay > MERGE_BACKOFF_CAP_MS - 500
+        ), f"the delay after 14 failures is below the cap: {delay} ms"
     else:
+        before = int(node.count_in_log(FAILED_MERGE_LOG))
+        time.sleep(RATE_WINDOW_SECONDS)
+        delta = int(node.count_in_log(FAILED_MERGE_LOG)) - before
         assert (
             delta >= UNPACED_MIN_FAILURES
         ), f"retries stopped with the backoff off: {delta} in {RATE_WINDOW_SECONDS}s"
@@ -220,16 +221,20 @@ def test_merge_exponential_backoff_with_merge_tree(started_cluster, node, found_
 
     if found_in_log:
         # Lowering the cap has to reach the postponed parts at once, not only when their delay
-        # is over. So it is lowered right after a background failure has restarted the 60s delay.
+        # is over. So it is lowered right after a background failure has restarted the delay, and
+        # the next failure has to come sooner than that delay allows.
         failures = len(failure_times_ms(node, "test_table", "MergeParts"))
-        restarted = wait_for_more_merge_failures(node, failures, timeout=120)
+        restarted = wait_for_more_merge_failures(node, failures, timeout=60)
         assert restarted > failures
         node.query(
             "ALTER TABLE test_table MODIFY SETTING max_postpone_time_for_failed_merges_ms = 0"
         )
+        assert wait_for_more_merge_failures(node, restarted, timeout=60) > restarted
+        times = failure_times_ms(node, "test_table", "MergeParts")
+        delay = times[restarted] - times[restarted - 1]
         assert (
-            wait_for_more_merge_failures(node, restarted, timeout=30) > restarted
-        ), "lowering the cap did not reach the postponed parts"
+            delay < MERGE_BACKOFF_CAP_MS
+        ), f"lowering the cap did not reach the postponed parts: {delay} ms"
 
 
 def test_merge_backoff_cap_is_read_on_every_failure(started_cluster):
