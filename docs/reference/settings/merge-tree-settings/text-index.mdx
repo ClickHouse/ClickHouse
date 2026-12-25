@@ -52,6 +52,7 @@ Can be overridden by explicit `posting_list_block_size` index argument.
 
 Default posting list codec for text indexes. One of `none`, `bitpacking`, `pfor`.
 Can be overridden by explicit `posting_list_codec` index argument.
+A text index with `support_phrase_search = 1` cannot use `none`, because phrase search needs a posting list codec.
 
 ## text_index_serialization_version {#text_index_serialization_version}
 <SettingsInfoBlock type="MergeTreeTextIndexSerializationVersion" default_value="v2_with_positions" />
