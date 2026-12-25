@@ -84,12 +84,4 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     CompileExpressions compile_expressions = CompileExpressions::no,
     const std::optional<Names> & identifier_typo_hint_columns = {});
 
-/// The AST-style name of a constant with the literal spelling `spelling` and the type `type`: the
-/// spelling itself if a literal with this spelling has this type, e.g. `1` for `1_UInt8`. Otherwise
-/// the spelling alone would not identify the constant - `toUInt128(1)` is printed as `'1'`, a
-/// `String` - so name it as a `_CAST` of the spelling to its type, which keeps a key subexpression
-/// over a constant of one type from matching a predicate over a constant of another type.
-/// With `keep_non_literal_spelling`, a spelling that is not a literal (`tuple(1)`, `__array_<hash>`) is kept as is.
-String getConstantASTName(const String & spelling, const DataTypePtr & type, bool keep_non_literal_spelling = false);
-
 }

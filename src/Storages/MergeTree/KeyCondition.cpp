@@ -63,7 +63,6 @@
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -74,7 +73,7 @@
 #include <span>
 #include <stack>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 #include <Common/Geometry/BoxPredicates.h>
 #include <Common/Geometry/Envelope.h>
@@ -1433,15 +1432,6 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     return nullptr;
 }
 
-/// Whether `type` holds a `Dynamic`, a `Variant` or a `JSON` anywhere, i.e. whether a value of it carries
-/// a type of its own that hashing and comparison look at before the value. `hasDynamicSubcolumns` is not
-/// the question: a `Map` answers it to expose its `key_*` subcolumns, but its values carry no type of
-/// their own and are hashed and compared as the nested `Array`.
-static bool typeHasValueCarriers(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
-}
-
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1475,23 +1465,17 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::COLUMN:
         {
             String name;
-            if (node.column && node.column->getDataType() != TypeIndex::Function)
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            if (node.column && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set)
             {
                 /// Re-generate column name for constant.
                 /// DAG from the query (with enabled analyzer) uses suffixes for constants, like 1_UInt8.
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
-                name = ASTLiteral(node.column->getField()).getColumnName();
-                /// A `Field` of a `Dynamic`, `Variant` or `JSON` value loses its type, so such a constant is not named by type.
-                if (node.result_type->getTypeId() != TypeIndex::Set && !typeHasValueCarriers(*node.result_type))
-                {
-                    /// A `Nullable` constant keeps the name of its nested type: the matching code reconciles the `Nullable`.
-                    const auto nested_type = removeNullable(node.result_type);
-                    /// A name that is not a literal (`tuple(1)`, `__array_<hash>`) is kept if the value has the type of the
-                    /// constant: a skip index expression names such a constant the same way.
-                    const bool value_has_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), node.column->getField())->equals(*nested_type);
-                    name = getConstantASTName(name, nested_type, /*keep_non_literal_spelling=*/ value_has_type);
-                }
+                /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
+                /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
+                /// The types of `Nullable` and `LowCardinality` constants are removed later where it is correct, see `RPNBuilderTreeNode::getColumnName`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
             }
             else
                 name = node.result_name;
@@ -1941,10 +1925,18 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    /// The same name of such a key expression does not give the same value, so no condition can use it.
+    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
+    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
+    {
+        key_columns.erase(name);
+        key_subexpr_names.erase(name);
+    }
+
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
+        .key_subexpr_names = std::move(key_subexpr_names),
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
@@ -3034,6 +3026,15 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     }
 
     return result;
+}
+
+/// Whether `type` holds a `Dynamic`, a `Variant` or a `JSON` anywhere, i.e. whether a value of it carries
+/// a type of its own that hashing and comparison look at before the value. `hasDynamicSubcolumns` is not
+/// the question: a `Map` answers it to expose its `key_*` subcolumns, but its values carry no type of
+/// their own and are hashed and compared as the nested `Array`.
+static bool typeHasValueCarriers(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
 }
 
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns
@@ -5810,7 +5811,7 @@ bool isRealNullOrNaN(const Field & field)
 /// depth of the value off the native stack.
 bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const Field &))
 {
-    absl::InlinedVector<const Field *, 16> pending{&field};
+    InlinedVectorWithMemoryTracking<const Field *, 16> pending{&field};
 
     while (!pending.empty())
     {
@@ -9157,7 +9158,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
     const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9676,7 +9677,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const DataTypes & sparse_data_types,
     const DataTypes & key_types) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto get_sparse_info = [&](size_t key_column) -> std::pair<bool, size_t>
     {

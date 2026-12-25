@@ -19,8 +19,6 @@
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
-#include <Common/FieldVisitorToString.h>
-#include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
@@ -43,11 +41,6 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/FieldToDataType.h>
-#include <DataTypes/TypeTree.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/StorageDummy.h>
@@ -620,31 +613,6 @@ static void sortNodesByAvailableColumnsOrder(
         });
 }
 
-String getConstantASTName(const String & spelling, const DataTypePtr & type, bool keep_non_literal_spelling)
-{
-    /// The spelling of a `Dynamic`, `Variant` or `JSON` value does not tell its type: `[1, 'a']` is spelled
-    /// the same for each `Array(Variant(...))`, so such a constant is always named with its type.
-    if (anyInTypeTree(*type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); }))
-        return "_CAST(" + spelling + ", " + quoteString(type->getName()) + ")";
-
-    ParserExpression parser;
-    const char * begin = spelling.data();
-    String error_message;
-    ASTPtr ast = tryParseQuery(
-        parser, begin, spelling.data() + spelling.size(), error_message, /*hilite=*/ false, "constant", /*allow_multi_statements=*/ false,
-        /*max_query_size=*/ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true);
-    if (const auto * literal = ast ? ast->as<ASTLiteral>() : nullptr)
-    {
-        /// Elements without a common type get a `Variant` type, as the analyzer types such a literal.
-        if (applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal->value)->equals(*type))
-            return spelling;
-    }
-    else if (keep_non_literal_spelling)
-        return spelling;
-
-    return "_CAST(" + spelling + ", " + quoteString(type->getName()) + ")";
-}
-
 /// Apply the `add_aliases=false` post-processing branch in place: rebuild constant
 /// and function `result_name`s in AST style (so KeyCondition can match subexpression
 /// names against WHERE clause names), override top-level output names from
@@ -678,8 +646,7 @@ static void applyASTNamingAndAppendSourceColumns(
             && (!node.result_type || node.result_type->getTypeId() != TypeIndex::Set))
         {
             const auto & constant = assert_cast<const ColumnConst &>(*node.column);
-            String spelling = applyVisitor(FieldVisitorToString(), constant.getField());
-            const_cast<ActionsDAG::Node &>(node).result_name = getConstantASTName(spelling, node.result_type);
+            const_cast<ActionsDAG::Node &>(node).result_name = getConstantNameForIndexAnalysis(constant, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
         }
         else if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base)
         {
