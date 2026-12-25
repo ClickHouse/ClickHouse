@@ -8951,6 +8951,14 @@ bool atomMayClaimNestedNullOrNaN(const KeyCondition::RPNElement & element)
             && (element.under_not || element.range.right.isPositiveInfinity()));
 }
 
+/// A float suffix open above can contain NaN even between finite marks. Check the
+/// original bound, since a decreasing function swaps the ends of the range.
+bool mayContainNaN(const Range & range, const DataTypes & types, size_t pos)
+{
+    return range.right.isPositiveInfinity() && !range.left.isPositiveInfinity() && pos < types.size() && types[pos]
+        && isFloat(removeNullable(removeLowCardinality(*types[pos])));
+}
+
 /// Whether the analysed range of a key column, read by `element`, may hold a NULL value. A NULL key
 /// value is analysed as the `+inf` stand-in of the `NULLS LAST` order, so every range that reaches
 /// `+inf` may hold one. A `NULL` or a `NaN` nested in a composite key value may sit anywhere inside the
@@ -9259,7 +9267,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 intersects = false;
                 contains = false;
             }
-            else if (unlikely(key_range.right.isNaN() || upper_bound_widened))
+            else if (unlikely(key_range.right.isNaN() || upper_bound_widened
+                || mayContainNaN(hyperrectangle[key_column], data_types, key_column)))
             {
                 contains = false;
             }
@@ -9764,7 +9773,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
                         intersects = false;
                         contains = false;
                     }
-                    else if (unlikely(key_range.right.isNaN() || upper_bound_widened))
+                    else if (unlikely(key_range.right.isNaN() || upper_bound_widened
+                        || mayContainNaN(sparse_hyperrectangle[sparse_pos], sparse_data_types, sparse_pos)))
                     {
                         contains = false;
                     }
