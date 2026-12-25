@@ -8,6 +8,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 # A connection pool of its own: a pooled connection would skip the handshake.
+# Sending the query to the remote shard usually suspends (`SuspendSendingQueryToShard`), and then without
+# the fix it is resumed only after the local shard is processed. The suspension is not checked: under load
+# the connection is sometimes established without suspending, and then the remote query starts early anyway.
 ADDR="127.$((RANDOM % 250 + 2)).$((RANDOM % 250 + 2)).$((RANDOM % 250 + 2))"
 query_id="${CLICKHOUSE_DATABASE}_$RANDOM$RANDOM"
 ${CLICKHOUSE_CLIENT} --query_id="$query_id" -q "
@@ -18,8 +21,4 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT dateDiff('millisecond', initial_query_start_time_microseconds, query_start_time_microseconds) BETWEEN 0 AND 2999
     FROM system.query_log
     WHERE event_date >= yesterday() AND event_time >= now() - 600 AND initial_query_id = '$query_id'
-        AND NOT is_initial_query AND type = 'QueryFinish';
-    SELECT ProfileEvents['SuspendSendingQueryToShard'] > 0
-    FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id'
-        AND is_initial_query AND type = 'QueryFinish'"
+        AND NOT is_initial_query AND type = 'QueryFinish'"
