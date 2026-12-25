@@ -23,6 +23,8 @@ namespace Poco::JSON { class Object; }
 namespace DB
 {
 
+class HiddenSecretsCollector;
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -138,6 +140,10 @@ public:
 
     /** Get the alias, if any, or an empty string if it does not exist, or if the element does not support aliases. */
     virtual String tryGetAlias() const { return String(); }
+
+    /// Whether the node carries an alias in any form, including one given as a query parameter
+    /// (`AS {name:Identifier}`), which `tryGetAlias` cannot report until the parameter is resolved.
+    virtual bool hasAlias() const { return !tryGetAlias().empty(); }
 
     /** Set the alias. */
     virtual void setAlias(const String & to)
@@ -376,6 +382,8 @@ public:
         /// (the `parenthesized` flag), so that `(a)` and `a` produce the same text. Used to store
         /// and to compare table definition expressions - see `formatIgnoringRedundantParentheses`.
         bool ignore_redundant_parentheses = false;
+        /// With `show_secrets` off, the values that are hidden are recorded there.
+        HiddenSecretsCollector * hidden_secrets = nullptr;
 
         explicit FormatSettings(
             bool one_line_,
