@@ -1192,13 +1192,15 @@ For queries that read at least a somewhat large volume of data (one million rows
 )", 0) \
     DECLARE(Bool, use_columns_cache, false, R"(
 Whether to use the columns cache. Accepts 0 or 1. By default, 0 (disabled).
-The columns cache stores deserialized columns from `MergeTree` tables, eliminating repeated decompression and deserialization for hot data. This can significantly reduce latency for repeated queries on the same data. The cache is keyed by table UUID, data part name, column name, and a stripe of consecutive granules of about 65536 rows.
+The columns cache stores deserialized columns from `MergeTree` tables, eliminating repeated decompression and deserialization for hot data. This can significantly reduce latency for repeated queries on the same data.
 
 Because entries are keyed by table UUID, the cache is only active for tables in databases that assign UUIDs, such as `Atomic`, `Replicated`, and `Shared` (the default database engine in ClickHouse Cloud); `MergeTree` tables in legacy `Ordinary` databases have a nil UUID and silently ignore this setting.
 
-The cache applies to wide and compact parts, including the parts of projections, and to parts in `Parquet` format (except the parts of projections). For a part in `Parquet` format, an entry holds a whole column of one row group (the granule of such a part), as for `Parquet` files described below.
+For `Wide` and `Compact` parts, including projection parts, the cache is keyed by table UUID, data part name, column name, and a stripe of consecutive granules of about 65536 rows.
 
 An entry holds a contiguous range of granules of one stripe: a granule enters the cache only after it has been read from its first row to its last, a read is served from the cache granule by granule, and ranges written by different reads are merged, so reads that cut a part into different mark ranges share the entries.
+
+For `Parquet` parts, each entry holds up to 65536 rows of one column in one row group. The cache uses the table UUID and part name to identify the part. A read can use a cached column of a row group only when all its chunks are present. The cache skips `Parquet` projection parts.
 
 The cache also applies to `Parquet` files read from the local filesystem (the `file` table function and the `File` table engine), from object storages (`s3`, `azureBlobStorage` and their table engines), and by data lake tables. There an entry holds a chunk of 65536 rows of a column of one row group (the last chunk of a row group can be shorter), keyed by the path of the file, its version (the ETag of an object, or the modification time, inode and size of a local file), the column of the file and the type it is read as. A row group that uses the cache is read in these chunks, whatever the block size settings. A chunk is written to the cache as it is decoded, without a copy, if all its rows were read before any filter was applied to them: with `PREWHERE`, that is the case for the columns of the filter, while the other columns are read only for the rows that pass it. A column of a row group is served from the cache when all its chunks are there, so the chunks of a column that cannot all be written are taken back out of the cache. A local file is cached only once it has not been modified for a few seconds, so that its version identifies its content.
 )", BETA, \
