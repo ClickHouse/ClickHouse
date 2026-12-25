@@ -198,7 +198,7 @@ public:
         size_t /*num_streams*/,
         size_t /*total_streams*/) const
     {
-        return clone(table_join_, left_sample_block_, right_sample_block_);
+        return clone(table_join_, std::move(left_sample_block_), std::move(right_sample_block_));
     }
 
     /// Add block of data from right hand of JOIN.
