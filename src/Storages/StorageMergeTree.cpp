@@ -17,7 +17,6 @@
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <DataTypes/NestedUtils.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
@@ -3435,6 +3434,9 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
                 break;
             }
 
+            if (AlterConversions::needsOtherNestedSizes(*commands, *it->second.commands, part->getColumnsDescription()))
+                break;
+
             size_t commands_size = 0;
             MutationCommands commands_for_size_validation;
             for (const auto & command : *it->second.commands)
@@ -3499,19 +3501,6 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             /// `MutateTask` removes a dropped (or cleared) column, index or projection from the result part after all
             /// other commands, so a later mutation that writes it again must not be squashed into the same task.
             if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename(); }))
-                break;
-
-            /// All commands of a task read the array sizes of a `Nested` that the first of them needs. If the member that gives
-            /// them is not an array anymore, a later mutation must not read them.
-            if (std::ranges::any_of(*single_mutation_commands, [](const MutationCommand & command)
-                {
-                    return command.type == MutationCommand::READ_COLUMN && !isArray(command.data_type)
-                        && !Nested::splitName(command.column_name).second.empty();
-                })
-                && std::ranges::any_of(*commands, [](const MutationCommand & command)
-                {
-                    return AlterConversions::isNeededForOrder(command.type);
-                }))
                 break;
         }
 

@@ -98,9 +98,9 @@ DROP TABLE t_sizes_last;
 {% endfor %}
 
 -- A mutation before the ALTER still sees the sizes that the ALTER takes away, and a mutation after it does not, whether they
--- are queued together or executed one by one.
+-- are queued together or executed one by one. A DELETE stores all columns, so a mutation after it still sees the sizes.
 {% for command in ['MODIFY COLUMN `n.a` String', 'DROP COLUMN `n.a`'] %}
-{% for before, after in [('UPDATE x = 10 + length(`n.b`) WHERE 1', 'UPDATE x = x * 10 + length(`n.b`) WHERE 1'), ('DELETE WHERE length(`n.b`) = 0', 'UPDATE x = x + 1 WHERE 1')] %}
+{% for before, after in [('UPDATE x = 10 + length(`n.b`) WHERE 1', 'UPDATE x = x * 10 + length(`n.b`) WHERE 1'), ('DELETE WHERE length(`n.b`) = 0', 'DELETE WHERE length(`n.b`) = 0'), ('DELETE WHERE id = 2', 'DELETE WHERE length(`n.b`) = 0')] %}
 {% for queued, sync in [(1, 0), (0, 2)] %}
 DROP TABLE IF EXISTS t_sizes_order;
 CREATE TABLE t_sizes_order (id UInt64, x UInt64, `n.a` Array(UInt32))
@@ -115,52 +115,57 @@ ALTER TABLE t_sizes_order {{ before }} SETTINGS mutations_sync = {{ sync }}, alt
 ALTER TABLE t_sizes_order {{ command }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};
 ALTER TABLE t_sizes_order {{ after }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};
 {% if queued %}
-SELECT '{{ before }}, {{ command }}, on the fly', id, x, `n.b` FROM t_sizes_order ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+SELECT '{{ before }}, {{ command }}, {{ after }}, on the fly', id, x, `n.b` FROM t_sizes_order ORDER BY id SETTINGS apply_mutations_on_fly = 1;
 SYSTEM START MERGES t_sizes_order;
 {% endif %}
 ALTER TABLE t_sizes_order DELETE WHERE 0 SETTINGS mutations_sync = 2;
-SELECT '{{ before }}, {{ command }}, {{ 'queued' if queued else 'one by one' }}', id, x FROM t_sizes_order ORDER BY id;
+SELECT '{{ before }}, {{ command }}, {{ after }}, {{ 'queued' if queued else 'one by one' }}', id, x FROM t_sizes_order ORDER BY id;
 
 DROP TABLE t_sizes_order;
 {% endfor %}
 {% endfor %}
 {% endfor %}
 
--- Two members give the sizes, and an ALTER on each side of the mutation takes one of them away.
+-- Two members give the sizes, and an ALTER on each side of the mutation takes one of them away. An older
+-- mutation that does not read the `Nested` changes nothing.
+{% for before in ['', 'UPDATE x = 1 WHERE 1'] %}
 DROP TABLE IF EXISTS t_sizes_between;
-CREATE TABLE t_sizes_between (id UInt64, `n.a` Array(UInt32), `n.c` Array(UInt32))
+CREATE TABLE t_sizes_between (id UInt64, x UInt64, `n.a` Array(UInt32), `n.c` Array(UInt32))
 ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
 
-INSERT INTO t_sizes_between VALUES (1, [1, 2], [3, 4]), (2, [], []);
+INSERT INTO t_sizes_between VALUES (1, 0, [1, 2], [3, 4]), (2, 0, [], []);
 ALTER TABLE t_sizes_between ADD COLUMN `n.b` Array(UInt32);
 
 SYSTEM STOP MERGES t_sizes_between;
+{% if before %}ALTER TABLE t_sizes_between {{ before }} SETTINGS mutations_sync = 0;{% endif %}
+
 ALTER TABLE t_sizes_between MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0;
 ALTER TABLE t_sizes_between DELETE WHERE length(`n.b`) = 0 SETTINGS mutations_sync = 0;
 ALTER TABLE t_sizes_between DROP COLUMN `n.c` SETTINGS mutations_sync = 0, alter_sync = 0;
 SYSTEM START MERGES t_sizes_between;
 ALTER TABLE t_sizes_between DELETE WHERE 0 SETTINGS mutations_sync = 2;
-SELECT 'between two ALTERs', id FROM t_sizes_between ORDER BY id;
+SELECT 'between two ALTERs, after {{ before or 'nothing' }}', id FROM t_sizes_between ORDER BY id;
 
 DROP TABLE t_sizes_between;
+{% endfor %}
 
 -- A member added after the ALTER never had the sizes that it took away, so an older mutation that reads no member of the
 -- `Nested` does not bring them back.
 DROP TABLE IF EXISTS t_sizes_late;
-CREATE TABLE t_sizes_late (id UInt64, `n.a` Array(UInt32))
+CREATE TABLE t_sizes_late (id UInt64, x UInt64, `n.a` Array(UInt32))
 ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
 
-INSERT INTO t_sizes_late VALUES (1, [1, 2]), (2, [3]);
+INSERT INTO t_sizes_late VALUES (1, 0, [1, 2]), (2, 0, [3]);
 
 SYSTEM STOP MERGES t_sizes_late;
-ALTER TABLE t_sizes_late DELETE WHERE id = 2 SETTINGS mutations_sync = 0;
+ALTER TABLE t_sizes_late UPDATE x = 1 WHERE id = 2 SETTINGS mutations_sync = 0;
 ALTER TABLE t_sizes_late DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
 ALTER TABLE t_sizes_late ADD COLUMN `n.b` Array(UInt32);
 
-SELECT 'added after the ALTER, pending', id, `n.b` FROM t_sizes_late ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+SELECT 'added after the ALTER, pending', id, x, `n.b` FROM t_sizes_late ORDER BY id SETTINGS apply_mutations_on_fly = 1;
 SYSTEM START MERGES t_sizes_late;
 ALTER TABLE t_sizes_late DELETE WHERE 0 SETTINGS mutations_sync = 2;
-SELECT 'added after the ALTER, after it materialized', id, `n.b` FROM t_sizes_late ORDER BY id;
+SELECT 'added after the ALTER, after it materialized', id, x, `n.b` FROM t_sizes_late ORDER BY id;
 
 DROP TABLE t_sizes_late;
 

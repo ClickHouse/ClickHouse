@@ -951,7 +951,7 @@ bool MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(const Para
         if (params.need_alter_mutations && AlterConversions::isSupportedAlterMutation(command.type))
             return true;
 
-        if (params.need_mutation_order && AlterConversions::isNeededForOrder(command.type))
+        if (params.need_mutation_order && AlterConversions::isNeededForOrder(command))
             return true;
 
         /// Metadata mutations must be included into the snapshot regardless of the parameters.
@@ -1031,7 +1031,7 @@ void MergeTreeData::MutationsSnapshotBase::addSupportedCommands(const MutationCo
             auto & result_command = result_commands.emplace_back(command);
             result_command.mutation_version = mutation_version;
         }
-        else if (params.need_mutation_order && AlterConversions::isNeededForOrder(command.type))
+        else if (params.need_mutation_order && AlterConversions::isNeededForOrder(command))
         {
             auto & result_command = result_commands.emplace_back(command);
             result_command.mutation_version = mutation_version;

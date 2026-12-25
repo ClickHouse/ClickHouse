@@ -55,7 +55,8 @@ public:
     /// `Nested`. The names that no such mutation reads have no version.
     [[nodiscard]] std::map<std::optional<UInt64>, NameSet> splitNestedByFirstRead(
         const NameSet & nested_names, const ColumnsDescription & columns) const;
-    /// Whether an ALTER older than the mutation `version` drops the column `name` of the part or converts it from an array.
+    /// Whether the mutation `version` finds the column `name` of the part dropped or converted from an array. An ALTER after a
+    /// mutation that rewrites all columns takes no sizes away: that mutation has stored the missing columns.
     [[nodiscard]] bool isArrayLostBefore(const String & name, UInt64 version) const;
     /// The arrays of `Nested` missing in the part whose sizes the part gives to the mutation `version`, but not to the mutation
     /// `next_version` (without it, to a read after all pending mutations): an ALTER in between takes the sizes away.
@@ -70,7 +71,12 @@ public:
     static bool isSupportedMetadataMutation(MutationCommand::Type type);
     /// Whether the order of the command among the pending mutations matters even if it is not applied on the fly: it computes
     /// values from the columns of the part.
-    static bool isNeededForOrder(MutationCommand::Type type);
+    static bool isNeededForOrder(const MutationCommand & command);
+
+    /// Whether a mutation of `previous` reads the array sizes of a `Nested` that a later one takes away from the part, and `next`
+    /// reads that `Nested` too. A task reads a missing column once for all its commands, so they need different tasks.
+    static bool needsOtherNestedSizes(
+        const MutationCommands & previous, const MutationCommands & next, const ColumnsDescription & part_columns);
 
     /// Adds the columns changed on the fly by the command.
     static void addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns);
@@ -158,6 +164,9 @@ private:
 
     /// The columns of the part that a pending mutation drops or converts to a type that is not an array, with its version.
     std::unordered_map<String, UInt64> versions_of_lost_arrays;
+
+    /// The version of the oldest pending mutation that writes all columns of the table, the ones missing in the part too.
+    std::optional<UInt64> version_of_full_rewrite;
 
     /// The pending mutations of data that are not applied on the fly, from the oldest one.
     MutationCommands not_applied_data_mutations;
