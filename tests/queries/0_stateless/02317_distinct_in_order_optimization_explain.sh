@@ -15,6 +15,9 @@ CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 # This test checks which `DISTINCT` variant the in-order optimization picks; disable external `DISTINCT` so
 # that the final `DISTINCT` stays a plain `DistinctTransform` instead of `ExternalDistinctTransform`.
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy --max_bytes_ratio_before_external_distinct=0"
+# With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+# FIXME: switch to enable_workload_memory_spilling
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --workload=no_such_workload"
 
 DISABLE_OPTIMIZATION="set optimize_distinct_in_order=0"
 ENABLE_OPTIMIZATION="set optimize_distinct_in_order=1"
