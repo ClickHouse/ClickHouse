@@ -45,6 +45,18 @@ namespace
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type: {}", size_of_type);
 }
 
+/// Whether every index of `[begin, end)` is equal to the previous one or is greater by one. The difference wraps
+/// around on purpose when an index goes back to an earlier row: then it is large and the check fails. The wraparound
+/// keeps the loop free of branches, so that it vectorizes.
+template <typename IndexType>
+NO_SANITIZE_UNSIGNED_OVERFLOW bool indexesAreConsecutive(const IndexType * data, size_t begin, size_t end)
+{
+    bool consecutive = true;
+    for (size_t i = begin; i < end; ++i)
+        consecutive &= static_cast<IndexType>(data[i] - data[i - 1]) <= 1;
+    return consecutive;
+}
+
 }
 
 template <typename Callback>
@@ -593,8 +605,7 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
             for (size_t chunk_begin = 1; consecutive && chunk_begin < num_rows; chunk_begin += chunk_size)
             {
                 const size_t chunk_end = std::min(num_rows, chunk_begin + chunk_size);
-                for (size_t i = chunk_begin; i < chunk_end; ++i)
-                    consecutive &= static_cast<CurIndexType>(data[start + i] - data[start + i - 1]) <= 1;
+                consecutive = indexesAreConsecutive(data.data() + start, chunk_begin, chunk_end);
             }
 
             if (consecutive)
