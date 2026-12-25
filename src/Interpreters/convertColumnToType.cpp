@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 
@@ -759,6 +760,69 @@ ColumnPtr castSingleRowColumn(
     return castColumn(arg, to, InternalCastSettings{.format_settings = &format_settings})->convertToFullColumnIfConst();
 }
 
+/// Invokes `callback(path, single_row_col, path_type)` for every present path in row 0 of `src_obj`.
+/// Stops early and returns false if `callback` returns false.
+template <typename Callback>
+bool forEachPresentObjectPath(const ColumnObject & src_obj, const DataTypeObject & from_obj, Callback && callback)
+{
+    for (const auto & [path, path_type] : from_obj.getTypedPaths())
+    {
+        if (auto it = src_obj.getTypedPaths().find(path); it != src_obj.getTypedPaths().end())
+        {
+            if (!callback(std::string_view(path), *it->second, path_type))
+                return false;
+        }
+    }
+
+    const size_t shared_end = src_obj.getSharedDataOffsets()[0];
+    if (const auto & from_dpt = from_obj.getDefaultPathType())
+    {
+        const DataTypePtr from_values_type = DataTypeObject::getDefaultPathValuesType(from_dpt);
+        for (const auto & [path, path_col] : src_obj.getDefaultTypeDynamicPathsPtrs())
+        {
+            if (path_col->isNullAt(0))
+                continue;
+            auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValue(*path_col, 0);
+            auto single_col = val_col->cut(val_row, 1);
+            if (!callback(std::string_view(path), *single_col, from_values_type))
+                return false;
+        }
+
+        const auto [shared_paths, shared_values] = src_obj.getSharedDataPathsAndDefaultTypeValues();
+        for (size_t i = 0; i < shared_end; ++i)
+        {
+            auto single_col = shared_values->cut(i, 1);
+            if (!callback(shared_paths->getDataAt(i), *single_col, from_values_type))
+                return false;
+        }
+    }
+    else
+    {
+        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+        for (const auto & [path, path_col] : src_obj.getDynamicPathsPtrs())
+        {
+            if (path_col->isNullAt(0))
+                continue;
+            if (!callback(std::string_view(path), *path_col, dynamic_type))
+                return false;
+        }
+
+        const auto [shared_paths, shared_values] = src_obj.getSharedDataPathsAndValues();
+        for (size_t i = 0; i < shared_end; ++i)
+        {
+            auto value_data = shared_values->getDataAt(i);
+            ReadBufferFromMemory buf(value_data);
+            auto val_type = decodeDataType(buf);
+            auto tmp_col = val_type->createColumn();
+            val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
+            if (!callback(shared_paths->getDataAt(i), *tmp_col, val_type))
+                return false;
+        }
+    }
+
+    return true;
+}
+
 /// Validates that row 0 of `src_obj` converts to `to_obj` under the requested `strict` /
 /// `convert_inexact_floats` contract (for example, rejecting lossy `Int64(9007199254740993) -> Float64`,
 /// `UInt8(2) -> Bool`, `Decimal` scale loss, or dropped `SKIP` paths during `Variant` lossless-first
@@ -832,62 +896,74 @@ bool validateObjectConversion(
         return check_target(to_dpt_values_type);
     };
 
-    for (const auto & [path, path_type] : from_obj.getTypedPaths())
+    return forEachPresentObjectPath(src_obj, from_obj, check_path);
+}
+
+/// Validates untyped (inferred) destination paths of a plain `JSON` result `dst_obj` against `src_obj`
+/// under `strict` / `convert_inexact_floats`. Text-based `JSON` casting infers plain-`JSON` numbers as
+/// `Int64`/`Float64` (for instance rounding `Decimal(20, 2)` or `UInt64 > INT64_MAX` through `Float64`);
+/// checking each source path against its actual inferred destination type & value rejects lossy inference
+/// during strict `Variant` alternative selection.
+bool validateInferredObjectConversionResult(
+    const ColumnObject & src_obj,
+    const DataTypeObject & from_obj,
+    const ColumnObject & dst_obj,
+    const DataTypeObject & to_obj,
+    const FormatSettings & format_settings,
+    bool strict,
+    bool convert_inexact_floats,
+    const ContextPtr & context)
+{
+    chassert(!to_obj.getDefaultPathType());
+
+    const auto & to_typed = to_obj.getTypedPaths();
+    const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    std::unordered_map<String, std::pair<ColumnPtr, DataTypePtr>> dst_inferred_paths;
+
+    for (const auto & [path, path_col_ptr] : dst_obj.getDynamicPaths())
     {
-        if (auto it = src_obj.getTypedPaths().find(path); it != src_obj.getTypedPaths().end())
-        {
-            if (!check_path(path, *it->second, path_type))
-                return false;
-        }
+        if (path_col_ptr->isNullAt(0))
+            continue;
+        ColumnPtr col_ptr = path_col_ptr;
+        DataTypePtr inferred_type = resolveActiveAlternativeType(*col_ptr, dynamic_type);
+        ColumnPtr inferred_col = (inferred_type != dynamic_type)
+            ? castColumn({col_ptr, dynamic_type, ""}, inferred_type)->convertToFullColumnIfConst()
+            : col_ptr;
+        dst_inferred_paths.emplace(path, std::make_pair(std::move(inferred_col), std::move(inferred_type)));
     }
 
-    const size_t shared_end = src_obj.getSharedDataOffsets()[0];
-    if (const auto & from_dpt = from_obj.getDefaultPathType())
+    const size_t dst_shared_end = dst_obj.getSharedDataOffsets()[0];
+    const auto [dst_shared_paths, dst_shared_values] = dst_obj.getSharedDataPathsAndValues();
+    for (size_t i = 0; i < dst_shared_end; ++i)
     {
-        const DataTypePtr from_values_type = DataTypeObject::getDefaultPathValuesType(from_dpt);
-        for (const auto & [path, path_col] : src_obj.getDefaultTypeDynamicPathsPtrs())
-        {
-            if (path_col->isNullAt(0))
-                continue;
-            auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValue(*path_col, 0);
-            auto single_col = val_col->cut(val_row, 1);
-            if (!check_path(path, *single_col, from_values_type))
-                return false;
-        }
-
-        const auto [shared_paths, shared_values] = src_obj.getSharedDataPathsAndDefaultTypeValues();
-        for (size_t i = 0; i < shared_end; ++i)
-        {
-            auto single_col = shared_values->cut(i, 1);
-            if (!check_path(shared_paths->getDataAt(i), *single_col, from_values_type))
-                return false;
-        }
-    }
-    else
-    {
-        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
-        for (const auto & [path, path_col] : src_obj.getDynamicPathsPtrs())
-        {
-            if (path_col->isNullAt(0))
-                continue;
-            if (!check_path(path, *path_col, dynamic_type))
-                return false;
-        }
-
-        const auto [shared_paths, shared_values] = src_obj.getSharedDataPathsAndValues();
-        for (size_t i = 0; i < shared_end; ++i)
-        {
-            auto value_data = shared_values->getDataAt(i);
-            ReadBufferFromMemory buf(value_data);
-            auto val_type = decodeDataType(buf);
-            auto tmp_col = val_type->createColumn();
-            val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
-            if (!check_path(shared_paths->getDataAt(i), *tmp_col, val_type))
-                return false;
-        }
+        auto value_data = dst_shared_values->getDataAt(i);
+        ReadBufferFromMemory buf(value_data);
+        auto val_type = decodeDataType(buf);
+        auto tmp_col = val_type->createColumn();
+        val_type->getDefaultSerialization()->deserializeBinary(*tmp_col, buf, getDefaultFormatSettings());
+        dst_inferred_paths.emplace(String(dst_shared_paths->getDataAt(i)), std::make_pair(ColumnPtr(std::move(tmp_col)), std::move(val_type)));
     }
 
-    return true;
+    return forEachPresentObjectPath(src_obj, from_obj, [&](std::string_view path, const IColumn & src_path_col, const DataTypePtr & src_path_type) -> bool
+    {
+        if (src_path_col.isNullAt(0))
+            return true;
+        if (!to_typed.empty() && to_typed.contains(String(path)))
+            return true; /// Typed paths were already validated before casting.
+
+        auto it = dst_inferred_paths.find(String(path));
+        if (it == dst_inferred_paths.end())
+            return !strict || isObject(removeLowCardinalityAndNullable(src_path_type));
+
+        const auto & [dst_col, dst_type] = it->second;
+        auto conv = tryConvertColumnToTypeOrNull(
+            src_path_col, src_path_type, dst_type, format_settings, strict, convert_inexact_floats, context);
+        if (!conv)
+            return false;
+        if (strict && hasRawBoolBytes(*conv, *dst_type))
+            return false;
+        return conv->compareAt(0, 0, *dst_col, 1) == 0;
+    });
 }
 
 /// Schema-aware column-native conversion for `JSON` (`DataTypeObject`) targets, `Dynamic` targets holding `JSON`,
@@ -962,17 +1038,23 @@ std::optional<ColumnPtr> tryConvertObjectColumnNative(
     {
         if (isObject(active_from))
         {
-            if (strict || !convert_inexact_floats)
-            {
-                const auto & src_obj = assert_cast<const ColumnObject &>(*active_col);
-                const auto & from_obj = assert_cast<const DataTypeObject &>(*active_from);
-                const auto & to_obj = assert_cast<const DataTypeObject &>(*to);
-                if (!validateObjectConversion(src_obj, from_obj, to_obj, format_settings, strict, convert_inexact_floats, context))
-                    return ColumnPtr{};
-            }
-            ColumnPtr res = (active_from->equals(*to) && active_from->getName() == to->getName())
-                ? active_col
-                : castSingleRowColumn(active_col, active_from, to, format_settings, context);
+            const bool same_type = active_from->equals(*to) && active_from->getName() == to->getName();
+            if (same_type)
+                return normalize_bools(active_col, to);
+
+            const auto & src_obj = assert_cast<const ColumnObject &>(*active_col);
+            const auto & from_obj = assert_cast<const DataTypeObject &>(*active_from);
+            const auto & to_obj = assert_cast<const DataTypeObject &>(*to);
+            if ((strict || !convert_inexact_floats)
+                && !validateObjectConversion(src_obj, from_obj, to_obj, format_settings, strict, convert_inexact_floats, context))
+                return ColumnPtr{};
+
+            ColumnPtr res = castSingleRowColumn(active_col, active_from, to, format_settings, context);
+            if ((strict || !convert_inexact_floats) && !to_obj.getDefaultPathType()
+                && !validateInferredObjectConversionResult(
+                    src_obj, from_obj, assert_cast<const ColumnObject &>(*res), to_obj, format_settings, strict, convert_inexact_floats, context))
+                return ColumnPtr{};
+
             return normalize_bools(res, to);
         }
 

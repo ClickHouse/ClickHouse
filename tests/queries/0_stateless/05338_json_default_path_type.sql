@@ -530,3 +530,15 @@ select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE
 select variantType(v), toString(v) from values('v Variant(Array(JSON(DEFAULT PATH TYPE Float64)), Array(JSON(DEFAULT PATH TYPE UInt64)))', [CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64))]) settings allow_suspicious_variant_types = 1;
 select variantType(v), toString(v) from values('v Variant(JSON(DEFAULT PATH TYPE Bool), JSON(DEFAULT PATH TYPE UInt16))', CAST('{"a":2}' as JSON(DEFAULT PATH TYPE UInt8))) settings allow_suspicious_variant_types = 1;
 select j from values('j JSON(DEFAULT PATH TYPE Float64)', CAST('{"a":9007199254740993}' as JSON(DEFAULT PATH TYPE Int64)));
+-- Strict Variant selection rejects precision-losing plain JSON inference (e.g. Decimal -> Float64) in favor of an exact Decimal alternative, including INSERT VALUES without template deduction and shared data paths.
+drop table if exists test_dpt_values_var_dec;
+create table test_dpt_values_var_dec (v Variant(JSON, JSON(DEFAULT PATH TYPE Decimal(21, 2)))) engine=Memory settings allow_suspicious_variant_types = 1;
+insert into test_dpt_values_var_dec settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))));
+select variantType(v), toString(v) from test_dpt_values_var_dec;
+drop table test_dpt_values_var_dec;
+drop table if exists test_dpt_values_var_dec_shared;
+create table test_dpt_values_var_dec_shared (v Variant(JSON(max_dynamic_paths=0), JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(21, 2)))) engine=Memory settings allow_suspicious_variant_types = 1;
+insert into test_dpt_values_var_dec_shared settings input_format_values_interpret_expressions=1, input_format_values_deduce_templates_of_expressions=0 values (CAST('{"a":"12345678901234567.89"}' as JSON(max_dynamic_paths=0, DEFAULT PATH TYPE Decimal(20, 2))));
+select variantType(v), toString(v) from test_dpt_values_var_dec_shared;
+drop table test_dpt_values_var_dec_shared;
+select variantType(v), toString(v) from values('v Variant(JSON, UInt8)', CAST('{"a":"12345678901234567.89"}' as JSON(DEFAULT PATH TYPE Decimal(20, 2))));

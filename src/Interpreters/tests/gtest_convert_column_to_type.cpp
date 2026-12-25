@@ -784,5 +784,18 @@ TEST(ConvertColumnToType, JSONDefaultPathTypeConversionAndBoolNormalization)
         const ColumnPtr non_strict_bool = convertColumnToTypeOrNull(*u8_two, json_u8, json_bool, {}, /*strict=*/false, /*convert_inexact_floats=*/true);
         ASSERT_NE(non_strict_bool, nullptr);
         EXPECT_EQ((*non_strict_bool)[0], Field(Object{{"a", UInt64(1)}}));
+
+        /// Plain JSON destination infers Decimal(20, 2) via Float64, losing precision; strict mode must reject it
+        /// so Variant selection picks an exact Decimal alternative instead.
+        const auto json_dec20 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Decimal(20, 2))");
+        const auto json_dec21 = type_factory.get("JSON(max_dynamic_paths=1, DEFAULT PATH TYPE Decimal(21, 2))");
+        const auto dec20_val = DecimalField<Decimal128>(Int128(1234567890123456789LL), 2);
+        auto src_dec = json_dec20->createColumn();
+        src_dec->insert(Object{{"a", dec20_val}, {"b", dec20_val}});
+        EXPECT_EQ(convertColumnToTypeOrNull(*src_dec, json_dec20, json_plain, {}, /*strict=*/true, /*convert_inexact_floats=*/false), nullptr);
+        EXPECT_NE(convertColumnToTypeOrNull(*src_dec, json_dec20, json_plain, {}, /*strict=*/false, /*convert_inexact_floats=*/true), nullptr);
+        const ColumnPtr exact_dec = convertColumnToTypeOrNull(*src_dec, json_dec20, json_dec21, {}, /*strict=*/true, /*convert_inexact_floats=*/false);
+        ASSERT_NE(exact_dec, nullptr);
+        EXPECT_EQ((*exact_dec)[0], Field(Object{{"a", dec20_val}, {"b", dec20_val}}));
     }
 }
