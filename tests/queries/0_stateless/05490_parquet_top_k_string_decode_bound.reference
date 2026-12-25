@@ -10,6 +10,9 @@ dictionary: replaced > 0: True
 dictionary, PREWHERE: replaced > 0: True
 DELTA_LENGTH_BYTE_ARRAY: replaced > 0: True
 DELTA_BYTE_ARRAY: replaced > 0: True
+Nullable: replaced > 0: True
+LowCardinality: replaced > 0: True
+S3: replaced > 0: True
 DEFAULT, PREWHERE moved: replaced > 0: True
 no PREWHERE: replaced == 0: True
 length in PREWHERE: replaced == 0: True
@@ -17,7 +20,8 @@ length in the same PREWHERE: replaced == 0: True
 throwIf: replaced == 0: True
 shared conjunct: replaced == 0: True
 -- PREWHERE is skipped for matching row groups when nothing can be replaced
-ParquetRowGroupsFullyMatchingPrewhere	1
+ParquetRowGroupsFullyMatchingPrewhere	8
+ParquetRowGroupsFullyMatchingPrewhere	16
 -- a single-column filter is moved to PREWHERE
 1
 0

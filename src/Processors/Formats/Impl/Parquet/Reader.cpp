@@ -1680,9 +1680,16 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                             || (filter_dag && filterRejectsEmptyString(*filter_dag, column_name));
                         /// Elsewhere the dictionary page is read with the data pages, held from the bound until the row group is read.
                         top_k_dictionary_bound = filter_rejects_empty && (prefetcher.isLocalFile() || prefetcher.isEntireFileInMemory());
-                        top_k_string_bound_possible = prewhere && prewhere->need_filter && !format_filter_info->row_level_filter
+                        if (prewhere && prewhere->need_filter && !format_filter_info->row_level_filter
                             && filterReadsColumnOnlyInConjunctsRejectingEmptyString(
-                                prewhere->prewhere_actions, prewhere->prewhere_column_name, column_name);
+                                prewhere->prewhere_actions, prewhere->prewhere_column_name, column_name))
+                        {
+                            /// A column gets either a `StringValueFilter` or the bound, see `preparePrewhere`.
+                            const auto string_filters = options.format.parquet.apply_string_filters
+                                ? extractStringValueFilters(prewhere->prewhere_actions, prewhere->prewhere_column_name)
+                                : nullptr;
+                            top_k_string_bound_possible = !string_filters || !string_filters->contains(column_name);
+                        }
                     }
                 }
 
@@ -2795,8 +2802,9 @@ void Reader::preparePrewhere()
     if (top_k_string_bound_possible)
     {
         PrimitiveColumnInfo & pc = primitive_columns[*top_k_primitive_idx];
+        chassert(!pc.string_value_filter);
         /// Not in later steps: there the column is decoded in short runs, where the checks cost more than they save.
-        if (pc.first_step_to_calculate == 1 && !pc.string_value_filter)
+        if (pc.first_step_to_calculate == 1)
         {
             /// Like the string filter above, the column written to the columns cache must keep its values.
             const VectorWithMemoryTracking<bool> columns_written_to_cache = get_columns_written_to_cache();

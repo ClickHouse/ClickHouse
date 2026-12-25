@@ -119,6 +119,7 @@ queries+=(
     "SELECT s FROM ${D} PREWHERE s != '' ORDER BY s DESC LIMIT 5"
     "SELECT s FROM ${P} WHERE notEmpty(s) ORDER BY s LIMIT 5 OFFSET 7"
     "SELECT s FROM ${P} PREWHERE s != '' AND s < '999999' ORDER BY s LIMIT 5"
+    "SELECT s FROM ${P} PREWHERE startsWith(s, '00') ORDER BY s LIMIT 5"
     "SELECT e FROM ${P} WHERE e > '' ORDER BY e DESC LIMIT 5"
     "SELECT s, k FROM ${P} WHERE s != '' ORDER BY s LIMIT 5"
     "SELECT e FROM file('${DIR}/p.parquet', Parquet, 'e Nullable(String), k UInt64') WHERE e != '' ORDER BY e LIMIT 5"
@@ -152,6 +153,9 @@ check "dictionary" "SELECT s FROM ${D} WHERE s != '' AND k % 3 != 0 ORDER BY s L
 check "dictionary, PREWHERE" "SELECT s FROM ${D} PREWHERE s != '' AND k % 3 != 0 ORDER BY s DESC LIMIT 5" "replaced > 0"
 check "DELTA_LENGTH_BYTE_ARRAY" "SELECT s FROM ${DL} WHERE s != '' ORDER BY s LIMIT 5" "replaced > 0"
 check "DELTA_BYTE_ARRAY" "SELECT s FROM ${DB} WHERE s != '' ORDER BY s LIMIT 5" "replaced > 0"
+check "Nullable" "SELECT e FROM file('${DIR}/p.parquet', Parquet, 'e Nullable(String), k UInt64') WHERE e != '' ORDER BY e DESC LIMIT 5" "replaced > 0"
+check "LowCardinality" "SELECT e FROM file('${DIR}/p.parquet', Parquet, 'e LowCardinality(String), k UInt64') WHERE e != '' ORDER BY e DESC LIMIT 5" "replaced > 0"
+check "S3" "SELECT s FROM s3('${S3_P}', 'test', 'testtest', 'Parquet') WHERE s != '' ORDER BY s LIMIT 5" "replaced > 0"
 check "DEFAULT, PREWHERE moved" "SELECT s, d FROM tp WHERE s != '' ORDER BY s LIMIT 5 SETTINGS query_plan_optimize_lazy_materialization = 0" "replaced > 0"
 # PREWHERE does not drop the replaced values before something else reads them.
 check "no PREWHERE" "SELECT s, d FROM tp WHERE s != '' ORDER BY s LIMIT 5 SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_lazy_materialization = 0" "replaced == 0"
@@ -167,12 +171,15 @@ for (name, condition), line in zip(zip(sys.argv[1::2], sys.argv[2::2]), sys.stdi
     print(name + ':', condition + ':', eval(condition))
 " "${checks[@]}"
 
-# `s < '999999'` accepts '', so no value is replaced, and the row groups whose rows all match are read without PREWHERE.
+# The bound is not set: `s < '999999'` accepts '', and `startsWith` filters the values while decoding. So the row groups whose
+# rows all match are read without PREWHERE.
 echo "-- PREWHERE is skipped for matching row groups when nothing can be replaced"
 "${LOCAL[@]}" --query "
     SET ${ST}, ${ON};
     SELECT s FROM ${P} PREWHERE s != '' AND s < '999999' ORDER BY s LIMIT 5 FORMAT Null;
-    SELECT event, value > 0 FROM system.events WHERE event IN ('ParquetRowGroupsFullyMatchingPrewhere', 'ParquetTopKStringValuesReplaced');"
+    SELECT event, value FROM system.events WHERE event IN ('ParquetRowGroupsFullyMatchingPrewhere', 'ParquetTopKStringValuesReplaced');
+    SELECT s FROM ${P} PREWHERE startsWith(s, '00') ORDER BY s LIMIT 5 FORMAT Null;
+    SELECT event, value FROM system.events WHERE event IN ('ParquetRowGroupsFullyMatchingPrewhere', 'ParquetTopKStringValuesReplaced');"
 
 echo "-- a single-column filter is moved to PREWHERE"
 "${LOCAL[@]}" --query "
