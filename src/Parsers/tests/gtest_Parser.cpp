@@ -20,6 +20,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -41,7 +42,7 @@ using namespace DB;
 using namespace std::literals;
 }
 
-[[maybe_unused]] static std::ostream & operator<<(std::ostream & ostr, const std::shared_ptr<IParser> parser)
+[[maybe_unused]] static std::ostream & operator<<(std::ostream & ostr, const std::shared_ptr<IParser> & parser)
 {
     return ostr << "Parser: " << parser->getName();
 }
@@ -940,6 +941,11 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
             /// A missing `TO` means `ALL`, so an empty set must keep `TO NONE`.
             "ATTACH MASKING POLICY p ON db.t TO NONE",
             "ATTACH MASKING POLICY p ON db.t TO NONE"
+        },
+        {
+            /// CREATE and ALTER reject a top-level alias in WHERE, but a stored policy must still load.
+            "ATTACH MASKING POLICY p ON db.t WHERE ((SELECT 1) AS a) TO ALL",
+            "ATTACH MASKING POLICY p ON db.t WHERE ((\n    SELECT 1\n) AS a) TO ALL"
         }
 })));
 
@@ -967,6 +973,10 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
         {
             "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
             nullptr  // only the loader of the access entities parses ATTACH
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' WHERE ((SELECT 1) AS a) TO ALL",
+            nullptr  // a top-level alias in WHERE
         },
         {
             "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
@@ -1792,6 +1802,24 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         /// so the unrelated setting survives in two carriers (and the timeout is stripped from both).
         EXPECT_EQ(2u, countSettingOccurrences(ast, "max_block_size")) << "dropped an unrelated setting: " << query;
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
+    }
+}
+
+TEST(ParserSystemQuery, DropDatabaseReplicaOnClusterPreservesTarget)
+{
+    for (const String & suffix :
+         {"'r' FROM SHARD 's' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM ZKPATH '/db' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM DATABASE db WITH TABLES"s,
+          "'s|r'"s})
+    {
+        const String query = "SYSTEM DROP DATABASE REPLICA ON CLUSTER c " + suffix;
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        const auto & system_query = ast->as<ASTSystemQuery &>();
+        EXPECT_EQ(
+            "SYSTEM DROP DATABASE REPLICA " + suffix,
+            system_query.getRewrittenQueryWithoutOnCluster({.default_database = "worker_db", .host_id = "h"}));
     }
 }
 

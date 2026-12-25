@@ -8,3 +8,9 @@
 (UPDATE v = _CAST(timestamp, \'DateTime\') WHERE 1)
 (UPDATE v = (SELECT sum(number) FROM numbers(1000) WHERE number > randConstant()) WHERE 1)
 20	2100-10-10 00:00:00
+10	\N
+(UPDATE v = _CAST(NULL, \'LowCardinality(Nullable(String))\') WHERE 1)
+10	b
+(UPDATE v = _CAST(\'b\', \'LowCardinality(Nullable(String))\') WHERE 1)
+10	\N
+(UPDATE v = _CAST(NULL, \'Variant(String, UInt8)\') WHERE 1)

@@ -78,10 +78,6 @@ else ()
     target_compile_definitions(common PUBLIC WITH_COVERAGE_DEPTH=0)
 endif ()
 
-if (TARGET ch_contrib::crc32_s390x)
-    target_link_libraries(common PUBLIC ch_contrib::crc32_s390x)
-endif()
-
 if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(common PRIVATE ch_contrib::silk_fibers)
     target_compile_definitions(common PRIVATE USE_SILK=1)
@@ -100,7 +96,6 @@ target_link_libraries (common
         Poco::Net::SSL
         Poco::Util
         Poco::Foundation
-        ch_contrib::replxx
         ch_contrib::cctz
         ch_contrib::fmt
         ch_contrib::magic_enum

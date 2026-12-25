@@ -72,7 +72,7 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
 
     /// The analyzer resolves the expression against a table of the header's columns, which cannot be empty.
     if (header.columns() == 0)
-        header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), name_outside_columns("_dummy")});
+        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), name_outside_columns("_dummy")});
 
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
@@ -217,7 +217,6 @@ TTLTransform::TTLTransform(
     , log(getLogger(storage_.getLogName() + " (TTLTransform)"))
 {
     const auto & storage_columns = metadata_snapshot_->getColumns();
-    const auto & column_defaults = storage_columns.getDefaults();
 
     if (ttl_skip_flags)
     {
@@ -226,11 +225,12 @@ TTLTransform::TTLTransform(
             ttl_row_position_column_name = "_" + ttl_row_position_column_name;
     }
 
-    auto build_default_expr = [&](const String & name)
+    auto build_default_expr = [metadata_snapshot = metadata_snapshot_, storage_context = storage_.getContext()](const String & name)
     {
-        if (!column_defaults.contains(name))
+        const auto & columns = metadata_snapshot->getColumns();
+        if (!columns.hasDefault(name))
             return std::pair<ExpressionActionsPtr, String>{};
-        return buildDefaultExpression(name, storage_columns, storage_.getContext());
+        return buildDefaultExpression(name, columns, storage_context);
     };
 
     bool share_nested = (*storage_.getSettings())[MergeTreeSetting::share_nested_offsets];
@@ -318,7 +318,6 @@ TTLTransform::TTLTransform(
         if (expired_columns_map.contains(name))
             return;
 
-        auto [default_expression, default_column_name] = build_default_expr(name);
         auto physical_column = storage_columns.tryGetPhysical(name);
         algorithms.emplace_back(std::make_unique<TTLColumnAlgorithm>(
             getExpressions(description, subqueries_for_sets, context),
@@ -327,8 +326,7 @@ TTLTransform::TTLTransform(
             current_time_,
             force_,
             name,
-            default_expression,
-            default_column_name,
+            [build_default_expr, name] { return build_default_expr(name); },
             isCompactPart(data_part),
             physical_column && shares_nested_offsets(*physical_column)));
     };
@@ -461,7 +459,7 @@ void TTLTransform::consume(Chunk chunk)
     {
         auto positions = ColumnUInt32::create(num_input_rows);
         iota(positions->getData().data(), num_input_rows, UInt32(0));
-        block.insert(ColumnWithTypeAndName(std::move(positions), std::make_shared<DataTypeUInt32>(), ttl_row_position_column_name));
+        block.insert(ColumnWithTypeAndName(std::move(positions), make_intrusive<DataTypeUInt32>(), ttl_row_position_column_name));
     }
 
     executeAlgorithms(block);
