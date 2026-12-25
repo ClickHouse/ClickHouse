@@ -8,13 +8,14 @@ ExpressionTransform
           (Expression)
           ExpressionTransform × 8
             (Aggregating)
-            Resize 2 → 8
-              ExpressionTransform × 2
-                AggregatingTransform × 2
-                  Copy 1 → 2
-                    (Expression)
-                    ExpressionTransform
-                      (ReadFromMemoryStorage)
+            ForgetAggregationOfFinalRowsTransform × 8
+              Resize 2 → 8
+                ExpressionTransform × 2
+                  AggregatingTransform × 2
+                    Copy 1 → 2
+                      (Expression)
+                      ExpressionTransform
+                        (ReadFromMemoryStorage)
 1	0	1	4500
 1	0	3	4700
 1	0	5	4900
@@ -87,15 +88,16 @@ ExpressionTransform
           (Expression)
           ExpressionTransform × 3
             (Aggregating)
-            Resize 2 → 3
-              ExpressionTransform × 2
-                Resize × 2 3 → 1
-                  AggregatingTransform × 6
-                    Copy × 3 1 → 2
-                      (Expression)
-                      ExpressionTransform × 3
-                        (ReadFromSystemNumbers)
-                        NumbersRange × 3 0 → 1
+            ForgetAggregationOfFinalRowsTransform × 3
+              Resize 2 → 3
+                ExpressionTransform × 2
+                  Resize × 2 3 → 1
+                    AggregatingTransform × 6
+                      Copy × 3 1 → 2
+                        (Expression)
+                        ExpressionTransform × 3
+                          (ReadFromSystemNumbers)
+                          NumbersRange × 3 0 → 1
 4999500000	10000
 4999510000	10000
 4999520000	10000

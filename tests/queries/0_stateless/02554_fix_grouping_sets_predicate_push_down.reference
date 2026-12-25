@@ -7,14 +7,15 @@ ExpressionTransform × 8
   (Filter)
   FilterTransform × 8
     (Aggregating)
-    Resize 2 → 8
-      ExpressionTransform × 2
-        AggregatingTransform × 2
-          Copy 1 → 2
-            (Expression)
-            ExpressionTransform
-              (ReadFromMergeTree)
-              MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
+    ForgetAggregationOfFinalRowsTransform × 8
+      Resize 2 → 8
+        ExpressionTransform × 2
+          AggregatingTransform × 2
+            Copy 1 → 2
+              (Expression)
+              ExpressionTransform
+                (ReadFromMergeTree)
+                MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
 
 ---Result---
 2023-01-05	all
@@ -23,11 +24,12 @@ ExpressionTransform × 8
 (Expression)
 ExpressionTransform × 8
   (Aggregating)
-  Resize 2 → 8
-    ExpressionTransform × 2
-      AggregatingTransform × 2
-        Copy 1 → 2
-          (Expression)
-          ExpressionTransform
-            (ReadFromMergeTree)
-            MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
+  ForgetAggregationOfFinalRowsTransform × 8
+    Resize 2 → 8
+      ExpressionTransform × 2
+        AggregatingTransform × 2
+          Copy 1 → 2
+            (Expression)
+            ExpressionTransform
+              (ReadFromMergeTree)
+              MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1

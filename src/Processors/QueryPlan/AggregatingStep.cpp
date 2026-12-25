@@ -33,6 +33,7 @@
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Processors/Transforms/ForgetAggregationOfFinalRowsTransform.h>
 #include <Processors/Transforms/RadixUniqExactTransform.h>
 #include <Processors/Transforms/CopyTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -662,6 +663,15 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     const bool forget_buckets = !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
 
     transformPipelineImpl(pipeline, settings);
+
+    if (final)
+    {
+        QueryPipelineProcessorsCollector collector(pipeline, this);
+        pipeline.addSimpleTransform([](const SharedHeader & header) { return std::make_shared<ForgetAggregationOfFinalRowsTransform>(header); });
+        auto added_processors = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
+        auto & processors = !aggregating.empty() ? aggregating : (!aggregating_sorted.empty() ? aggregating_sorted : aggregating_in_order);
+        processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+    }
 
     if (forget_buckets)
     {

@@ -13,9 +13,10 @@ Expression ((Project names + Projection))
 (Expression)
 ExpressionTransform × 2
   (Aggregating)
-  Resize 1 → 2
-    AggregatingTransform
-      (Expression)
-      ExpressionTransform
-        (ReadFromSystemNumbers)
-        NumbersRange 0 → 1
+  ForgetAggregationOfFinalRowsTransform × 2
+    Resize 1 → 2
+      AggregatingTransform
+        (Expression)
+        ExpressionTransform
+          (ReadFromSystemNumbers)
+          NumbersRange 0 → 1
