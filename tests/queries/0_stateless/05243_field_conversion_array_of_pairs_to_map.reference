@@ -13,4 +13,11 @@ AggregateFunction(groupArrayInsertAt([], 3), Map(String, Decimal(9, 1)), UInt32)
 1
 1
 1
+1
+1
+{'a':0,'b':7}
+{'':1,'b':7}
+[('a',0),('b',7)]
+{'k':[('a',0),('b',7)],'l':[('c',1)]}	[{'a':0,'b':7},{'c':1}]
+[[('a',(0,'1970-01-02'))],[('b',(1,'1970-01-03'))]]	Date
 AggregateFunction(1, sumMapFiltered([1, 2]), Array(UInt8), Array(UInt32))

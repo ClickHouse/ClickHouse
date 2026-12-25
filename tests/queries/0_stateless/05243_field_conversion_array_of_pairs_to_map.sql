@@ -15,6 +15,10 @@ DROP TABLE IF EXISTS t_src_pairs_05243;
 DROP TABLE IF EXISTS t_src_enum_05243;
 DROP TABLE IF EXISTS t_src_nullable_05243;
 DROP TABLE IF EXISTS t_src_nullable_arr_05243;
+DROP TABLE IF EXISTS t_null_map_05243;
+DROP TABLE IF EXISTS t_null_arr_05243;
+DROP TABLE IF EXISTS t_null_nested_05243;
+DROP TABLE IF EXISTS t_null_dynamic_05243;
 
 -- an array of pairs written into a map column, next to the CAST of the same array
 CREATE TABLE t_map_05243 (m Map(String, Decimal(9, 1))) ENGINE = Memory;
@@ -85,6 +89,33 @@ SELECT m = CAST([(CAST(toDate('1970-01-02'), 'Nullable(Date)'), toUInt8(1))], 'M
 CREATE TABLE t_src_nullable_arr_05243 (a Array(Tuple(String, DateTime))) ENGINE = Memory;
 INSERT INTO t_src_nullable_arr_05243 VALUES (map('a', CAST(toDate('1970-01-02'), 'Nullable(Date)')));
 SELECT a = CAST(map('a', CAST(toDate('1970-01-02'), 'Nullable(Date)')), 'Array(Tuple(String, DateTime))') FROM t_src_nullable_arr_05243;
+
+-- the pair itself can be Nullable, in the target or in the source
+SELECT a = CAST(map('a', toDate('1970-01-02')), 'Array(Nullable(Tuple(String, DateTime)))')
+FROM values('a Array(Nullable(Tuple(String, DateTime)))', map('a', toDate('1970-01-02')));
+SELECT m = CAST([(toDate('1970-01-02'), 1)], 'Map(DateTime, UInt8)')
+FROM values('m Map(DateTime, UInt8)', [toNullable((toDate('1970-01-02'), 1))]);
+
+-- a NULL key or value that the target cannot hold is replaced with its default, and the other pairs are kept
+SET input_format_null_as_default = 1;
+CREATE TABLE t_null_map_05243 (id UInt8, m Map(String, UInt8)) ENGINE = Memory;
+INSERT INTO t_null_map_05243 VALUES (1, [('a', NULL), ('b', 7)]), (2, [(NULL, 1), ('b', 7)]);
+SELECT m FROM t_null_map_05243 ORDER BY id;
+CREATE TABLE t_null_arr_05243 (a Array(Tuple(String, UInt8))) ENGINE = Memory;
+INSERT INTO t_null_arr_05243 VALUES (map('a', NULL, 'b', 7));
+SELECT a FROM t_null_arr_05243;
+
+-- also one level down, where only one of the elements has a NULL, and next to a value stored with its own type
+CREATE TABLE t_null_nested_05243 (m Map(String, Array(Tuple(String, UInt8))), a Array(Map(String, UInt8))) ENGINE = Memory;
+INSERT INTO t_null_nested_05243 VALUES (map('k', map('a', NULL, 'b', 7), 'l', map('c', 1)), [[('a', NULL), ('b', 7)], [('c', 1)]]);
+SELECT m, a FROM t_null_nested_05243;
+CREATE TABLE t_null_dynamic_05243 (a Array(Array(Tuple(String, Tuple(UInt8, Dynamic))))) ENGINE = Memory;
+INSERT INTO t_null_dynamic_05243 VALUES ([map('a', (NULL, toDate('1970-01-02'))), map('b', (1, toDate('1970-01-03')))]);
+SELECT a, dynamicType(a[1][1].2.2) FROM t_null_dynamic_05243;
+
+-- without the setting the value is rejected, and a value that does not fit is rejected with it too
+INSERT INTO t_null_map_05243 SETTINGS async_insert = 0, send_table_structure_on_insert_with_inline_data = 1, input_format_null_as_default = 0 VALUES (3, [('a', NULL), ('b', 7)]); -- { clientError ARGUMENT_OUT_OF_BOUND }
+INSERT INTO t_null_map_05243 SETTINGS async_insert = 0, send_table_structure_on_insert_with_inline_data = 1 VALUES (3, [('a', NULL), ('b', -1)]); -- { clientError ARGUMENT_OUT_OF_BOUND }
 SET input_format_values_deduce_templates_of_expressions = 1;
 
 -- shapes CAST rejects stay rejected.
@@ -102,6 +133,10 @@ INSERT INTO t_arr_uint_05243 VALUES (map('a', 1)); -- { clientError TYPE_MISMATC
 CREATE TABLE t_tuple_05243 (t Tuple(UInt8, UInt8)) ENGINE = Memory;
 INSERT INTO t_tuple_05243 VALUES ([1, 2]); -- { clientError TYPE_MISMATCH }
 
+-- only an array of pairs reads as a map
+SELECT * FROM values('a Array(UInt8)', map()); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('a Array(String)', map('a', 1)); -- { serverError TYPE_MISMATCH }
+
 -- an array parameter still round-trips unchanged
 SELECT toTypeName(sumMapFilteredState([1, 2])(k, v)) FROM (SELECT [1] AS k, [toUInt32(5)] AS v);
 
@@ -117,3 +152,7 @@ DROP TABLE t_src_pairs_05243;
 DROP TABLE t_src_enum_05243;
 DROP TABLE t_src_nullable_05243;
 DROP TABLE t_src_nullable_arr_05243;
+DROP TABLE t_null_map_05243;
+DROP TABLE t_null_arr_05243;
+DROP TABLE t_null_nested_05243;
+DROP TABLE t_null_dynamic_05243;
