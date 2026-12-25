@@ -2,7 +2,6 @@
 title: 'ClickHouse On-Demand Compute'
 sidebarTitle: 'On-Demand Compute'
 sidebar_label: 'On-Demand Compute'
-slug: /cloud/features/on-demand-compute
 description: 'Add compute for ClickHouse Cloud workloads without resizing your primary service. Private preview support is limited to select queries.'
 keywords: ['on-demand compute', 'workload isolation', 'stateless workers', 'private preview']
 doc_type: 'guide'
@@ -18,7 +17,7 @@ On-Demand Compute is in private preview. It is not covered by ClickHouse Cloud S
 [Join the waitlist](https://clickhouse.com/cloud/on-demand-compute-waitlist).
 </Note>
 
-On-Demand Compute is a ClickHouse Cloud capability that gives your cloud service service (a tenant) additional and instant capacity for supported workloads, without requiring you to resize or provision another service. It runs this work on ClickHouse workers outside your service's own compute. Workers come from a managed pool shared across tenants in the same region, but each worker is assigned to only one tenant at a time.
+On-Demand Compute is a ClickHouse Cloud capability that gives your cloud service (a tenant) additional and instant capacity for supported workloads, without requiring you to resize or provision another service. It runs this work on ClickHouse workers outside your service's own compute. Workers come from a managed pool shared across tenants in the same region, but each worker is assigned to only one tenant at a time.
 
 During the private preview, On-Demand Compute only supports `SELECT` queries. You opt a query in using query/session/user level settings, and ClickHouse assigns workers from the pool to execute it through your existing service and endpoint.
 
