@@ -7,7 +7,7 @@
 #include <Client/IConnections.h>
 #include <Common/GetPriorityForLoadBalancing.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Core/UUID.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -54,13 +54,15 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
 
     bool hasSerializedPlan() const;
 
     [[nodiscard]] bool hasTotals() const;
 
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
+
+    const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
 
 private:
     ClusterProxy::SelectStreamFactory::Shards shards;
@@ -81,6 +83,8 @@ private:
     UnavailableShardTrackerPtr unavailable_shard_tracker;
     std::optional<GetPriorityForLoadBalancing> priority_func_factory;
     bool allow_reading_shard_from_several_replicas = false;
+    /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
+    bool aggregation_in_order_enforced = false;
 
     /// An EXPLAIN runs extra executors of its own, whose skips are not the query's: it passes no tracker.
     Pipes addPipes(
@@ -138,7 +142,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
@@ -150,6 +154,8 @@ public:
     /// remote-pool pass can reuse the exact same replica set the coordinator was created with.
     [[nodiscard]] const VectorWithMemoryTracking<ConnectionPoolPtr> & getPools() const { return pools_to_use; }
     [[nodiscard]] std::optional<size_t> getExcludePoolIndex() const { return exclude_pool_index; }
+
+    [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
 
 private:
     Pipes addPipes(ASTPtr ast, const SharedHeader & out_header);
@@ -185,7 +191,11 @@ ASTPtr tryBuildAdditionalFilterAST(
     ContextMutablePtr & context,
     /// The conjuncts the conversion leaves out of a positive `AND`, when asked.
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
-    /// A conjunct whose copy would have more elements or be deeper than these is left out. Zero is no limit.
+    bool convert_sets_from_subqueries = true,
+    /// Limits on the number of elements (`max_ast_elements`) and on the depth (`max_ast_depth`) of the built
+    /// predicate, zero meaning no limit. Every copy of an expression shared by several places of the filter is counted.
+    /// A conjunct of a positive `AND` that would push the predicate past either limit is not converted and is reported
+    /// in `dropped_conjuncts`, so the caller evaluates it locally.
     size_t max_ast_elements_budget = 0,
     size_t max_ast_depth_budget = 0);
 

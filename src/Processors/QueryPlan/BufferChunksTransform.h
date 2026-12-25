@@ -112,6 +112,8 @@ private:
     size_t num_buffered_rows = 0;
     size_t num_buffered_bytes = 0;
     size_t num_processed_rows = 0;
+    /// Virtual rows in `chunks` not yet pushed to the output; while there is one, the input is kept not needed.
+    size_t num_buffered_virtual_rows = 0;
 
     /// After a virtual row was delivered downstream, the merge may defer this source
     /// (leave the port NotNeeded) until the merge reaches the key from the virtual row.
