@@ -39,7 +39,7 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE RESOURCE $QUERY (QUERY);
     CREATE WORKLOAD $ALL;
     CREATE WORKLOAD $LOW IN $ALL;
-    CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(1000);
+    CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(3000000);
     CREATE USER ${OUTER_USER}, ${TARGET_USER};
     GRANT IMPERSONATE ON ${TARGET_USER} TO ${OUTER_USER};
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t TO ${TARGET_USER};
@@ -50,20 +50,22 @@ $CLICKHOUSE_CLIENT -m -q "
     GRANT SELECT ON system.scheduler TO ${TARGET_USER};
 "
 
-# The query slots admitted and the CPU slots granted in the workload `low`
+# The query slots admitted and the CPU slots requested in the workload `low`.
+# The statement uses CPU for many quanta, and a request canceled at the end of the query counts too.
 function low_requests()
 {
     $CLICKHOUSE_CLIENT -q "
         SELECT
             (SELECT admits FROM system.scheduler WHERE resource = '$QUERY' AND path = '/$ALL/$LOW/queue'),
-            (SELECT dequeued_requests FROM system.scheduler WHERE resource = '$CPU' AND path = '/$ALL/$LOW/queue')"
+            (SELECT dequeued_requests + canceled_requests FROM system.scheduler WHERE resource = '$CPU' AND path = '/$ALL/$LOW/queue')"
 }
 
-# Prints whether the statement got a query slot and CPU slots in the workload `low`
+# Prints whether the statement got a query slot and requested CPU slots in the workload `low`
 function execute_as_target()
 {
     read -r slots_before cpu_before <<< "$(low_requests)"
-    $CLICKHOUSE_CLIENT --user "${OUTER_USER}" -q "EXECUTE AS ${TARGET_USER} SELECT count() FROM ${CLICKHOUSE_DATABASE}.t $1" >/dev/null
+    # Parallel replicas would read on other nodes, in their own queries
+    $CLICKHOUSE_CLIENT --user "${OUTER_USER}" --enable_parallel_replicas 0 -q "EXECUTE AS ${TARGET_USER} SELECT sum(sipHash64(x, x)) FROM ${CLICKHOUSE_DATABASE}.t $1" >/dev/null
     read -r slots_after cpu_after <<< "$(low_requests)"
     echo "query slot: $((slots_after > slots_before)), cpu: $((cpu_after > cpu_before))"
 }
