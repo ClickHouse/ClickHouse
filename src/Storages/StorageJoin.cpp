@@ -9,6 +9,8 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier_fwd.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/joinDispatch.h>
@@ -18,6 +20,7 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
+#include <Common/assert_cast.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -381,22 +384,31 @@ constexpr bool readsAllRowsOfKey(JoinKind kind, JoinStrictness strictness)
     return strictness == JoinStrictness::All || (kind == JoinKind::Right && strictness != JoinStrictness::RightAny);
 }
 
+/// The map holds no key with a NULL. A RIGHT or FULL join keeps such rows in the stored blocks and marks them in `nullmaps`.
+UInt64 countNullKeyRows(const HashJoin::RightTableData & data)
+{
+    UInt64 rows = 0;
+    for (const auto & null_map : data.build_streams.front().nullmaps)
+        rows += countBytesInFilter(assert_cast<const ColumnUInt8 &>(*null_map.column).getData());
+    return rows;
+}
+
 }
 
 std::optional<UInt64> StorageJoin::totalRows(ContextPtr query_context) const
 {
     const auto & settings = query_context->getSettingsRef();
     TableLockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, RWLockImpl::NO_QUERY, settings[Setting::lock_acquire_timeout]);
+    const auto data = join->getJoinedData();
+    UInt64 rows = countNullKeyRows(*data);
     if (!readsAllRowsOfKey(join->getKind(), join->getStrictness()))
-        return join->getTotalRowCount();
+        return rows + join->getTotalRowCount();
 
     /// getTotalRowCount counts keys, so the rows of each key are summed here.
-    const auto data = join->getJoinedData();
     const HashJoinTable & table = *data->tables.front();
     if (!table.holds<HashJoin::MapsAll>())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageJoin keeps every row of a key in a map that is not MapsAll");
 
-    UInt64 rows = 0;
     auto count_rows = [&](const auto &, const RowRefList & mapped)
     {
         rows += mapped.rows();
@@ -795,6 +807,8 @@ public:
                 key_output_positions.emplace(name, i);
                 const auto & column = join->right_table_keys.getByName(name);
                 restored_block.insert(column);
+                if (const auto pos = saved_block.findPositionByName(name))
+                    column_indices[i] = *pos;
             }
             else
             {
@@ -863,13 +877,16 @@ private:
     std::vector<bool> is_key_column;
 
     HashJoinTable::Cursor position;
+    size_t null_map_index = 0;
 
     template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
     Chunk createChunk()
     {
         MutableColumns mut_columns = restored_block.cloneEmpty().mutateColumns();
 
-        const size_t rows_added = fillColumns<KIND, STRICTNESS, Maps>(mut_columns);
+        size_t rows_added = fillColumns<KIND, STRICTNESS, Maps>(mut_columns);
+        if (!rows_added)
+            rows_added = fillNullKeyRows(mut_columns);
         if (!rows_added)
             return {};
 
@@ -916,6 +933,27 @@ private:
                 else
                     return fillOne(columns, column_indices, is_key_column, mapped, stored_columns);
             });
+    }
+
+    /// The rows that `countNullKeyRows` counts.
+    size_t fillNullKeyRows(MutableColumns & columns)
+    {
+        const auto & null_maps = join->data->build_streams.front().nullmaps;
+        size_t rows_added = 0;
+        for (; null_map_index < null_maps.size() && rows_added < max_block_size; ++null_map_index)
+        {
+            const StoredBlock & block = *null_maps[null_map_index].columns;
+            const auto & is_null_key = assert_cast<const ColumnUInt8 &>(*null_maps[null_map_index].column).getData();
+            for (size_t row = 0; row < is_null_key.size(); ++row)
+            {
+                if (!is_null_key[row])
+                    continue;
+                for (size_t j = 0; j < columns.size(); ++j)
+                    columns[j]->insertFrom(*block.columns[column_indices[j]], row);
+                ++rows_added;
+            }
+        }
+        return rows_added;
     }
 
     template <typename Mapped>

@@ -1,0 +1,72 @@
+-- read
+all_full	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+all_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+any_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+semi_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+anti_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+any_right_distinct	[(1,10),(2,20),(NULL,30),(NULL,40)]
+any_full_distinct	[(1,10),(2,20),(NULL,30),(NULL,40)]
+-- count from the table metadata
+all_full	5
+all_right	5
+any_right	5
+semi_right	5
+anti_right	5
+any_right_distinct	4
+any_full_distinct	4
+-- count from a read
+all_full	5
+all_right	5
+any_right	5
+semi_right	5
+anti_right	5
+any_right_distinct	4
+any_full_distinct	4
+-- read after a DELETE that matches no row
+all_full	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+all_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+any_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+semi_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+anti_right	[(1,10),(1,11),(2,20),(NULL,30),(NULL,40)]
+any_right_distinct	[(1,10),(2,20),(NULL,30),(NULL,40)]
+any_full_distinct	[(1,10),(2,20),(NULL,30),(NULL,40)]
+-- the join sees the same rows before and after the DELETE, in memory and on disk
+before	1	10
+before	2	0
+before	\N	30
+after	1	10
+after	2	0
+after	\N	30
+attached	1	10
+attached	2	0
+attached	\N	30
+attached	[(1,10),(NULL,30)]
+-- DELETE by the key
+[(3,50),(NULL,30),(NULL,60)]
+[(3,50)]
+1
+-- a table with only NULL keys
+[(NULL,30),(NULL,40)]
+2
+-- NULL in one component of the key
+[(1,2,10),(4,5,40),(NULL,5,30)]
+[(1,2,10),(4,5,40),(NULL,5,30)]
+-- a subset of the columns
+[10,30,40]
+[(1),(4),(NULL)]
+[(10,2),(30,5),(40,5)]
+[(10,1),(30,NULL),(40,4)]
+-- Nullable(String) key, blocks of one row
+[('a',10),('b',20),(NULL,30),(NULL,40),(NULL,50)]
+[('a',10),('b',20),(NULL,30),(NULL,40),(NULL,50)]
+-- LowCardinality(Nullable(UInt64)) key
+[(1,10),(NULL,30)]
+[(1,10),(NULL,30)]
+-- join_use_nulls
+[(1,'a'),(NULL,'b')]
+[(1,'a'),(NULL,'b')]
+-- LEFT and INNER tables do not keep a NULL key: no join can return such a row
+all_inner	1
+all_inner	1
+all_left	1
+all_left	1
