@@ -21,6 +21,10 @@ extern const size_t POPULATE_THRESHOLD;
 
 static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
 
+/// The number of bytes that `HugePageAllocator` currently holds in anonymous mappings created directly with `mmap`,
+/// bypassing jemalloc. They are not included in the jemalloc statistics, so `MemoryWorker` adds them to its measurements.
+size_t getAllocatorDirectlyMappedBytes();
+
 /// The allocators refuse anything of this size or larger: such an allocation can never succeed,
 /// and a size that large is a sign of an overflow in the computation of the size.
 static constexpr size_t MAX_ALLOCATION_SIZE = 0x8000000000000000ULL;
@@ -79,6 +83,39 @@ protected:
     static constexpr bool clear_memory = clear_memory_;
 
 private:
+};
+
+
+/** Allocates zero-filled memory areas that are accessed at random and are worth backing by transparent huge pages,
+  * such as the shared memory area of the buckets of a two-level hash table (see `TwoLevelHashTableBucketAllocator`).
+  *
+  * With 4 KiB pages almost every probe of a hash table that is much larger than the TLB reach also misses the TLB
+  * and needs a page walk. On distributions that ship with `transparent_hugepage/enabled = madvise`, the memory gets
+  * transparent huge pages only if we ask for them. So an area of at least one huge page is mapped directly with `mmap`,
+  * aligned to the huge page size, and advised with `MADV_HUGEPAGE` before it is populated.
+  *
+  * This is an exception from the rule above: every such area is a fresh mapping instead of memory reused by jemalloc,
+  * and that is slow for workloads that create and drop many large buffers. So `Allocator` does not do it,
+  * and this allocator is meant only for the few large areas whose random access pattern pays for it.
+  *
+  * Smaller areas, and all areas when transparent huge pages are not available, are allocated by `Allocator<true, true>`.
+  */
+class HugePageAllocator
+{
+public:
+    static void * alloc(size_t size, size_t alignment = 0);
+
+    /// `released` is the sum of the results of `releasePart` for this area.
+    static void free(void * buf, size_t size, size_t alignment = 0, size_t released = 0);
+
+    /// Gives the memory of the whole pages inside the part `[part, part + part_size)` of the area `[area, area + area_size)`
+    /// back to the operating system and stops tracking it, while the rest of the area stays in use.
+    /// The part must not be accessed after that. Returns the number of released bytes, to be passed to `free`.
+    /// Returns 0 and does nothing for an area that is not mapped directly.
+    static size_t releasePart(void * area, size_t area_size, void * part, size_t part_size);
+
+    /// The size of a transparent huge page, or 0 if this allocator does not map anything directly on this system.
+    static size_t hugePageSize();
 };
 
 
