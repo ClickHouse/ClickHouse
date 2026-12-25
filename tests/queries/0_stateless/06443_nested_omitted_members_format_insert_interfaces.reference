@@ -3,7 +3,7 @@ HTTP, data in the query
 HTTP, data in the body
 1	[1,2]	[0,0]
 HTTP, parallel replicas
-1	[1,2]	[0,0]
+1	[1,2]	[0,0]	0
 client, stdin
 1	[1,2]	[0,0]
 client, INFILE

@@ -12,6 +12,7 @@ namespace DB
 {
 
 class Pipe;
+class ColumnsDescription;
 
 /// Prepares a input format, which produce data containing in INSERT query.
 InputFormatPtr getInputFormatFromASTInsertQuery(
@@ -22,9 +23,10 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
     const ASTPtr & input_function);
 
 /// Prepares a pipe from input format got from ASTInsertQuery,
-/// which produce data containing in INSERT query.
+/// which produce data containing in INSERT query. The omitted fields get the defaults of `columns`.
 Pipe getSourceFromInputFormat(
     InputFormatPtr format,
+    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function);
 

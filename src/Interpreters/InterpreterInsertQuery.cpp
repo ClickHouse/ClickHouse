@@ -1335,7 +1335,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
         }
 
-        auto pipe = getSourceFromInputFormat(std::move(format), getContext(), nullptr);
+        auto pipe = getSourceFromInputFormat(std::move(format), getContext()->getInsertionTableColumnsDescription(), context, nullptr);
         pipeline.complete(std::move(pipe));
     }
     else if (query.returning)

@@ -21,6 +21,8 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_nested_omitted (k UInt8, \`n.a\` Array(UInt8) DEFAULT [1, 2], \`n.b\` Array(UInt8)) ENGINE = Memory;
     CREATE TABLE t_nested_independent (k UInt8, \`n.a\` Array(UInt8) DEFAULT [1, 2], \`n.b\` Array(UInt8))
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0;
+    CREATE TABLE t_nested_settings (k UInt8, \`n.a\` Array(UInt8) DEFAULT [1, 2], \`n.b\` Array(UInt8),
+        p UInt8 DEFAULT toUInt8(getSetting('enable_parallel_replicas'))) ENGINE = Memory;
 "
 
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "$insert $row"
@@ -29,10 +31,11 @@ show "HTTP, data in the query"
 echo "$row" | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query=${insert// /+}" --data-binary @-
 show "HTTP, data in the body"
 
-# With parallel replicas the insert runs with a copy of the query context.
+# With parallel replicas the insert runs with a copy of the query context, where they are off. The defaults use the copy.
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_parallel_replicas=1&max_parallel_replicas=3&parallel_replicas_mode=read_tasks&automatic_parallel_replicas_mode=0" \
-    --data-binary "$insert $row"
-show "HTTP, parallel replicas"
+    --data-binary "INSERT INTO t_nested_settings FORMAT JSONEachRow $row"
+echo "HTTP, parallel replicas"
+${CLICKHOUSE_CLIENT} -q "SELECT k, n.a, n.b, p FROM t_nested_settings"
 
 echo "$row" | ${CLICKHOUSE_CLIENT} -q "$insert"
 show "client, stdin"
@@ -46,7 +49,7 @@ show "client, INFILE with a column list"
 
 echo "$row" | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query=INSERT+INTO+t_nested_independent+FORMAT+JSONEachRow" --data-binary @-
 echo "independent members"
-${CLICKHOUSE_CLIENT} -q "SELECT k, n.a, n.b FROM t_nested_independent; DROP TABLE t_nested_omitted, t_nested_independent"
+${CLICKHOUSE_CLIENT} -q "SELECT k, n.a, n.b FROM t_nested_independent; DROP TABLE t_nested_omitted, t_nested_independent, t_nested_settings"
 
 # The columns of the destination are the structure hint for file() in the RETURNING query.
 echo '{"k": 1, "x": [7]}' > "$file"

@@ -84,6 +84,7 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 
 Pipe getSourceFromInputFormat(
     InputFormatPtr format,
+    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function)
 {
@@ -91,8 +92,6 @@ Pipe getSourceFromInputFormat(
 
     if (context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields] && !input_function)
     {
-        /// The columns of the destination, which can be a table function, saved in the context by `InterpreterInsertQuery`.
-        const auto & columns = context->getInsertionTableColumnsDescription();
         if (columns && columns->hasDefaults())
         {
             pipe.addSimpleTransform([&](const SharedHeader & cur_header)
@@ -113,7 +112,8 @@ Pipe getSourceFromASTInsertQuery(
     const ASTPtr & input_function)
 {
     auto format = getInputFormatFromASTInsertQuery(ast, with_buffers, header, context, input_function);
-    return getSourceFromInputFormat(std::move(format), std::move(context), input_function);
+    /// The columns of the destination, which can be a table function, saved in the context by `InterpreterInsertQuery`.
+    return getSourceFromInputFormat(std::move(format), context->getInsertionTableColumnsDescription(), context, input_function);
 }
 
 std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, const ContextPtr & context)
