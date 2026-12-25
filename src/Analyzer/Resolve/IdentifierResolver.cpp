@@ -449,6 +449,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
 
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    storage = StorageAlias::bindTarget(storage, context->getInitialQueryId(), context);
     storage->updateExternalDynamicMetadataIfExists(context);
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
 

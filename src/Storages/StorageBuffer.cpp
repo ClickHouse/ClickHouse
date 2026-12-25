@@ -470,6 +470,10 @@ void StorageBuffer::read(
         /// The column-level check needs the destination's metadata, so it is done once the snapshot is taken.
         local_context->checkAccess(AccessType::SHOW_TABLES, destination->getStorageID());
 
+        auto destination_lock
+            = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+        destination = StorageAlias::bindTarget(destination, local_context->getCurrentQueryId(), local_context);
+
         /// The analyzer refreshes only the `Buffer`, so a data lake destination would keep the snapshot of its last direct query.
         resolveStorageProxy(destination)->updateExternalDynamicMetadataIfExists(local_context);
 
@@ -481,8 +485,6 @@ void StorageBuffer::read(
             destination->getStorageID(),
             destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
                 column_names, local_context, destination->getStorageID()));
-        auto destination_lock
-            = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         auto destination_snapshot = destination->getStorageSnapshot(destination_metadata_snapshot, local_context);
         const auto get_columns_options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);

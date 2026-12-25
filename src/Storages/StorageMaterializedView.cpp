@@ -34,6 +34,7 @@
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
@@ -606,6 +607,7 @@ void StorageMaterializedView::readImpl(
     {
         std::tie(storage, lock) = refresher->getAndLockTargetTable(getTargetTableId(), context);
     }
+    storage = StorageAlias::bindTarget(storage, context->getCurrentQueryId(), context);
 
     /// For datalake target tables (e.g. IcebergLocal), we must refresh external metadata
     /// before reading. Without this call the storage snapshot will lack the

@@ -22,7 +22,9 @@ public:
         const StorageID & table_id_,
         ContextPtr context_,
         const String & target_database_,
-        const String & target_table_);
+        const String & target_table_,
+        StoragePtr bound_target_ = nullptr,
+        TableLockHolder bound_target_lock_ = nullptr);
 
     std::string getName() const override { return "Alias"; }
 
@@ -47,9 +49,18 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
+    /// Returns a copy of the `Alias` for one query that holds its target, so everything the query asks of it describes the same table.
+    /// Throws `UNKNOWN_TABLE` if the target does not exist. Returns `storage` itself if it is not an `Alias` or is already bound.
+    static StoragePtr bindTarget(const StoragePtr & storage, const String & query_id, const ContextPtr & query_context);
+
     /// Get the target storage this alias points to
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
-    StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
+    StoragePtr tryGetTargetTable() const
+    {
+        if (bound_target)
+            return bound_target;
+        return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext());
+    }
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
@@ -80,7 +91,7 @@ public:
     /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
     std::vector<std::pair<String, String>> getTargetChain() const;
 
-    /// Read from target table
+    /// Read from target table. The alias must be bound to it, see `bindTarget`.
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -377,6 +388,11 @@ private:
 protected:
     String target_database;
     String target_table;
+
+private:
+    /// Set by `bindTarget`: the target of the query this copy was made for, and the share lock on it.
+    const StoragePtr bound_target;
+    const TableLockHolder bound_target_lock;
 };
 
 }

@@ -202,6 +202,14 @@ StoragePtr tableForRead(const DatabasePtr & database, const String & table_name,
     return database->getTableForRead(table_name, table, local_context);
 }
 
+/// The table that the metadata reported by `storage` belongs to: the last target of an `Alias`, which must be bound.
+StoragePtr getMetadataOwner(StoragePtr storage)
+{
+    while (const auto * alias = storage->as<StorageAlias>())
+        storage = alias->getTargetTable();
+    return storage;
+}
+
 NameAndTypePair getSmallestColumnToRead(const StorageSnapshotPtr & snapshot, const ContextPtr & context)
 {
     return ExpressionActions::getSmallestColumn(
@@ -375,12 +383,17 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
                 "Not enough privileges to access the table that {} points to",
                 storage_id.getNameForLogs());
 
+        const auto table = StorageAlias::bindTarget(t, query_context->getCurrentQueryId(), query_context);
+
         /// Otherwise a data lake table reports the schema of the snapshot pinned by its last direct query,
         /// and a lazy stand-in that is not loaded yet reports the columns of its `CREATE` query.
-        resolveStorageProxyLoading(t)->updateExternalDynamicMetadataIfExists(query_context);
-        auto table_metadata = t->getInMemoryMetadataPtr(query_context, false);
+        resolveStorageProxyLoading(table)->updateExternalDynamicMetadataIfExists(query_context);
+        auto table_metadata = table->getInMemoryMetadataPtr(query_context, false);
         if (source_metadata && table_metadata->datalake_table_state)
-            source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata});
+        {
+            const auto metadata_owner = getMetadataOwner(table);
+            source_metadata->emplace(metadata_owner->getStorageID(), InferredSourceMetadata{metadata_owner, table_metadata});
+        }
         const auto & structure = table_metadata->getColumns();
         String prev_column_name;
         for (const ColumnDescription & column : structure)
@@ -2940,8 +2953,9 @@ void ReadFromMerge::RowPolicyData::addCreatingSetsStep(QueryPlan & plan, Context
 StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
 {
     const auto & inferred_source_metadata = assert_cast<const StorageMerge &>(*storage_merge).inferred_source_metadata;
-    if (auto it = inferred_source_metadata.find(storage->getStorageID());
-        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
+    const auto metadata_owner = getMetadataOwner(storage);
+    if (auto it = inferred_source_metadata.find(metadata_owner->getStorageID());
+        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == metadata_owner))
     {
         return it->second.metadata;
     }
@@ -3109,6 +3123,7 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                 if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
                     if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
                     {
+                        StoragePtr child = storage;
                         StorageMetadataPtr child_metadata_snapshot;
                         if (!granted_select_on_all_tables)
                         {
@@ -3133,7 +3148,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                                 /// `'break'` it returns false, and the tables selected so far are read.
                                 if (query_status && !query_status->checkTimeLimit())
                                     return res;
-                                child_metadata_snapshot = getChildMetadataSnapshot(storage, query_context);
+                                child = StorageAlias::bindTarget(storage, query_context->getCurrentQueryId(), query_context);
+                                child_metadata_snapshot = getChildMetadataSnapshot(child, query_context);
                                 const auto & child_columns = child_metadata_snapshot->getColumns();
                                 /// A subcolumn that exists only in the `Merge` type of a column (e.g. `s.x` of a `String`
                                 /// child column `s` exposed as `JSON`) is read through the whole column, so authorize that
@@ -3163,7 +3179,12 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         }
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-                        res.emplace_back(iterator->databaseName(), storage, std::move(table_lock), iterator->name(), std::move(child_metadata_snapshot));
+                        /// The target of an `Alias` can be in a database that asks another server for its tables, so the
+                        /// time limit is checked as above.
+                        if (child->as<StorageAlias>() && query_status && !query_status->checkTimeLimit())
+                            return res;
+                        child = StorageAlias::bindTarget(child, query_context->getCurrentQueryId(), query_context);
+                        res.emplace_back(iterator->databaseName(), child, std::move(table_lock), iterator->name(), std::move(child_metadata_snapshot));
                     }
             iterator->next();
         }
