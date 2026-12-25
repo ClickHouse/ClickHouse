@@ -4009,28 +4009,39 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     }
 
                     const auto * orc_nested_type = orc_nested_column_it->second.second;
-                    /// The hint has the fields requested under the other spellings too. One that is requested under several
-                    /// spellings has the type requested under this one.
+                    /// The hint has the fields requested under the other spellings too, except one that another request reads as
+                    /// well, whole or in part: one decoding has one type for it.
                     if (case_insensitive_matching && !column_mapper)
                     {
-                        auto find_field = [&](const String & subcolumn, DataTypePtr type)
-                        {
-                            bool ambiguous = false;
-                            return traverseDownORCTypeByName(subcolumn, orc_nested_type, type, /*ignore_case=*/true, &ambiguous);
-                        };
-
-                        UnorderedSetWithMemoryTracking<const ORC::Type *> hinted_fields;
-                        for (const auto & [name, type] : nested_columns)
-                            hinted_fields.insert(find_field(Nested::splitName(name).second, type));
+                        VectorWithMemoryTracking<const ORC::Type *> requested_fields;
+                        VectorWithMemoryTracking<std::pair<const ORC::Type *, NameAndTypePair>> other_spellings;
                         for (const auto & [name, type] : header.getNamesAndTypesList())
                         {
                             const auto [root, subcolumn] = Nested::splitName(name);
-                            if (subcolumn.empty() || root == nested_table_name || !boost::iequals(root, nested_table_name)
-                                || find_orc_column(root) != orc_nested_column_it)
+                            /// A column of the file that has the whole requested name is read instead of a field.
+                            if (subcolumn.empty() || !boost::iequals(root, nested_table_name)
+                                || find_orc_column(root) != orc_nested_column_it || find_orc_column(name) != name_to_column_ptr.end())
                                 continue;
-                            const auto * field = find_field(subcolumn, type);
-                            if (field && hinted_fields.insert(field).second)
-                                nested_columns.emplace_back(Nested::concatenateName(nested_table_name, subcolumn), type);
+                            auto field_type = type;
+                            bool ambiguous = false;
+                            const auto * field
+                                = traverseDownORCTypeByName(subcolumn, orc_nested_type, field_type, /*ignore_case=*/true, &ambiguous);
+                            if (!field)
+                                continue;
+                            requested_fields.push_back(field);
+                            if (root != nested_table_name)
+                                other_spellings.emplace_back(
+                                    field, NameAndTypePair(Nested::concatenateName(nested_table_name, subcolumn), type));
+                        }
+                        for (const auto & [field, request] : other_spellings)
+                        {
+                            const auto overlaps = [&](const ORC::Type * other)
+                            {
+                                return other->getColumnId() <= field->getMaximumColumnId()
+                                    && field->getColumnId() <= other->getMaximumColumnId();
+                            };
+                            if (std::ranges::count_if(requested_fields, overlaps) == 1)
+                                nested_columns.push_back(request);
                         }
                     }
 
