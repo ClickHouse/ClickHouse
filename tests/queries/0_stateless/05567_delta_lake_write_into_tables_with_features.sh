@@ -4,8 +4,8 @@
 # Tag no-msan: delta-kernel-rs is not built with MSan
 
 # INSERT into Delta Lake tables written by Spark with table features (copies of corpus tables, see
-# `05560_delta_lake_corpus`): appending to tables with deletion vectors, v2 checkpoints, and the change data feed
-# works; with row tracking and in-commit timestamps the commit must carry `baseRowId`, `defaultRowCommitVersion`,
+# `05560_delta_lake_corpus`): appending to tables with deletion vectors, v2 checkpoints, the change data feed, and type
+# widening works; with row tracking and in-commit timestamps the commit must carry `baseRowId`, `defaultRowCommitVersion`,
 # `inCommitTimestamp`, and the new row id high water mark; tables with features that the writer does not support
 # are rejected and stay unchanged.
 
@@ -67,8 +67,9 @@ ${CLICKHOUSE_CLIENT} --query "
              FROM file('$LAST', LineAsString) WHERE JSONExtractString(line, 'domainMetadata', 'domain') = 'delta.rowTracking')
     FROM file('$LAST', LineAsString) WHERE JSONHas(line, 'add')"
 
-echo '-- unsupported features'
 echo "type_widening: $(insert type_widening "(10, 1, 1, 1, 1, 1, '2020-01-01')")"
+
+echo '-- unsupported features'
 # ClickHouse writes only `numRecords` into the statistics of a data file, and clustered tables require the
 # statistics of the clustering columns.
 echo "liquid_clustering: $(insert liquid_clustering "(100, 'x', 1)")"
@@ -80,7 +81,7 @@ do
     ${CLICKHOUSE_CLIENT} --query "SELECT '$table', count() FROM deltaLakeLocal('$BASE/$table')"
 done
 # A rejected INSERT leaves no file behind.
-for table in type_widening liquid_clustering iceberg_compat_v2 column_mapping_id writer_features
+for table in liquid_clustering iceberg_compat_v2 column_mapping_id writer_features
 do
     if diff -rq "$CUR_DIR/data_lake_corpus/delta/$table" "$BASE/$table" > /dev/null; then echo "$table: unchanged"; else echo "$table: changed"; fi
 done
