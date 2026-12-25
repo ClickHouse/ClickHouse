@@ -123,6 +123,10 @@ public:
         params.result_bucket_top_k_rank_index = rank_index;
     }
 
+    /// An upper bound of the groups that this aggregation writes to its output on one node that has `groups` groups:
+    /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
+    [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
+
     void disableBucketTopK()
     {
         params.bucket_top_k = 0;
