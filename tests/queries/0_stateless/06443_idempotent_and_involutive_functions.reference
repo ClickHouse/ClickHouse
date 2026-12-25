@@ -127,6 +127,7 @@ not changed: the setting	2
 5
 k00120	k00120	02100k	12	String
 128	UInt8
+0	0	0
 -- Index analysis: the granules that are left after each index
 involution, =	['1/20']
 involution, the constant is on the left	['1/20']
@@ -216,3 +217,38 @@ special, floor	1
 special, floor impossible	0
 special, zero	2
 special, zero in a set	2
+-- A disjunction with another indexed column
+!=	1
+=	1
+IN	1
+NOT (... OR ...)	1
+a part of the set is possible	1
+an impossible constant	1
+an involution of ifNull	1
+an involution of nullIf	1
+coalesce of an involution	1
+nested involutions	1
+nullIf of an involution	1
+set index	1
+set index, two involutions	1
+two involutions	1
+!=	1
+=	1
+IN	1
+NOT (... OR ...)	1
+a part of the set is possible	1
+an impossible constant	1
+an involution of ifNull	1
+an involution of nullIf	1
+coalesce of an involution	1
+nested involutions	1
+nullIf of an involution	1
+set index	1
+set index, two involutions	1
+two involutions	1
+while reading	1
+constant folding	1
+=	1/4
+NOT (... OR ...)	1/4
+two involutions	1/4
+an involution of nullIf	1/4

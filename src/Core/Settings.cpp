@@ -6918,6 +6918,8 @@ There are three optimizations:
 - Indexes on `x` are used for a comparison of an involution with a constant: for `reverse(x) = 'abc'`, the index analysis also uses `x = 'cba'`. This works for `=`, `!=`, `IN` and `NOT IN`.
 - Nothing is read for a comparison of an idempotent function with a constant that the function never returns, for example `lower(x) = 'ABC'`. This works for `=` and `IN`.
 
+`floor`, `ceil` and `trunc` with a number of decimal places also count as idempotent. For floating-point numbers, a second call of them can return a slightly different value. The second call is not made.
+
 Available since version 27.1.
 )", 0, \
         {"27.1", false, true, "New setting to simplify nested calls of idempotent functions and involutions, and to use indexes for a comparison of such a function with a constant."}) \

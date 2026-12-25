@@ -13,6 +13,10 @@ SET session_timezone = 'UTC';
 DROP VIEW IF EXISTS legacy_least_view;
 DROP VIEW IF EXISTS lower_keys_view;
 DROP VIEW IF EXISTS keys_view;
+DROP TABLE IF EXISTS disjunction_functions;
+DROP TABLE IF EXISTS disjunction_partitioned;
+DROP TABLE IF EXISTS disjunction_set;
+DROP TABLE IF EXISTS disjunction;
 DROP TABLE IF EXISTS special;
 DROP TABLE IF EXISTS reverse_keys;
 DROP TABLE IF EXISTS lower_keys;
@@ -214,6 +218,13 @@ SELECT least(l, '5') FROM legacy_least_view;
 SELECT lower(l), reverse(r), reverse(reverse(r)), trimBoth(t, '0'), toTypeName(lower(l)) FROM keys_view WHERE lower(l) = 'k00120';
 SELECT abs(a), toTypeName(abs(a)) FROM (SELECT abs(i) AS a, i FROM keys) WHERE i = -128 LIMIT 1;
 
+-- For floats, a second call with a scale can return another value: floor(0.29, 2) = 0.28. The second call is removed.
+SELECT
+    countIf(floor(floor(number / 1000., 2), 2) != floor(number / 1000., 2)) AS floor,
+    countIf(ceil(ceil(number / 1000., 2), 2) != ceil(number / 1000., 2)) AS ceil,
+    countIf(trunc(trunc(number / 1000., 2), 2) != trunc(number / 1000., 2)) AS trunc
+FROM numbers(1000);
+
 SELECT '-- Index analysis: the granules that are left after each index';
 SELECT 'involution, =', groupArray(extract(explain, '\\d+/\\d+')) FROM (EXPLAIN indexes = 1 SELECT * FROM keys WHERE reverse(s) = '32100k') WHERE explain ILIKE '%Granules: %/%';
 SELECT 'involution, the constant is on the left', groupArray(extract(explain, '\\d+/\\d+')) FROM (EXPLAIN indexes = 1 SELECT * FROM keys WHERE '32100k' = reverse(s)) WHERE explain ILIKE '%Granules: %/%';
@@ -327,9 +338,105 @@ SELECT * FROM
 ORDER BY ALL
 SETTINGS optimize_idempotent_and_involutive_functions = 0;
 
+-- A skip index passes its result for a part of a disjunction by the position of this part in the analyzed condition, so the conditions
+-- of all indexes must have the same layout. Only the row with x = 9 matches each filter, and only its granule is read.
+SET use_skip_indexes = 1, use_skip_indexes_for_disjunctions = 1, allow_key_condition_coalesce_rewrite = 1;
+-- The folding analyzes the condition one more time, so it can hide a difference between the first two passes.
+SET use_constant_folding_in_index_analysis = 0;
+
+CREATE TABLE disjunction
+(
+    id UInt32, p UInt8, s String, ns Nullable(String), k Int64, x UInt32,
+    INDEX s_minmax s TYPE minmax GRANULARITY 1,
+    INDEX ns_minmax ns TYPE minmax GRANULARITY 1,
+    INDEX k_minmax k TYPE minmax GRANULARITY 1,
+    INDEX x_minmax x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+    add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
+INSERT INTO disjunction SELECT number, 1, 'aaa', 'aaa', 1, number FROM numbers(16);
+
+CREATE TABLE disjunction_set
+(
+    id UInt32, p UInt8, s String, ns Nullable(String), k Int64, x UInt32,
+    INDEX s_set s TYPE set(0) GRANULARITY 1,
+    INDEX k_set k TYPE set(0) GRANULARITY 1,
+    INDEX x_minmax x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+    add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
+INSERT INTO disjunction_set SELECT * FROM disjunction;
+
+CREATE TABLE disjunction_partitioned AS disjunction ENGINE = MergeTree PARTITION BY p ORDER BY id
+SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+    add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
+INSERT INTO disjunction_partitioned SELECT * FROM disjunction;
+
+CREATE TABLE disjunction_functions AS disjunction;
+ALTER TABLE disjunction_functions
+    ADD INDEX lower_minmax lower(s) TYPE minmax GRANULARITY 1,
+    ADD INDEX reverse_minmax reverse(s) TYPE minmax GRANULARITY 1,
+    ADD INDEX reverse_ns_minmax reverse(ns) TYPE minmax GRANULARITY 1;
+INSERT INTO disjunction_functions SELECT * FROM disjunction;
+
+SELECT '-- A disjunction with another indexed column';
+SELECT * FROM
+(
+    SELECT '=' AS filter, count() AS rows FROM disjunction WHERE reverse(s) = 'abc' OR x = 9
+    UNION ALL SELECT 'IN', count() FROM disjunction WHERE reverse(s) IN ('abc', 'abd') OR x = 9
+    UNION ALL SELECT '!=', count() FROM disjunction WHERE reverse(s) != 'aaa' OR x = 9
+    UNION ALL SELECT 'NOT (... OR ...)', count() FROM disjunction WHERE NOT (reverse(s) != 'abc' OR s != 'cba') OR x = 9
+    UNION ALL SELECT 'two involutions', count() FROM disjunction WHERE reverse(s) = 'abc' OR negate(k) = -5 OR x = 9
+    UNION ALL SELECT 'nullIf of an involution', count() FROM disjunction_functions WHERE nullIf(reverse(s), 'x') = 'abc' OR x = 9
+    UNION ALL SELECT 'coalesce of an involution', count() FROM disjunction_functions WHERE coalesce(reverse(ns), reverse(s)) = 'abc' OR x = 9
+    UNION ALL SELECT 'an impossible constant', count() FROM disjunction WHERE reverse(lower(s)) = 'CBA' OR k = 5 OR x = 9
+    UNION ALL SELECT 'nested involutions', count() FROM disjunction WHERE negate(bitNot(k)) = 5 OR x = 9
+    UNION ALL SELECT 'set index', count() FROM disjunction_set WHERE reverse(s) = 'abc' OR x = 9
+    UNION ALL SELECT 'set index, two involutions', count() FROM disjunction_set WHERE reverse(s) = 'abc' OR negate(k) = -5 OR x = 9
+    UNION ALL SELECT 'a part of the set is possible', count() FROM disjunction_functions WHERE reverse(lower(s)) IN ('CBA', 'cba') OR x = 9
+    UNION ALL SELECT 'an involution of nullIf', count() FROM disjunction WHERE reverse(nullIf(s, 'x')) = 'abc' OR x = 9
+    UNION ALL SELECT 'an involution of ifNull', count() FROM disjunction WHERE reverse(ifNull(ns, lower(s))) = 'CBA' OR x = 9
+)
+ORDER BY ALL
+SETTINGS optimize_idempotent_and_involutive_functions = 1;
+
+SELECT * FROM
+(
+    SELECT '=' AS filter, count() AS rows FROM disjunction WHERE reverse(s) = 'abc' OR x = 9
+    UNION ALL SELECT 'IN', count() FROM disjunction WHERE reverse(s) IN ('abc', 'abd') OR x = 9
+    UNION ALL SELECT '!=', count() FROM disjunction WHERE reverse(s) != 'aaa' OR x = 9
+    UNION ALL SELECT 'NOT (... OR ...)', count() FROM disjunction WHERE NOT (reverse(s) != 'abc' OR s != 'cba') OR x = 9
+    UNION ALL SELECT 'two involutions', count() FROM disjunction WHERE reverse(s) = 'abc' OR negate(k) = -5 OR x = 9
+    UNION ALL SELECT 'nullIf of an involution', count() FROM disjunction_functions WHERE nullIf(reverse(s), 'x') = 'abc' OR x = 9
+    UNION ALL SELECT 'coalesce of an involution', count() FROM disjunction_functions WHERE coalesce(reverse(ns), reverse(s)) = 'abc' OR x = 9
+    UNION ALL SELECT 'an impossible constant', count() FROM disjunction WHERE reverse(lower(s)) = 'CBA' OR k = 5 OR x = 9
+    UNION ALL SELECT 'nested involutions', count() FROM disjunction WHERE negate(bitNot(k)) = 5 OR x = 9
+    UNION ALL SELECT 'set index', count() FROM disjunction_set WHERE reverse(s) = 'abc' OR x = 9
+    UNION ALL SELECT 'set index, two involutions', count() FROM disjunction_set WHERE reverse(s) = 'abc' OR negate(k) = -5 OR x = 9
+    UNION ALL SELECT 'a part of the set is possible', count() FROM disjunction_functions WHERE reverse(lower(s)) IN ('CBA', 'cba') OR x = 9
+    UNION ALL SELECT 'an involution of nullIf', count() FROM disjunction WHERE reverse(nullIf(s, 'x')) = 'abc' OR x = 9
+    UNION ALL SELECT 'an involution of ifNull', count() FROM disjunction WHERE reverse(ifNull(ns, lower(s))) = 'CBA' OR x = 9
+)
+ORDER BY ALL
+SETTINGS optimize_idempotent_and_involutive_functions = 0;
+
+SELECT 'while reading', count() FROM disjunction WHERE reverse(s) = 'abc' OR x = 9 SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT 'constant folding', count() FROM disjunction_partitioned WHERE (reverse(s) = 'abc' OR x = 9) AND p = 1 SETTINGS use_constant_folding_in_index_analysis = 1;
+
+SELECT '=', groupArray(extract(explain, '\\d+/\\d+'))[-1] AS granules FROM (EXPLAIN indexes = 1 SELECT * FROM disjunction WHERE reverse(s) = 'abc' OR x = 9) WHERE explain ILIKE '%Granules: %/%';
+SELECT 'NOT (... OR ...)', groupArray(extract(explain, '\\d+/\\d+'))[-1] AS granules FROM (EXPLAIN indexes = 1 SELECT * FROM disjunction WHERE NOT (reverse(s) != 'abc' OR s != 'cba') OR x = 9) WHERE explain ILIKE '%Granules: %/%';
+SELECT 'two involutions', groupArray(extract(explain, '\\d+/\\d+'))[-1] AS granules FROM (EXPLAIN indexes = 1 SELECT * FROM disjunction WHERE reverse(s) = 'abc' OR negate(k) = -5 OR x = 9) WHERE explain ILIKE '%Granules: %/%';
+SELECT 'an involution of nullIf', groupArray(extract(explain, '\\d+/\\d+'))[-1] AS granules FROM (EXPLAIN indexes = 1 SELECT * FROM disjunction WHERE reverse(nullIf(s, 'x')) = 'abc' OR x = 9) WHERE explain ILIKE '%Granules: %/%';
+
 DROP VIEW legacy_least_view;
 DROP VIEW lower_keys_view;
 DROP VIEW keys_view;
+DROP TABLE disjunction_functions;
+DROP TABLE disjunction_partitioned;
+DROP TABLE disjunction_set;
+DROP TABLE disjunction;
 DROP TABLE special;
 DROP TABLE reverse_keys;
 DROP TABLE lower_keys;
