@@ -482,7 +482,7 @@ void optimizeTreeSecondPass(
             traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
     }
 
-    /// After the __applyFilter conjuncts settled, register them on the reading steps
+    /// After the `__applyFilter` conjuncts settled, register them on the reading steps
     /// (both the read-time index analysis and seal-gated reading consume them).
     if ((join_runtime_filters_were_added || has_shipped_join_runtime_filters)
         && (optimization_settings.enable_join_runtime_filters_index_analysis

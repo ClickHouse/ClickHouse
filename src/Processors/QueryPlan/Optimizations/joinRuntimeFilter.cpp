@@ -3,9 +3,6 @@
 #include <span>
 #include <string_view>
 #include <Columns/ColumnConst.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -40,6 +37,9 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -109,12 +109,9 @@ struct RuntimeFilterId
     String key;
 };
 
-/// Prefix of `runtimeFilterName`, by which `collectRuntimeFilterKeys` recognizes the `__applyFilter` label.
-static constexpr std::string_view runtime_filter_name_prefix = "_runtime_filter_";
-
 static String runtimeFilterName(UInt64 structural_hash)
 {
-    return String(runtime_filter_name_prefix) + std::to_string(structural_hash);
+    return "_runtime_filter_" + std::to_string(structural_hash);
 }
 
 /// Add the const String argument for `__applyFilter`. Its VALUE is the per-plan-build rendezvous
@@ -840,7 +837,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
             object_storage_read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
     };
 
-    if (delivered_filter_ids)
+    if (delivered_filter_ids || read_step)
     {
         const auto & source_step = *static_cast<const SourceStepWithFilter *>(frame.node->step.get());
         if (const auto & prewhere_info = source_step.getPrewhereInfo())
@@ -878,57 +875,15 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
         else
             break;
     }
-
-    /// A re-optimized shipped plan can already hold the filters in `PREWHERE`, which the walk above does not see.
-    /// `collectDeliveredJoinRuntimeFilters` scans `PREWHERE` itself and keeps only the ids that task received.
-    if (!delivered_filter_ids && read_step)
-    {
-        if (const auto & prewhere_info = read_step->getPrewhereInfo())
-            for (const auto & descr : findAppliedRuntimeFilters(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name))
-                register_filter(descr);
-    }
 }
 
-}
-
-/// Collect every `__applyFilter` rendezvous key in the DAG.
-static void collectRuntimeFilterKeys(const ActionsDAG & dag, UnorderedSetWithMemoryTracking<String> & keys)
-{
-    for (const auto & node : dag.getNodes())
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base
-            || node.function_base->getName() != "__applyFilter" || node.children.empty())
-            continue;
-        const auto * label = node.children.front();
-        /// `is_runtime_filter_id` is not serialized, so recognize the label by its name.
-        if (!label->column || !isColumnConst(*label->column) || !isString(label->result_type)
-            || !label->result_name.starts_with(runtime_filter_name_prefix))
-            continue;
-        keys.emplace(String(label->column->getDataAt(0)));
-    }
-}
-
-static void collectRuntimeFilterKeys(const IQueryPlanStep & step, UnorderedSetWithMemoryTracking<String> & keys)
-{
-    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(&step))
-        collectRuntimeFilterKeys(expression_step->getExpression(), keys);
-    else if (const auto * filter_step = typeid_cast<const FilterStep *>(&step))
-        collectRuntimeFilterKeys(filter_step->getExpression(), keys);
-    else if (const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(&step))
-    {
-        if (const auto & prewhere_info = source_step->getPrewhereInfo())
-            collectRuntimeFilterKeys(prewhere_info->prewhere_actions, keys);
-    }
 }
 
 bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range)
 {
-    /// Keep a local build only beside an optimized join whose probe subtree uses the same unique key.
-    /// Make all other deserialized local builds inert so normal optimization can rebuild them if needed.
-    /// Exchange builds are never paired, but count toward key uniqueness.
     VectorWithMemoryTracking<QueryPlan::Node *> join_nodes;
     VectorWithMemoryTracking<BuildRuntimeFilterStep *> steps_to_pair;
-    UnorderedMapWithMemoryTracking<String, size_t> build_steps_per_key;
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> build_steps_per_key;
     for (VectorWithMemoryTracking<QueryPlan::Node *> stack{&root}; !stack.empty();)
     {
         auto * node = stack.back();
@@ -945,6 +900,9 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
             join_nodes.push_back(node);
     }
 
+    if (steps_to_pair.empty())
+        return false;
+
     bool kept_any = false;
     for (auto * node : join_nodes)
     {
@@ -956,13 +914,23 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
         if (candidates.empty())
             continue;
 
-        UnorderedSetWithMemoryTracking<String> probe_keys;
+        UnorderedSetWithMemoryTracking<std::string_view> probe_keys;
         for (VectorWithMemoryTracking<const QueryPlan::Node *> stack{node->children[0]}; !stack.empty();)
         {
             const auto * probe_node = stack.back();
             stack.pop_back();
             stack.insert(stack.end(), probe_node->children.begin(), probe_node->children.end());
-            collectRuntimeFilterKeys(*probe_node->step, probe_keys);
+            const ActionsDAG * dag = nullptr;
+            if (const auto * expression_step = typeid_cast<const ExpressionStep *>(probe_node->step.get()))
+                dag = &expression_step->getExpression();
+            else if (const auto * filter_step = typeid_cast<const FilterStep *>(probe_node->step.get()))
+                dag = &filter_step->getExpression();
+            else if (const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(probe_node->step.get()))
+                if (const auto & prewhere_info = source_step->getPrewhereInfo())
+                    dag = &prewhere_info->prewhere_actions;
+            if (dag)
+                for (const auto & [_, filter_key] : findApplyFilterCalls(*dag))
+                    probe_keys.emplace(filter_key);
         }
 
         auto & join_step = typeid_cast<JoinStepLogical &>(*node->step);
@@ -971,7 +939,6 @@ bool pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool tra
             if (!probe_keys.contains(build_step->getFilterKey()))
                 continue;
 
-            /// Restore state that is not serialized with the build step.
             auto & descriptors = join_step.getJoinOperator().shared_runtime_filter_descriptors;
             if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table
                 && build_step->allowsNotExactFilter()

@@ -494,13 +494,12 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
     }
 
     readStringBinary(filter_key, ctx.in);
-    /// Version 1 requires a key exactly for filter exchanges; version 2 also permits local keys.
-    if (ctx.step_version < 2 && filter_key.empty() == static_cast<bool>(has_tree_exchange))
-        throw Exception(
-            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
     if (has_tree_exchange && filter_key.empty())
         throw Exception(
             ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep with filter exchanges must carry a rendezvous key");
+    if (ctx.step_version < 2 && !has_tree_exchange && !filter_key.empty())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
 
     auto geometry = RuntimeFilterGeometry::fromSettings(ctx.settings);
     if (has_tree_exchange)
