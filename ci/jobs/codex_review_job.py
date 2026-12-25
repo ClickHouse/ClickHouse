@@ -334,15 +334,65 @@ makes it submit a GitHub approval of the PR on your behalf.
 """
 
 
+# Changes under this path are to the Praktika CI framework itself, which is shared
+# across repositories, so the review gets the extra guidance in `_praktika_review_guidance`.
+_PRAKTIKA_DIR = "ci/praktika/"
+
+
+def _changed_paths(info):
+    """Repo-relative paths changed by the PR, best effort (empty when unknown)."""
+    paths = info.get_changed_files()
+    if paths is None:
+        paths = GH.get_changed_files() or []
+    return paths
+
+
+def _touches_praktika(info):
+    return any(path.startswith(_PRAKTIKA_DIR) for path in _changed_paths(info))
+
+
+def _praktika_review_guidance():
+    return f"""\
+Reviewing changes to the Praktika framework (`{_PRAKTIKA_DIR}`):
+This PR changes `{_PRAKTIKA_DIR}`, the general-purpose CI framework that ClickHouse and other
+repositories share. Review these files as a reusable library, not as application code, and be
+protective of the framework. Add a review finding for every change below; tag it `[Blocker]`
+when it breaks or narrows the shared surface, `[Major]` otherwise.
+- Public surface. The classes and their public fields and methods here (for example `Workflow.Config`,
+  `Job.Config`, `Result`, `Runner`, `GH`, `Info`, the validator) are the contract every consumer depends
+  on. Flag renamed, removed, retyped, or reordered fields and changed method signatures or defaults:
+  they can silently break other repositories. A new field or option that another repository would never
+  set should not be added to a shared config class just to carry one project's behavior.
+- Too narrow or too project-specific. Flag anything that bakes one project's assumptions into the
+  framework: hardcoded repository, branch, workflow, or job names, paths, URLs, commit-status or label
+  names, project-specific magic strings, or control flow that only makes sense for ClickHouse's own
+  workflows. The test is simple: would an unrelated repository using Praktika want this exact behavior?
+  If not, it does not belong in `{_PRAKTIKA_DIR}`.
+- `runner.py` and `native_jobs.py` especially. These orchestrate every job of every workflow, so any
+  project-specific branch added here runs for all consumers. Project-specific behavior must stay out of
+  the core: it belongs in the project's own `ci/` as a job or workflow `pre_hook`/`post_hook`, a
+  `workflow_filter_hook`, a custom job command or script, the `ext` dict, or CLI arguments of a native
+  job - the same extension points the framework already offers. If the diff adds an `if` on a
+  project-specific condition, a hardcoded name, or a new config flag to the core run loop, say so and
+  point to the hook, config, or script that should carry it instead.
+- Generality and compatibility. Prefer a change that any consumer would plausibly want and that keeps
+  existing behavior the default. When a change only serves this repository, recommend moving it out of
+  `{_PRAKTIKA_DIR}` into the project's `ci/` instead.
+"""
+
+
 def _pre_review_prompt(info):
     repo_name = _pr_repository(info)
-    return _join_prompt(
+    sections = [
         _pre_review_instructions(),
         _review_target(info),
         _pre_review_tools(info.pr_number, repo_name, info.pr_url),
         _pre_review_procedure(info.pr_url, repo_name),
-        _pre_review_output(info.pr_url),
-    )
+    ]
+    if _touches_praktika(info):
+        sections.append(_praktika_review_guidance())
+    sections.append(_pre_review_output(info.pr_url))
+    return _join_prompt(*sections)
 
 
 def _render_review(text, info):
