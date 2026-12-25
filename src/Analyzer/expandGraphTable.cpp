@@ -28,6 +28,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsOverflowMode set_overflow_mode;
 }
@@ -223,9 +224,15 @@ public:
         });
     }
 
-    bool canSkipTraversalChecks(const Pattern & pattern, const Bindings & bindings)
+    [[nodiscard]] bool canDeduplicate() const
     {
-        return trusted && canReadKeys(pattern, bindings) && canSkipVertices(bindings);
+        return !hasTableFilters() && context->getSettingsRef()[Setting::distinct_overflow_mode] == OverflowMode::THROW;
+    }
+
+    [[nodiscard]] bool hasIntegerKey(const Element & vertex) const
+    {
+        const auto & columns = metadata.at(&vertex).metadata->getColumns();
+        return isInteger(columns.getPhysical(vertex.key.front()).type);
     }
 
     /// Each edge has two endpoints. If the average fan-out is below two, scanning a
@@ -507,6 +514,19 @@ ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const AST
     return select;
 }
 
+/// All paths from one seed have the same source. Require exact integer equality, as a
+/// floating-point comparison can select several different integer keys.
+bool isSingleSeed(const ASTPtr & seeds, const String & key)
+{
+    if (!seeds || !isKeyComparison(seeds))
+        return false;
+    const auto & function = seeds->as<ASTFunction &>();
+    const auto & args = function.arguments->children;
+    const auto type = args[1]->as<ASTLiteral &>().value.getType();
+    return function.name == "equals" && args[0]->as<ASTIdentifier &>().shortName() == key
+        && (type == Field::Types::UInt64 || type == Field::Types::Int64);
+}
+
 /// Breadth-first search. Every row of the frontier has the same distance, so alternative routes to
 /// a pair in this iteration yield identical rows. The anti join excludes every earlier distance.
 ASTPtr buildShortest(
@@ -539,9 +559,12 @@ ASTPtr buildShortest(
     const auto walk = unique_name("__pgq_walk");
     const auto hop = unique_name("__pgq_hop");
     const auto next_vertex = unique_name("__pgq_next");
-    const bool trusted = sources.canSkipTraversalChecks(pattern, bindings);
-    const auto & next_table = trusted ? hop : next_vertex;
-    const auto & next_key = trusted ? target : vertex.key;
+    const bool read_keys = sources.canReadKeys(pattern, bindings);
+    const bool trusted = read_keys && sources.canSkipVertices(bindings);
+    const bool check_after_step = read_keys && !trusted && sources.canDeduplicate();
+    const bool single_seed = read_keys && sources.hasIntegerKey(vertex) && isSingleSeed(traversal.seeds, key);
+    const auto & next_table = trusted || check_after_step ? hop : next_vertex;
+    const auto & next_key = trusted || check_after_step ? target : vertex.key;
 
     auto member = [&](bool seed)
     {
@@ -570,13 +593,14 @@ ASTPtr buildShortest(
         {
             auto condition = seed ? equalKeys(start, vertex.key, hop, source) : equalKeys("frontier", {"dst"}, hop, source);
             addTable(*tables, make_intrusive<ASTTableIdentifier>(edge.database, edge.table), hop, condition);
-            if (!trusted)
+            if (!trusted && !check_after_step)
                 addTable(*tables, vertex_table(), next_vertex, equalKeys(hop, target, next_vertex, vertex.key));
         }
         if (!seed)
         {
-            auto seen = makeASTFunction("and", equalKeys("frontier", {"src"}, "seen", {"src"}),
-                equalKeys(next_table, next_key, "seen", {"dst"}));
+            auto seen = equalKeys(next_table, next_key, "seen", {"dst"});
+            if (!single_seed)
+                seen = makeASTFunction("and", equalKeys("frontier", {"src"}, "seen", {"src"}), seen);
             addTable(*tables, make_intrusive<ASTTableIdentifier>(walk + "_settled"), "seen", seen, JoinStrictness::Anti, JoinKind::Left);
         }
         project(seed ? columnRef(start, key) : columnRef("frontier", "src"), "src");
@@ -587,13 +611,31 @@ ASTPtr buildShortest(
             project(makeASTFunction("plus", columnRef("frontier", "distance"), make_intrusive<ASTLiteral>(UInt64(1))), "distance");
         query->setExpression(ASTSelectQuery::Expression::SELECT, projection);
         query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+        if (check_after_step && !zero)
+        {
+            /// Check each new endpoint pair once, even if many paths reached it at this
+            /// depth. Build the semi join on the new frontier and probe with visible vertices.
+            query->distinct = true;
+            auto outer = make_intrusive<ASTTablesInSelectQuery>();
+            addTable(*outer, vertex_table(), next_vertex);
+            addTable(*outer, make_intrusive<ASTSubquery>(makeASTUnionAll({query})), "step",
+                equalKeys(next_vertex, vertex.key, "step", {"dst"}), JoinStrictness::Semi, JoinKind::Right);
+            query = make_intrusive<ASTSelectQuery>();
+            projection = make_intrusive<ASTExpressionList>();
+            for (const auto * column : {"src", "dst", "distance"})
+                project(columnRef("step", column), column);
+            query->setExpression(ASTSelectQuery::Expression::SELECT, projection);
+            query->setExpression(ASTSelectQuery::Expression::TABLES, outer);
+        }
         return query;
     };
 
     auto cte = make_intrusive<ASTWithElement>();
     cte->name = walk;
     cte->key_columns = make_intrusive<ASTExpressionList>();
-    cte->key_columns->children = {make_intrusive<ASTIdentifier>("src"), make_intrusive<ASTIdentifier>("dst")};
+    if (!single_seed)
+        cte->key_columns->children.push_back(make_intrusive<ASTIdentifier>("src"));
+    cte->key_columns->children.push_back(make_intrusive<ASTIdentifier>("dst"));
     cte->set(cte->subquery, make_intrusive<ASTSubquery>(makeASTUnionAll({member(true), member(false)})));
     auto with = make_intrusive<ASTExpressionList>();
     with->children.push_back(cte);

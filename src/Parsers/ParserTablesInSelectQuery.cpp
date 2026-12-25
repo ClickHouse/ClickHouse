@@ -511,7 +511,7 @@ SELECT * FROM GRAPH_TABLE(social
 ORDER BY hops;
 ```
 
-The result is `Ada` at zero hops, `Lin` at one hop and `Sam` at two hops. The inline `WHERE` on the first vertex restricts the starting set. Without it the query starts from every vertex and can produce a quadratic number of pairs. The final `WHERE` filters the resulting pairs. Traversal uses a recursive CTE keyed by the two endpoints and is subject to `max_recursive_cte_evaluation_depth`.
+The result is `Ada` at zero hops, `Lin` at one hop and `Sam` at two hops. The inline `WHERE` on the first vertex restricts the starting set. Without it the query starts from every vertex and can produce a quadratic number of pairs. The final `WHERE` filters the resulting pairs. Traversal uses a keyed recursive CTE and is subject to `max_recursive_cte_evaluation_depth`. Each starting vertex keeps a separate set of visited destinations.
 
 `DROP PROPERTY GRAPH social` removes the mapping and leaves the source tables intact.
 
