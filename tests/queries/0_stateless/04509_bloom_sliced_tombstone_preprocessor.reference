@@ -2,9 +2,9 @@
 1048576
 1048576
 1048576
-1024
-1024
-1024
+16384
+16384
+16384
 -- LIKE with a lost interior token, hint on and off
 1048576
 1048576
@@ -14,17 +14,17 @@
 100
 100
 -- NOT and OR shapes stay correct
-1024
+16384
 1048676
 1048676
 -- a token lost only in the first chunk prunes the second chunk (granule counts)
-Granules: 128/129
+Granules: 128/130
 -- a token lost only in the second chunk prunes the first chunk (granule counts)
-Granules: 1/129
+Granules: 2/130
 -- never-lost tokens keep pruning (granule counts)
 100
-Granules: 1/129
+Granules: 1/130
 100
-Granules: 1/129
+Granules: 1/130
 -- the mixed hasAllTokens keeps pruning from the never-lost token inside the failed-open chunk
-Granules: 1/129
+Granules: 1/130

@@ -6,6 +6,9 @@
 -- lost the token and tokens that were never lost keep pruning. Rows below 1048576 (the chunk
 -- size) carry a 2026 date, rows above carry a 2027 date, so each date's tokens are tombstoned
 -- only in its own chunk.
+-- The second chunk is exactly two full granules (16384 rows): a short trailing granule can be
+-- folded into the previous one by some engines (`SharedMergeTree`), which would make the
+-- granule that straddles the chunk boundary unprunable and change the granule counts.
 SET allow_experimental_bloom_sliced_index = 1;
 -- The test checks the plan and the granules of a local read, parallel replicas change both.
 SET enable_parallel_replicas = 0;
@@ -37,7 +40,7 @@ SELECT
         ' log alpha w', toString(number % 997),
         if(number BETWEEN 5000 AND 5099, ' rare1', ''),
         if(number BETWEEN 1049000 AND 1049099, ' rare2', ''))
-FROM numbers(1049600);
+FROM numbers(1064960);
 
 SELECT '-- lost tokens fail open and stay correct, hint on and off (ground truth: no skip indexes)';
 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, '2026') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 1;
@@ -65,26 +68,26 @@ SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, '2026') OR hasT
 SELECT '-- a token lost only in the first chunk prunes the second chunk (granule counts)';
 SELECT trimLeft(explain)
 FROM (EXPLAIN indexes = 1 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, '2026') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 0)
-WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%129/129%';
+WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%130/130%';
 
 SELECT '-- a token lost only in the second chunk prunes the first chunk (granule counts)';
 SELECT trimLeft(explain)
 FROM (EXPLAIN indexes = 1 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, '2027') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 0)
-WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%129/129%';
+WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%130/130%';
 
 SELECT '-- never-lost tokens keep pruning (granule counts)';
 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, 'rare1') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 1;
 SELECT trimLeft(explain)
 FROM (EXPLAIN indexes = 1 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, 'rare1') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 0)
-WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%129/129%';
+WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%130/130%';
 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, 'rare2') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 1;
 SELECT trimLeft(explain)
 FROM (EXPLAIN indexes = 1 SELECT count() FROM bloom_sliced_tombstones WHERE hasToken(text, 'rare2') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 0)
-WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%129/129%';
+WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%130/130%';
 
 SELECT '-- the mixed hasAllTokens keeps pruning from the never-lost token inside the failed-open chunk';
 SELECT trimLeft(explain)
 FROM (EXPLAIN indexes = 1 SELECT count() FROM bloom_sliced_tombstones WHERE hasAllTokens(text, '2026 rare1') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 0)
-WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%129/129%';
+WHERE explain LIKE '%Granules: %/%' AND explain NOT LIKE '%130/130%';
 
 DROP TABLE bloom_sliced_tombstones;
