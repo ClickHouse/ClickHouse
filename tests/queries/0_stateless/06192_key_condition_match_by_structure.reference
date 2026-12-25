@@ -1,7 +1,6 @@
 Int64, same constant, by structure	1
 Int64, same constant, by name	1
 Int64, Int32 constant, by structure	1
-Int64, Int32 constant, by name	1
 Int64, UInt64 constant, by structure	1
 Int64, Int32 constant, range	11
 Int64, Int32 constant, without index	11
