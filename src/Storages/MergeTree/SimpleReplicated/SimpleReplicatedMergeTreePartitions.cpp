@@ -79,6 +79,26 @@ constexpr size_t KEEPER_BATCH_SIZE = 100;
 /// Adding new parts
 /// ---------------------------------------------------------------------------------------------------------------------
 
+size_t StorageSimpleReplicatedMergeTree::getInsertQuorum(const zkutil::ZooKeeperPtr & zookeeper, const ContextPtr & query_context) const
+{
+    const auto & insert_quorum = query_context->getSettingsRef()[Setting::insert_quorum];
+    if (!insert_quorum.is_auto && insert_quorum.valueOr(0) <= 1)
+        return 0;
+
+    Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    const size_t quorum = insert_quorum.is_auto ? replicas.size() / 2 + 1 : insert_quorum.valueOr(0);
+
+    if (quorum > 1)
+    {
+        size_t active_replicas = getActiveReplicas(zookeeper).size();
+        if (active_replicas < quorum)
+            throw Exception(ErrorCodes::TOO_FEW_LIVE_REPLICAS,
+                "Number of alive replicas ({}) is less than requested quorum ({}/{})", active_replicas, quorum, replicas.size());
+    }
+
+    return quorum;
+}
+
 std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts)
 {
@@ -108,23 +128,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     }
 
     /// The number of replicas that have to confirm that they have the parts.
-    size_t quorum = 0;
-    {
-        const auto & insert_quorum = query_settings[Setting::insert_quorum];
-        if (insert_quorum.is_auto || insert_quorum.valueOr(0) > 1)
-        {
-            Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
-            quorum = insert_quorum.is_auto ? replicas.size() / 2 + 1 : insert_quorum.valueOr(0);
-
-            if (quorum > 1)
-            {
-                size_t active_replicas = getActiveReplicas(zookeeper).size();
-                if (active_replicas < quorum)
-                    throw Exception(ErrorCodes::TOO_FEW_LIVE_REPLICAS,
-                        "Number of alive replicas ({}) is less than requested quorum ({}/{})", active_replicas, quorum, replicas.size());
-            }
-        }
-    }
+    const size_t quorum = getInsertQuorum(zookeeper, query_context);
 
     /// The nodes of the partitions are created in advance, they are never removed.
     {
@@ -204,8 +208,9 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             if (parts[i].reset_level)
             {
                 info.mutation = 0;
-                bool keep_non_zero_level = merging_params.mode != MergingParams::Ordinary;
-                info.level = (keep_non_zero_level && info.level > 0) ? 1 : 0;
+                /// A part attached from `detached` has unknown provenance: for a non-ordinary merging mode a level above zero
+                /// does not guarantee collapsed rows, but `FINAL` takes a single part with such a level as merged. See issue #109674.
+                info.level = 0;
             }
             new_infos[i] = info;
             new_names[i] = parts[i].part->getNewName(info);

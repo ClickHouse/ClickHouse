@@ -30,6 +30,7 @@
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -70,6 +71,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsUInt64 max_partitions_per_insert_block;
     extern const SettingsUInt64 select_sequential_consistency;
 }
@@ -82,6 +84,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 cleanup_delay_period;
     extern const MergeTreeSettingsUInt64 cleanup_delay_period_random_add;
     extern const MergeTreeSettingsBool enable_the_endpoint_id_with_zookeeper_name_prefix;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_replicated_fetches_network_bandwidth;
     extern const MergeTreeSettingsUInt64 max_replicated_merges_in_queue;
@@ -1151,6 +1154,12 @@ void StorageSimpleReplicatedMergeTree::backupData(
     /// The entries are not added to the collector right away: the other replicas of the table can be backed up by the same query,
     /// and they can have the parts that cover the parts of this replica.
     auto parts_backup_entries = backupParts(data_parts, /*data_path_in_backup=*/ "", backup_settings, local_context);
+
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
 
     auto coordination = backup_entries_collector.getBackupCoordination();
     coordination->addReplicatedDataPath(zookeeper_info.full_path, data_path_in_backup);
@@ -3821,6 +3830,12 @@ void StorageSimpleReplicatedMergeTree::checkSettingsAreSupported(const MergeTree
     /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
     if (settings[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getName());
+
+    /// The same as for `ReplicatedMergeTree`: the replicas are coordinated by Keeper.
+    if (settings[MergeTreeSetting::leader_election])
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting is only supported on the `MergeTree` engine. "
+            "`{}` already uses Keeper for the coordination of the replicas.", getName());
 }
 
 void StorageSimpleReplicatedMergeTree::prewarmCachesForObtainedPart(const DataPartPtr & part) const
@@ -4420,7 +4435,12 @@ std::optional<CheckResult> StorageSimpleReplicatedMergeTree::checkDataNext(DataV
     {
         bool noop = false;
         checkDataPart(part, /*require_checksums=*/ true, noop, /*is_cancelled=*/ [] { return false; }, /*throw_on_broken_projection=*/ true);
-        return CheckResult(part->name, true, "");
+        CheckResult result(part->name, true, "");
+        const auto & local_context = data_validation_tasks->context;
+        if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows]
+            && part->getState() == MergeTreeDataPartState::Active)
+            result = addProjectionContentsCheck(part, local_context, std::move(result));
+        return result;
     }
     catch (...)
     {

@@ -25,6 +25,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 input_format_max_block_wait_ms;
+    extern const SettingsUInt64Auto insert_quorum;
     extern const SettingsUInt64 max_insert_delayed_streams_for_parallel_write;
     extern const SettingsBool wait_for_part_commit_in_dependent_materialized_views;
 }
@@ -83,6 +84,15 @@ void SimpleReplicatedMergeTreeSink::onStart()
         std::rethrow_exception(too_many_parts_exception);
 
     storage.delayInsertOrThrowIfNeeded(nullptr, context, /*allow_throw=*/ false);
+
+    /// When another table of the same `INSERT` can be written first (a materialized view or a target of `TimeSeries`),
+    /// the number of active replicas for the quorum is checked before any data flows.
+    if (check_preconditions_on_start)
+    {
+        const auto & insert_quorum = context->getSettingsRef()[Setting::insert_quorum];
+        if (insert_quorum.is_auto || insert_quorum.valueOr(0) > 1)
+            storage.getInsertQuorum(storage.getZooKeeper(), context);
+    }
 }
 
 void SimpleReplicatedMergeTreeSink::onFinish()
@@ -112,6 +122,7 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
     const Settings & settings = context->getSettingsRef();
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     if (deduplication_info && deduplicate && !deduplication_info->isDisabled())
     {
@@ -174,7 +185,7 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
         if (!support_parallel_write && temp_part->part->getDataPartStorage().supportParallelWrite())
             support_parallel_write = true;
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
+        max_insert_delayed_streams_for_parallel_write = 0;
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -221,6 +232,11 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
 
     /// The block is passed to the dependent materialized views when this method returns, and a view can read this table.
     if (synchronously_commit_part_for_dependent_views)
+        finishDelayedChunk();
+
+    /// Delaying the commit lets the final flush of the parts overlap with writing the next parts, which helps only where writes
+    /// are parallel (e.g. S3). Otherwise the parts, with their blocks and write buffers, are not kept until the next `consume`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
         finishDelayedChunk();
 
     ++num_blocks_processed;

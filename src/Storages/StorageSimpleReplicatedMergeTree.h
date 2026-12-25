@@ -944,6 +944,9 @@ private:
     /// The transaction that commits the new parts replaces the nodes of such blocks, see `ensureDuplicatesAreNotLost`.
     std::vector<Strings> commitNewParts(
         std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts = {});
+    /// The number of replicas that have to confirm that they have the parts of an `INSERT` with the settings of `query_context`,
+    /// or 0 if the `INSERT` does not need a quorum. Throws `TOO_FEW_LIVE_REPLICAS` if there are fewer active replicas.
+    size_t getInsertQuorum(const zkutil::ZooKeeperPtr & zookeeper, const ContextPtr & query_context) const;
     enum class QuorumStatus : uint8_t
     {
         Reached,
