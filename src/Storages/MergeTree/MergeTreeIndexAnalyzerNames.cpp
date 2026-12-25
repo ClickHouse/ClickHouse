@@ -38,6 +38,8 @@
 #include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBufferFromString.h>
 
 #include <fmt/ranges.h>
 
@@ -58,6 +60,26 @@ namespace
 /// The folded constants of a resolved key expression: the names of their source expressions with
 /// their values, see `foldedConstantMatches`.
 using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, Field>>;
+
+/// Whether two values of a constant of the type `type` are the same value. `Field` comparison is
+/// not enough: it equates `-0.0` with `+0.0`, but functions can distinguish them (e.g. `cityHash64`
+/// hashes the bits), so the binary representations are compared. A set or a lambda has no binary
+/// representation, and `Nothing` has no values to tell apart and no serialization, so their values are
+/// compared as `Field`.
+bool isSameConstantValue(const DataTypePtr & type, const Field & lhs, const Field & rhs)
+{
+    const auto value_type = removeLowCardinality(type);
+    if (!value_type->isComparable() || isNothing(value_type))
+        return lhs == rhs;
+
+    const auto serialization = value_type->getDefaultSerialization();
+    const FormatSettings format_settings;
+    WriteBufferFromOwnString lhs_buf;
+    WriteBufferFromOwnString rhs_buf;
+    serialization->serializeBinary(lhs, lhs_buf, format_settings);
+    serialization->serializeBinary(rhs, rhs_buf, format_settings);
+    return lhs_buf.str() == rhs_buf.str();
+}
 
 /// Whether two nodes of key expressions compute the same: the same functions of the same inputs,
 /// with the same values of the constants. `LowCardinality` is only a representation of the same
@@ -83,7 +105,7 @@ bool isSameKeyExpressionNode(const ActionsDAG::Node * lhs, const ActionsDAG::Nod
         if (lhs->result_name != rhs->result_name)
             return false;
     }
-    else if (lhs_is_const && (*lhs->column)[0] != (*rhs->column)[0])
+    else if (lhs_is_const && !isSameConstantValue(lhs->result_type, (*lhs->column)[0], (*rhs->column)[0]))
         return false;
 
     switch (lhs->type)
@@ -209,7 +231,7 @@ bool foldedConstantMatches(const ConstantNode & constant_node, const FoldedConst
         return isEnumCastIntroducedByRewrite(constant_node, folded_constants);
 
     const auto & [type, value] = it->second;
-    return type->equals(*constant_node.getResultType()) && value == constant_node.getValue();
+    return type->equals(*constant_node.getResultType()) && isSameConstantValue(type, value, constant_node.getValue());
 }
 
 bool foldedConstantsMatch(const QueryTreeNodePtr & node, const FoldedConstants & folded_constants)
