@@ -2428,7 +2428,7 @@ bool StorageReplicatedMergeTree::checkPartChecksumsAndAddCommitOps(
     if (part_name.empty())
         part_name = part->name;
 
-    auto local_part_header = ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(part->getColumns(), part->checksums);
+    auto local_part_header = ReplicatedMergeTreePartHeader::fromPart(*part);
 
     Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
     std::shuffle(replicas.begin(), replicas.end(), thread_local_rng);
@@ -2475,7 +2475,8 @@ bool StorageReplicatedMergeTree::checkPartChecksumsAndAddCommitOps(
             replica_part_header = ReplicatedMergeTreePartHeader::fromString(part_zk_str);
         }
 
-        if (replica_part_header.getColumnsHash() != local_part_header.getColumnsHash())
+        if (replica_part_header.getColumnsHash() != local_part_header.getColumnsHash()
+            && replica_part_header.getColumnsHash() != ReplicatedMergeTreePartHeader::getStoredColumnsHash(*part))
         {
             /// Currently there are only one (known) cases when it may happen:
             ///  - KILL MUTATION query had removed mutation before all replicas have executed assigned MUTATE_PART entries.
@@ -5886,8 +5887,7 @@ bool StorageReplicatedMergeTree::fetchPart(
         /// Fetch for zero-copy replication is cheap and straightforward, so we don't use local clone here
         if (source_part && !is_zero_copy_part(source_part))
         {
-            auto source_part_header = ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(
-                source_part->getColumns(), source_part->checksums);
+            auto source_part_header = ReplicatedMergeTreePartHeader::fromPart(*source_part);
 
             String part_path = zkutil::joinZooKeeperPath(source_replica_path, "parts", part_name);
             String part_znode = zookeeper->get(part_path);
@@ -7518,7 +7518,10 @@ void StorageReplicatedMergeTree::alter(
         std::map<std::string, MutationCommands> unfinished_mutations;
         for (const auto & command : commands)
         {
-            if (command.isDropOrRename())
+            const bool can_change_mutation_reads = command.type == AlterCommand::ADD_COLUMN
+                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::MODIFY_TTL
+                || command.type == AlterCommand::ADD_INDEX || command.type == AlterCommand::ADD_PROJECTION;
+            if (command.isDropOrRename() || can_change_mutation_reads)
             {
                 if (shutdown_called || partial_shutdown_called)
                     throw Exception(ErrorCodes::ABORTED, "Cannot assign alter because shutdown called");
@@ -7531,9 +7534,13 @@ void StorageReplicatedMergeTree::alter(
                     pulled_queue = true;
                 }
 
-                checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
+                if (command.isDropOrRename())
+                    checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
             }
         }
+
+        if (pulled_queue)
+            checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, *metadata_snapshot, future_metadata, query_context);
 
         /// Clear nodes from previous iteration
         alter_entry.emplace();
@@ -11168,7 +11175,7 @@ void StorageReplicatedMergeTree::getCommitPartOps(
     /// Information about the part, in the replica
     ops.emplace_back(zkutil::makeCreateRequest(
         zkutil::joinZooKeeperPath(replica_path, "parts", part->name),
-        ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(part->getColumns(), part->checksums).toString(),
+        ReplicatedMergeTreePartHeader::fromPart(*part).toString(),
         zkutil::CreateMode::Persistent));
 }
 
@@ -11234,8 +11241,18 @@ void StorageReplicatedMergeTree::onActionLockRemove(StorageActionBlockType actio
 bool StorageReplicatedMergeTree::waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::waitForProcessingQueue");
+    auto zookeeper = getZooKeeperAndAssertNotStaticStorage();
+    if (is_readonly)
+    {
+        /// Note that we need to check shutdown_prepared_called, not shutdown_called, since the table will be marked as readonly
+        /// after calling StorageReplicatedMergeTree::flushAndPrepareForShutdown().
+        if (shutdown_prepared_called)
+            throw Exception(ErrorCodes::ABORTED, "Shutdown is called for table");
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path);
+    }
+
     /// Let's fetch new log entries firstly
-    queue.pullLogsToQueue(getZooKeeperAndAssertNotReadonly(), {}, ReplicatedMergeTreeQueue::SYNC);
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
     if (sync_mode == SyncReplicaMode::PULL)
         return true;

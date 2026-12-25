@@ -41,11 +41,11 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 #include <Analyzer/Passes/MultiIfToIfPass.h>
 #include <Analyzer/Passes/NormalizeCountVariantsPass.h>
+#include <Analyzer/Passes/OptimizeComparisonsOfMonotonicFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeDateOrDateTimeConverterWithPreimagePass.h>
 #include <Analyzer/Passes/OptimizeGroupByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
-#include <Analyzer/Passes/OptimizeLimitByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
@@ -343,6 +343,7 @@ void addQueryTreePasses(
     /// `count()` remain, so the final projection would need `d` that is no longer present.
     manager.addPass(std::make_unique<InverseDictionaryLookupPass>());
     manager.addPass(std::make_unique<OptimizeDateOrDateTimeConverterWithPreimagePass>());
+    manager.addPass(std::make_unique<OptimizeComparisonsOfMonotonicFunctionsPass>());
     manager.addPass(std::make_unique<ComparisonTupleEliminationPass>());
 
     manager.addPass(std::make_unique<OptimizeGroupByFunctionKeysPass>());
@@ -360,7 +361,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
 
     manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
-    manager.addPass(std::make_unique<OptimizeLimitByInjectiveFunctionsPass>());
 
     manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());
 
