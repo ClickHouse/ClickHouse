@@ -1361,7 +1361,9 @@ static ColumnPtr createColumnFromConstantArray(
         else if (coerce)
             converted = coerceStringFieldLikeSearchFunction(f, element_type, actual_type, /*cast_to_supertype=*/ true);
         else
-            converted = convertFieldToType(f, *actual_type, element_type.get());
+            /// Array comparisons can use a common type even when field conversion fails (e.g. IPv4 and UInt32).
+            /// In that case, skip the index and let the function compare the arrays.
+            converted = tryConvertFieldToType(f, *actual_type, element_type.get());
         if (converted.isNull())
             return nullptr;
 
