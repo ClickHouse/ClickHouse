@@ -7,6 +7,7 @@ use std::mem::MaybeUninit;
 use std::ops::Range;
 
 use vortex::array::arrays::bool::BoolArrayExt;
+use vortex::array::arrays::dict::DictArraySlotsExt;
 use vortex::array::arrays::extension::ExtensionArrayExt;
 use vortex::array::arrays::list::ListArraySlotsExt;
 use vortex::array::arrays::listview::{
@@ -15,8 +16,8 @@ use vortex::array::arrays::listview::{
 use vortex::array::arrays::struct_::StructArrayExt;
 use vortex::array::arrays::varbinview::BinaryView;
 use vortex::array::arrays::{
-    BoolArray, DecimalArray, ExtensionArray, FixedSizeListArray, List, ListViewArray, MapArray,
-    PrimitiveArray, StructArray, VarBinViewArray,
+    BoolArray, DecimalArray, Dict, ExtensionArray, FixedSizeListArray, List, ListViewArray,
+    MapArray, PrimitiveArray, StructArray, VarBinViewArray,
 };
 use vortex::array::builtins::ArrayBuiltins;
 use vortex::array::{ArrayRef, ExecutionCtx, IntoArray};
@@ -28,6 +29,7 @@ use vortex::extension::datetime::{AnyTemporal, TemporalMetadata, TimeUnit};
 use vortex::mask::{AllOr, Mask};
 
 use crate::ffi_wrap;
+use crate::runtime::DropDeferredOnExit;
 
 /// A decoded column owned by the split.
 #[repr(C)]
@@ -51,6 +53,14 @@ enum Values {
     Bool(BitBuffer),
     Strings {
         array: VarBinViewArray,
+        byte_len: usize,
+    },
+    /// The strings of a dictionary column: its decoded values and the code of every row. Writing
+    /// a row copies the bytes of its value, so the rows of the column are never decoded into
+    /// views of their own.
+    DictStrings {
+        values: VarBinViewArray,
+        codes: Buffer<u32>,
         byte_len: usize,
     },
     List {
@@ -164,18 +174,27 @@ impl FFI_VortexColumn {
                 )
             }
             DType::Binary(_) | DType::Utf8(_) => {
-                let array = array.execute::<VarBinViewArray>(ctx)?;
-                let byte_len = array.views().iter().zip(visible.iter()).try_fold(
-                    0usize,
-                    |len, (view, valid)| {
-                        len.checked_add(if valid { view.len() as usize } else { 0 })
-                            .ok_or_else(|| vortex_err!("Vortex string column is too large"))
-                    },
-                )?;
-                (
-                    Values::Strings { array, byte_len },
-                    Some("String".to_string()),
-                )
+                // A dictionary with more values than rows is left to the canonical decoding,
+                // which may take the referenced values without decoding the others.
+                let dict = array
+                    .as_opt::<Dict>()
+                    .filter(|dict| dict.values().len() <= dict.codes().len())
+                    .map(|dict| (dict.codes().clone(), dict.values().clone()));
+                let values = match dict {
+                    Some((codes, values)) => Self::dict_strings(codes, values, &visible, ctx)?,
+                    None => {
+                        let array = array.execute::<VarBinViewArray>(ctx)?;
+                        let byte_len = array.views().iter().zip(visible.iter()).try_fold(
+                            0usize,
+                            |len, (view, valid)| {
+                                len.checked_add(if valid { view.len() as usize } else { 0 })
+                                    .ok_or_else(|| vortex_err!("Vortex string column is too large"))
+                            },
+                        )?;
+                        Values::Strings { array, byte_len }
+                    }
+                };
+                (values, Some("String".to_string()))
             }
             DType::List(..) | DType::FixedSizeList(..) => (Self::list(array, &visible, ctx)?, None),
             DType::Map(..) => {
@@ -296,6 +315,53 @@ impl FFI_VortexColumn {
         })
     }
 
+    fn dict_strings(
+        codes: ArrayRef,
+        values: ArrayRef,
+        visible: &Mask,
+        ctx: &mut ExecutionCtx,
+    ) -> VortexResult<Values> {
+        let values = values.execute::<VarBinViewArray>(ctx)?;
+        let codes = codes
+            .cast(DType::Primitive(PType::U32, codes.dtype().nullability()))?
+            .execute::<PrimitiveArray>(ctx)?
+            .into_buffer::<u32>();
+        // The codes come from the file: a visible row whose code is out of the values fails here,
+        // before any code indexes the values. A row that is not visible is never written.
+        let views = values.views();
+        let mut byte_len = 0usize;
+        let mut add = |code: u32| -> VortexResult<()> {
+            let view = views.get(code as usize).ok_or_else(|| {
+                vortex_err!(
+                    "Vortex dictionary code {code} is out of its {} values",
+                    views.len()
+                )
+            })?;
+            byte_len = byte_len
+                .checked_add(view.len() as usize)
+                .ok_or_else(|| vortex_err!("Vortex string column is too large"))?;
+            Ok(())
+        };
+        match visible.bit_buffer() {
+            AllOr::All => codes.iter().try_for_each(|&code| add(code))?,
+            AllOr::None => {}
+            AllOr::Some(bits) => {
+                for (codes, word) in codes.chunks(64).zip(bits.chunks().iter_padded()) {
+                    for (bit, &code) in codes.iter().enumerate() {
+                        if (word >> bit) & 1 != 0 {
+                            add(code)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Values::DictStrings {
+            values,
+            codes,
+            byte_len,
+        })
+    }
+
     fn fixed(array: ArrayRef, ctx: &mut ExecutionCtx) -> VortexResult<Values> {
         let array = array.execute::<PrimitiveArray>(ctx)?;
         let width = array.ptype().byte_width();
@@ -335,6 +401,25 @@ impl FFI_VortexColumn {
                         .iter()
                         .zip(self.visible.slice(range.clone()).iter())
                         .filter_map(|(view, valid)| valid.then_some(view.len() as usize))
+                        .sum()
+                }
+            }
+            Values::DictStrings {
+                values,
+                codes,
+                byte_len,
+            } => {
+                if rows == self.validity.len() {
+                    *byte_len
+                } else {
+                    // Every visible code was checked against the values when decoding the split.
+                    let views = values.views();
+                    codes[range.clone()]
+                        .iter()
+                        .zip(self.visible.slice(range.clone()).iter())
+                        .filter_map(|(&code, valid)| {
+                            valid.then(|| views[code as usize].len() as usize)
+                        })
                         .sum()
                 }
             }
@@ -378,7 +463,10 @@ impl FFI_VortexColumn {
         let validity = self.validity.slice(range.clone());
         let visible = self.visible.slice(range.clone());
 
-        let has_offsets = matches!(self.values, Values::Strings { .. } | Values::List { .. });
+        let has_offsets = matches!(
+            self.values,
+            Values::Strings { .. } | Values::DictStrings { .. } | Values::List { .. }
+        );
         vortex_ensure!(
             data.len() == view.value_bytes && offsets.len() == if has_offsets { len } else { 0 },
             "ClickHouse column buffer sizes differ from the Vortex exporter"
@@ -422,54 +510,19 @@ impl FFI_VortexColumn {
                 }
             }
             Values::Strings { array, .. } => {
-                // The data buffers are looked up once, not for every row.
-                let buffers: Vec<&[u8]> = (0..array.data_buffers().len())
-                    .map(|index| array.buffer(index).as_slice())
-                    .collect();
                 let views = &array.views()[range];
-                let mut pos = 0;
-                let mut copy = |view: &BinaryView, pos: &mut usize| {
-                    let bytes = if view.is_inlined() {
-                        // Copying all inlined bytes is cheaper than copying the exact length. The
-                        // bytes after the value belong to the next values, which are written later.
-                        let inlined = view.as_inlined();
-                        if *pos + inlined.data.len() <= data.len() {
-                            data[*pos..*pos + inlined.data.len()]
-                                .write_copy_of_slice(&inlined.data);
-                            *pos += inlined.size as usize;
-                            return;
-                        }
-                        inlined.value()
-                    } else {
-                        let view = view.as_view();
-                        &buffers[view.buffer_index as usize][view.as_range()]
-                    };
-                    data[*pos..*pos + bytes.len()].write_copy_of_slice(bytes);
-                    *pos += bytes.len();
-                };
-                match visible.bit_buffer() {
-                    AllOr::All => {
-                        for (off, view) in offsets.iter_mut().zip(views) {
-                            copy(view, &mut pos);
-                            off.write(pos as u64);
-                        }
-                    }
-                    AllOr::None => offsets.fill(MaybeUninit::new(0)),
-                    AllOr::Some(bits) => {
-                        for ((offsets, views), word) in offsets
-                            .chunks_mut(64)
-                            .zip(views.chunks(64))
-                            .zip(bits.chunks().iter_padded())
-                        {
-                            for (bit, (off, view)) in offsets.iter_mut().zip(views).enumerate() {
-                                if (word >> bit) & 1 != 0 {
-                                    copy(view, &mut pos);
-                                }
-                                off.write(pos as u64);
-                            }
-                        }
-                    }
-                }
+                write_strings(array, |row| &views[row], &visible, data, offsets);
+            }
+            Values::DictStrings { values, codes, .. } => {
+                let views = values.views();
+                let codes = &codes[range];
+                write_strings(
+                    values,
+                    |row| &views[codes[row] as usize],
+                    &visible,
+                    data,
+                    offsets,
+                );
             }
             Values::DateMillis(millis) => {
                 for (dst, millis) in data.as_chunks_mut::<4>().0.iter_mut().zip(&millis[range]) {
@@ -506,6 +559,63 @@ impl FFI_VortexColumn {
             Values::Null => return Err(vortex_err!("Vortex field has no writable column buffers")),
         }
         Ok(())
+    }
+}
+
+/// Writes the bytes of the visible rows one after another and the end offset of every row. The
+/// views of `view_of` point into the buffers of `array`.
+fn write_strings<'a>(
+    array: &'a VarBinViewArray,
+    view_of: impl Fn(usize) -> &'a BinaryView,
+    visible: &Mask,
+    data: &mut [MaybeUninit<u8>],
+    offsets: &mut [MaybeUninit<u64>],
+) {
+    // The data buffers are looked up once, not for every row.
+    let buffers: Vec<&[u8]> = (0..array.data_buffers().len())
+        .map(|index| array.buffer(index).as_slice())
+        .collect();
+    let mut pos = 0;
+    let mut copy = |view: &BinaryView, pos: &mut usize| {
+        let bytes = if view.is_inlined() {
+            // Copying all inlined bytes is cheaper than copying the exact length. The bytes after
+            // the value belong to the next values, which are written later.
+            let inlined = view.as_inlined();
+            if *pos + inlined.data.len() <= data.len() {
+                data[*pos..*pos + inlined.data.len()].write_copy_of_slice(&inlined.data);
+                *pos += inlined.size as usize;
+                return;
+            }
+            inlined.value()
+        } else {
+            let view = view.as_view();
+            &buffers[view.buffer_index as usize][view.as_range()]
+        };
+        data[*pos..*pos + bytes.len()].write_copy_of_slice(bytes);
+        *pos += bytes.len();
+    };
+    match visible.bit_buffer() {
+        AllOr::All => {
+            for (row, off) in offsets.iter_mut().enumerate() {
+                copy(view_of(row), &mut pos);
+                off.write(pos as u64);
+            }
+        }
+        AllOr::None => offsets.fill(MaybeUninit::new(0)),
+        AllOr::Some(bits) => {
+            for (chunk, (offsets, word)) in offsets
+                .chunks_mut(64)
+                .zip(bits.chunks().iter_padded())
+                .enumerate()
+            {
+                for (bit, off) in offsets.iter_mut().enumerate() {
+                    if (word >> bit) & 1 != 0 {
+                        copy(view_of(chunk * 64 + bit), &mut pos);
+                    }
+                    off.write(pos as u64);
+                }
+            }
+        }
     }
 }
 
@@ -744,11 +854,12 @@ pub struct FFI_VortexColumnView {
 }
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
-/// and its children are valid until `on_chunk` returns.
+/// and its children are valid until `on_chunk` returns, or for a split of
+/// `vortex_ffi_reader_min_max`, until it is freed.
 ///
 /// # Safety
-/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
-/// `last` must be writable.
+/// `split` must be the split of the current `on_chunk` call or a live one of
+/// `vortex_ffi_reader_min_max`, `max_rows` must be positive, and `last` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_split_next(
     split: *mut FFI_VortexSplit,
@@ -760,6 +871,15 @@ pub unsafe extern "C" fn vortex_ffi_split_next(
     let (view, is_last) = split.next(max_rows);
     unsafe { *last = is_last };
     view
+}
+
+/// Frees a split of `vortex_ffi_reader_min_max`. The split of an `on_chunk` call is the scan's.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_split_free(split: *mut FFI_VortexSplit) {
+    if !split.is_null() {
+        let _drop_deferred = DropDeferredOnExit;
+        unsafe { drop(Box::from_raw(split)) };
+    }
 }
 
 /// Returns a child view covering the parent rows or their list elements.

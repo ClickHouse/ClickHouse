@@ -1,13 +1,14 @@
 //! The builders of the filter expressions that the caller pushes down into a scan.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use vortex::dtype::extension::{ExtDType, ExtVTable};
 use vortex::dtype::{DType, FieldName, Nullability};
-use vortex::expr::{and, compare, get_item, is_null, lit, not, or, root, Expression};
+use vortex::expr::{and, compare, dynamic, get_item, is_null, lit, not, or, root, Expression};
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
-use vortex::scalar::Scalar;
+use vortex::scalar::{Scalar, ScalarValue};
+use vortex::scalar_fn::builtin::literal::Literal;
 use vortex::scalar_fn::builtin::operators::CompareOperator;
 
 use crate::ffi_wrap;
@@ -50,6 +51,52 @@ pub enum FFI_VortexComparisonOperator {
     Lte = 3,
     Gt = 4,
     Gte = 5,
+}
+
+impl From<FFI_VortexComparisonOperator> for CompareOperator {
+    fn from(comparison: FFI_VortexComparisonOperator) -> CompareOperator {
+        match comparison {
+            FFI_VortexComparisonOperator::Eq => CompareOperator::Eq,
+            FFI_VortexComparisonOperator::NotEq => CompareOperator::NotEq,
+            FFI_VortexComparisonOperator::Lt => CompareOperator::Lt,
+            FFI_VortexComparisonOperator::Lte => CompareOperator::Lte,
+            FFI_VortexComparisonOperator::Gt => CompareOperator::Gt,
+            FFI_VortexComparisonOperator::Gte => CompareOperator::Gte,
+        }
+    }
+}
+
+/// Returns the current value of a dynamic comparison as a new literal, which the library frees, or
+/// null while there is none. Called from the threads that run the scan, concurrently.
+pub type FFI_VortexDynamicValueCallback =
+    unsafe extern "C" fn(context: *mut c_void) -> *mut FFI_VortexExpression;
+
+/// Frees the context of a dynamic comparison.
+pub type FFI_VortexDynamicReleaseCallback = unsafe extern "C" fn(context: *mut c_void);
+
+/// The caller's side of a dynamic comparison, released with the last copy of the expression. The
+/// pointer is kept as an integer so that the expression stays `Send`.
+struct DynamicValue {
+    context: usize,
+    value: FFI_VortexDynamicValueCallback,
+    release: FFI_VortexDynamicReleaseCallback,
+}
+
+impl DynamicValue {
+    fn current(&self) -> Option<ScalarValue> {
+        let literal = unsafe { (self.value)(self.context as *mut c_void) };
+        if literal.is_null() {
+            return None;
+        }
+        let literal = unsafe { Box::from_raw(literal) };
+        literal.0.as_opt::<Literal>()?.value().cloned()
+    }
+}
+
+impl Drop for DynamicValue {
+    fn drop(&mut self) {
+        unsafe { (self.release)(self.context as *mut c_void) };
+    }
 }
 
 /// The unit of a temporal literal; the values mirror the discriminants of the Vortex `TimeUnit`.
@@ -324,15 +371,48 @@ pub unsafe extern "C" fn vortex_ffi_expr_compare(
             if lhs.is_null() || rhs.is_null() {
                 return Ok(std::ptr::null_mut());
             }
-            let operator = match comparison {
-                FFI_VortexComparisonOperator::Eq => CompareOperator::Eq,
-                FFI_VortexComparisonOperator::NotEq => CompareOperator::NotEq,
-                FFI_VortexComparisonOperator::Lt => CompareOperator::Lt,
-                FFI_VortexComparisonOperator::Lte => CompareOperator::Lte,
-                FFI_VortexComparisonOperator::Gt => CompareOperator::Gt,
-                FFI_VortexComparisonOperator::Gte => CompareOperator::Gte,
+            let expr = compare(comparison.into(), (*lhs).0.clone(), (*rhs).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
+    }
+}
+
+/// Creates `lhs op value` for a value that changes while the scan runs, such as the threshold of an
+/// `ORDER BY ... LIMIT`. The scan asks `value` for it each time it evaluates the comparison, for the
+/// statistics zones it prunes as well as for the rows it filters, and keeps every row while there
+/// is none. `prototype` is a literal of the type of the values. Takes over `context`, also on
+/// failure, and calls `release` once the last copy of the expression is gone, which can be after
+/// the scans that were given it are freed.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_expr_dynamic_compare(
+    comparison: FFI_VortexComparisonOperator,
+    lhs: *const FFI_VortexExpression,
+    prototype: *const FFI_VortexExpression,
+    value: FFI_VortexDynamicValueCallback,
+    release: FFI_VortexDynamicReleaseCallback,
+    context: *mut c_void,
+    error: *mut *mut c_char,
+) -> *mut FFI_VortexExpression {
+    let source = DynamicValue {
+        context: context as usize,
+        value,
+        release,
+    };
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), move || {
+            if lhs.is_null() || prototype.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let Some(prototype) = (*prototype).0.as_opt::<Literal>() else {
+                return Ok(std::ptr::null_mut());
             };
-            let expr = compare(operator, (*lhs).0.clone(), (*rhs).0.clone());
+            let expr = dynamic(
+                comparison.into(),
+                move || source.current(),
+                prototype.dtype().clone(),
+                true,
+                (*lhs).0.clone(),
+            );
             Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
         })
     }
