@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS t_null_map_05243;
 DROP TABLE IF EXISTS t_null_arr_05243;
 DROP TABLE IF EXISTS t_null_nested_05243;
 DROP TABLE IF EXISTS t_null_dynamic_05243;
+DROP TABLE IF EXISTS t_partition_05243;
 
 -- an array of pairs written into a map column, next to the CAST of the same array
 CREATE TABLE t_map_05243 (m Map(String, Decimal(9, 1))) ENGINE = Memory;
@@ -133,9 +134,41 @@ INSERT INTO t_arr_uint_05243 VALUES (map('a', 1)); -- { clientError TYPE_MISMATC
 CREATE TABLE t_tuple_05243 (t Tuple(UInt8, UInt8)) ENGINE = Memory;
 INSERT INTO t_tuple_05243 VALUES ([1, 2]); -- { clientError TYPE_MISMATCH }
 
+-- the types of the keys and the values are not known here, and a Date would be stored as a number of seconds
+SET input_format_values_deduce_templates_of_expressions = 0;
+INSERT INTO t_src_arr_05243 VALUES (map(toDate('1970-01-02'), 1)::Variant(Map(Date, UInt8), String)); -- { clientError TYPE_MISMATCH }
+INSERT INTO t_src_arr_05243 VALUES (map(toDate('1970-01-02'), 1)::Dynamic); -- { clientError TYPE_MISMATCH }
+INSERT INTO t_src_pairs_05243 VALUES ([(toDate('1970-01-02'), 1)]::Variant(Array(Tuple(Date, UInt8)), String)); -- { clientError TYPE_MISMATCH }
+INSERT INTO t_src_pairs_05243 VALUES ([(toDate('1970-01-02'), 1)::Dynamic]); -- { clientError TYPE_MISMATCH }
+SET input_format_values_deduce_templates_of_expressions = 1;
+
 -- only an array of pairs reads as a map
 SELECT * FROM values('a Array(UInt8)', map()); -- { serverError TYPE_MISMATCH }
 SELECT * FROM values('a Array(String)', map('a', 1)); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('m Map(String, UInt8)', []::Array(UInt8)); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('m Map(String, UInt8), a Array(Map(String, UInt8))', ([], [[], [('a', 1)]]));
+
+-- A comparison and a partition lookup do not convert between the two. The day number of the Date would be read there
+-- as seconds: IN would match another map, and DROP PARTITION would remove another partition.
+SELECT (1, map('a', toDateTime(1, 'UTC'))) IN ((1, [('a', toDate('1970-01-02'))])); -- { serverError TYPE_MISMATCH }
+SELECT (1, map('a', toDateTime('1970-01-02 00:00:00', 'UTC'))) IN ((1, [('a', toDate('1970-01-02'))])); -- { serverError TYPE_MISMATCH }
+SELECT (1, [('a', toDateTime(1, 'UTC'))]) IN ((1, map('a', toDate('1970-01-02')))); -- { serverError TYPE_MISMATCH }
+SELECT (1, [map('a', toDateTime(1, 'UTC'))]) IN ((1, [[('a', toDate('1970-01-02'))]])); -- { serverError TYPE_MISMATCH }
+CREATE TABLE t_partition_05243 (a Array(Tuple(DateTime('UTC'), UInt8))) ENGINE = MergeTree PARTITION BY a ORDER BY tuple();
+INSERT INTO t_partition_05243 VALUES ([('1970-01-01 00:00:01', 1)]), ([('1970-01-02 00:00:00', 1)]);
+ALTER TABLE t_partition_05243 DROP PARTITION tuple(map(toDate('1970-01-02'), 1)); -- { serverError TYPE_MISMATCH }
+SELECT a FROM t_partition_05243 ORDER BY a;
+
+-- a Variant keeps a map as a map and an array as an array, as in CAST
+SELECT v, variantType(v) FROM values('v Variant(Array(Tuple(String, Decimal(9, 1))), Map(String, Decimal(9, 1)))', map('a', 1.55));
+SELECT v, variantType(v) FROM values('v Variant(Array(Array(Tuple(String, Decimal(9, 1)))), Array(Map(String, Decimal(9, 1))))', [map('a', 1.55)]);
+SELECT v, variantType(v) FROM values('v Variant(Map(String, UInt32), String)', [('a', 1)]);
+SELECT * FROM values('v Variant(Array(Tuple(String, DateTime)), UInt8)', map('a', toDate('1970-01-02'))); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('v Variant(Map(String, DateTime), UInt8)', [('a', toDate('1970-01-02'))]); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('v Variant(Tuple(Array(Tuple(String, UInt8))), UInt8)', tuple(map('a', 1))); -- { serverError TYPE_MISMATCH }
+
+-- the default value of groupArrayInsertAt is stored, so it is rounded like in CAST
+SELECT groupArrayInsertAt([('a', 0.1)], 2)(m, 0) FROM (SELECT map('a', toFloat32(1)) AS m);
 
 -- an array parameter still round-trips unchanged
 SELECT toTypeName(sumMapFilteredState([1, 2])(k, v)) FROM (SELECT [1] AS k, [toUInt32(5)] AS v);
@@ -156,3 +189,4 @@ DROP TABLE t_null_map_05243;
 DROP TABLE t_null_arr_05243;
 DROP TABLE t_null_nested_05243;
 DROP TABLE t_null_dynamic_05243;
+DROP TABLE t_partition_05243;

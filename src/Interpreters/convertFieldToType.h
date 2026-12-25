@@ -61,6 +61,9 @@ class IDataType;
   *   - Float64 -> DateTime64 / Time64: the same read-back rule against the ticks at the target scale, so
   *     `toDateTime64('1970-01-01 00:00:01.2', 1, 'UTC') IN (1.25)` is 0 while `IN (1.5)` at scale 1 is 1.
   *
+  * A `Map` and an `Array` of key-value tuples convert to each other, like in CAST, only under
+  * `convert_inexact_floats` without `strict`. For an exact caller they are incompatible types.
+  *
   * Out-of-range values are always rejected (return Null) regardless of `strict`/`convert_inexact_floats`,
   * e.g. convertFieldToType(Field(1e300), Float32, .., false, true) -> Field(Null) (no silent overflow to inf).
   * The one exception is a numeric constant outside the calendar / clock window of `DateTime64` / `Time64`
