@@ -1,5 +1,6 @@
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
+#include <algorithm>
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -314,6 +315,77 @@ bool ArrayJoinResultIterator::hasNext() const
 }
 
 
+namespace
+{
+/// Downstream functions may materialize arrays even when the element filter does
+/// not read them, e.g. for a lambda capturing a full column or mixed replication indexes.
+std::vector<const ColumnWithTypeAndName *> getWindowColumns(
+    const Block & block, const NameSet & joined, std::vector<const ColumnWithTypeAndName *> columns = {})
+{
+    for (const auto & column : block)
+    {
+        if (!joined.contains(column.name) && getArrayJoinDataType(column.type) && !column.column->isConst()
+            && std::ranges::find(columns, &column) == columns.end())
+            columns.push_back(&column);
+    }
+    return columns;
+}
+
+struct ArrayJoinWindow
+{
+    size_t next_row;
+    size_t slice_size;
+    size_t next_offset;
+};
+
+ArrayJoinWindow getArrayJoinWindow(
+    IColumn::OffsetsView offsets,
+    size_t current_row,
+    size_t element_offset,
+    size_t total_rows,
+    size_t max_block_size,
+    const std::vector<const ColumnWithTypeAndName *> & broadcast_columns)
+{
+    /// Limit eager broadcast even when one row alone exceeds the budget. Keep
+    /// evaluation after `ARRAY JOIN` so empty rows and guarded branches stay safe.
+    constexpr size_t broadcast_budget = 8 * 1024 * 1024;
+    size_t remaining = broadcast_budget;
+    size_t next_row = current_row;
+    size_t slice_size = 0;
+    size_t next_offset = 0;
+    for (; next_row < total_rows; ++next_row)
+    {
+        if (next_row != current_row && offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+            break;
+
+        const size_t count = offsets[next_row] - offsets[static_cast<ssize_t>(next_row) - 1];
+        if (!count || broadcast_columns.empty())
+            continue;
+
+        size_t width = 0;
+        for (const auto * column : broadcast_columns)
+            width += column->column->byteSizeAt(next_row);
+
+        if (element_offset || (width && count > remaining / width))
+        {
+            /// Finish any preceding whole rows before splitting this one.
+            if (next_row != current_row)
+                break;
+
+            const size_t capacity = std::max<size_t>(1, broadcast_budget / std::max<size_t>(1, width));
+            slice_size = std::min(count - element_offset, capacity);
+            if (element_offset + slice_size < count)
+                next_offset = element_offset + slice_size;
+            else
+                ++next_row;
+            break;
+        }
+        remaining -= count * width;
+    }
+    return {next_row, slice_size, next_offset};
+}
+}
+
 Block ArrayJoinResultIterator::next()
 {
     if (!hasNext())
@@ -325,23 +397,24 @@ Block ArrayJoinResultIterator::next()
     size_t max_block_size = array_join->max_block_size;
     const auto & offsets = anyOffsets();
 
-    /// Make sure output block rows do not exceed max_block_size.
-    size_t next_row = current_row;
-    for (; next_row < total_rows; ++next_row)
-    {
-        if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
-            break;
-    }
-    if (next_row == current_row)
-        ++next_row;
+    const auto window_columns = getWindowColumns(block, array_join->columns);
+    const auto [next_row, slice_size, next_offset]
+        = getArrayJoinWindow(offsets, current_row, element_offset, total_rows, max_block_size, window_columns);
 
     Block res;
     size_t num_columns = block.columns();
     const auto & columns = array_join->columns;
     bool is_unaligned = array_join->is_unaligned;
-    const size_t window_rows = next_row - current_row;
+    const size_t window_rows = slice_size ? 1 : next_row - current_row;
     auto cut_any_col = cutAnyArray(current_row, window_rows);
     const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
+    IColumn::Offsets slice_offsets;
+    IColumn::OffsetsView win_offsets = cut_any_array->getOffsets();
+    if (slice_size)
+    {
+        slice_offsets.push_back(slice_size);
+        win_offsets = slice_offsets;
+    }
     ColumnPtr indexes_for_lazy_replication;
 
     for (size_t i = 0; i < num_columns; ++i)
@@ -362,24 +435,25 @@ Block ArrayJoinResultIterator::next()
             if (array_join->only_sizes_columns.contains(current.name))
                 continue;
 
-            current.column = array.getDataPtr();
+            current.column = slice_size ? array.getDataPtr()->cut(element_offset, slice_size) : array.getDataPtr();
             current.type = type->getNestedType();
         }
         else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
         {
             if (!indexes_for_lazy_replication)
-                indexes_for_lazy_replication = convertOffsetsToIndexes(cut_any_array->getOffsets());
+                indexes_for_lazy_replication = convertOffsetsToIndexes(win_offsets);
             current.column = ColumnReplicated::create(current.column->cut(current_row, window_rows), indexes_for_lazy_replication);
         }
         else
-            current.column = current.column->cut(current_row, window_rows)->replicate(cut_any_array->getOffsets());
+            current.column = current.column->cut(current_row, window_rows)->replicate(win_offsets);
 
         res.insert(std::move(current));
     }
 
     current_row = next_row;
+    element_offset = next_offset;
     if (!res.columns())
-        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
+        res.setRowsWithoutColumns(win_offsets.back());
     return res;
 }
 
@@ -395,46 +469,13 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         if (!columns.contains(required.name))
             broadcast_columns.push_back(&block.getByName(required.name));
 
+    const auto window_columns = getWindowColumns(block, columns, broadcast_columns);
+
     /// Skip fully-dead windows here, the inflating transform would push each empty chunk otherwise
     while (current_row < total_rows)
     {
-        /// Limit eager broadcast even when one row alone exceeds the budget. Keep
-        /// evaluation after `ARRAY JOIN` so empty rows and guarded branches stay safe.
-        constexpr size_t broadcast_budget = 8 * 1024 * 1024;
-        size_t remaining = broadcast_budget;
-        size_t next_row = current_row;
-        size_t slice_size = 0;
-        size_t next_offset = 0;
-        for (; next_row < total_rows; ++next_row)
-        {
-            if (next_row != current_row && offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
-                break;
-
-            const size_t count = offsets[next_row] - offsets[static_cast<ssize_t>(next_row) - 1];
-            if (!count || broadcast_columns.empty())
-                continue;
-
-            size_t width = 0;
-            for (const auto * column : broadcast_columns)
-                width += column->column->byteSizeAt(next_row);
-
-            if (element_offset || (width && count > remaining / width))
-            {
-                /// Finish any preceding whole rows before splitting this one.
-                if (next_row != current_row)
-                    break;
-
-                const size_t capacity = std::max<size_t>(1, broadcast_budget / std::max<size_t>(1, width));
-                slice_size = std::min(count - element_offset, capacity);
-                if (element_offset + slice_size < count)
-                    next_offset = element_offset + slice_size;
-                else
-                    ++next_row;
-                break;
-            }
-            remaining -= count * width;
-        }
-
+        const auto [next_row, slice_size, next_offset]
+            = getArrayJoinWindow(offsets, current_row, element_offset, total_rows, max_block_size, window_columns);
         const size_t window_rows = slice_size ? 1 : next_row - current_row;
         auto cut_any_col = cutAnyArray(current_row, window_rows);
         const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
