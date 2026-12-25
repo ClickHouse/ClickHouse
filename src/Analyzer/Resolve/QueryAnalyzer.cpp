@@ -9323,6 +9323,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
             recursive_cte_table_node = std::make_shared<TableNode>(temporary_table_storage, non_recursive_query_mutable_context);
             recursive_cte_table_node->setTemporaryTableName(union_node_typed.getCTEName());
+            recursive_cte_table_node->setIsRecursiveCTETable(true);
 
             /// USING KEY: additionally expose the accumulated keyed state (one row per key)
             /// to the recursive members as the `<cte_name>_settled` table.
@@ -9341,6 +9342,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
                 settled_table_node = std::make_shared<TableNode>(settled_table_storage, non_recursive_query_mutable_context);
                 settled_table_node->setTemporaryTableName(union_node_typed.getCTEName() + "_settled");
+                /// The accumulated state changes on every step of the recursion, as the working table does.
+                settled_table_node->setIsRecursiveCTETable(true);
             }
 
             /// Scalar subqueries and `EXISTS` reading these tables cannot be folded during analysis.
