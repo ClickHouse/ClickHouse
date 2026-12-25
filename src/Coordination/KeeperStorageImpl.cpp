@@ -1004,13 +1004,13 @@ processLocal(const Coordination::ZooKeeperListRecursiveRequest & zk_request, Sto
     bool reached_limit = false;
     for (size_t frontier = 0; frontier < response->children.size(); ++frontier)
     {
-        const std::string & current_path = response->children[frontier];
-        std::filesystem::path current_path_fs(current_path);
+        /// A copy, because the loop below appends to `response->children`.
+        const std::string current_path = response->children[frontier];
 
         std::vector<std::string> children_names = storage.nodes.listCommittedChildrenNames(current_path);
         for (const std::string & child_name : children_names)
         {
-            std::string child_path = (current_path_fs / child_name).generic_string();
+            const std::string child_path = current_path == "/" ? "/" + child_name : current_path + "/" + child_name;
 
             if (check_acl)
             {

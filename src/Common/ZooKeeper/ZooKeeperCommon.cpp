@@ -2153,6 +2153,9 @@ std::string_view parentNodePath(std::string_view path)
 std::string_view getBaseNodeName(std::string_view path)
 {
     size_t basename_start = findLastSlash(path);
+    /// The parent of `//b` is `/`, so its name keeps the second slash to differ from the name of `/b`.
+    if (basename_start == 1 && path[0] == '/' && path.size() > 2)
+        return path.substr(1);
     return path.substr(basename_start + 1, path.size() - basename_start - 1);
 }
 

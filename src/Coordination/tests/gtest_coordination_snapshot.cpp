@@ -1431,6 +1431,28 @@ static DB::SnapshotFileInfoPtr executeCreateSnapshotTask(
     return snapshot_task.create_snapshot(std::move(snapshot_task.snapshot), /*execute_only_cleanup=*/false);
 }
 
+/// The two nodes are different children of `/`. The snapshot is written from the in-memory storage, as when `use_lsmt_storage`
+/// is enabled on existing data.
+TEST_P(CoordinationTest, SnapshotWithNodesThatDifferInLeadingSlashes)
+{
+    ChangelogDirTest test("./snapshots");
+    this->setSnapshotDirectory("./snapshots");
+
+    const auto written_storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+    addNode(*written_storage, "/b", "one slash");
+    addNode(*written_storage, "//b", "two slashes");
+    auto snapshot = makeSnapshotBufferFromStorage(*written_storage, /*last_log_idx=*/1, this->keeper_context);
+
+    const auto storage = DB::KeeperStorage::create(500, "", this->keeper_context, /*initialize_system_nodes=*/false);
+    DB::KeeperSnapshotManager(3, this->keeper_context, /*compress_snapshots_zstd_=*/true).deserializeSnapshotFromBuffer(snapshot, *storage);
+
+    EXPECT_EQ(committedNodeData(*storage, "/b"), "one slash");
+    EXPECT_EQ(committedNodeData(*storage, "//b"), "two slashes");
+    auto names = storage->nodes_storage->listCommittedChildrenNames("/");
+    std::ranges::sort(names);
+    EXPECT_EQ(names, (std::vector<std::string>{"/b", "b", "keeper"}));
+}
+
 TEST_P(CoordinationTest, ApplySnapshotReplacesCommittedState)
 {
     ChangelogDirTest snapshots("./snapshots");
