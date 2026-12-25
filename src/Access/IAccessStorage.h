@@ -26,7 +26,6 @@ class ExternalAuthenticators;
 enum class AuthenticationType : uint8_t;
 class BackupEntriesCollector;
 class RestorerFromBackup;
-class MultipleAccessStorage;
 
 /// Result of authentication
 struct AuthResult
@@ -224,20 +223,6 @@ public:
         bool allow_no_password,
         bool allow_plaintext_password) const;
 
-    /// Whether `authenticate` lets `user` log in with an empty password at `now`, ignoring the network restrictions (`HOST`):
-    /// methods disabled by `allow_no_password` / `allow_plaintext_password` are ignored, and the login expires at the earliest
-    /// `VALID UNTIL` of all methods that accept the empty password. If the login succeeds, `valid_until` (unless null) receives
-    /// that time, or 0 if the login does not expire. Methods verified by an external system are not probed and do not count.
-    /// If `skip_bcrypt`, `bcrypt_password` methods do not count either, unlike in `authenticate`: probing one costs a full
-    /// verification of its hash.
-    static bool acceptsEmptyPassword(
-        const User & user,
-        bool allow_no_password,
-        bool allow_plaintext_password,
-        time_t now,
-        time_t * valid_until = nullptr,
-        bool skip_bcrypt = false);
-
     /// Returns true if this storage can be stored to or restored from a backup.
     virtual bool isBackupAllowed() const { return false; }
     virtual bool isRestoreAllowed() const { return isBackupAllowed() && !isReadOnly(); }
@@ -279,7 +264,7 @@ protected:
     /// the given (already removed) IDs. Failures for individual entities are logged
     /// and swallowed so a single broken or read-only entity cannot block the cascade.
     /// Called automatically after a successful `remove`.
-    virtual void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids);
+    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids);
     static String formatEntityTypeWithName(AccessEntityType type, const String & name) { return AccessEntityTypeInfo::get(type).formatEntityNameWithType(name); }
     static void clearConflictsInEntitiesList(std::vector<std::pair<UUID, AccessEntityPtr>> & entities, LoggerPtr log_);
     virtual bool acquireReplicatedRestore(RestorerFromBackup &) const { return false; }
@@ -292,8 +277,6 @@ protected:
     [[noreturn]] void throwRestoreNotAllowed() const;
 
 private:
-    friend class MultipleAccessStorage;
-
     const String storage_name;
 
     mutable OnceFlag log_initialized;
@@ -377,5 +360,7 @@ std::vector<std::pair<UUID, std::shared_ptr<const EntityClassT>>> IAccessStorage
     }
     return entities;
 }
+
+bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name);
 
 }

@@ -5,12 +5,10 @@
 
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Scheduler/ResourceLink.h>
-#include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
 
 #include <Common/Priority.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
-#include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 
 using namespace DB;
@@ -23,9 +21,9 @@ TEST(SchedulerTimeSharedWorkloadNode, Smoke)
 
     t.addCustom<TimeSharedWorkloadNode>("/", WorkloadSettings{}, CostUnit::IOByte, "test_resource");
 
-    t.enqueue("/queue", {10, 10});
+    t.enqueue("/fifo", {10, 10});
     t.dequeue(2);
-    t.consumed("queue", 20);
+    t.consumed("fifo", 20);
 }
 
 TEST(SchedulerTimeSharedWorkloadNode, FairnessWeight)
@@ -464,11 +462,7 @@ TEST(SchedulerTimeSharedWorkloadNode, ResourceGuardException)
     t.enqueue(all, {10, 10}); // enqueue reqeuests to be canceled
 
     std::atomic<bool> request_enqueued{false};
-    // Production links carry the query's scheduling context (stamped by the classifier); mirror that.
-    auto sched_context = std::make_shared<ResourceSchedulingContext>(0, 1.0, 1.0, 0.0, 0.0, 0.0, Priority{});
-    ResourceLink guard_link = all->getLink();
-    guard_link.scheduling_context = sched_context.get();
-    std::thread consumer([link = guard_link, &request_enqueued]
+    std::thread consumer([link = all->getLink(), &request_enqueued]
     {
         bool caught = false;
         try
@@ -644,63 +638,6 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfIntermediateNode)
     t.consumed("Y1", 20);
     t.consumed("X2", 0);
     t.consumed("Y2", 20);
-}
-
-TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfLastActiveChildOfFairPolicy)
-{
-    ResourceTest t;
-
-    auto all = t.createUnifiedNode("all");
-    auto a = t.createUnifiedNode("A", all);
-    auto b = t.createUnifiedNode("B", all);
-    auto c = t.createUnifiedNode("C", all);
-    auto h = t.createUnifiedNode("H", all, {.priority = Priority{1}, .precedence = Priority{}});
-
-    PriorityPolicy * prio = nullptr;
-    all->forEachSchedulerNode([&](ISchedulerNode * node)
-    {
-        if (auto * p = dynamic_cast<PriorityPolicy *>(node))
-            prio = p;
-    });
-    ASSERT_NE(prio, nullptr);
-
-    // The fair node of priority 0 loses its only active child A, then it is activated again by B
-    t.enqueue(a, {10});
-    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
-    t.enqueue(b, {10});
-    ASSERT_EQ(prio->activeChildren(), 2); // The fair node and A
-
-    // The fair node is destroyed
-    t.updateUnifiedNode(c, all, all, {.priority = Priority{3}, .precedence = Priority{}});
-    EXPECT_EQ(prio->activeChildren(), 2); // A and B
-
-    t.dequeue();
-    t.consumed("A", 10);
-    t.consumed("B", 10);
-}
-
-TEST(SchedulerTimeSharedWorkloadNode, NewPriorityPolicyAdoptsEmptiedFairPolicy)
-{
-    ResourceTest t;
-
-    auto all = t.createUnifiedNode("all");
-    auto a = t.createUnifiedNode("A", all);
-    auto b = t.createUnifiedNode("B", all);
-    auto c = t.createUnifiedNode("C", all);
-
-    // The fair node loses its only active child A, and the priority node created for A adopts the emptied fair node
-    t.enqueue(a, {10});
-    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
-
-    t.dequeue();
-    t.consumed("A", 10);
-
-    // The dequeue above dropped the emptied fair node, so B and C activate it again
-    t.enqueue(b, {10});
-    t.enqueue(c, {10});
-    t.dequeue();
-    t.consumed("B", 10);
-    t.consumed("C", 10);
 }
 
 TEST(SchedulerTimeSharedWorkloadNode, UpdateParentOfIntermediateNode)

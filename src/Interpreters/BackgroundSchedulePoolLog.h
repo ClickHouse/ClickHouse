@@ -3,7 +3,7 @@
 #include <Core/NamesAndAliases.h>
 #include <Core/UUID.h>
 #include <Interpreters/SystemLog.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/ColumnsDescription.h>
 
 
@@ -42,7 +42,7 @@ class BackgroundSchedulePoolLog : public SystemLog<BackgroundSchedulePoolLogElem
 
 public:
     void setDurationMillisecondsThreshold(size_t duration_milliseconds_threshold_) { duration_milliseconds_threshold = duration_milliseconds_threshold_; }
-    [[nodiscard]] size_t getDurationMillisecondsThreshold() const { return duration_milliseconds_threshold; }
+    size_t getDurationMillisecondsThreshold() const { return duration_milliseconds_threshold; }
 };
 
 }

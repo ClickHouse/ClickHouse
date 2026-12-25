@@ -45,11 +45,7 @@ owner "INSERT INTO secret_merge_tree VALUES (1)"
 merge_tree_uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND database = '' AND name = 'secret_merge_tree'")
 
 echo "The internal database is not a source of a database engine"
-other "CREATE DATABASE ${proxy} ENGINE = Overlay('_temporary_and_external_tables')"
-other "CREATE DATABASE ${proxy} ENGINE = Overlay('${CLICKHOUSE_DATABASE}', '_temporary_and_external_tables')"
-other "ATTACH DATABASE ${proxy} ENGINE = Overlay('_temporary_and_external_tables')"
 other "CREATE DATABASE ${proxy} ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '_temporary_and_external_tables')"
-other "CREATE DATABASE ${proxy} ENGINE = Cluster('test_shard_localhost', '_temporary_and_external_tables')"
 other "SELECT count() FROM system.databases WHERE name = '${proxy}'"
 
 echo "The table is not found by its internal name"

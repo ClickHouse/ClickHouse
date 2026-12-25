@@ -10,12 +10,9 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <boost/noncopyable.hpp>
-#include <Poco/JSON/Array.h>
-#include <unordered_set>
 #include "delta_kernel_ffi.hpp"
 
 namespace DeltaLake
@@ -25,7 +22,7 @@ namespace DeltaLake
  * A class representing DeltaLake table snapshot -
  * a snapshot of table state, its schema, data files, etc.
  */
-class TableSnapshot final : public ITableSnapshot, public std::enable_shared_from_this<TableSnapshot>
+class TableSnapshot : public std::enable_shared_from_this<TableSnapshot>
 {
 public:
     static constexpr auto LATEST_SNAPSHOT_VERSION = -1;
@@ -37,47 +34,40 @@ public:
         LoggerPtr log_);
 
     /// Get snapshot version.
-    size_t getVersion() const override;
+    size_t getVersion() const;
 
-    std::optional<size_t> getTotalRows(DB::ContextPtr context) const override;
-    std::optional<size_t> getTotalBytes(DB::ContextPtr context) const override;
+    std::optional<size_t> getTotalRows() const;
+    std::optional<size_t> getTotalBytes() const;
 
     /// Iterate over DeltaLake data files.
     DB::ObjectIterator iterate(
         const DB::ActionsDAG * filter_dag,
         DB::IDataLakeMetadata::FileProgressCallback callback,
         size_t list_batch_size,
-        DB::ContextPtr context) override;
+        DB::ContextPtr context);
 
     /// Get schema from DeltaLake table metadata.
-    const DB::NamesAndTypesList & getTableSchema() const override;
-    /// Raw Delta `StructType.fields` JSON of this snapshot, preserving exact Delta types (`binary`,
-    /// `timestamp_ntz`, ...) that `getTableSchema` collapses. Used for catalog registration.
-    Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const override;
-    /// Which of `columns` are Delta `timestamp` (adjusted to UTC) rather than `timestamp_ntz` (no time
-    /// zone), a distinction `getTableSchema` collapses.
-    DB::NameSet getUtcAdjustedTimestampColumns(const DB::Names & columns) const;
+    const DB::NamesAndTypesList & getTableSchema() const;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
-    const DB::NamesAndTypesList & getReadSchema() const override;
+    const DB::NamesAndTypesList & getReadSchema() const;
     /// DeltaLake stores partition columns values not in the data files,
     /// but in data file path directory names.
     /// Therefore "table schema" would contain partition columns,
     /// but "read schema" would not.
-    const DB::Names & getPartitionColumns() const override;
-    const DB::NameToNameMap & getPhysicalNamesMap() const override;
-    const std::unordered_set<String> & getTimestampNtzPaths() const override;
+    const DB::Names & getPartitionColumns() const;
+    const DB::NameToNameMap & getPhysicalNamesMap() const;
 
     DB::ObjectStoragePtr getObjectStorage() const { return object_storage; }
 private:
     class Iterator;
 
-    using KernelExternEngine = KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
-    using KernelSnapshot = KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
-    using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
-    using KernelScanMetadataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
-    using KernelDvInfo = KernelPointerWrapper<::SharedDvInfo, ::free_kernel_dv_info>;
-    using KernelExpression = KernelPointerWrapper<::SharedExpression, ::free_kernel_expression>;
+    using KernelExternEngine = KernelPointerWrapper<ffi::SharedExternEngine, ffi::free_engine>;
+    using KernelSnapshot = KernelPointerWrapper<ffi::SharedSnapshot, ffi::free_snapshot>;
+    using KernelScan = KernelPointerWrapper<ffi::SharedScan, ffi::free_scan>;
+    using KernelScanMetadataIterator = KernelPointerWrapper<ffi::SharedScanMetadataIterator, ffi::free_scan_metadata_iter>;
+    using KernelDvInfo = KernelPointerWrapper<ffi::SharedDvInfo, ffi::free_kernel_dv_info>;
+    using KernelExpression = KernelPointerWrapper<ffi::SharedExpression, ffi::free_kernel_expression>;
 
     using TableSchema = DB::NamesAndTypesList;
     using ReadSchema = DB::NamesAndTypesList;
@@ -92,9 +82,6 @@ private:
     {
         KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_);
 
-        [[nodiscard]] KernelExternEngine createQueryEngine(const IKernelHelper & helper_) const;
-
-        ObjectMetadataCachePtr object_metadata_cache;
         KernelExternEngine engine;
         KernelSnapshot snapshot;
         KernelScan scan;
@@ -116,7 +103,6 @@ private:
         DB::NameToNameMap physical_names_map;
         /// Partition columns list (not stored in read schema)
         DB::Names partition_columns;
-        std::unordered_set<String> timestamp_ntz_paths;
     };
     mutable std::optional<SchemaInfo> schema;
 

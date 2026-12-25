@@ -15,7 +15,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -55,20 +54,29 @@ struct ExpressionUsage
 
     [[nodiscard]] bool hasNested() const { return !nested_subcolumn_names.empty(); }
 
-    /// `type` resolves the name to a substream path, as `getSubcolumn` does. The first tuple element of the path is the used subcolumn.
+    /// `type` resolves the name to a substream path, as `getSubcolumn` does: the first subcolumn with this name.
+    /// The first tuple element of the path is the used subcolumn.
     void markUsedBySubcolumn(const IDataType & type, const String & subcolumn_name)
     {
-        if (auto info = type.tryGetSubcolumnInfo(subcolumn_name))
-        {
-            auto element = std::ranges::find(info->substreams_path, ISerialization::Substream::TupleElement, &ISerialization::Substream::type);
-            if (element != info->substreams_path.end() && std::ranges::contains(nested_subcolumn_names, element->name_of_substream))
+        bool found = false;
+        std::optional<String> element_name;
+        IDataType::forEachSubcolumn(
+            [&](const ISerialization::SubstreamPath & path, const String & name, const ISerialization::SubstreamData &)
             {
-                used_subcolumns.insert(element->name_of_substream);
-                return;
-            }
-        }
+                if (found || name != subcolumn_name)
+                    return;
 
-        fully_used = true;
+                found = true;
+                auto element = std::ranges::find(path, ISerialization::Substream::TupleElement, &ISerialization::Substream::type);
+                if (element != path.end())
+                    element_name = element->name_of_substream;
+            },
+            ISerialization::SubstreamData(type.getDefaultSerialization()).withType(type.getPtr()));
+
+        if (element_name && std::ranges::contains(nested_subcolumn_names, *element_name))
+            used_subcolumns.insert(*element_name);
+        else
+            fully_used = true;
     }
 
     [[nodiscard]] bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
@@ -322,7 +330,7 @@ FunctionNode & splitTupleArrayColumn(ColumnNode & column_node, const Strings & e
 
     auto nested_function = std::make_shared<FunctionNode>("nested");
     auto & nested_arguments = nested_function->getArguments().getNodes();
-    nested_arguments.push_back(std::make_shared<ConstantNode>(std::move(names_array), make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())));
+    nested_arguments.push_back(std::make_shared<ConstantNode>(std::move(names_array), std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())));
 
     for (const auto & element_name : element_names)
     {
@@ -378,7 +386,7 @@ void pruneNestedFunctionArguments(
     for (size_t idx : indices_to_keep)
         pruned_names_array.push_back(subcolumn_names[idx]);
 
-    auto pruned_names_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto pruned_names_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     pruned_args.push_back(std::make_shared<ConstantNode>(std::move(pruned_names_array), std::move(pruned_names_type)));
 
     for (size_t idx : indices_to_keep)

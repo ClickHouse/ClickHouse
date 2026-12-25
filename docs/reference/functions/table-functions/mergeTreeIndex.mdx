@@ -2,6 +2,7 @@
 description: 'Represents the contents of index and marks files of MergeTree tables.
   It can be used for introspection.'
 sidebarTitle: 'mergeTreeIndex'
+slug: /sql-reference/table-functions/mergeTreeIndex
 title: 'mergeTreeIndex'
 doc_type: 'reference'
 ---
@@ -23,9 +24,6 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `table`       | The table name to read index and marks from.      |
 | `with_marks`  | Whether include columns with marks to the result. |
 | `with_minmax` | Whether include min-max index to the result.      |
-
-Resolving the structure of the result, for example with `DESCRIBE`, requires the `SHOW COLUMNS` privilege on the source table, and reading from it requires `SELECT` on the columns being read.
-A key expression column needs `SELECT` on the columns it is computed from, and the marks columns need `SELECT` on all physical columns of the table.
 
 ## Returned value {#returned-value}
 

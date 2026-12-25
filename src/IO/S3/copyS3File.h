@@ -24,8 +24,6 @@ using CreateReadBuffer = std::function<std::unique_ptr<SeekableReadBuffer>()>;
 /// The part is read fully into memory up front, so the returned body has no failable inner
 /// source buffer: the AWS SDK can rewind (clear(); seekg(0)) and resend the body on a retry
 /// without re-reading the source. Used for both PutObject and UploadPart request bodies.
-/// The memory of the part is allocated with a check of the memory limit: throws `MEMORY_LIMIT_EXCEEDED`
-/// if the part does not fit in it.
 /// Declared here so unit tests can drive the real request-body construction.
 std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
     const CreateReadBuffer & create_read_buffer, size_t offset, size_t size);
@@ -36,11 +34,11 @@ std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
 ///
 /// Note, that it tries to copy file using native copy (CopyObject), but if it
 /// has been disabled (with settings.allow_native_copy) or request failed
-/// because it is a known issue, it falls back to read-write copy
-/// (copyDataToS3File()). If `fallback_file_reader` is empty, returns false instead.
+/// because it is a known issue, it is fallbacks to read-write copy
+/// (copyDataToS3File()).
 ///
 /// read_settings - is used for throttling in case of native copy is not possible
-bool copyS3File(
+void copyS3File(
     std::shared_ptr<const S3::Client> src_s3_client,
     const String & src_bucket,
     const String & src_key,
@@ -61,7 +59,7 @@ bool copyS3File(
 /// `CopyObject` carries no byte range and would copy the entire source. A ranged copy uses multipart
 /// `UploadPartCopy` (a `CopySourceRange` per part), but S3 accepts a byte-range copy source only if the source
 /// object is greater than 5 MB, so a smaller source (or no multipart copy) reads the range through buffers.
-bool copyS3FileRange(
+void copyS3FileRange(
     std::shared_ptr<const S3::Client> src_s3_client,
     const String & src_bucket,
     const String & src_key,

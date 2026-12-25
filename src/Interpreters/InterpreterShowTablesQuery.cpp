@@ -8,11 +8,11 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterShowTablesQuery.h>
-#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Storages/ColumnsDescription.h>
+#include <Common/Macros.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 
@@ -22,7 +22,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int SYNTAX_ERROR;
 }
 
@@ -43,7 +42,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         WriteBufferFromOwnString rewritten_query;
         rewritten_query << "SELECT name FROM system.databases";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE name "
@@ -67,7 +66,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         WriteBufferFromOwnString rewritten_query;
         rewritten_query << "SELECT DISTINCT cluster FROM system.clusters";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE cluster "
@@ -92,14 +91,9 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        /// The rewritten query is logged before its access checks, so it must not contain a macro that the user cannot read.
-        auto cluster_name_expanded = tryExpandReadableMacros(query.cluster_str, getContext());
-        if (!cluster_name_expanded)
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Not enough privileges. To use a macro that is not in the server setting `public_macros` in `SHOW CLUSTER`, "
-                "it's necessary to have the grant SELECT(macro, substitution) ON system.macros and no row policy on it");
+        auto cluster_name_expanded = getContext()->getMacros()->expand(query.cluster_str);
 
-        rewritten_query << " WHERE cluster = " << DB::quote << *cluster_name_expanded;
+        rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
 
         /// (*)
         rewritten_query << " ORDER BY cluster, shard_num, replica_num, host_name, host_address, port";
@@ -116,7 +110,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         if (query.changed)
             rewritten_query << " WHERE changed = 1";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << (query.changed ? " AND name " : " WHERE name ")
@@ -143,12 +137,11 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
                 round(progress * 100, 2) AS progress,
                 is_mutation,
                 formatReadableSize(total_size_bytes_compressed) AS size_compressed,
-                formatReadableSize(memory_usage) AS memory_usage,
-                state
+                formatReadableSize(memory_usage) AS memory_usage
             FROM system.merges
             )";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE table "
@@ -174,8 +167,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
 
     WriteBufferFromOwnString rewritten_query;
 
-    /// `system.dictionaries` has no `engine` column.
-    if (query.full && !query.dictionaries)
+    if (query.full)
     {
         rewritten_query << "SELECT name, engine FROM system.";
     }
@@ -200,10 +192,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
     else
         rewritten_query << "database = " << DB::quote << database;
 
-    if (query.views)
-        rewritten_query << (query.materialized ? " AND engine = 'MaterializedView'" : " AND engine IN ('View', 'MaterializedView')");
-
-    if (query.has_like)
+    if (!query.like.empty())
         rewritten_query
             << " AND name "
             << (query.not_like ? "NOT " : "")
@@ -229,7 +218,7 @@ BlockIO InterpreterShowTablesQuery::execute()
     {
         getContext()->checkAccess(AccessType::SHOW_FILESYSTEM_CACHES);
 
-        Block sample_block{ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "Caches")};
+        Block sample_block{ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "Caches")};
         MutableColumns res_columns = sample_block.cloneEmptyColumns();
         auto caches = FileCacheFactory::instance().getAll();
         for (const auto & [name, _] : caches)

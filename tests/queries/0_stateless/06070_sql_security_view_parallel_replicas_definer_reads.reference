@@ -1,0 +1,25 @@
+--- the invoker's parallel replicas do not read the view's tables as another user
+visible
+visible
+alice
+bob
+alice
+bob
+--- nor do the parallel replicas the view's own query asks for
+visible
+visible
+1
+--- nor custom key parallel replicas, a `-Cluster` storage, or the replicas of a `Distributed` shard
+visible
+visible
+42
+42
+visible
+visible
+visible
+06070_ck_direct	1
+06070_ck_view	0
+06070_dist_direct	1
+06070_dist_view	0
+06070_url_direct	1
+06070_url_view	0

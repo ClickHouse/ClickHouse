@@ -85,10 +85,10 @@ ORDER BY number;
 -- per-element state into the inner column via the nested
 -- `insertMergeResultInto`, which keeps the per-row states independent of
 -- the stack-local accumulator.
--- the states are sorted in the subquery: runningAccumulate depends on the order of the rows
-SELECT number, finalizeAggregation(finalizeAggregation(arrayJoin(runningAccumulate(s))))
-FROM (SELECT number, sumStateOrDefaultStateForEachState([number, number + 1]) AS s FROM numbers(5) GROUP BY 1 ORDER BY number)
-ORDER BY ALL;
+SELECT number, finalizeAggregation(finalizeAggregation(arrayJoin(runningAccumulate(sumStateOrDefaultStateForEachState([number, number + 1])))))
+FROM numbers(5)
+GROUP BY 1
+ORDER BY number;
 
 -- A column with type `AggregateFunction(sumStateMerge, ...)` keeps the
 -- `Merge` wrapper visible through `ColumnAggregateFunction::getAggregateFunction`,

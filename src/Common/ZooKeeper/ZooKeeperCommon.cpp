@@ -12,7 +12,6 @@
 #include <fmt/format.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
-#include <Common/Silk/FiberScheduler.h>
 #include <Interpreters/Context_fwd.h>
 #include <limits>
 
@@ -566,53 +565,6 @@ void ZooKeeperSetResponse::writeImpl(WriteBuffer & out) const
 size_t ZooKeeperSetResponse::sizeImpl() const
 {
     return Coordination::size(stat);
-}
-
-void ZooKeeperIncrementRequest::writeImpl(WriteBuffer & out) const
-{
-    Coordination::write(path, out);
-    Coordination::write(delta, out);
-    Coordination::write(placeholder, out);
-    Coordination::write(acls, out);
-}
-
-size_t ZooKeeperIncrementRequest::sizeImpl() const
-{
-    return Coordination::size(path) + Coordination::size(delta) + Coordination::size(placeholder) + Coordination::size(acls);
-}
-
-void ZooKeeperIncrementRequest::readImpl(ReadBuffer & in)
-{
-    Coordination::read(path, in);
-    Coordination::read(delta, in);
-    Coordination::read(placeholder, in);
-    Coordination::read(acls, in);
-}
-
-std::string ZooKeeperIncrementRequest::toStringImpl(bool /*short_format*/) const
-{
-    return fmt::format(
-        "path = {}\n"
-        "delta = {}\n"
-        "placeholder = {}",
-        path,
-        delta,
-        placeholder);
-}
-
-void ZooKeeperIncrementResponse::readImpl(ReadBuffer & in)
-{
-    Coordination::read(value, in);
-}
-
-void ZooKeeperIncrementResponse::writeImpl(WriteBuffer & out) const
-{
-    Coordination::write(value, out);
-}
-
-size_t ZooKeeperIncrementResponse::sizeImpl() const
-{
-    return Coordination::size(value);
 }
 
 OpNum ZooKeeperListRequest::getOpNum() const
@@ -1176,14 +1128,6 @@ ZooKeeperRequestPtr ZooKeeperCreateRequest::cloneForMulti(const ACLs & default_a
     return result;
 }
 
-ZooKeeperRequestPtr ZooKeeperIncrementRequest::cloneForMulti(const ACLs & default_acls) const
-{
-    auto result = std::make_shared<ZooKeeperIncrementRequest>(*this);
-    if (result->acls.empty())
-        result->acls = default_acls;
-    return result;
-}
-
 std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOperationType(OpNum op_num)
 {
     switch (op_num)
@@ -1200,7 +1144,6 @@ std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOp
         case OpNum::Check:
         case OpNum::CheckNotExists:
         case OpNum::CheckStat:
-        case OpNum::Increment:
             return OperationType::Write;
 
         case OpNum::Get:
@@ -1210,7 +1153,6 @@ std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOp
         case OpNum::FilteredList:
         case OpNum::FilteredListWithStatsAndData:
         case OpNum::ListRecursive:
-        case OpNum::ListWithOptions:
             return OperationType::Read;
 
         case OpNum::Close:
@@ -1228,7 +1170,6 @@ std::optional<ZooKeeperMultiRequest::OperationType> ZooKeeperMultiRequest::getOp
         case OpNum::SetWatch:
         case OpNum::SetWatch2:
         case OpNum::AddWatch:
-        case OpNum::EnablePipelinedRequests:
         case OpNum::SessionID:
             return std::nullopt;
     }
@@ -1423,17 +1364,21 @@ void ZooKeeperMultiResponse::readImpl(ReadBuffer & in)
             response = std::make_shared<ZooKeeperErrorResponse>();
 
         if (op_error != Error::ZOK)
+        {
             response->error = op_error;
+
+            /// Set error for whole transaction.
+            /// If some operations fail, ZK send global error as zero and then send details about each operation.
+            /// It will set error code for first failed operation and it will set special "runtime inconsistency" code for other operations.
+            if (error == Error::ZOK && op_error != Error::ZRUNTIMEINCONSISTENCY)
+                error = op_error;
+        }
 
         if (op_error == Error::ZOK || op_num == OpNum::Error)
             dynamic_cast<ZooKeeperResponse &>(*response).readImpl(in);
 
         response->zxid = zxid;
     }
-
-    /// The failed-multi aggregate error is not sent on the wire; derive it from the
-    /// per-operation errors just read.
-    promoteMultiResponseError(*this);
 
     /// Footer.
     {
@@ -1451,23 +1396,6 @@ void ZooKeeperMultiResponse::readImpl(ReadBuffer & in)
             throw Exception::fromMessage(Error::ZMARSHALLINGERROR, "Unexpected op_num received at the end of results for multi transaction");
         if (error_read != -1)
             throw Exception::fromMessage(Error::ZMARSHALLINGERROR, "Unexpected error value received at the end of results for multi transaction");
-    }
-}
-
-void promoteMultiResponseError(MultiResponse & response)
-{
-    if (response.error != Error::ZOK)
-        return;
-
-    /// A failed multi leaves the aggregate ZOK, with the real error on the failing operation
-    /// and ZRUNTIMEINCONSISTENCY on the operations after it; promote the first real error.
-    for (const auto & sub : response.responses)
-    {
-        if (sub->error != Error::ZOK && sub->error != Error::ZRUNTIMEINCONSISTENCY)
-        {
-            response.error = sub->error;
-            break;
-        }
     }
 }
 
@@ -1540,7 +1468,6 @@ ZooKeeperResponsePtr ZooKeeperRemoveRecursiveRequest::makeResponse() const { ret
 ZooKeeperResponsePtr ZooKeeperExistsRequest::makeResponse() const { return std::make_shared<ZooKeeperExistsResponse>(); }
 ZooKeeperResponsePtr ZooKeeperGetRequest::makeResponse() const { return std::make_shared<ZooKeeperGetResponse>(); }
 ZooKeeperResponsePtr ZooKeeperSetRequest::makeResponse() const { return std::make_shared<ZooKeeperSetResponse>(); }
-ZooKeeperResponsePtr ZooKeeperIncrementRequest::makeResponse() const { return std::make_shared<ZooKeeperIncrementResponse>(); }
 ZooKeeperResponsePtr ZooKeeperReconfigRequest::makeResponse() const { return std::make_shared<ZooKeeperReconfigResponse>(); }
 
 ZooKeeperResponsePtr ZooKeeperListRequest::makeResponse() const
@@ -1611,7 +1538,6 @@ ZooKeeperResponsePtr ZooKeeperMultiRequest::makeResponse() const
 }
 
 ZooKeeperResponsePtr ZooKeeperCloseRequest::makeResponse() const { return std::make_shared<ZooKeeperCloseResponse>(); }
-ZooKeeperResponsePtr ZooKeeperEnablePipelinedRequestsRequest::makeResponse() const { return std::make_shared<ZooKeeperEnablePipelinedRequestsResponse>(); }
 ZooKeeperResponsePtr ZooKeeperSetACLRequest::makeResponse() const { return std::make_shared<ZooKeeperSetACLResponse>(); }
 ZooKeeperResponsePtr ZooKeeperGetACLRequest::makeResponse() const { return std::make_shared<ZooKeeperGetACLResponse>(); }
 
@@ -1781,13 +1707,6 @@ void ZooKeeperSetResponse::fillLogElements(LogElements & elems, size_t idx) cons
     elem.stat = stat;
 }
 
-void ZooKeeperIncrementResponse::fillLogElements(LogElements & elems, size_t idx) const
-{
-    ZooKeeperResponse::fillLogElements(elems, idx);
-    auto & elem =  elems[idx];
-    elem.data = std::to_string(value);
-}
-
 void ZooKeeperListResponse::fillLogElements(LogElements & elems, size_t idx) const
 {
     ZooKeeperResponse::fillLogElements(elems, idx);
@@ -1830,133 +1749,6 @@ void ZooKeeperListRecursiveResponse::readImpl(ReadBuffer & in)
 void ZooKeeperListRecursiveResponse::writeImpl(WriteBuffer & out) const
 {
     Coordination::write(children, out);
-}
-
-void ZooKeeperListWithOptionsRequest::writeImpl(WriteBuffer & out) const
-{
-    if (options_version != ListOptionsVersion::V1)
-        throw Exception::fromMessage(Error::ZUNIMPLEMENTED, "Unsupported ListWithOptions version");
-
-    options.validate();
-    Coordination::write(static_cast<int32_t>(options_version), out);
-    Coordination::write(path, out);
-    Coordination::write(has_watch, out);
-    Coordination::write(static_cast<uint8_t>(options.filter), out);
-    Coordination::write(options.with_stat, out);
-    Coordination::write(options.with_data, out);
-    Coordination::write(options.recursive, out);
-    Coordination::write(options.max_results, out);
-    Coordination::write(options.shuffle, out);
-}
-
-static bool readListWithOptionsBool(ReadBuffer & in)
-{
-    uint8_t value{};
-    Coordination::read(value, in);
-    if (value > 1)
-        throw Exception::fromMessage(Error::ZMARSHALLINGERROR, "Invalid ListWithOptions Boolean value");
-    return value;
-}
-
-void ZooKeeperListWithOptionsRequest::readImpl(ReadBuffer & in)
-{
-    int32_t raw_version{};
-    uint8_t raw_filter{};
-    Coordination::read(raw_version, in);
-    if (raw_version != static_cast<int32_t>(ListOptionsVersion::V1))
-        throw Exception(raw_version > 0 ? Error::ZUNIMPLEMENTED : Error::ZMARSHALLINGERROR, "Unsupported ListWithOptions version {}", raw_version);
-
-    options_version = ListOptionsVersion::V1;
-    Coordination::read(path, in);
-    has_watch = readListWithOptionsBool(in);
-    Coordination::read(raw_filter, in);
-    options.with_stat = readListWithOptionsBool(in);
-    options.with_data = readListWithOptionsBool(in);
-    options.recursive = readListWithOptionsBool(in);
-    Coordination::read(options.max_results, in);
-    options.shuffle = readListWithOptionsBool(in);
-    options.filter = static_cast<ListRequestType>(raw_filter);
-
-    try
-    {
-        options.validate();
-        if (path.empty() || path[0] != '/')
-            throw Exception::fromMessage(Error::ZMARSHALLINGERROR, "Invalid ListWithOptions path");
-    }
-    catch (const Exception & e)
-    {
-        if (e.code == Error::ZMARSHALLINGERROR)
-            throw;
-        throw Exception::fromMessage(Error::ZMARSHALLINGERROR, e.message());
-    }
-}
-
-std::string ZooKeeperListWithOptionsRequest::toStringImpl(bool /*short_format*/) const
-{
-    return fmt::format(
-        "options_version = {}\n"
-        "path = {}\n"
-        "has_watch = {}\n"
-        "filter = {}\n"
-        "with_stat = {}\n"
-        "with_data = {}\n"
-        "recursive = {}\n"
-        "max_results = {}\n"
-        "shuffle = {}",
-        static_cast<int32_t>(options_version),
-        path,
-        has_watch,
-        static_cast<uint8_t>(options.filter),
-        options.with_stat,
-        options.with_data,
-        options.recursive,
-        options.max_results,
-        options.shuffle);
-}
-
-size_t ZooKeeperListWithOptionsRequest::sizeImpl() const
-{
-    return Coordination::size(static_cast<int32_t>(options_version)) + Coordination::size(path) + Coordination::size(has_watch)
-        + Coordination::size(static_cast<uint8_t>(options.filter)) + Coordination::size(options.with_stat)
-        + Coordination::size(options.with_data) + Coordination::size(options.recursive) + Coordination::size(options.max_results)
-        + Coordination::size(options.shuffle);
-}
-
-ZooKeeperResponsePtr ZooKeeperListWithOptionsRequest::makeResponse() const
-{
-    auto response = std::make_shared<ZooKeeperListWithOptionsResponse>();
-    response->expected_options_version = options_version;
-    response->expected_with_stat = options.with_stat;
-    response->expected_with_data = options.with_data;
-    return response;
-}
-
-void ZooKeeperListWithOptionsResponse::readImpl(ReadBuffer & in)
-{
-    Coordination::read(names, in);
-    Coordination::read(stat, in);
-    Coordination::read(stats, in);
-    Coordination::read(data, in);
-    truncated = readListWithOptionsBool(in);
-
-    const bool valid_stats = expected_with_stat ? stats.size() == names.size() : stats.empty();
-    const bool valid_data = expected_with_data ? data.size() == names.size() : data.empty();
-    if (!valid_stats || !valid_data)
-        throw Exception::fromMessage(Error::ZMARSHALLINGERROR, "Invalid ListWithOptions response vectors");
-}
-
-void ZooKeeperListWithOptionsResponse::writeImpl(WriteBuffer & out) const
-{
-    Coordination::write(names, out);
-    Coordination::write(stat, out);
-    Coordination::write(stats, out);
-    Coordination::write(data, out);
-    Coordination::write(truncated, out);
-}
-
-size_t ZooKeeperListWithOptionsResponse::sizeImpl() const
-{
-    return Coordination::size(names) + Coordination::size(stat) + Coordination::size(stats) + Coordination::size(data) + Coordination::size(truncated);
 }
 
 size_t ZooKeeperListRecursiveResponse::sizeImpl() const
@@ -2075,7 +1867,6 @@ ZooKeeperRequestFactory::ZooKeeperRequestFactory()
     registerZooKeeperRequest<OpNum::Exists, ZooKeeperExistsRequest>(*this);
     registerZooKeeperRequest<OpNum::Get, ZooKeeperGetRequest>(*this);
     registerZooKeeperRequest<OpNum::Set, ZooKeeperSetRequest>(*this);
-    registerZooKeeperRequest<OpNum::Increment, ZooKeeperIncrementRequest>(*this);
     registerZooKeeperRequest<OpNum::SimpleList, ZooKeeperSimpleListRequest>(*this);
     registerZooKeeperRequest<OpNum::List, ZooKeeperListRequest>(*this);
     registerZooKeeperRequest<OpNum::Check, ZooKeeperCheckRequest>(*this);
@@ -2092,8 +1883,6 @@ ZooKeeperRequestFactory::ZooKeeperRequestFactory()
     registerZooKeeperRequest<OpNum::FilteredListWithStatsAndData, ZooKeeperListRequest>(*this);
     registerZooKeeperRequest<OpNum::RemoveRecursive, ZooKeeperRemoveRecursiveRequest>(*this);
     registerZooKeeperRequest<OpNum::ListRecursive, ZooKeeperListRecursiveRequest>(*this);
-    registerZooKeeperRequest<OpNum::ListWithOptions, ZooKeeperListWithOptionsRequest>(*this);
-    registerZooKeeperRequest<OpNum::EnablePipelinedRequests, ZooKeeperEnablePipelinedRequestsRequest>(*this);
     registerZooKeeperRequest<OpNum::AddWatch, ZooKeeperAddWatchRequest>(*this);
     registerZooKeeperRequest<OpNum::CheckWatch, ZooKeeperCheckWatchRequest>(*this);
     registerZooKeeperRequest<OpNum::RemoveWatch, ZooKeeperRemoveWatchRequest>(*this);

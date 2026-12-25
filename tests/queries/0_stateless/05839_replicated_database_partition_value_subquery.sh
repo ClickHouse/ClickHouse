@@ -28,15 +28,13 @@ CREATE DATABASE ${db_s} ENGINE = Atomic;
 CREATE DATABASE ${db_r} ENGINE = Replicated('/test/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/${db_r}', 's1', 'r1');
 CREATE TABLE ${db_s}.secret (p UInt8) ENGINE = MergeTree ORDER BY p;
 INSERT INTO ${db_s}.secret VALUES (2);
-CREATE TABLE ${db_s}.victim (p UInt8) ENGINE = MergeTree ORDER BY p;
-INSERT INTO ${db_s}.victim VALUES (1);
 CREATE TABLE ${db_r}.src (p UInt8, v String) ENGINE = MergeTree PARTITION BY p ORDER BY v;
 CREATE TABLE ${db_r}.dst (p UInt8, v String) ENGINE = MergeTree PARTITION BY p ORDER BY v;
 CREATE TABLE ${db_r}.other (p UInt8, v String) ENGINE = MergeTree PARTITION BY p ORDER BY v;
 INSERT INTO ${db_r}.src VALUES (1, 'src_1'), (2, 'src_2'), (3, 'src_3');
 INSERT INTO ${db_r}.other VALUES (2, 'other_2');
 CREATE USER ${user};
-GRANT ALTER MOVE PARTITION, ALTER DELETE, ALTER ADD COLUMN, ALTER MODIFY TTL, INSERT, SELECT ON ${db_r}.src TO ${user};
+GRANT ALTER MOVE PARTITION, ALTER DELETE, ALTER ADD COLUMN, INSERT, SELECT ON ${db_r}.src TO ${user};
 GRANT INSERT, SELECT ON ${db_r}.dst TO ${user};
 GRANT SELECT ON ${db_r}.other TO ${user};
 EOF
@@ -77,19 +75,15 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none --query "
 ${CLICKHOUSE_CLIENT} --query "DELETE FROM ${db_r}.lightweight IN PARTITION tuple(toUInt8(1) + 1) WHERE 1" 2>&1 | grep -o -m1 "is not a literal"
 ${CLICKHOUSE_CLIENT} --query "UPDATE ${db_r}.lightweight SET v = 'z' IN PARTITION tuple(toUInt8(1) + 1) WHERE 1" 2>&1 | grep -o -m1 "is not a literal"
 
-echo "-- a typed literal, here of a partition of a source table with another partition key"
+echo "-- a typed literal"
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none <<SQL
 CREATE TABLE ${db_r}.daily (d Date, v String) ENGINE = MergeTree PARTITION BY d ORDER BY v;
-CREATE TABLE ${db_r}.monthly (d Date, v String) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY v;
+CREATE TABLE ${db_r}.daily_copy (d Date, v String) ENGINE = MergeTree PARTITION BY d ORDER BY v;
 INSERT INTO ${db_r}.daily VALUES ('2024-01-01', 'a'), ('2024-01-02', 'b');
-ALTER TABLE ${db_r}.monthly ATTACH PARTITION tuple(toDate('2024-01-01')) FROM ${db_r}.daily, DROP PARTITION 999999;
+ALTER TABLE ${db_r}.daily_copy ATTACH PARTITION tuple(toDate('2024-01-01')) FROM ${db_r}.daily, DROP PARTITION '2000-01-01';
 SQL
-${CLICKHOUSE_CLIENT} --query "SELECT groupArray(v) FROM (SELECT v FROM ${db_r}.monthly ORDER BY v)"
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(v) FROM (SELECT v FROM ${db_r}.daily_copy ORDER BY v)"
 
 echo "-- an ALTER of the structure"
 ${CLICKHOUSE_CLIENT} --user "${user}" --distributed_ddl_output_mode none --query "ALTER TABLE ${db_r}.src ADD COLUMN c UInt8" && echo "OK"
 ${CLICKHOUSE_CLIENT} --query "SELECT name FROM system.columns WHERE database = '${db_r}' AND table = 'src' ORDER BY position"
-
-echo "-- an ALTER that reads a table when it is executed, here in its TTL, is executed as the user on this replica"
-error_as_user "ALTER TABLE ${db_r}.src MODIFY TTL toDateTime(p) + INTERVAL 1 DAY DELETE WHERE p IN (SELECT p FROM ${db_s}.victim)"
-${CLICKHOUSE_CLIENT} --query "SELECT create_table_query LIKE '%victim%' FROM system.tables WHERE database = '${db_r}' AND name = 'src'"
