@@ -2416,6 +2416,7 @@ The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/re
 Other things to know:
 
 - A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles. The destination cannot be a replica of the table.
+- A table with [`leader_election`](#leader-election-on-shared-storage) cannot have the rule and cannot be its destination.
 - An unqualified table name is bound to the current database when the rule is defined.
 - Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` and `SELECT` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.

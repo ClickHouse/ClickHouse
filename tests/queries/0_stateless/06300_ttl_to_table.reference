@@ -24,6 +24,7 @@ refused definitions
 BAD_TTL_EXPRESSION
 BAD_ARGUMENTS
 BAD_ARGUMENTS
+has a `TTL ... TO TABLE` rule
 the grants of MOVE PARTITION TO TABLE are required
 ACCESS_DENIED
 ACCESS_DENIED

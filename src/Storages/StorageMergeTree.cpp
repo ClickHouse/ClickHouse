@@ -305,6 +305,13 @@ StorageMergeTree::StorageMergeTree(
             "The `leader_election` setting cannot be used with a table that has a `UNIQUE KEY`");
     }
 
+    /// The rule moves partitions, and partition operations are not supported under `leader_election`.
+    if ((*getSettings())[MergeTreeSetting::leader_election] && metadata_.table_ttl.getTTLToTable())
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting cannot be used with a table that has a `TTL ... TO TABLE` rule");
+    }
+
     /// Every disk of the policy is validated to be shared below, before the parts are loaded; keep using
     /// exactly that policy, so that a configuration reload cannot add a non-shared disk to it.
     if ((*getSettings())[MergeTreeSetting::leader_election])
