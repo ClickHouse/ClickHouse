@@ -1,0 +1,40 @@
+--- more row groups than files
+1 1
+--- iceberg: file
+100000	4999950000	477780
+--- iceberg: default
+100000	4999950000	477780
+--- iceberg: batch_1
+100000	4999950000	477780
+--- iceberg: batch_1_no_offsets
+100000	4999950000	477780
+--- s3: file
+100000	4999950000	477780
+--- s3: default
+100000	4999950000	477780
+--- s3: batch_1
+100000	4999950000	477780
+--- tasks, the initiator read footers
+iceberg_batch_1	a task per row group	0
+iceberg_batch_1_no_offsets	a task per row group	1
+iceberg_default	a task per file	0
+iceberg_file	a task per file	0
+s3_batch_1	a task per row group	1
+s3_default	a task per file	0
+s3_file	a task per file	0
+--- s3: keys_default
+100000	4999950000	477780
+--- s3: keys_batch_1
+100000	4999950000	477780
+--- s3: keys_missing
+100000	4999950000	477780
+--- keys: tasks, the initiator read footers
+s3_keys_batch_1	a task per row group	1
+s3_keys_default	a task per file	0
+--- s3: compressed_by_extension
+100000	4999950000	477780
+--- s3: compressed_by_method
+100000	4999950000	477780
+--- compressed: tasks, the initiator read footers
+s3_compressed_by_extension	a task per file	0
+s3_compressed_by_method	a task per file	0
