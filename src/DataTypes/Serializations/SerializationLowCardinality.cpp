@@ -14,6 +14,8 @@
 #include <Common/SipHash.h>
 #include <Core/Field.h>
 
+#include <array>
+
 namespace DB
 {
 
@@ -232,21 +234,38 @@ struct IndexesSerializationType
                             "Expected ColumnUInt*, got {}", column.getName());
     }
 
-    [[nodiscard]] DataTypePtr getDataType() const
+    [[nodiscard]] const DataTypePtr & getDataType() const
     {
-        if (type == TUInt8)
-            return make_intrusive<DataTypeUInt8>();
-        if (type == TUInt16)
-            return make_intrusive<DataTypeUInt16>();
-        if (type == TUInt32)
-            return make_intrusive<DataTypeUInt32>();
-        if (type == TUInt64)
-            return make_intrusive<DataTypeUInt64>();
+        return getDataTypes()[getTypeIndex()];
+    }
 
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't create DataType from IndexesSerializationType.");
+    [[nodiscard]] const SerializationPtr & getSerialization() const
+    {
+        static const std::array<SerializationPtr, 4> serializations
+            = {getDataTypes()[TUInt8]->getDefaultSerialization(),
+               getDataTypes()[TUInt16]->getDefaultSerialization(),
+               getDataTypes()[TUInt32]->getDefaultSerialization(),
+               getDataTypes()[TUInt64]->getDefaultSerialization()};
+
+        return serializations[getTypeIndex()];
     }
 
     IndexesSerializationType() = default;
+
+private:
+    static const std::array<DataTypePtr, 4> & getDataTypes()
+    {
+        static const std::array<DataTypePtr, 4> data_types
+            = {make_intrusive<DataTypeUInt8>(), make_intrusive<DataTypeUInt16>(), make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeUInt64>()};
+        return data_types;
+    }
+
+    [[nodiscard]] size_t getTypeIndex() const
+    {
+        if (type > TUInt64)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't create DataType from IndexesSerializationType.");
+        return type;
+    }
 };
 
 struct SerializeStateLowCardinality : public ISerialization::SerializeBinaryBulkState
@@ -640,8 +659,7 @@ void SerializationLowCardinality::serializeBinaryBulkWithMultipleStreams(
 
     UInt64 num_rows = positions->size();
     writeBinaryLittleEndian(num_rows, *indexes_stream);
-    auto index_serialization = index_version.getDataType()->getDefaultSerialization();
-    index_serialization->serializeBinaryBulk(*positions, *indexes_stream, 0, num_rows);
+    index_version.getSerialization()->serializeBinaryBulk(*positions, *indexes_stream, 0, num_rows);
 }
 
 void SerializationLowCardinality::deserializeBinaryBulkWithMultipleStreams(
@@ -702,9 +720,9 @@ void SerializationLowCardinality::deserializeBinaryBulkWithMultipleStreams(
 
     auto read_indexes = [this, low_cardinality_state, indexes_stream, &low_cardinality_column](UInt64 num_rows)
     {
-        auto indexes_type = low_cardinality_state->index_type.getDataType();
-        MutableColumnPtr indexes_column = indexes_type->createColumn();
-        indexes_type->getDefaultSerialization()->deserializeBinaryBulk(*indexes_column, *indexes_stream, num_rows, 0);
+        const auto & index_type = low_cardinality_state->index_type;
+        MutableColumnPtr indexes_column = index_type.getDataType()->createColumn();
+        index_type.getSerialization()->deserializeBinaryBulk(*indexes_column, *indexes_stream, num_rows, 0);
 
         auto & global_dictionary = low_cardinality_state->global_dictionary;
         const auto & additional_keys = low_cardinality_state->additional_keys;
