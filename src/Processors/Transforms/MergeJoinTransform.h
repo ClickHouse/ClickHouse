@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <memory>
 #include <mutex>
@@ -8,7 +9,6 @@
 #include <utility>
 #include <vector>
 #include <array>
-#include <absl/container/inlined_vector.h>
 
 #include <boost/core/noncopyable.hpp>
 
@@ -219,8 +219,8 @@ public:
     [[nodiscard]] const Chunk & getCurrent() const;
     void setChunk(Chunk && chunk);
 
-    absl::InlinedVector<ColumnPtr, 4> sort_columns;
-    absl::InlinedVector<ColumnPtr, 4> null_maps;
+    InlinedVectorWithMemoryTracking<ColumnPtr, 4> sort_columns;
+    InlinedVectorWithMemoryTracking<ColumnPtr, 4> null_maps;
     SortedKeyRuns key_runs;
     ColumnPtr asof_column = nullptr;
     size_t pos = 0;

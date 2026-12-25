@@ -4,11 +4,13 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -360,13 +362,8 @@ bool equalsMatchesSeveralValues(
     return false;
 }
 
-/// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
-/// so that `probe IN set` fixes `probe` to a single value.
-/// Only `FutureSetFromTuple` is filled at planning time; sets from subqueries or storages are not.
-/// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
-/// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
-/// and this conversion may be non-injective, so require the key type to be the probe type
-/// (up to `LowCardinality` and `Nullable`), so that the conversion is an identity.
+/// Whether `probe IN set_node` fixes `probe` to one value: the set is already built with one element (a tuple set, or a subquery
+/// set shipped to replicas as its values), and its element type equals the type of `probe`, ignoring `LowCardinality` and `Nullable`.
 bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const ActionsDAG::Node & probe)
 {
     if (set_node.type != ActionsDAG::ActionType::COLUMN || !set_node.column)
@@ -376,21 +373,27 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!column_set)
         return false;
 
-    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
-    if (!set_from_tuple)
+    const auto & future_set = column_set->getData();
+    const auto * tuple_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+    const auto * subquery_set = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+    if (!tuple_set && !(subquery_set && subquery_set->isShippedAsValues()))
         return false;
 
-    auto set = set_from_tuple->get();
-    if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
+    auto set = future_set->get();
+    if (!set || !set->isCreated() || set->getTotalRowCount() != 1 || set->getElementsTypes().size() != 1)
         return false;
 
-    const auto & set_types = set->getDataTypes();
-    if (set_types.size() != 1)
+    auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
+    auto set_type = removeNullable(set->getElementsTypes().front());
+    /// `IN` casts the probe to a `Bool` key, which turns every non-zero value into `true`.
+    if (isBool(set_type) || !isSameType(*probe_type, *set_type))
         return false;
 
-    auto probe_type = removeLowCardinalityAndNullable(probe.result_type);
-    auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    return probe_type->equals(*set_type);
+    /// A float zero matches both signs.
+    if (!hasTypeThatCanContainFloat(probe_type))
+        return true;
+    const auto elements = tuple_set ? tuple_set->getKeyColumns() : set->getSetElements();
+    return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)
