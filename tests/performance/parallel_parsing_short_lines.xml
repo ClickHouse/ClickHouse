@@ -1,0 +1,18 @@
+<test>
+    <!-- A single file of short lines keeps the segmentation thread busy. Read the column
+         so that count optimizations cannot bypass parallel parsing. -->
+    <settings>
+        <max_threads>16</max_threads>
+        <input_format_parallel_parsing>1</input_format_parallel_parsing>
+    </settings>
+
+    <fill_query>
+        INSERT INTO FUNCTION file('parallel_parsing_short_lines.tsv', TSVRaw, 's String')
+        SELECT toString(number % 1000) FROM numbers(30000000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', LineAsString, 's String')</query>
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', TSV, 's String')</query>
+    <query>SELECT sum(length(s)) FROM file('parallel_parsing_short_lines.tsv', TSVRaw, 's String')</query>
+</test>

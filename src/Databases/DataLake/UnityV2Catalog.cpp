@@ -930,6 +930,7 @@ std::shared_ptr<RestCatalog> UnityV2Catalog::getIcebergRestCatalog(bool force_re
         /* flat_namespaces= */ true,
         getContext(),
         snapshot_loading_mode);
+    catalog->setVendedCredentials(vended_credentials);
 
     std::lock_guard lock(token_mutex);
     catalog->setVendedCredentialsCacheTTL(vended_credentials_cache_ttl);

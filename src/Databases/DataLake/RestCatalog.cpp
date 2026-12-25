@@ -1678,7 +1678,7 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
             const int idx = static_cast<int>(current_namespace_array->size()) - 1;
             const auto current_namespace = current_namespace_array->get(idx).extract<String>();
             /// An empty name at the root would denote the root itself.
-            if (base_namespace.empty() && current_namespace.empty())
+            if (base_namespace.empty() && idx == 0 && current_namespace.empty())
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Iceberg REST catalog listed a top-level namespace with an empty name");
 
             /// Some catalogs have flat (single-level) namespaces and do not support multi-level ones:
@@ -1711,9 +1711,19 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
                         base_namespace);
                 }
             }
-            const auto full_namespace = base_namespace.empty()
-                ? current_namespace
-                : base_namespace + "." + current_namespace;
+            /// A root entry may have several levels: keep all of them, including empty ones.
+            String full_namespace = base_namespace;
+            if (base_namespace.empty())
+            {
+                for (int level = 0; level <= idx; ++level)
+                {
+                    if (level > 0)
+                        full_namespace += ".";
+                    full_namespace += current_namespace_array->get(level).extract<String>();
+                }
+            }
+            else
+                full_namespace += "." + current_namespace;
 
             namespaces.push_back(full_namespace);
         }
@@ -1848,6 +1858,21 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
             const auto table_name_raw = current_table_json->get("name").extract<String>();
             std::string table_name;
             Poco::URI::encode(table_name_raw, "/?#", table_name);
+
+            if (const auto table_namespace_array = current_table_json->getArray("namespace"))
+            {
+                std::vector<String> table_namespace_levels;
+                for (size_t level = 0; level < table_namespace_array->size(); ++level)
+                    table_namespace_levels.push_back(table_namespace_array->get(static_cast<int>(level)).extract<String>());
+                const auto table_namespace = fmt::format("{}", fmt::join(table_namespace_levels, "."));
+                if (table_namespace_levels != splitNamespaceLevels(base_namespace))
+                    throw DB::Exception(
+                        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                        "Iceberg REST catalog listed the table `{}` of the namespace `{}` among the tables of `{}`",
+                        table_name_raw,
+                        table_namespace,
+                        base_namespace);
+            }
 
             tables.push_back(base_namespace + "." + table_name);
             if (limit && tables.size() >= limit)
@@ -2220,7 +2245,8 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
 
     DB::HTTPHeaderEntries headers = getAuthHeaders(catalog_state, /* update_token = */ true);
     headers.emplace_back("Content-Type", "application/json");
-    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    if (vended_credentials)
+        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
 
     const auto & context = getContext();
     context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);

@@ -172,8 +172,7 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
     engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     /// The transaction starts from the latest version of the table.
     using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
@@ -322,7 +321,7 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
     if (kernel_helper->getCredentialsFingerprint() != engine_credentials_fingerprint)
     {
         LOG_DEBUG(log, "Storage credentials changed since the transaction was created, rebuilding the engine for the commit");
-        commit_engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(kernel_helper->createBuilder()), "builder_build");
+        commit_engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
     }
 
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
@@ -388,8 +387,7 @@ void WriteTransaction::createTable()
     /// The kernel needs the table location's root directory to exist; create it up front. No-op for object stores (S3/Azure).
     kernel_helper->prepareForTableCreation();
 
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     DeltaLake::KernelCreateSchemaState schema_state;
     schema_state.schema_list = &table_schema;

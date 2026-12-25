@@ -126,6 +126,7 @@ public:
         const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
 
     void setVendedCredentialsCacheTTL(std::chrono::seconds ttl) override;
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
     struct Config
     {
@@ -209,6 +210,7 @@ protected:
     std::string oauth_server_uri;
     bool oauth_server_use_request_body;
     bool flat_namespaces = false;
+    bool vended_credentials = true;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
     mutable MultiVersion<AccessToken> access_token;
 
