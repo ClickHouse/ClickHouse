@@ -30,8 +30,6 @@ class ASTProjectionSelectQuery;
 
 struct MergeTreeSettings;
 
-class SerializationInfoByName;
-
 /// Description of projections for Storage
 struct ProjectionDescription
 {
@@ -194,17 +192,6 @@ struct ProjectionDescription
     static void insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns);
 
     [[nodiscard]] String getDirectoryName() const { return name + ".proj"; }
-
-    Block calculateByQuery(const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr = nullptr) const;
-
-    /// Does a part on disk record, for a column this projection derived a stored value from, a type
-    /// other than the one @table_columns declares? Renames are not resolved: no value changes.
-    bool isStaleForPartColumns(
-        const NamesAndTypesList & part_columns,
-        const SerializationInfoByName & part_serialization_infos,
-        const NamesAndTypesList & projection_part_columns,
-        const SerializationInfoByName & projection_part_serialization_infos,
-        const ColumnsDescription & table_columns) const;
 };
 
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;

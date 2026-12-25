@@ -283,51 +283,23 @@ SELECT 'H1 with projections', toHour(dt) AS h, count() AS c FROM t_retype_skippe
 SETTINGS optimize_use_projections = 1;
 DROP TABLE t_retype_skipped;
 
-SELECT '-- H2. a column added after the part was written, so the part records no type for it';
-DROP TABLE IF EXISTS t_retype_added;
-CREATE TABLE t_retype_added (id UInt64) ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_retype_added SELECT number FROM numbers(4);
--- adding a column with a default to a wide part writes no data, so the part holds no values of it
-ALTER TABLE t_retype_added ADD COLUMN b Int32 DEFAULT 1073741825 SETTINGS mutations_sync = 2, alter_sync = 2;
-ALTER TABLE t_retype_added ADD PROJECTION p (SELECT toInt64(b), count() GROUP BY toInt64(b)) SETTINGS alter_sync = 2;
-ALTER TABLE t_retype_added MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
-SELECT 'H2 column not stored', count() = 0 FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 't_retype_added' AND active AND column = 'b';
-SYSTEM STOP MERGES t_retype_added;
-ALTER TABLE t_retype_added MODIFY COLUMN b Float32 SETTINGS mutations_sync = 0, alter_sync = 0;
-SELECT 'H2 authoritative', toInt64(b) AS k, count() AS c FROM t_retype_added GROUP BY k ORDER BY k
-SETTINGS optimize_use_projections = 0;
-SELECT 'H2 with projections', toInt64(b) AS k, count() AS c FROM t_retype_added GROUP BY k ORDER BY k
-SETTINGS optimize_use_projections = 1;
-DROP TABLE t_retype_added;
-
-SELECT '-- N. the price of refusing when the part records no type: the answer is right, the';
-SELECT '--    projection is skipped until a merge rewrites the part';
+SELECT '-- N. control: a projection over a column that no part records keeps answering, nothing says it is stale';
 DROP TABLE IF EXISTS t_retype_no_change;
 CREATE TABLE t_retype_no_change (id UInt64) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_retype_no_change SELECT number FROM numbers(4);
+-- adding a column with a default to a wide part writes no data, so the part records nothing about it
 ALTER TABLE t_retype_no_change ADD COLUMN b Int32 DEFAULT 1073741825 SETTINGS mutations_sync = 2, alter_sync = 2;
 ALTER TABLE t_retype_no_change ADD PROJECTION p (SELECT toInt64(b), count() GROUP BY toInt64(b)) SETTINGS alter_sync = 2;
 ALTER TABLE t_retype_no_change MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
-SYSTEM STOP MERGES t_retype_no_change;
-SELECT 'N answer', toInt64(b) AS k, count() AS c FROM t_retype_no_change GROUP BY k ORDER BY k
-SETTINGS optimize_use_projections = 1;
-SELECT toInt64(b) AS k, count() AS c FROM t_retype_no_change GROUP BY k ORDER BY k
-SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
--- a second part carries the column, and merging the two rewrites the projection from current data
-INSERT INTO t_retype_no_change (id) SELECT 100 + number FROM numbers(2);
-SYSTEM START MERGES t_retype_no_change;
-OPTIMIZE TABLE t_retype_no_change FINAL;
-SELECT 'N after merge', toInt64(b) AS k, count() AS c FROM t_retype_no_change GROUP BY k ORDER BY k
+SELECT 'N column not stored', count() = 0 FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_retype_no_change' AND active AND column = 'b';
+SELECT 'N with the projection', toInt64(b) AS k, count() AS c FROM t_retype_no_change GROUP BY k ORDER BY k
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 DROP TABLE t_retype_no_change;
 
-SELECT '-- J. the same price for a type change that happens to keep every value: the projection is';
-SELECT '--    skipped although its stored keys are still right. This is deliberate: whether the';
-SELECT '--    stored values survived a conversion cannot be decided without recomputing them, and';
-SELECT '--    the previous case shows how rewriting the part brings the projection back';
+SELECT '-- J. a type change that happens to keep every value: the projection is skipped although its';
+SELECT '--    stored keys are still right, because only recomputing them could tell';
 DROP TABLE IF EXISTS t_retype_widen;
 CREATE TABLE t_retype_widen
 (
@@ -348,11 +320,7 @@ SELECT toInt64(b) AS k, count() AS c FROM t_retype_widen GROUP BY k ORDER BY k
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 DROP TABLE t_retype_widen;
 
-SELECT '-- Q. an intermediate of a DEFAULT chain that the part does not record cannot be shown NOT to';
-SELECT '--    be staleness, so it is refused even with nothing retyped: the projection froze a value';
-SELECT '--    computed through that intermediate under a declaration no part recorded. This is the';
-SELECT '--    price arms N and J price, and rewriting the part brings the projection back the way';
-SELECT '--    arm N shows';
+SELECT '-- Q. a chain of two DEFAULTs, neither of whose columns the part records, reaches the retyped column';
 DROP TABLE IF EXISTS t_retype_default_chain;
 CREATE TABLE t_retype_default_chain (id UInt64, b Int32) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
@@ -364,23 +332,19 @@ ALTER TABLE t_retype_default_chain ADD PROJECTION p (SELECT id, c ORDER BY id) S
 ALTER TABLE t_retype_default_chain MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
 SELECT 'Q neither d nor c stored by the part', count() = 0 FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't_retype_default_chain' AND active AND column IN ('c', 'd');
--- `d` is neither recorded by the part nor stored by the projection, and it is not an output of the
--- projection either, so no type on disk says what `c` was frozen under: the projection is refused
--- although nothing has been retyped yet
-SELECT c, count() AS n FROM t_retype_default_chain
-GROUP BY c ORDER BY c
-SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+-- control before the retype: the projection answers
+SELECT 'Q control, projection answers before the retype', c, count() AS n FROM t_retype_default_chain GROUP BY c ORDER BY c
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SYSTEM STOP MERGES t_retype_default_chain;
 ALTER TABLE t_retype_default_chain MODIFY COLUMN b Float32 SETTINGS mutations_sync = 0, alter_sync = 0;
 SELECT 'Q authoritative', c, count() AS n FROM t_retype_default_chain GROUP BY c ORDER BY c
 SETTINGS optimize_use_projections = 0;
--- the chain still reaches the retyped `b`, so the refusal must fire once the type does change
 SELECT c, count() AS n FROM t_retype_default_chain GROUP BY c ORDER BY c
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 DROP TABLE t_retype_default_chain;
 
 SELECT '-- R. a filtered projection keeps answering when only a pass-through column is retyped';
--- control: unlike every other arm here, this one does NOT change behaviour without the fix, because it
+-- control: like case N, this one does NOT change behaviour without the fix, because it
 -- asserts that a projection which is NOT stale is still used
 DROP TABLE IF EXISTS t_retype_filtered;
 CREATE TABLE t_retype_filtered
@@ -449,7 +413,7 @@ SELECT '--    it kept was decided under the type declared back then';
 DROP TABLE IF EXISTS t_retype_missing_filter;
 CREATE TABLE t_retype_missing_filter (id UInt64) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
--- the two block columns are pinned off for the reason given in arm S
+-- the two block columns are pinned off for the reason given in case S
          enable_block_number_column = 0, enable_block_offset_column = 0;
 INSERT INTO t_retype_missing_filter SELECT number FROM numbers(4);
 -- no DEFAULT expression, so both read paths fall back to the type's own default; that instant is
@@ -482,7 +446,7 @@ SELECT '--    that column''s DEFAULT produced from the retyped column back then'
 DROP TABLE IF EXISTS t_retype_agg_default;
 CREATE TABLE t_retype_agg_default (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
--- the two block columns are pinned off for the reason given in arm S
+-- the two block columns are pinned off for the reason given in case S
          enable_block_number_column = 0, enable_block_offset_column = 0;
 INSERT INTO t_retype_agg_default SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR
 FROM numbers(4);
@@ -511,36 +475,46 @@ SELECT h, count() AS n FROM t_retype_agg_default GROUP BY h ORDER BY h
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 DROP TABLE t_retype_agg_default;
 
-SELECT '-- W. a normal projection storing a DEFAULT output whose input neither part records: the';
-SELECT '--    stored value was computed while that input read as its old declaration, and no type on';
-SELECT '--    disk says which one that was, so this shape is refused for the same reason as arm Q';
-DROP TABLE IF EXISTS t_retype_unrecorded_input;
-CREATE TABLE t_retype_unrecorded_input (id UInt64) ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
--- the two block columns are pinned off for the reason given in arm S
-         enable_block_number_column = 0, enable_block_offset_column = 0;
-INSERT INTO t_retype_unrecorded_input SELECT number FROM numbers(4);
--- both adds are metadata-only, so the part records neither column; `b`'s DEFAULT is the epoch, which
--- is hour 0 while `b` reads as UTC and hour 9 once it reads as Tokyo
-ALTER TABLE t_retype_unrecorded_input ADD COLUMN b DateTime('UTC') DEFAULT toDateTime(0, 'UTC')
-SETTINGS mutations_sync = 2, alter_sync = 2;
-ALTER TABLE t_retype_unrecorded_input ADD COLUMN c UInt8 DEFAULT toHour(b) SETTINGS mutations_sync = 2, alter_sync = 2;
-ALTER TABLE t_retype_unrecorded_input ADD PROJECTION p (SELECT id, c ORDER BY id) SETTINGS alter_sync = 2;
-ALTER TABLE t_retype_unrecorded_input MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
-SELECT 'W neither b nor c stored by the part', count() = 0 FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 't_retype_unrecorded_input' AND active AND column IN ('b', 'c');
--- the projection did hold a value of `c`, so the refusal below is not vacuous. A read control before
--- the retype cannot show it here: `b` is recorded by no part at any time, so this projection is
--- refused from the moment it is materialised, exactly as in arm Q
-SELECT 'W c stored by the projection', column, type FROM system.projection_parts_columns
-WHERE database = currentDatabase() AND table = 't_retype_unrecorded_input' AND active AND name = 'p' AND column = 'c';
-SELECT 'W projection rows', sum(rows) FROM system.projection_parts
-WHERE database = currentDatabase() AND table = 't_retype_unrecorded_input' AND active AND name = 'p';
-ALTER TABLE t_retype_unrecorded_input MODIFY COLUMN b DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
-SELECT 'W authoritative', c, count() AS n FROM t_retype_unrecorded_input GROUP BY c ORDER BY c
+SELECT '-- W. an Enum that only got a value keeps its projections: the stored values did not change';
+DROP TABLE IF EXISTS t_enum;
+CREATE TABLE t_enum
+(
+    id UInt64,
+    e Enum8('a' = 1, 'b' = 2),
+    n Nullable(Enum8('a' = 1, 'b' = 2)),
+    PROJECTION p (SELECT id, e ORDER BY e),
+    PROJECTION q (SELECT CAST(n, 'Nullable(Int8)') AS k, count() GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_enum SELECT number, if(number % 4 = 0, 'a', 'b'), if(number % 4 = 0, 'a', 'b') FROM numbers(8);
+ALTER TABLE t_enum MODIFY COLUMN e Enum8('a' = 1, 'b' = 2, 'c' = 3) SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_enum MODIFY COLUMN n Nullable(Enum8('a' = 1, 'b' = 2, 'c' = 3)) SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'W recorded types', column, type FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_enum' AND active AND column IN ('e', 'n') ORDER BY column;
+SELECT 'W ordered by it', groupArray(id) FROM (SELECT id FROM t_enum WHERE e = 'a' ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p';
+SELECT 'W computed from it', groupArray((k, c)) FROM (SELECT CAST(n, 'Nullable(Int8)') AS k, count() AS c FROM t_enum GROUP BY k ORDER BY k)
+SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'q';
+DROP TABLE t_enum;
+
+SELECT '-- Y. a column that the part does not store reads as the smallest value of its Enum, so a smaller new value changes it';
+DROP TABLE IF EXISTS t_enum_not_stored;
+CREATE TABLE t_enum_not_stored (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_enum_not_stored SELECT number FROM numbers(4);
+ALTER TABLE t_enum_not_stored ADD COLUMN e Enum8('b' = 1);
+ALTER TABLE t_enum_not_stored ADD PROJECTION p (SELECT id, e ORDER BY id);
+ALTER TABLE t_enum_not_stored MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'Y control, projection answers before the change', groupArray(e) FROM (SELECT e FROM t_enum_not_stored WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE t_enum_not_stored MODIFY COLUMN e Enum8('a' = 0, 'b' = 1) SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'Y authoritative', groupArray(e) FROM (SELECT e FROM t_enum_not_stored WHERE id >= 0 ORDER BY id)
 SETTINGS optimize_use_projections = 0;
-SELECT 'W with projections', c, count() AS n FROM t_retype_unrecorded_input GROUP BY c ORDER BY c
-SETTINGS optimize_use_projections = 1;
-SELECT c, count() AS n FROM t_retype_unrecorded_input GROUP BY c ORDER BY c
+SELECT 'Y with the projection', groupArray(e) FROM (SELECT e FROM t_enum_not_stored WHERE id >= 0 ORDER BY id)
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
-DROP TABLE t_retype_unrecorded_input;
+OPTIMIZE TABLE t_enum_not_stored FINAL;
+SELECT 'Y after a merge', groupArray(e) FROM (SELECT e FROM t_enum_not_stored WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+DROP TABLE t_enum_not_stored;

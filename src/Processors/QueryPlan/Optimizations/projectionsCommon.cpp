@@ -415,9 +415,7 @@ size_t filterPartsByProjection(
 ///   (4) the projection part lacks it, the parent part lacks it too, and it is a parent TABLE column:
 ///       legitimate, the column was added after the part was written, so the default fill is correct
 ///       and identical on either read path (see 04412).
-///   (5) a part records another type than the table declares for a column the projection DERIVED a
-///       stored value from: that value was computed from data the parent read no longer returns.
-static bool canReadProjectionPart(
+static bool projectionPartHasRequiredColumns(
     const IMergeTreeDataPart & projection_part,
     const IMergeTreeDataPart & parent_part,
     const ProjectionDescription & projection,
@@ -454,12 +452,7 @@ static bool canReadProjectionPart(
         /// (4) Legitimate late-added table column, missing from both parts; the default fill matches.
     }
 
-    return !projection.isStaleForPartColumns(
-        parent_part.getColumns(),
-        parent_part.getSerializationInfos(),
-        projection_part.getColumns(),
-        projection_part.getSerializationInfos(),
-        parent_table_columns);
+    return true;
 }
 
 /// Pending metadata mutations (`RENAME COLUMN` / `DROP COLUMN`) are applied at read time by the
@@ -553,10 +546,11 @@ bool analyzeProjectionCandidate(
         /// A projection part returns every matching row of its part, so it cannot replace a read cut by exact counting.
         if (projection_part
             && !(parent_reading_select_result.exact_ranges_excluded && !part_with_ranges.exact_ranges.empty())
-            && canReadProjectionPart(
+            && projectionPartHasRequiredColumns(
                 *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
-                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names))
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names)
+            && !part_with_ranges.data_part->hasProjectionOfRetypedColumns(*candidate.projection, parent_metadata->getColumns()))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,
@@ -651,7 +645,7 @@ void filterPartsAndCollectProjectionCandidates(
     RangesInDataParts projection_parts;
     UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> valid_parts;
 
-    /// Route a drifted projection part (see canReadProjectionPart) to a parent read rather
+    /// Route a drifted projection part (see projectionPartHasRequiredColumns) to a parent read rather
     /// than evaluating the filter over it, which would prune the wrong parent rows. Only the filter
     /// inputs the projection provides matter; the index-based mark estimate below is safe on its own.
     /// Defensive: such a part cannot currently reach here (a projection sort/INDEX column may not be an
@@ -672,10 +666,11 @@ void filterPartsAndCollectProjectionCandidates(
         const auto & created_projections = part_with_ranges.data_part->getProjectionParts();
         auto it = created_projections.find(projection.name);
         if (it != created_projections.end() && !it->second->is_broken
-            && canReadProjectionPart(
+            && projectionPartHasRequiredColumns(
                 *it->second, *part_with_ranges.data_part, projection, parent_metadata, filter_required_columns)
             && !partHasPendingMetadataMutationsOnColumns(
-                reading.getMutationsSnapshot(), part_with_ranges.data_part, projection, filter_required_columns))
+                reading.getMutationsSnapshot(), part_with_ranges.data_part, projection, filter_required_columns)
+            && !part_with_ranges.data_part->hasProjectionOfRetypedColumns(projection, parent_metadata->getColumns()))
         {
             RangesInDataPart projection_part(
                 it->second,

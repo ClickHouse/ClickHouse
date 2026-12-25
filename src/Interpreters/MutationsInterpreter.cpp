@@ -804,14 +804,15 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
 
 bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
 {
-    if (!part || !part->hasStaleProjection(projection, table_columns))
+    if (!part || (!part->hasStaleProjection(projection, table_columns) && !part->hasProjectionOfRetypedColumns(projection, table_columns)))
         return false;
 
     /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
     return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
     {
-        return part->tryGetColumnForTable(name, table_columns)
-            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        return !column || part->tryGetColumnForTable(name, table_columns)
+            || part->getSerializationInfos().isMissingColumn(column->getNameInStorage());
     });
 }
 

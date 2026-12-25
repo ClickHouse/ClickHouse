@@ -64,3 +64,45 @@ X with projections	11	1
 X with projections	12	1
 X check
 1
+-- D1. a part detached before the type change and attached after it, projection sorted by the column
+D1 authoritative	[0,1]
+D1 projection after the merge	[0,1]
+D1 check
+1
+-- D2. the same with a projection that computes from the column
+D2 authoritative	[9,10,11]
+D2 with projections	[9,10,11]
+D2 projection after the merge	[9,10,11]
+D2 check
+1
+-- L1. a new field of a named Tuple, read by the DEFAULT of a column that the part does not store
+L1 control, projection answers before the change	[9,9,9]
+L1 authoritative	[15,15,15]
+L1 projection after the merge	[15,15,15]
+L1 check
+1
+-- L2. a JSON type hint changed on a column that only the projection stores
+L2 control, projection answers before the change	['{"a":""}','{"a":""}','{"a":""}']
+L2 authoritative	['{"a":null}','{"a":null}','{"a":null}']
+L2 projection after the merge	['{"a":null}','{"a":null}','{"a":null}']
+L2 check
+1
+-- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column
+M1 recorded type	DateTime(\'Asia/Tokyo\')
+M1 after	[9,10,11]
+M1 check
+1
+-- M2. the same with a skip index that is not rebuilt: the part keeps the old type, which tells that the index is stale, and the projection waits for a merge
+M2 by the index	[1]
+M2 with projections	[9,10,11]
+M2 by the index after a merge	[1]
+M2 after a merge	[9,10,11]
+-- M3. a mutation of another column carries the projection over, and a merge can still rebuild it
+M3 with projections	[9,10,11]
+M3 after a merge	[9,10,11]
+-- M4. MATERIALIZE PROJECTION when the part does not store the column because all its values were defaults
+M4 columns stored	['id']
+M4 after	9	3
+M4 after, by a subcolumn	9	3
+M4 check
+1

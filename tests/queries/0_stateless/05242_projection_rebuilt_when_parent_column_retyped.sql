@@ -221,7 +221,7 @@ SELECT '-- X. a merge of an aggregate projection grouped by a column the source 
 DROP TABLE IF EXISTS t_carry_agg_default;
 CREATE TABLE t_carry_agg_default (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
--- the two block columns are pinned off for the reason given in arm U
+-- the two block columns are pinned off for the reason given in case U
          enable_block_number_column = 0, enable_block_offset_column = 0;
 INSERT INTO t_carry_agg_default SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR
 FROM numbers(4);
@@ -248,3 +248,183 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT 'X check';
 CHECK TABLE t_carry_agg_default SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_carry_agg_default;
+
+SELECT '-- D1. a part detached before the type change and attached after it, projection sorted by the column';
+DROP TABLE IF EXISTS t_carry_detached_key;
+CREATE TABLE t_carry_detached_key (id UInt64, s String, PROJECTION p (SELECT id, s ORDER BY s))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_carry_detached_key SELECT number, toString(number + 8) FROM numbers(4);
+ALTER TABLE t_carry_detached_key DETACH PARTITION tuple();
+ALTER TABLE t_carry_detached_key MODIFY COLUMN s UInt64 SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_carry_detached_key ATTACH PARTITION tuple();
+SELECT 'D1 authoritative', groupArray(id) FROM (SELECT id FROM t_carry_detached_key WHERE s < 10 ORDER BY id)
+SETTINGS optimize_use_projections = 0;
+SELECT groupArray(id) FROM (SELECT id FROM t_carry_detached_key WHERE s < 10 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+OPTIMIZE TABLE t_carry_detached_key FINAL;
+SELECT 'D1 projection after the merge', groupArray(id) FROM (SELECT id FROM t_carry_detached_key WHERE s < 10 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'D1 check';
+CHECK TABLE t_carry_detached_key SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_detached_key;
+
+SELECT '-- D2. the same with a projection that computes from the column';
+DROP TABLE IF EXISTS t_carry_detached_agg;
+CREATE TABLE t_carry_detached_agg (id UInt64, dt DateTime('UTC'), PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_carry_detached_agg SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(3);
+ALTER TABLE t_carry_detached_agg DETACH PARTITION tuple();
+ALTER TABLE t_carry_detached_agg MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_carry_detached_agg ATTACH PARTITION tuple();
+SELECT 'D2 authoritative', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_carry_detached_agg GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 0;
+SELECT 'D2 with projections', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_carry_detached_agg GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1;
+OPTIMIZE TABLE t_carry_detached_agg FINAL;
+SELECT 'D2 projection after the merge', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_carry_detached_agg GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'D2 check';
+CHECK TABLE t_carry_detached_agg SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_detached_agg;
+
+SELECT '-- L1. a new field of a named Tuple, read by the DEFAULT of a column that the part does not store';
+DROP TABLE IF EXISTS t_carry_lazy_tuple;
+CREATE TABLE t_carry_lazy_tuple (id UInt64, x Tuple(a String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_carry_lazy_tuple SELECT number, tuple('x') FROM numbers(3);
+ALTER TABLE t_carry_lazy_tuple ADD COLUMN h UInt64 DEFAULT length(toJSONString(x)) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_tuple ADD PROJECTION p (SELECT id, sum(h) AS s GROUP BY id) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_tuple MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L1 control, projection answers before the change', groupArray(s) FROM (SELECT sum(h) AS s FROM t_carry_lazy_tuple GROUP BY id ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE t_carry_lazy_tuple MODIFY COLUMN x Tuple(a String, b UInt8)
+SETTINGS allow_metadata_only_named_tuple_alter = 1, alter_sync = 2;
+SELECT 'L1 authoritative', groupArray(s) FROM (SELECT sum(h) AS s FROM t_carry_lazy_tuple GROUP BY id ORDER BY id)
+SETTINGS optimize_use_projections = 0;
+SELECT groupArray(s) FROM (SELECT sum(h) AS s FROM t_carry_lazy_tuple GROUP BY id ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+OPTIMIZE TABLE t_carry_lazy_tuple FINAL;
+SELECT 'L1 projection after the merge', groupArray(s) FROM (SELECT sum(h) AS s FROM t_carry_lazy_tuple GROUP BY id ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'L1 check';
+CHECK TABLE t_carry_lazy_tuple SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_lazy_tuple;
+
+SELECT '-- L2. a JSON type hint changed on a column that only the projection stores';
+DROP TABLE IF EXISTS t_carry_lazy_json;
+CREATE TABLE t_carry_lazy_json (id UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_carry_lazy_json SELECT number FROM numbers(3);
+ALTER TABLE t_carry_lazy_json ADD COLUMN j JSON(a String) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_json ADD PROJECTION p (SELECT id, j ORDER BY id) SETTINGS alter_sync = 2;
+ALTER TABLE t_carry_lazy_json MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'L2 control, projection answers before the change', groupArray(toJSONString(j)) FROM (SELECT j FROM t_carry_lazy_json WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE t_carry_lazy_json MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_json_lazy_type_hints = 1, alter_sync = 2;
+SELECT 'L2 authoritative', groupArray(toJSONString(j)) FROM (SELECT j FROM t_carry_lazy_json WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 0;
+SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_carry_lazy_json WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+OPTIMIZE TABLE t_carry_lazy_json FINAL;
+SELECT 'L2 projection after the merge', groupArray(toJSONString(j)) FROM (SELECT j FROM t_carry_lazy_json WHERE id >= 0 ORDER BY id)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'L2 check';
+CHECK TABLE t_carry_lazy_json SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_carry_lazy_json;
+
+SELECT '-- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column';
+DROP TABLE IF EXISTS t_materialize;
+CREATE TABLE t_materialize
+(
+    id UInt64,
+    dt DateTime('UTC'),
+    PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_materialize SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(3);
+ALTER TABLE t_materialize MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'M1 before', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_materialize GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+ALTER TABLE t_materialize MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'M1 recorded type', type FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_materialize' AND active AND column = 'dt';
+SELECT 'M1 after', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_materialize GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'M1 check';
+CHECK TABLE t_materialize SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_materialize;
+
+SELECT '-- M2. the same with a skip index that is not rebuilt: the part keeps the old type, which tells that the index is stale, and the projection waits for a merge';
+DROP TABLE IF EXISTS t_materialize_index;
+CREATE TABLE t_materialize_index
+(
+    id UInt64,
+    dt DateTime('UTC'),
+    INDEX i toHour(dt) TYPE minmax GRANULARITY 1,
+    PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, alter_column_secondary_index_mode = 'rebuild';
+INSERT INTO t_materialize_index SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(3);
+ALTER TABLE t_materialize_index MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_materialize_index MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'M2 by the index', groupArray(id) FROM t_materialize_index WHERE toHour(dt) = 10 SETTINGS optimize_use_projections = 0;
+SELECT 'M2 with projections', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_materialize_index GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1;
+SELECT 'M2 before a merge', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_materialize_index GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+OPTIMIZE TABLE t_materialize_index FINAL;
+SELECT 'M2 by the index after a merge', groupArray(id) FROM t_materialize_index WHERE toHour(dt) = 10 SETTINGS optimize_use_projections = 0;
+SELECT 'M2 after a merge', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_materialize_index GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+DROP TABLE t_materialize_index;
+
+SELECT '-- M3. a mutation of another column carries the projection over, and a merge can still rebuild it';
+DROP TABLE IF EXISTS t_unrelated;
+CREATE TABLE t_unrelated
+(
+    id UInt64,
+    dt DateTime('UTC'),
+    pad UInt64,
+    PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_unrelated SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR, 0 FROM numbers(3);
+ALTER TABLE t_unrelated MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_unrelated UPDATE pad = 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT 'M3 with projections', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_unrelated GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1;
+OPTIMIZE TABLE t_unrelated FINAL;
+SELECT 'M3 after a merge', groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_unrelated GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+DROP TABLE t_unrelated;
+
+SELECT '-- M4. MATERIALIZE PROJECTION when the part does not store the column because all its values were defaults';
+DROP TABLE IF EXISTS t_materialize_omitted;
+CREATE TABLE t_materialize_omitted
+(
+    id UInt64,
+    dt DateTime('UTC'),
+    x Tuple(dt DateTime('UTC')),
+    PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h),
+    PROJECTION q (SELECT toHour(x.dt) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+         skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_materialize_omitted SELECT number, 0, tuple(0) FROM numbers(3);
+SELECT 'M4 columns stored', groupArray(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_materialize_omitted' AND active;
+ALTER TABLE t_materialize_omitted MODIFY COLUMN dt DateTime('Asia/Tokyo'), MODIFY COLUMN x Tuple(dt DateTime('Asia/Tokyo'))
+SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_materialize_omitted MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2, alter_sync = 2;
+ALTER TABLE t_materialize_omitted MATERIALIZE PROJECTION q SETTINGS mutations_sync = 2, alter_sync = 2;
+SELECT 'M4 after', h, c FROM (SELECT toHour(dt) AS h, count() AS c FROM t_materialize_omitted GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'M4 after, by a subcolumn', h, c FROM (SELECT toHour(x.dt) AS h, count() AS c FROM t_materialize_omitted GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT 'M4 check';
+CHECK TABLE t_materialize_omitted SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_materialize_omitted;
