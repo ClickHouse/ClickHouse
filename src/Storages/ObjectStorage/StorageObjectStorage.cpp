@@ -116,28 +116,21 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
     if (context->getSettingsRef()[Setting::use_hive_partitioning])
         local_distributed_processing = false;
 
-    /// An archive entry is exposed as `<archive path>::<path in archive>` (see `ObjectInfoInArchive::getPath`),
-    /// so the sample path can be synthesized the same way as for a plain object as long as the member name is
-    /// known. A glob in the member name requires opening the archive to enumerate its entries, but the sample
-    /// path is needed only to infer hive partitioning, and `parseHivePartitioningKeysAndValues` looks only at
-    /// the directory part of the path - which is fully contained in the outer archive path. So a globbed member
-    /// name is simply omitted from the sample instead of disabling the fast path.
-    const bool is_archive = configuration->isArchive();
-    const bool member_name_is_known = !is_archive || !configuration->isPathInArchiveWithGlobs();
-    const String archive_suffix = member_name_is_known && is_archive ? "::" + configuration->getPathInArchive() : "";
+    /// A wildcard in a member directory can hide Hive partition keys. Sample a real entry in that case.
+    const auto archive_suffix = tryGetHivePartitioningArchiveSuffix(*configuration);
 
     /// For non-glob paths, return directly without any S3 API calls.
     /// Besides saving a request, this keeps hive partition inference working for an explicitly
     /// specified key that does not exist (or is filtered out before reading): the path string
     /// itself carries the partition columns, so it must not depend on the object being present.
-    if (!path.hasGlobs() && !local_distributed_processing)
-        return path.path + archive_suffix;
+    if (archive_suffix && !path.hasGlobs() && !local_distributed_processing)
+        return path.path + *archive_suffix;
 
     /// For pure brace-expansion globs like {a,b,c}.tsv (no wildcards * or ? involved),
     /// we can expand the glob locally and return the first path without making any S3 API calls.
     /// This avoids a redundant HeadObject request that would otherwise be issued by
     /// creating a file iterator just to get a sample path string.
-    if (containsOnlyEnumGlobs(path.path))
+    if (archive_suffix && containsOnlyEnumGlobs(path.path))
     {
         /// Mirror the split in `StorageObjectStorageSource::createFileIterator`: a pattern with
         /// exactly one brace group is materialized there by `expandSelectionGlob`, so the sample
@@ -149,7 +142,7 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
         {
             auto expanded = expandSelectionGlob(path.path);
             if (!expanded.empty())
-                return expanded.front() + archive_suffix;
+                return expanded.front() + *archive_suffix;
         }
         /// A regexp is more permissive than a selector glob: a doubled brace like `{{a,b}}` is a
         /// literal brace around an enum for it, and a comma outside a group is literal text. It is
@@ -157,7 +150,7 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
         /// too large to compile. Such a path is listed instead, the same way the reader lists it, so
         /// the sample path is never one the reader would not read.
         else if (auto first = tryExpandSelectionGlobFirstMatchedByRegexp(path.path))
-            return *first + archive_suffix;
+            return *first + *archive_suffix;
     }
 
     if (!local_distributed_processing)
