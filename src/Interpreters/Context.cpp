@@ -2335,7 +2335,7 @@ void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_s
     shared->temporary_volume_legacy = volume;
 }
 
-void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_size)
+void Context::setTemporaryStorageInDistributedCache(size_t max_size)
 {
 #if ENABLE_DISTRIBUTED_CACHE
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
@@ -2344,6 +2344,7 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
     std::lock_guard lock(shared->mutex);
     shared->root_temp_data_on_disk = std::move(temp_data);
 #else
+    UNUSED(max_size);
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Distributed cache for temporary files is not supported");
 #endif
 }
@@ -7815,7 +7816,7 @@ void Context::handleSystemZooKeeperConnectionLogAfterInitializationIfNeeded()
     }
 }
 
-void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) const
+void Context::initializeKeeperDispatcher(bool start_async) const
 {
 #if USE_NURAFT
     if (std::atomic_load_explicit(&shared->keeper_dispatcher, std::memory_order_relaxed))
@@ -7841,6 +7842,8 @@ void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) cons
         dispatcher->initialize(config, is_standalone_app, start_async, getMacros());
         std::atomic_store_explicit(&shared->keeper_dispatcher, dispatcher, std::memory_order_relaxed);
     }
+#else
+    UNUSED(start_async);
 #endif
 }
 
@@ -7881,7 +7884,7 @@ void Context::shutdownKeeperDispatcherBeforeConnectionsFinish() const
 #endif
 }
 
-void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bool closed_all_connections) const
+void Context::shutdownKeeperDispatcherAfterConnectionsFinish(bool closed_all_connections) const
 {
 #if USE_NURAFT
     if (auto dispatcher = tryGetKeeperDispatcher())
@@ -7889,11 +7892,13 @@ void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bo
         dispatcher->shutdownAfterConnectionsFinish(closed_all_connections);
         setKeeperDispatcher(nullptr);
     }
+#else
+    UNUSED(closed_all_connections);
 #endif
 }
 
 
-void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::AbstractConfiguration & config) const
+void Context::updateKeeperConfiguration(const Poco::Util::AbstractConfiguration & config) const
 {
 #if USE_NURAFT
     auto dispatcher = tryGetKeeperDispatcher();
@@ -7901,6 +7906,8 @@ void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::Abstr
         return;
 
     dispatcher->updateConfiguration(config, getMacros());
+#else
+    UNUSED(config);
 #endif
 }
 
