@@ -1,16 +1,15 @@
-SET enable_analyzer = 1; -- FuseSiblingAggregateSubqueriesPass is an Analyzer pass; EXPLAIN QUERY TREE also requires the analyzer
 -- The fused branches must read one snapshot of each table, so the pass refuses when sibling branches
 -- can capture their own, and CI randomizes this setting.
 SET enable_shared_storage_snapshot_in_query = 1;
 -- The pass refuses whenever any of these is set at all, whatever the value, and the stateless test
 -- profile (tests/config/users.d/limits.yaml) sets eight of them in the default profile, so without
--- this every arm asserting a rewrite would assert one that cannot happen.
+-- this every case asserting a rewrite would assert one that cannot happen.
 SET max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0, max_columns_to_read = 0, max_temporary_columns = 0, max_temporary_non_const_columns = 0, max_rows_in_join = 0, max_bytes_in_join = 0;
 
--- Each arm prints its answer with the optimization off and then on (the two lines must agree), plus a
+-- Each case prints its answer with the optimization off and then on (the two lines must agree), plus a
 -- query-tree assertion, because equal answers alone cannot tell a correct rewrite from no rewrite.
--- Arms 23 to 38 are in 05218_fuse_sibling_aggregate_subqueries_2.sql: one file running every
--- arm exceeds the flaky check's 180 s per-run limit, which that job reaches by running many
+-- Cases 23 to 39 are in 05218_fuse_sibling_aggregate_subqueries_2.sql: one file running every
+-- case exceeds the flaky check's 180 s per-run limit, which that job reaches by running many
 -- copies of the same test at once.
 
 DROP TABLE IF EXISTS t;
@@ -29,6 +28,7 @@ INSERT INTO t SELECT number, number * 2 FROM numbers(1000);
 
 CREATE TABLE tn (k Nullable(Int64), v Int64, lc LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO tn SELECT number, number * 2, toString(number % 10) FROM numbers(1000);
+INSERT INTO tn VALUES (NULL, 3000, 'n');
 
 -- k is not the sorting key, so no primary-key range pruning can rescue a throwing conjunct.
 CREATE TABLE m (id Int64, k Int64) ENGINE = MergeTree ORDER BY id;
@@ -41,7 +41,7 @@ INSERT INTO lo SELECT * FROM values('id Int64, k Int64', (1, -922337203685477580
 -- d1 = d2 compares the tuples element by element, so the Dynamic elements dispatch on each row's own
 -- types and the p = 1 row, whose elements are a String and an integer, has no supertype to compare in.
 -- ORDER BY tuple() keeps primary-key pruning from dropping that row from the fused read; PARTITION BY p
--- keeps it out of the unfused branch's read whatever the plan does with that branch's AND, so arm 03d
+-- keeps it out of the unfused branch's read whatever the plan does with that branch's AND, so case 03d
 -- measures the pass rather than filter push-down.
 CREATE TABLE dyn (p UInt8, d1 Tuple(Dynamic), d2 Tuple(Dynamic)) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
 INSERT INTO dyn VALUES (0, tuple(42), tuple(42)), (1, tuple('x'), tuple(42));
@@ -125,9 +125,10 @@ SELECT '07', a, b FROM (SELECT count() AS a FROM t WHERE v > 10 AND toDateTime('
 SELECT '07 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND toDateTime('2020-01-01') < now()) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 
 SELECT '-- 08 a NULL -If condition excludes its row exactly as a NULL WHERE does';
-SELECT '08', a, b FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0;
-SELECT '08', a, b FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1;
-SELECT '08 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
+-- The row with k = NULL reaches the fused read through the filter of the other branch.
+SELECT '08', a, b FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE v >= 1998) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0;
+SELECT '08', a, b FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE v >= 1998) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1;
+SELECT '08 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM tn WHERE k = 300) AS x, (SELECT count() AS b FROM tn WHERE v >= 1998) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 
 SELECT '-- 09 an empty branch, and the same for an argument-less aggregate that carries a combinator suffix';
 SELECT '09a', a, b FROM (SELECT count() AS a FROM t WHERE k = 300) AS x, (SELECT count() AS b FROM t WHERE k = -1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0;
@@ -177,7 +178,7 @@ SELECT '14', a, b, c FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) 
 SELECT '14', a, b, c FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y, (SELECT count() AS c FROM t GROUP BY k % 2 ORDER BY c LIMIT 1) AS z SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1;
 SELECT '14 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y, (SELECT count() AS c FROM t GROUP BY k % 2 ORDER BY c LIMIT 1) AS z SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 
-SELECT '-- 15 a table expression that carries any modifier is refused: what the modifier makes the read return is not preserved by the fused filter (arm 31), and branches differing in FINAL are not siblings to begin with';
+SELECT '-- 15 a table expression that carries any modifier is refused: what the modifier makes the read return is not preserved by the fused filter (case 31), and branches differing in FINAL are not siblings to begin with';
 SELECT '15a', a, b FROM (SELECT count() AS a FROM rmt FINAL WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM rmt WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0;
 SELECT '15a', a, b FROM (SELECT count() AS a FROM rmt FINAL WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM rmt WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1;
 SELECT '15a fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM rmt FINAL WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM rmt WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);

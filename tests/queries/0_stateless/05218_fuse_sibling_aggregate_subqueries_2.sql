@@ -1,14 +1,13 @@
-SET enable_analyzer = 1; -- FuseSiblingAggregateSubqueriesPass is an Analyzer pass; EXPLAIN QUERY TREE also requires the analyzer
 -- The fused branches must read one snapshot of each table, so the pass refuses when sibling branches
--- can capture their own. CI randomizes this setting, and arm 25 toggles it deliberately.
+-- can capture their own. CI randomizes this setting, and case 25 toggles it deliberately.
 SET enable_shared_storage_snapshot_in_query = 1;
 -- The pass refuses whenever any of these is set at all, whatever the value, and the stateless test
 -- profile (tests/config/users.d/limits.yaml) sets eight of them in the default profile, so without
--- this every arm asserting a rewrite would assert one that cannot happen. Arms 29a/29b/29c set their
+-- this every case asserting a rewrite would assert one that cannot happen. Cases 29a/29b/29c set their
 -- own in query-level SETTINGS, which override this.
 SET max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0, max_columns_to_read = 0, max_temporary_columns = 0, max_temporary_non_const_columns = 0, max_rows_in_join = 0, max_bytes_in_join = 0;
 
--- Arms 01 to 22 are in 05218_fuse_sibling_aggregate_subqueries.sql; each arm prints its answer with
+-- Cases 01 to 22 are in 05218_fuse_sibling_aggregate_subqueries.sql; each case prints its answer with
 -- the optimization off and then on (the two lines must agree), plus a query-tree assertion,
 -- because equal answers alone cannot tell a correct rewrite from no rewrite.
 
@@ -32,7 +31,7 @@ DROP TABLE IF EXISTS cqn;
 CREATE TABLE t (k Int64, v Int64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t SELECT number, number * 2 FROM numbers(1000);
 
--- f2.x is independent of g, so arm 26a's f2.x residual is not implied by the join equality and a
+-- f2.x is independent of g, so case 26a's f2.x residual is not implied by the join equality and a
 -- dropped residual changes the answer (120 rather than 800).
 CREATE TABLE f1 (g Int64, x Int64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO f1 SELECT number % 10, number % 5 FROM numbers(200);
@@ -50,7 +49,7 @@ INSERT INTO jl SELECT number FROM numbers(120);
 CREATE TABLE jr (id UInt64, bucket UInt8) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 10;
 INSERT INTO jr SELECT number, number % 2 FROM numbers(120);
 
--- Sixteen buckets of 1000 rows, of which arm 37 fuses eight: one branch builds 1000 right rows and
+-- Sixteen buckets of 1000 rows, of which case 37 fuses eight: one branch builds 1000 right rows and
 -- the fused OR builds 8000, while buckets 8 to 15 keep that OR a proper subset of the table.
 CREATE TABLE gl (id UInt64) ENGINE = MergeTree ORDER BY id;
 INSERT INTO gl SELECT number FROM numbers(16000);
@@ -140,13 +139,13 @@ SELECT '29a', x.a, y.b FROM (SELECT count() AS a FROM jl AS l, jr AS r WHERE l.i
 SELECT '29a', x.a, y.b FROM (SELECT count() AS a FROM jl AS l, jr AS r WHERE l.id = r.id AND r.bucket = 0) AS x, (SELECT count() AS b FROM jl AS l, jr AS r WHERE l.id = r.id AND r.bucket = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, join_algorithm = 'hash', max_rows_in_join = 100, join_overflow_mode = 'break', max_threads = 1, max_block_size = 10, query_plan_join_swap_table = false;
 SELECT '29a fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM jl AS l, jr AS r WHERE l.id = r.id AND r.bucket = 0) AS x, (SELECT count() AS b FROM jl AS l, jr AS r WHERE l.id = r.id AND r.bucket = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, join_algorithm = 'hash', max_rows_in_join = 100, join_overflow_mode = 'break', max_threads = 1, max_block_size = 10, query_plan_join_swap_table = false);
 -- Two one-column reads become one two-column read, so the answer itself is what is asserted here:
--- both arms must succeed.
+-- both runs must succeed.
 SELECT '29b', x.a, y.b FROM (SELECT count() AS a FROM cols WHERE c1 = 0) AS x, (SELECT count() AS b FROM cols WHERE c2 = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, max_columns_to_read = 1;
 SELECT '29b', x.a, y.b FROM (SELECT count() AS a FROM cols WHERE c1 = 0) AS x, (SELECT count() AS b FROM cols WHERE c2 = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, max_columns_to_read = 1;
 SELECT '29b fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM cols WHERE c1 = 0) AS x, (SELECT count() AS b FROM cols WHERE c2 = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, max_columns_to_read = 1);
 -- The rest of the family, each measured to turn a query that succeeds into one that fails once
 -- fused; asserted as a refusal, because a row-count bound tight
--- enough to separate the two arms would move with the randomized index granularity.
+-- enough to separate the two runs would move with the randomized index granularity.
 SELECT '29c max_rows_to_read', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, max_rows_to_read = 1000000);
 SELECT '29c max_bytes_to_read', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, max_bytes_to_read = 1000000);
 SELECT '29c max_rows_to_read_leaf', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, max_rows_to_read_leaf = 1000000);
@@ -206,19 +205,19 @@ SELECT '35', finalizeAggregation(a), finalizeAggregation(b) FROM (SELECT countSt
 SELECT '35 tables', countIf(explain LIKE '%TABLE id:%') FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT countStateOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefault() AS a FROM t WHERE k = 300) AS x, (SELECT countStateOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefaultOrDefault() AS b FROM t WHERE k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 
 SELECT '-- 36 cross_to_inner_join_rewrite = 2 rejects a comma join it cannot turn into an INNER JOIN, and it is reached only while the join tree is still a cross join';
--- Both arms must raise: the rewrite must not answer a query the setting rejects.
+-- Both runs must raise: the rewrite must not answer a query the setting rejects.
 SELECT a, b FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y WHERE a + b > 0 SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, cross_to_inner_join_rewrite = 2; -- { serverError INCORRECT_QUERY }
 SELECT a, b FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y WHERE a + b > 0 SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, cross_to_inner_join_rewrite = 2; -- { serverError INCORRECT_QUERY }
 -- The rejection needs a WHERE to reach, so the refusal itself is asserted on a shape that raises in
--- neither arm, and 36a/36b are what say it is the setting's value and the comma and not the shape.
+-- neither run, and 36a/36b are what say it is the setting's value and the comma and not the shape.
 SELECT '36 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, cross_to_inner_join_rewrite = 2);
 SELECT '36a fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, cross_to_inner_join_rewrite = 1);
 SELECT '36b fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x CROSS JOIN (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, cross_to_inner_join_rewrite = 2);
 
 SELECT '-- 37 the fused residual widens the join build side, and a grace hash join raises rather than pass grace_hash_join_max_buckets';
--- The two arms differ in nothing but the pass. max_bytes_before_external_join is the geometric mean of
+-- The two runs differ in nothing but the pass. max_bytes_before_external_join is the geometric mean of
 -- the two measured switch boundaries (77258 bytes for one branch, 334264 for the fused eight), so each
--- arm has a factor of two of headroom; the settings that move those byte counts are pinned because CI
+-- run has a factor of two of headroom; the settings that move those byte counts are pinned because CI
 -- randomizes them. max_bytes_ratio_before_external_join feeds the same threshold and is defaulted on,
 -- which is what makes this reachable without setting the absolute one.
 SELECT '37', c0, c1, c2, c3, c4, c5, c6, c7 FROM (SELECT count() AS c0 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 0) AS t0, (SELECT count() AS c1 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 1) AS t1, (SELECT count() AS c2 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 2) AS t2, (SELECT count() AS c3 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 3) AS t3, (SELECT count() AS c4 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 4) AS t4, (SELECT count() AS c5 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 5) AS t5, (SELECT count() AS c6 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 6) AS t6, (SELECT count() AS c7 FROM gl AS l, gr AS r WHERE l.id = r.id AND r.bucket = 7) AS t7 SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, join_algorithm = 'hash', max_bytes_before_external_join = 160000, max_bytes_ratio_before_external_join = 0, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 1, query_plan_join_swap_table = false, max_threads = 1, max_block_size = 65505, max_joined_block_size_rows = 65505;
@@ -231,6 +230,9 @@ SELECT '38b fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TR
 SELECT '38c fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM jl AS l LEFT SEMI JOIN jr AS r ON l.id = r.id WHERE r.bucket = 0) AS x, (SELECT count() AS b FROM jl AS l LEFT SEMI JOIN jr AS r ON l.id = r.id WHERE r.bucket = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 SELECT '38d fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM jl AS l PASTE JOIN jr AS r WHERE r.bucket = 0) AS x, (SELECT count() AS b FROM jl AS l PASTE JOIN jr AS r WHERE r.bucket = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
 SELECT '38e fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM jl AS l INNER ALL JOIN jr AS r ON l.id = r.id WHERE r.bucket = 0) AS x, (SELECT count() AS b FROM jl AS l INNER ALL JOIN jr AS r ON l.id = r.id WHERE r.bucket = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1);
+
+SELECT '-- 39 a branch with SHUFFLE is refused, like one with ORDER BY';
+SELECT '39 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300 SHUFFLE) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500 SHUFFLE) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, allow_experimental_shuffle_query = 1);
 
 DROP TABLE t;
 DROP TABLE f1;

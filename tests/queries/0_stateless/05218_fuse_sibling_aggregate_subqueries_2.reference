@@ -92,3 +92,5 @@
 38c fused	0
 38d fused	0
 38e fused	1
+-- 39 a branch with SHUFFLE is refused, like one with ORDER BY
+39 fused	0

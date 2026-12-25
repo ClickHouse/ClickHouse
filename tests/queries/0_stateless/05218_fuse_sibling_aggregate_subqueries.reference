@@ -40,8 +40,8 @@
 07	994	1
 07 fused	1
 -- 08 a NULL -If condition excludes its row exactly as a NULL WHERE does
-08	1	1
-08	1	1
+08	1	2
+08	1	2
 08 fused	1
 -- 09 an empty branch, and the same for an argument-less aggregate that carries a combinator suffix
 09a	1	0
@@ -79,7 +79,7 @@
 14	1	1	500
 14	1	1	500
 14 fused	1
--- 15 a table expression that carries any modifier is refused: what the modifier makes the read return is not preserved by the fused filter (arm 31), and branches differing in FINAL are not siblings to begin with
+-- 15 a table expression that carries any modifier is refused: what the modifier makes the read return is not preserved by the fused filter (case 31), and branches differing in FINAL are not siblings to begin with
 15a	1	1
 15a	1	1
 15a fused	0

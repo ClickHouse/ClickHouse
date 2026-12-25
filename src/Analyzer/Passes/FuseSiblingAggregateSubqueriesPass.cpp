@@ -341,7 +341,7 @@ bool isFusableBranch(const QueryTreeNodePtr & table_expression, const ContextPtr
 
     if (query_node->isDistinct() || query_node->isGroupByWithTotals() || query_node->isGroupByWithRollup()
         || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets() || query_node->isGroupByAll()
-        || query_node->isOrderByAll() || query_node->isLimitByAll() || query_node->isLimitWithTies())
+        || query_node->isOrderByAll() || query_node->isShuffle() || query_node->isLimitByAll() || query_node->isLimitWithTies())
         return false;
 
     if (query_node->hasSettingsChanges())
