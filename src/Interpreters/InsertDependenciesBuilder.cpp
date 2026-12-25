@@ -1558,6 +1558,10 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
+    /// The cursor holder of an incremental refresh belongs to the reads of the refresh query. A dependent view (e.g. of the
+    /// target of the refresh) runs its own query: its bounded streams must not report their cursors into the holder, or
+    /// they would overwrite the cursor of the source of the refresh.
+    select_context->setStreamingCursor(nullptr);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
     // Processing of blocks for MVs is done block by block, and there will
