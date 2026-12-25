@@ -893,6 +893,17 @@ private:
       */
     [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
+        /// A constant needle that is not NULL is compared as a constant of the nested type. An `Interval` stays wrapped:
+        /// the wrapper leads to the generic path, the only one that converts different units before comparing.
+        if (const auto * needle_nullable = checkAndGetColumnConstData<ColumnNullable>(arguments[1].column.get());
+            needle_nullable && !needle_nullable->isNullAt(0) && !isInterval(removeNullable(arguments[1].type)))
+        {
+            ColumnsWithTypeAndName new_arguments = arguments;
+            new_arguments[1].column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), arguments[1].column->size());
+            new_arguments[1].type = removeNullable(arguments[1].type);
+            return executeArrayImpl(new_arguments, result_type);
+        }
+
         if (auto res = executeDifferentDateTimeUnits(arguments, result_type))
             return res;
 
@@ -1654,22 +1665,9 @@ private:
             return nullptr;
 
         const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const DataTypePtr needle_type = removeNullable(removeLowCardinality(arguments[1].type));
+        const DataTypePtr & needle_type = arguments[1].type;
         if (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type))
             return nullptr;
-
-        /// `executeArrayImpl` unwraps a non-constant `Nullable` needle, but not a constant one.
-        ColumnPtr needle_column = arguments[1].column->convertToFullColumnIfLowCardinality();
-        ColumnPtr const_needle_null_map;
-        if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle_column.get()))
-        {
-            if (const auto * needle_nullable = checkAndGetColumn<ColumnNullable>(&needle_const->getDataColumn()))
-            {
-                if (needle_nullable->isNullAt(0))
-                    const_needle_null_map = ColumnUInt8::create(col_array->size(), UInt8(1));
-                needle_column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), needle_column->size());
-            }
-        }
 
         /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
         const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
@@ -1684,7 +1682,7 @@ private:
         };
 
         ColumnWithTypeAndName elements = widen(col_array->getDataPtr(), element_type);
-        ColumnWithTypeAndName needle = widen(needle_column, needle_type);
+        ColumnWithTypeAndName needle = widen(arguments[1].column, needle_type);
         if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle.column.get()))
             needle.column = ColumnConst::create(needle_const->getDataColumnPtr(), elements.column->size());
         else
@@ -1694,8 +1692,6 @@ private:
                               ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
-        if (const_needle_null_map)
-            null_map_item = assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
         auto col_res = ResultColumnType::create();
         auto one = ColumnUInt8::create(1, UInt8(1));
         const IColumn & found_value = *one;
