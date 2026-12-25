@@ -71,6 +71,7 @@ FROM
     FROM (SELECT p.c1 AS c1, s.c2 AS c2 FROM (SELECT arrayJoin(range(toInt64(0), toInt64(700), toInt64(10))) AS c1) AS p CROSS JOIN (SELECT arrayJoin(range(toInt64(0), toInt64(9))) AS c2) AS s) AS b
     INNER JOIN t_a AS a ON a.c1 = b.c1
     INNER JOIN t_e AS e ON e.c2 = b.c2 AND e.c1 = a.c1
+    SETTINGS query_plan_merge_expression_into_join = 0 -- as under `compatibility` below 26.7: the grid stays a join of its own
 )
 WHERE explain LIKE '%ReadFrom%';
 
