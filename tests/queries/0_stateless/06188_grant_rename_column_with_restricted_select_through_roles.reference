@@ -20,3 +20,9 @@ INVALID_GRANT
 INVALID_GRANT
 GRANT SELECT ON db.t TO whole_db
 GRANT rename_db, whole_db TO u5_db
+--- a role with SELECT on the whole table does not help, because the user can activate the other roles without it
+INVALID_GRANT
+INVALID_GRANT
+GRANT full_db, rename_db TO u6_db
+INVALID_GRANT
+GRANT full_db, part_db TO u7_db

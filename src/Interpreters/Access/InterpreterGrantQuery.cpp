@@ -503,6 +503,15 @@ namespace
     /// The entities as the query is going to leave them.
     using UpdatedEntities = UnorderedMapWithMemoryTracking<UUID, AccessEntityPtr>;
 
+    /// With `updated`, the entity is taken as the query is going to leave it.
+    AccessEntityPtr readEntity(const AccessControl & access_control, const UUID & id, const UpdatedEntities * updated)
+    {
+        if (updated)
+            if (auto it = updated->find(id); it != updated->end())
+                return it->second;
+        return access_control.tryRead(id);
+    }
+
     /// Calls `func` for the entity and for the roles that are granted to it, directly or through other roles.
     /// With `updated`, the entities are taken as the query is going to leave them. Stops when `func` returns true.
     template <typename Func>
@@ -517,12 +526,7 @@ namespace
             if (!visited.insert(current_id).second)
                 continue;
 
-            AccessEntityPtr entity;
-            if (updated)
-                if (auto it = updated->find(current_id); it != updated->end())
-                    entity = it->second;
-            if (!entity)
-                entity = access_control.tryRead(current_id);
+            auto entity = readEntity(access_control, current_id, updated);
             if (!entity)
                 continue;
 
@@ -534,7 +538,8 @@ namespace
         }
     }
 
-    /// The rights that the entity can use: its own ones, and the ones of the roles that are granted to it.
+    /// The rights of the role together with the roles that are granted to it, directly or through other roles.
+    /// A role is always used with all of them.
     AccessRights getAccessRightsWithGrantedRoles(const AccessControl & access_control, const UUID & id, const UpdatedEntities * updated)
     {
         AccessRights res;
@@ -547,7 +552,69 @@ namespace
         return res;
     }
 
-    /// The same rule for the rights that an entity gets together with its roles: the query can grant or revoke a role,
+    /// The tables in which some combination of the rights that the entity can use allows to rename a column
+    /// that cannot be read, while other columns can be read, together with this combination.
+    /// A role is always used with all the roles that are granted to it, so it has one combination.
+    /// A user chooses which of the roles that are granted to it are active (`SET ROLE`), so it can use its own rights
+    /// together with the rights of any subset of its roles. More active roles give more columns to read and more
+    /// columns to rename, so if a subset of roles allows to read a column and to rename an unreadable column,
+    /// the subset of at most two roles that give these two rights allows that too. Thus it is enough to look at
+    /// the own rights together with each role and with each pair of roles.
+    /// A combination is identified by the roles that it activates; `{nil, nil}` is the combination of all the roles
+    /// of a role, or of none of the roles of a user.
+    using RoleCombination = std::pair<UUID, UUID>;
+    using TablesByRoleCombination = MapWithMemoryTracking<RoleCombination, TableNames>;
+
+    TablesByRoleCombination getTablesWithRenameOfUnreadableColumnThroughRoles(
+        const AccessControl & access_control, const UUID & id, const UpdatedEntities * updated)
+    {
+        TablesByRoleCombination res;
+        auto entity = readEntity(access_control, id, updated);
+        if (!entity)
+            return res;
+
+        const auto * user = typeid_cast<const User *>(entity.get());
+        if (!user)
+        {
+            auto tables = getTablesWithRenameOfUnreadableColumn(getAccessRightsWithGrantedRoles(access_control, id, updated));
+            if (!tables.empty())
+                res.emplace(RoleCombination{}, std::move(tables));
+            return res;
+        }
+
+        VectorWithMemoryTracking<UUID> roles;
+        VectorWithMemoryTracking<AccessRights> roles_access;
+        for (const auto & role_id : user->granted_roles.getGranted())
+        {
+            roles.push_back(role_id);
+            roles_access.push_back(getAccessRightsWithGrantedRoles(access_control, role_id, updated));
+        }
+
+        auto add = [&](const RoleCombination & combination, const AccessRights & access)
+        {
+            auto tables = getTablesWithRenameOfUnreadableColumn(access);
+            if (!tables.empty())
+                res.emplace(combination, std::move(tables));
+        };
+
+        add(RoleCombination{}, user->access);
+        for (size_t i = 0; i < roles.size(); ++i)
+        {
+            AccessRights with_one_role = user->access;
+            with_one_role.makeUnion(roles_access[i]);
+            add(RoleCombination{roles[i], UUIDHelpers::Nil}, with_one_role);
+
+            for (size_t j = i + 1; j < roles.size(); ++j)
+            {
+                AccessRights with_two_roles = with_one_role;
+                with_two_roles.makeUnion(roles_access[j]);
+                add(RoleCombination{roles[i], roles[j]}, with_two_roles);
+            }
+        }
+        return res;
+    }
+
+    /// The same rule for the rights that an entity can use together with its roles: the query can grant or revoke a role,
     /// or change the rights of a role that somebody has. `check_holders_of_updated_roles` tells to look also at the users
     /// and the roles that have a role that the query updates.
     void checkRenameColumnIsNotCombinedWithRestrictedSelectThroughRoles(
@@ -582,20 +649,23 @@ namespace
 
         for (const auto & id : ids)
         {
-            auto new_tables = getTablesWithRenameOfUnreadableColumn(getAccessRightsWithGrantedRoles(access_control, id, &updated));
+            auto new_tables = getTablesWithRenameOfUnreadableColumnThroughRoles(access_control, id, &updated);
             if (new_tables.empty())
                 continue;
 
-            auto old_tables = getTablesWithRenameOfUnreadableColumn(getAccessRightsWithGrantedRoles(access_control, id, nullptr));
-            for (const auto & table : new_tables)
+            /// A combination of roles that the entity did not have before the query has no old tables.
+            auto old_tables = getTablesWithRenameOfUnreadableColumnThroughRoles(access_control, id, nullptr);
+            for (const auto & [combination, tables] : new_tables)
             {
-                if (old_tables.contains(table))
-                    continue;
+                auto old_it = old_tables.find(combination);
+                for (const auto & table : tables)
+                {
+                    if (old_it != old_tables.end() && old_it->second.contains(table))
+                        continue;
 
-                auto it = updated.find(id);
-                auto entity = it != updated.end() ? it->second : access_control.tryRead(id);
-                if (entity)
-                    throwRenameColumnIsCombinedWithRestrictedSelect(*entity, table, /*with_granted_roles=*/ true);
+                    if (auto entity = readEntity(access_control, id, &updated))
+                        throwRenameColumnIsCombinedWithRestrictedSelect(*entity, table, /*with_granted_roles=*/ true);
+                }
             }
         }
     }
