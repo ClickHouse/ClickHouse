@@ -343,12 +343,6 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
 
-    if (http_header_filter)
-    {
-        http_header_filter->checkHeaders(headers_to_check);
-        http_header_filter->checkBasicCredentials(credentials);
-    }
-
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
 
@@ -357,6 +351,21 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     /// Connecting and sending use up some of the time.
     if (deadline)
         setTimeouts(*session, getTimeoutsForTry());
+
+    if (http_header_filter)
+    {
+        try
+        {
+            http_header_filter->checkHeaders(headers_to_check);
+            http_header_filter->checkBasicCredentials(credentials);
+        }
+        catch (...)
+        {
+            /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+            session->reset();
+            throw;
+        }
+    }
 
     ProfileEvents::increment(ProfileEvents::ReadWriteBufferFromHTTPRequestsSent);
 
