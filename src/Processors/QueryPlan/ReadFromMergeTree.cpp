@@ -5249,6 +5249,53 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     return cloned_step;
 }
 
+/// Whether the read fills the column of storage from its default in some of `parts`, as the reader sees a part: where the
+/// part lacks the column, or holds it as `Nullable` while the table does not. A pending `RENAME COLUMN` leaves the old
+/// name in a part, and a pending `DROP COLUMN` leaves stale data, which the reader does not read - that of a column
+/// dropped and added again. Before the analysis of ranges, `parts` has the parts it would leave out as well, so the
+/// defaults of their missing columns are looked at too. Looking at a default does not need the privileges its functions
+/// need: they are checked only when an expression is built (see `IFunctionOverloadResolver::checkAccessOnBuild`).
+static bool isFilledFromDefaultInSomePart(
+    const String & column_name,
+    const RangesInDataParts & parts,
+    const StorageMetadataPtr & metadata,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context)
+{
+    const bool has_metadata_mutations = mutations_snapshot && mutations_snapshot->hasMetadataMutations();
+    const auto column_in_table = metadata->getColumns().tryGetPhysical(column_name);
+    return std::ranges::any_of(parts, [&](const RangesInDataPart & part)
+    {
+        const auto & data_part = *part.data_part;
+        AlterConversionsPtr alter_conversions;
+        /// A projection part carries a fake data version, which makes every mutation look pending.
+        if (has_metadata_mutations && !data_part.isProjectionPart())
+            alter_conversions = MergeTreeData::getAlterConversionsForPart(part.data_part, mutations_snapshot, context
+#if CLICKHOUSE_CLOUD
+                , context->getAccess()->getEnabledMaskingPolicies()
+#endif
+            );
+
+        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
+
+        const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+        const auto column_in_part = data_part.tryGetColumn(name_in_part);
+        if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
+            return true;
+
+        /// A type changed from `Nullable` by a pending mutation: the read fills the `NULL` values from the default.
+        return column_in_table && isNullableOrLowCardinalityNullable(column_in_part->type)
+            && !isNullableOrLowCardinalityNullable(column_in_table->type);
+    });
+}
+
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
+}
+
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const
 {
     NameSet columns_to_keep;
