@@ -86,7 +86,7 @@ FROM (
 )
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- LIMIT ... WITH TIES equal to the estimate of the sub-join (2 thousand rows, ties keep 2574): written sides';
+SELECT '-- LIMIT ... WITH TIES above the sub-join, which has no row count for its parent: the limit is the estimate (ties keep 2574 rows), swapped';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(c2.v)
