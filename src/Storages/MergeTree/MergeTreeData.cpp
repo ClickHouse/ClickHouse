@@ -7355,30 +7355,6 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
     }
 }
 
-namespace
-{
-
-/// Whether a projection expression built before the ALTER (`old_ast`) and after it (`new_ast`) is the same, apart from
-/// the values that differ in `old_again`, another build of the old one.
-bool isSameApartFromChangingValues(const IAST & old_ast, const IAST & old_again, const IAST & new_ast)
-{
-    const auto old_hash = old_ast.getTreeHash(/*ignore_aliases=*/ true);
-    if (old_hash == old_again.getTreeHash(/*ignore_aliases=*/ true))
-        return old_hash == new_ast.getTreeHash(/*ignore_aliases=*/ true);
-    if (old_ast.as<ASTLiteral>() && old_again.as<ASTLiteral>())
-        return new_ast.as<ASTLiteral>() != nullptr;
-    if (old_ast.getID() != old_again.getID() || old_ast.children.size() != old_again.children.size())
-        return true;
-    if (old_ast.getID() != new_ast.getID() || old_ast.children.size() != new_ast.children.size())
-        return false;
-    for (size_t i = 0; i < old_ast.children.size(); ++i)
-        if (!isSameApartFromChangingValues(*old_ast.children[i], *old_again.children[i], *new_ast.children[i]))
-            return false;
-    return true;
-}
-
-}
-
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
 {
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
@@ -9060,82 +9036,34 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     /// The parts of a projection are sorted by its key and hold only the rows of its WHERE,
     /// so an ALTER must not change the key or the WHERE of a projection it keeps.
-    if (!is_secondary_replay)
+    if (!is_secondary_replay && old_metadata.columns != new_metadata.columns)
     {
         const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
-        for (const auto & old_projection : old_metadata.projections)
+        for (const auto & projection : old_metadata.projections)
         {
-            if (added_projections.contains(old_projection.name) || !new_metadata.projections.has(old_projection.name))
-                continue;
-            const auto & new_projection = new_metadata.projections.get(old_projection.name);
-            const auto & old_key = old_projection.metadata->getSortingKey();
-            const auto & new_key = new_projection.metadata->getSortingKey();
-            const auto & old_where = old_projection.where_clause_ast;
-            const auto & new_where = new_projection.where_clause_ast;
-            const bool key_changed = old_key.column_names != new_key.column_names;
-            const bool where_changed = old_where && new_where
-                && old_where->getTreeHash(/*ignore_aliases=*/ true) != new_where->getTreeHash(/*ignore_aliases=*/ true);
-            if (!key_changed && !where_changed)
+            if (added_projections.contains(projection.name) || !new_metadata.projections.has(projection.name))
                 continue;
 
-            /// A scalar subquery or `now` takes its current value at every build, so both definitions are built again here, the
-            /// old one before and after the new one: the values that differ between those two builds are not compared.
-            const auto build = [&](const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata)
+            const auto old_expressions = projection.getKeyAndWhere(old_metadata, apply_context);
+            const auto new_expressions = projection.getKeyAndWhere(new_metadata, apply_context);
+            const auto is_changed = [](const ASTPtr & old_ast, const ASTPtr & new_ast)
             {
-                return ProjectionDescription::getProjectionFromAST(
-                    projection.definition_ast, metadata.columns, &metadata.partition_key, apply_context);
+                return old_ast->getTreeHash(/*ignore_aliases=*/ true) != new_ast->getTreeHash(/*ignore_aliases=*/ true);
             };
-            const auto rebuilt_old = build(old_projection, old_metadata);
-            const auto rebuilt_new = build(new_projection, new_metadata);
-            const auto rebuilt_old_again = build(old_projection, old_metadata);
-            const auto & rebuilt_old_key = rebuilt_old.metadata->getSortingKey();
-            const auto & rebuilt_new_key = rebuilt_new.metadata->getSortingKey();
 
-            /// When the old key or `WHERE` holds such a value, the comparison below cannot tell a changed `ALIAS` expression
-            /// from it: an `ALIAS` column that reads `now64` and becomes a constant can still compare as the same.
-            /// So a change of the expression of an `ALIAS` column that such a projection reads is rejected without comparing.
-            const bool key_repeatable = rebuilt_old_key.expression_list_ast->getTreeHash(/*ignore_aliases=*/ true)
-                == rebuilt_old_again.metadata->getSortingKey().expression_list_ast->getTreeHash(/*ignore_aliases=*/ true);
-            const bool where_repeatable = !rebuilt_old.where_clause_ast || !rebuilt_old_again.where_clause_ast
-                || rebuilt_old.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true)
-                    == rebuilt_old_again.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true);
-            if (!key_repeatable || !where_repeatable)
-            {
-                const auto alias_columns = getAliasColumnsOfProjectionQuery(
-                    rebuilt_old.query_ast, rebuilt_old.createQuerySource(old_metadata), createContextForStoredDefinition(apply_context));
-                for (const auto & alias_column : alias_columns)
-                {
-                    const auto & old_default = old_metadata.columns.get(alias_column).default_desc;
-                    const auto * new_column = new_metadata.columns.tryGet(alias_column);
-                    if (new_column && new_column->default_desc.kind == ColumnDefaultKind::Alias && new_column->default_desc.expression
-                        && new_column->default_desc.expression->getTreeHash(/*ignore_aliases=*/ true)
-                            == old_default.expression->getTreeHash(/*ignore_aliases=*/ true))
-                        continue;
-                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                        "Cannot ALTER table {}: it changes the expression of ALIAS column {}, which projection {} reads, "
-                        "while the sorting key or the WHERE of the projection holds a value that changes at every evaluation, "
-                        "so it cannot be checked that the existing parts of the projection stay valid. Drop the projection first",
-                        getStorageID().getNameForLogs(), backQuoteIfNeed(alias_column), backQuoteIfNeed(old_projection.name));
-                }
-            }
-
-            if (!isSameApartFromChangingValues(*rebuilt_old_key.expression_list_ast,
-                    *rebuilt_old_again.metadata->getSortingKey().expression_list_ast, *rebuilt_new_key.expression_list_ast))
+            if (is_changed(old_expressions.key, new_expressions.key))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                    "Cannot ALTER table {}: it changes the sorting key of projection {} from ({}) to ({}), "
+                    "Cannot ALTER table {}: it changes the sorting key of projection {} from {} to {}, "
                     "while the existing parts of the projection are sorted by the old key. Drop the projection first",
-                    getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
-                    rebuilt_old_key.expression_list_ast->formatForErrorMessage(),
-                    rebuilt_new_key.expression_list_ast->formatForErrorMessage());
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.key->formatForErrorMessage(), new_expressions.key->formatForErrorMessage());
 
-            if (rebuilt_old.where_clause_ast && rebuilt_new.where_clause_ast && rebuilt_old_again.where_clause_ast
-                && !isSameApartFromChangingValues(*rebuilt_old.where_clause_ast, *rebuilt_old_again.where_clause_ast,
-                    *rebuilt_new.where_clause_ast))
+            if (old_expressions.where && is_changed(old_expressions.where, new_expressions.where))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                    "Cannot ALTER table {}: it changes the WHERE of projection {} from ({}) to ({}), "
+                    "Cannot ALTER table {}: it changes the WHERE of projection {} from {} to {}, "
                     "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
-                    getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
-                    rebuilt_old.where_clause_ast->formatForErrorMessage(), rebuilt_new.where_clause_ast->formatForErrorMessage());
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.where->formatForErrorMessage(), new_expressions.where->formatForErrorMessage());
         }
     }
 

@@ -76,8 +76,8 @@ INSERT INTO t_projection_alias_key (a, b) VALUES (2, 2);
 ALTER TABLE t_projection_alias_key ADD COLUMN d UInt64 DEFAULT 10 - b;
 ALTER TABLE t_projection_alias_key MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 OPTIMIZE TABLE t_projection_alias_key FINAL;
-SELECT a, c FROM t_projection_alias_key ORDER BY a SETTINGS optimize_use_projections = 0;
-SELECT a, c FROM t_projection_alias_key ORDER BY a SETTINGS optimize_use_projections = 1;
+SELECT a, c FROM t_projection_alias_key ORDER BY c SETTINGS optimize_use_projections = 0;
+SELECT a, c FROM t_projection_alias_key ORDER BY c SETTINGS optimize_use_projections = 1;
 
 -- K3: a projection index over an ALIAS column
 DROP TABLE IF EXISTS t_projection_alias_index;
@@ -153,8 +153,8 @@ DROP TABLE t_projection_scalar_alias_key;
 DROP TABLE t_projection_now_where;
 DROP TABLE t_projection_scalar_source;
 
--- A value that changes at every build is not compared, the rest of the expression is: with `now64` in the WHERE or the
--- sorting key, directly or in a scalar subquery, a change of the alias is rejected and an ALTER that changes nothing is not.
+-- Not the values are compared but the expressions they come from: with `now64` in the WHERE or the sorting key, directly
+-- or in a scalar subquery, a change of the alias is rejected and an ALTER that changes nothing is not.
 DROP TABLE IF EXISTS t_projection_now_alias_where;
 DROP TABLE IF EXISTS t_projection_now_alias_key;
 DROP TABLE IF EXISTS t_projection_now_scalar_alias_key;
@@ -180,8 +180,8 @@ DROP TABLE t_projection_now_alias_where;
 DROP TABLE t_projection_now_alias_key;
 DROP TABLE t_projection_now_scalar_alias_key;
 
--- An ALIAS column that reads `now64` itself is folded into a different literal at every build, so a change of its expression
--- to another literal cannot be seen by comparing the keys: it is rejected without comparing. A comment change stays allowed.
+-- An ALIAS column that reads `now64` itself is folded into a different literal at every build: a change of its expression
+-- to another literal is rejected, a comment change is allowed.
 DROP TABLE IF EXISTS t_projection_now_alias_itself;
 CREATE TABLE t_projection_now_alias_itself (a UInt64, b Int64, c Float64 ALIAS toFloat64(toUnixTimestamp64Nano(now64(9))),
     PROJECTION p (SELECT a, b ORDER BY b * c)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 16;
@@ -216,3 +216,46 @@ SELECT b, u FROM t_projection_now_alias_subcolumn ORDER BY b * c.v DESC LIMIT 3 
 DROP TABLE t_projection_now_alias_subcolumn;
 DROP TABLE t_projection_now_alias_matcher;
 DROP TABLE t_projection_now_alias_chain_where;
+
+-- The result does not depend on the values: here they are 0 or 1 at random, so two builds often give the same one.
+-- An ALTER that changes neither the key nor the WHERE is always allowed, and a change of the alias is always rejected.
+DROP TABLE IF EXISTS t_projection_random_key;
+DROP TABLE IF EXISTS t_projection_random_where;
+CREATE TABLE t_projection_random_key (a UInt64, b UInt64, c UInt8 ALIAS toUInt8(randConstant() % 2),
+    PROJECTION p (SELECT a, b ORDER BY b * c + (SELECT randConstant() % 2))) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_projection_random_where (a UInt64, b UInt64, c UInt8 ALIAS toUInt8(randConstant() % 2),
+    PROJECTION p (SELECT a, b WHERE b > c + (SELECT randConstant() % 2) ORDER BY a)) ENGINE = MergeTree ORDER BY a;
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '1';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '2';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '3';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '4';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '5';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '6';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '7';
+ALTER TABLE t_projection_random_key COMMENT COLUMN a '8';
+ALTER TABLE t_projection_random_key ADD COLUMN z1 UInt64;
+ALTER TABLE t_projection_random_key ADD COLUMN z2 UInt64;
+ALTER TABLE t_projection_random_key ADD COLUMN z3 UInt64;
+ALTER TABLE t_projection_random_key ADD COLUMN z4 UInt64;
+ALTER TABLE t_projection_random_key MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_key MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_key MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_key MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '1';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '2';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '3';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '4';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '5';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '6';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '7';
+ALTER TABLE t_projection_random_where COMMENT COLUMN a '8';
+ALTER TABLE t_projection_random_where ADD COLUMN z1 UInt64;
+ALTER TABLE t_projection_random_where ADD COLUMN z2 UInt64;
+ALTER TABLE t_projection_random_where ADD COLUMN z3 UInt64;
+ALTER TABLE t_projection_random_where ADD COLUMN z4 UInt64;
+ALTER TABLE t_projection_random_where MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_where MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_where MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_random_where MODIFY COLUMN c UInt8 ALIAS toUInt8(1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_projection_random_key;
+DROP TABLE t_projection_random_where;
