@@ -128,3 +128,5 @@ $CLICKHOUSE_CLIENT -q "
     ATTACH TABLE t_full;
 "
 check t_full
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_partial SYNC; DROP TABLE t_full SYNC"
