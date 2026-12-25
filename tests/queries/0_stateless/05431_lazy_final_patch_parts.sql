@@ -32,6 +32,22 @@ SELECT 'plan without patches', countIf(explain LIKE '%InputSelector%') > 0 FROM 
 
 DROP TABLE t_lazy_final_patch;
 
+DROP TABLE IF EXISTS t_lazy_final_patch_level_0;
+
+-- A level-0 part can hold duplicate keys, so it needs FINAL even when it is the only part.
+CREATE TABLE t_lazy_final_patch_level_0 (k Int32, v Int64)
+ENGINE = ReplacingMergeTree
+ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+
+SYSTEM STOP MERGES t_lazy_final_patch_level_0;
+
+INSERT INTO t_lazy_final_patch_level_0 SETTINGS optimize_on_insert = 0 VALUES (9, 1);
+UPDATE t_lazy_final_patch_level_0 SET v = v + 3 WHERE 1;
+SELECT 'level 0', k, v FROM t_lazy_final_patch_level_0 FINAL WHERE v < 37;
+
+DROP TABLE t_lazy_final_patch_level_0;
+
 DROP TABLE IF EXISTS t_lazy_final_row_address;
 
 -- A Nullable key skips the split into intersecting and non-intersecting parts.
