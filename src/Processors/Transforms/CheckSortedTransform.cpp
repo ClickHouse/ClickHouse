@@ -98,7 +98,11 @@ void CheckSortedTransform::transform(Chunk & chunk)
 
     for (size_t i = 1; i < num_rows; ++i)
     {
-        if (isCancelled())
+        /// Poll cancellation periodically rather than on every row: `isCancelled` is an atomic
+        /// load, and the row loop can run over millions of rows (e.g. a mutation on a table with
+        /// an empty sorting key, where `key_columns` is empty). Checking per row shows up as a
+        /// measurable slowdown, while polling every 4096 rows keeps a long chunk interruptible.
+        if ((i & 0xFFF) == 0 && isCancelled())
         {
             LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled during row processing");
             stopReading();
