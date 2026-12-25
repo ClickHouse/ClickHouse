@@ -374,6 +374,9 @@ public:
     /// Get the reference for the start of the query. Used to synchronize with other Stopwatches
     UInt64 getQueryCPUStartTime() { return total_watch.getStart(); }
 
+    /// The start of the execution time that `checkTimeLimit` measures.
+    UInt64 getExecutionStartTime() const { return execution_watch.getStart(); }
+
     bool isInternal() const
     {
         return is_internal;

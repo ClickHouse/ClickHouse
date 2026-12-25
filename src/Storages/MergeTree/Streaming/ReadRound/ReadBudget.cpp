@@ -73,6 +73,14 @@ bool isSizeLimitReached(const StorageLimitsList & limits, const ReadSize & promi
     return is_reached;
 }
 
+Stopwatch makeExecutionStopwatch(const QueryStatusPtr & query_status)
+{
+    if (query_status)
+        return Stopwatch(CLOCK_MONOTONIC, query_status->getExecutionStartTime(), /*is_running_=*/true);
+    else
+        return Stopwatch(CLOCK_MONOTONIC);
+}
+
 bool isTimeLimitReached(const StorageLimitsList & limits, UInt64 elapsed_ns)
 {
     bool is_reached = false;
@@ -87,6 +95,7 @@ bool isTimeLimitReached(const StorageLimitsList & limits, UInt64 elapsed_ns)
 ReadBudget::ReadBudget(const ContextPtr & context, std::shared_ptr<const StorageLimitsList> limits_, WakeupFdPtr wake)
     : limits(getLimitsOrEmpty(std::move(limits_)))
     , time_limit_us(getTimeLimitUs(*limits))
+    , watch(makeExecutionStopwatch(context->getProcessListElement()))
 {
     progress.setProgressCallback(context->getProgressCallback());
     progress.setQuota(context->getQuota());
