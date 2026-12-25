@@ -2020,12 +2020,6 @@ void StorageReplicatedMergeTree::setTableStructure(const StorageID & table_id, c
 StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlter(
     const zkutil::ZooKeeperPtr & zookeeper, const StorageMetadataPtr & current_metadata)
 {
-    /// A Replicated database sets these three znodes inside the DDL transaction that
-    /// executeMetadataAlter needs to replay the entry, so adopting here would have to reconstruct that
-    /// transaction. That engine keeps the window; recovering it is a separate change.
-    if (DatabaseCatalog::instance().getDatabase(getStorageID().database_name)->getEngineName() == "Replicated")
-        return nullptr;
-
     const String zk_columns = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "columns"));
     auto columns_from_zk = ColumnsDescription::parse(zk_columns);
     const String zk_metadata = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "metadata"));

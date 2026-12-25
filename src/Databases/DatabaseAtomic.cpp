@@ -37,6 +37,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char rename_database_after_dependency_check[];
+    extern const char replicated_merge_tree_pause_after_alter_metadata_zk_commit[];
 }
 
 namespace ErrorCodes
@@ -576,7 +577,10 @@ void DatabaseAtomic::commitAlterTable(const StorageID & table_id, const String &
 
     auto txn = query_context->getZooKeeperMetadataTransaction();
     if (txn && !query_context->isInternalSubquery())
+    {
         txn->commit();      /// Commit point (a sort of) for Replicated database
+        FailPointInjection::pauseFailPoint(FailPoints::replicated_merge_tree_pause_after_alter_metadata_zk_commit);
+    }
 
     /// NOTE: replica will be lost if server crashes before the following rename
     /// TODO better detection and recovery
