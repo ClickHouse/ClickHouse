@@ -278,6 +278,7 @@ public:
     DocumentBuilder & addElements(const DocumentView & document);
 
     [[nodiscard]] bool empty() const { return bytes.size() == 4; }
+    [[nodiscard]] size_t byteSize() const { return bytes.size() + 1; }
 
     Document build();
 
@@ -314,6 +315,7 @@ public:
 
     [[nodiscard]] size_t size() const { return count; }
     [[nodiscard]] bool empty() const { return count == 0; }
+    [[nodiscard]] size_t byteSize() const { return document.byteSize(); }
 
     Document build();
 
