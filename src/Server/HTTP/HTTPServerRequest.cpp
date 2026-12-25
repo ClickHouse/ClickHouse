@@ -19,7 +19,10 @@
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 
+/// Not available on Windows, where `POLLRDHUP` is not defined either.
+#if __has_include(<poll.h>)
 #include <poll.h>
+#endif
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
