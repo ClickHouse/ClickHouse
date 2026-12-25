@@ -113,7 +113,6 @@ namespace
         return location;
     }
 
-    /// Removes a trailing archive file name from `uri` and returns it. Returns an empty string if there is none.
     String extractArchiveName(String & uri)
     {
         /// A query string that `S3::URI` does not recognize is a part of the key.
