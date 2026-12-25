@@ -46,7 +46,7 @@ SETTINGS max_insert_threads = 1, max_block_size = 65536;
 {{ check('t_pk', "(k = 10 OR a = 5000) AND (b = 3000 OR k > 9990)") }}
 -- The primary key and two skip indexes.
 {{ check('t_pk', "k = 3 OR a = 2000 OR b = 50") }}
--- The partition expression is folded per part.
+-- The partition expression, a monotonic function of the key.
 {{ check('t_pk', "intDiv(k, 4000) = 1 OR b = 20") }}
 -- The primary key folds `k = 111.5` to false.
 {{ check('t_pk', "k = 111.5 OR b = 111") }}
@@ -61,6 +61,17 @@ SELECT count() FROM t_pk WHERE k = 111 OR b = 111 SETTINGS use_skip_indexes_on_d
 SYSTEM FLUSH LOGS query_log;
 SELECT read_rows FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05873_read_time' AND type = 'QueryFinish';
+
+-- `p = 0` is folded per part: true in one partition, false in the others, which skip granules.
+CREATE TABLE t_fold (p UInt8, k UInt32, b UInt32, INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k PARTITION BY p SETTINGS {{ table_settings }};
+INSERT INTO t_fold SELECT number % 3, number, 10000 - number FROM numbers(10000)
+SETTINGS max_insert_threads = 1, max_block_size = 65536;
+
+SET use_constant_folding_in_index_analysis = 1;
+{{ check('t_fold', "p = 0 OR k = 5002 OR b = 21") }}
+{{ check('t_fold', "NOT (p = 1 AND k != 5002 AND b != 21)") }}
+SET use_constant_folding_in_index_analysis = 0;
 
 -- Two-column key.
 CREATE TABLE t_two (k1 UInt32, k2 UInt32, b UInt32, INDEX ib b TYPE minmax)
@@ -127,6 +138,7 @@ GROUP BY i.log_comment
 ORDER BY i.log_comment;
 
 DROP TABLE t_pk;
+DROP TABLE t_fold;
 DROP TABLE t_two;
 DROP TABLE t_group;
 DROP TABLE t_null;
