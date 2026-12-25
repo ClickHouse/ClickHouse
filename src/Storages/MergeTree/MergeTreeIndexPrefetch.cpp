@@ -75,7 +75,10 @@ bool canPrefetchIndex(const IndexPrefetchBudget * budget, const MergeTreeReaderS
 
 size_t getIndexMinBytesForSeek(const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage)
 {
-    return part_storage.isStoredOnRemoteDisk() ? settings.read_settings.remote_fs_settings.min_bytes_for_seek : 0;
+    if (!part_storage.isStoredOnRemoteDisk())
+        return 0;
+
+    return std::min<size_t>(settings.read_settings.remote_fs_settings.min_bytes_for_seek, INDEX_MAX_READ_ON_BYTES);
 }
 
 IndexStreamsWindow::IndexStreamsWindow(

@@ -65,8 +65,12 @@ constexpr size_t INDEX_LOOK_AHEAD_PREFETCH_SHARE = 2;
 /// as `MergeTreeReaderWide` requires for its columns.
 bool canPrefetchIndex(const IndexPrefetchBudget * budget, const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage);
 
+/// The farthest the stream of an item reads on to the next one instead of a prefetch on another stream: reading through
+/// a longer gap takes more than the request it saves, whose latency the prefetch hides.
+constexpr size_t INDEX_MAX_READ_ON_BYTES = 1024 * 1024;
+
 /// How far ahead a stream of the part reaches the next item by reading on, without a new request: the
-/// `remote_read_min_bytes_for_seek` of the reads of object storage, 0 on a local disk.
+/// `remote_read_min_bytes_for_seek` of the reads of object storage, at most `INDEX_MAX_READ_ON_BYTES`, 0 on a local disk.
 size_t getIndexMinBytesForSeek(const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage);
 
 /// Reads the items of one index substream of a part, identified by their offsets in the file, through up to `window`

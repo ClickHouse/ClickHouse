@@ -12441,10 +12441,10 @@ Using the text index postings cache can significantly reduce latency and increas
 Text index files that are read out of file order (dictionary, postings, positions) are, by default, read through the userspace page cache with a lookahead of one block, so that the remote connection can be reused after each read. Enable this setting to make those files use `page_cache_lookahead_blocks` like other files instead.
 )", 0, \
         {"26.11", false, false, "New setting"}) \
-    DECLARE(UInt64, text_index_max_parallel_token_reads, 3, R"(
+    DECLARE(UInt64, text_index_max_parallel_token_reads, 8, R"(
 The number of dictionary blocks, posting lists and positions directories of a text index that the analysis of a part reads at the same time, in the order of the tokens. Requires `use_skip_indexes_prefetch`. The values 0 and 1 mean that they are read one by one.
 )", 0, \
-        {"27.1", 3, 3, "New setting"}) \
+        {"27.1", 8, 8, "New setting"}) \
     DECLARE(TextIndexPostingListApplyMode, text_index_posting_list_apply_mode, TextIndexPostingListApplyMode::Lazy, R"(
 Controls how posting lists are applied during text index queries.
 'materialize' eagerly decodes posting lists into Roaring Bitmaps.
