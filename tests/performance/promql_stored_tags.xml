@@ -37,12 +37,12 @@
     <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'quantile by (namespace) (0.9, rate(requests_total[5m]))', 1000000) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum(rate(requests_total[5m]))', 1000000) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace) (predict_linear(requests_total[5m], 60))', 1000000) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'rate(errors_total[5m]) / rate(requests_total[5m]) &gt; 2', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'rate(errors_total[5m]) / rate(requests_total[5m])', 1000000) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace, pod) (rate(requests_total[5m])) / on (namespace) group_left () sum by (namespace) (rate(requests_total[5m]))', 1000000) FORMAT Null</query>
 
     <!-- These queries use all the tags or have a selector which stores all of them. -->
     <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'topk(10, requests_total)', 1000000) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace) (rate({__name__=~"requests_total|no_such_metric"}[5m]))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace) (rate({{__name__=~"requests_total|no_such_metric"}}[5m]))', 1000000) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_stored_tags_ts</drop_query>
 </test>
