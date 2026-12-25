@@ -1080,6 +1080,11 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         converted_elements.reserve(elements.size());
         for (size_t i = 0; i < elements.size(); ++i)
         {
+            /// Before MongoDB 8.0, `null` in `$nin` also excludes BSON `undefined`, which the reader
+            /// converts to the string 'undefined'. Leave `NULL` handling to the local `NOT IN`.
+            if (func_name == "$nin" && elements[i].isNull() && isString(removeNullable(column_type)))
+                continue;
+
             const DataTypePtr element_type = listMemberType(const_type, i);
             elements[i] = setMemberValue(elements[i], element_type);
 

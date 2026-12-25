@@ -1485,6 +1485,7 @@ def test_where_unary_predicates(mongo_reader_table):
         ("v != ''", "2\n3\n6\n"),
         ("isNull(w)", "3\n4\n5\n"),
         ("isNotNull(w)", "1\n2\n6\n"),
+        ("w NOT IN ('x'::Nullable(String), NULL::Nullable(String))", "1\n6\n"),
         ("empty(a)", "2\n4\n5\n6\n"),
         ("notEmpty(a)", "1\n3\n"),
     ):
