@@ -20,7 +20,8 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED;
 }
 
-void ExchangeConnections::addConnection(const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket)
+void ExchangeConnections::addConnection(
+    const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket, UInt64 protocol_version)
 {
     LOG_TRACE(log, "Adding connection for query id {} exchange stream {}", query_id, exchange_stream_id);
 
@@ -57,7 +58,7 @@ void ExchangeConnections::addConnection(const String & query_id, const String & 
     }
 
     /// Deliver the socket: wakes a consumer that is already waiting, or stays ready until one takes it.
-    slot.future->setSocket(socket);
+    slot.future->setSocket(socket, protocol_version);
     slot.socket_delivered = true;
 }
 
@@ -127,7 +128,9 @@ void ExchangeConnections::cleanupQuery(const String & query_id)
         {
             if (it->first.first == query_id)
             {
-                to_cancel.push_back(it->second.future);
+                /// A delivered socket already completed the future. Constructing an Exception counts it in system.errors.
+                if (!it->second.socket_delivered)
+                    to_cancel.push_back(it->second.future);
                 it = pending_connections.erase(it);
             }
             else
@@ -142,7 +145,6 @@ void ExchangeConnections::cleanupQuery(const String & query_id)
 
     auto exception = std::make_exception_ptr(
         Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Exchange connection cancelled, query id {}", query_id));
-    /// `cancel` is a no-op if the connection already paired (`FutureConnection` completes at most once).
     for (auto & future : to_cancel)
         future->cancel(exception);
 }
@@ -170,7 +172,9 @@ void ExchangeConnections::removePendingStreams(const String & query_id, const st
             const auto key = std::make_pair(query_id, exchange_stream_id);
             if (auto it = pending_connections.find(key); it != pending_connections.end())
             {
-                to_cancel.push_back(it->second.future);
+                /// A delivered socket already completed the future. Constructing an Exception counts it in system.errors.
+                if (!it->second.socket_delivered)
+                    to_cancel.push_back(it->second.future);
                 pending_connections.erase(it);
             }
             /// Tombstone the stream so a connection arriving after this task finished is rejected
@@ -186,7 +190,6 @@ void ExchangeConnections::removePendingStreams(const String & query_id, const st
 
     auto exception = std::make_exception_ptr(
         Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Exchange connection cancelled, query id {}", query_id));
-    /// `cancel` is a no-op if the connection already paired (`FutureConnection` completes at most once).
     for (auto & future : to_cancel)
         future->cancel(exception);
 }
