@@ -69,6 +69,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueSuccessfulCommits;
     extern const Event ObjectStorageQueueUnsuccessfulCommits;
     extern const Event ObjectStorageQueueInsertIterations;
+    extern const Event ObjectStorageQueueIteratorInvalidations;
     extern const Event ObjectStorageQueueProcessedRows;
     extern const Event ObjectStorageQueueRemoveObjectFailures;
     extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
@@ -337,7 +338,7 @@ namespace
 
 StorageObjectStorageQueue::StorageObjectStorageQueue(
     std::unique_ptr<ObjectStorageQueueSettings> queue_settings_,
-    const StorageObjectStorageConfigurationPtr configuration_,
+    const StorageObjectStorageConfigurationPtr & configuration_,
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
@@ -385,7 +386,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_rows_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_rows_for_materialized_views])
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , format_settings_changes(std::move(format_settings_changes_))
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
@@ -1306,6 +1307,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         const auto transaction_start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
+        /// In ordered mode a file which was not committed as processed must be retried before
+        /// any newer file is committed, so do not continue with the files listed after it.
+        const bool is_ordered = metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED;
+        bool has_files_for_retry = is_ordered;
+        SCOPE_EXIT({
+            if (has_files_for_retry)
+            {
+                file_iterator->invalidate();
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
+            }
+        });
+
         try
         {
             std::atomic_bool cancelled_mid_insert = false;
@@ -1345,6 +1358,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
+                has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1380,6 +1394,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
