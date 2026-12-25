@@ -348,305 +348,134 @@ void registerInputFormatMCAPMetadata(FormatFactory & factory)
 
 ## Description {#description}
 
-The `MCAPMetadata` format reads the metadata of an [MCAP](https://mcap.dev)
-file and produces one row per file. MCAP is a container file format for
-timestamped messages. It is used to record the data of robots, for example by
-ROS 2 and by Foxglove.
+The `MCAPMetadata` format reads the metadata of [MCAP](https://mcap.dev) files and returns one row per file.
+MCAP is a container for timestamped messages. ROS 2 and Foxglove use it to record the data of robots.
 
-The format does not read the messages. An MCAP file can end with a *summary
-section*, where the writer puts a copy of the channels and of the schemas, the
-statistics of the messages, and an index of the chunks, of the attachments and
-of the metadata records. The format reads this section, so its cost does not
-depend on the size of the file. The last 256 KiB of a file usually hold the
-whole section, and then it takes one read.
+Use the format to see what a recording contains, or to build a catalog of the recordings in a bucket.
+The format does not read the messages. The metadata comes from the summary section at the end of a file, so even a very large file usually takes only a few small requests.
 
-This makes it possible to keep a catalog of the files of an object storage in
-a table, and to find the files that have the messages of a topic for a time
-range without a request to every file, see [Example usage](#example-usage).
+The summary section is optional. If a file has no summary section, or has only a part of it, the missing counts and times are `NULL` and the missing arrays are empty.
 
-The `chunks` column has the place of every chunk in the file. With it, a program
-that reads the recordings directly from the storage requests only the chunks that
-it needs. The index of the chunks is most of the summary section of a long
-recording: it takes tens of megabytes for a recording of tens of thousands of
-chunks. A query that does not use the column does not read it, if the file has
-the offsets of the groups of its summary section, as the files of the common
-writers do.
+A damaged file causes an exception, which stops a query that reads many files. An [S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks such a file as `Failed` and loads the other files.
 
-<Note>
-The summary section and every part of it are optional. The format returns only
-what the summary section has. The counts and the times are `NULL` if it has no
-statistics, and an array is empty if it has no records of that kind. The format
-does not scan the file to find the rest.
-</Note>
-
-<Note>
-A file that ends before its Footer record, for example a recording that was
-interrupted, is an error. With the setting
-`input_format_mcap_allow_truncated_file` such a file gives a row with `NULL`
-counts and times and empty arrays.
-</Note>
-
-<Note>
-A damaged file is an error, for example a recording that has only zero bytes
-after a loss of power. The error stops a query that reads many files. An
-[S3Queue](/reference/engines/table-engines/integrations/s3queue) table marks
-such a file as `Failed` in
-[system.s3queue_metadata_cache](/reference/system-tables/s3queue_metadata_cache)
-and loads the other files.
-</Note>
-
-<Note>
-The input must have a known size and support seek, for example a file, an
-object of an object storage, or a URL of a server that supports range requests.
-The `profile` and `library` columns take one more read at the start of the
-file, and the `metadata` column takes one read per metadata record. A query
-that does not use these columns does not make these reads.
-</Note>
+The input must support seek, for example a local file, an object in an object storage, or a URL of a server that supports range requests. A pipe and a compressed file, such as `.mcap.gz`, are not supported.
 
 ## Columns {#columns}
 
-| Column | Type | Description |
-|--------|------|-------------|
-| `profile` | `String` | Profile of the file, for example `ros2`. It names the conventions that the writer follows for the encodings of messages and of schemas |
-| `library` | `String` | Name and version of the program that wrote the file |
-| `num_messages` | `Nullable(UInt64)` | Number of messages in the file |
-| `num_chunks` | `Nullable(UInt32)` | Number of chunks in the file |
-| `message_start_time` | `Nullable(DateTime64(9))` | The earliest `log_time` of a message, which is the time when the message was recorded. `NULL` if the file has no messages |
-| `message_end_time` | `Nullable(DateTime64(9))` | The latest `log_time` of a message |
-| `schemas` | `Array(Tuple(...))` | Schemas. A schema describes the structure of the messages of a channel |
-| `channels` | `Array(Tuple(...))` | Channels. A channel is a stream of messages with a name, which is its topic |
-| `chunks` | `Array(Tuple(...))` | Chunks. A chunk is a block of messages, which is usually compressed |
-| `attachments` | `Array(Tuple(...))` | Attachments. An attachment is a file that the writer put into the MCAP file, for example a calibration |
-| `metadata` | `Array(Tuple(...))` | Metadata records. A metadata record is a named set of key-value pairs, for example the identifier of the robot and the version of its software |
+- `profile` (`String`) - conventions that the writer follows, for example `ros2`
+- `library` (`String`) - name and version of the library that wrote the file
+- `num_messages` (`Nullable(UInt64)`) - number of messages
+- `num_chunks` (`Nullable(UInt32)`) - number of chunks
+- `message_start_time`, `message_end_time` (`Nullable(DateTime64(9))`) - time when the first and the last message were recorded, `NULL` if there are no messages
+- `schemas` - types of the messages:
+  - `id` (`UInt16`) - identifier of the schema in the file
+  - `name` (`String`) - for example `sensor_msgs/msg/Imu`
+  - `encoding` (`String`) - encoding of `data`, for example `ros2msg`, `protobuf` or `jsonschema`
+  - `data` (`String`) - the schema itself
+- `channels` - streams of messages:
+  - `id` (`UInt16`) - identifier of the channel in the file
+  - `topic` (`String`) - for example `/imu/data`
+  - `schema_id` (`UInt16`) - identifier of the schema of the messages, `0` if they have no schema
+  - `schema_name` (`String`) - name of that schema
+  - `message_encoding` (`String`) - for example `cdr` (ROS 2), `protobuf` or `json`
+  - `metadata` (`Map(String, String)`) - key-value pairs that the writer added to the channel
+  - `num_messages` (`Nullable(UInt64)`) - number of messages, `NULL` if the writer did not count them for each channel
+- `chunks` - blocks of messages, usually compressed. A program can use their places to download only a part of a recording. They are most of the metadata of a long recording, so select this column only if you need it:
+  - `message_start_time`, `message_end_time` (`DateTime64(9)`) - time when the first and the last message of the chunk were recorded
+  - `offset`, `length` (`UInt64`) - place of the chunk in the file, in bytes
+  - `compression` (`String`) - `zstd`, `lz4`, or empty for no compression
+  - `compressed_size`, `uncompressed_size` (`UInt64`) - size of the content of the chunk, in bytes
+  - `channel_ids` (`Array(UInt16)`) - channels that can have messages in the chunk, empty if the writer did not list them
+- `attachments` - files inside the recording, for example a calibration:
+  - `name`, `media_type` (`String`) - for example `calibration.yaml` and `text/plain`
+  - `log_time` (`DateTime64(9)`) - time when the attachment was recorded
+  - `data_size` (`UInt64`) - size of the attachment, in bytes
+  - `offset`, `length` (`UInt64`) - place of the attachment record in the file, in bytes
+- `metadata` - named sets of key-value pairs, for example the robot and the version of its software:
+  - `name` (`String`)
+  - `metadata` (`Map(String, String)`)
 
-An MCAP file stores a time as the number of nanoseconds since an epoch that the
-writer chooses. It is usually the Unix epoch, and the time columns show it as
-such.
-
-The elements of `schemas`:
-
-| Element | Type | Description |
-|---------|------|-------------|
-| `id` | `UInt16` | Identifier of the schema in the file |
-| `name` | `String` | Name of the schema, for example `sensor_msgs/msg/Image` |
-| `encoding` | `String` | Encoding of `data`, for example `ros2msg`, `protobuf` or `jsonschema` |
-| `data` | `String` | The schema itself |
-
-The elements of `channels`:
-
-| Element | Type | Description |
-|---------|------|-------------|
-| `id` | `UInt16` | Identifier of the channel in the file |
-| `topic` | `String` | Topic of the channel, for example `/camera/image` |
-| `schema_id` | `UInt16` | Identifier of the schema of the messages. `0` if the channel has no schema |
-| `schema_name` | `String` | Name of the schema, which is the type of the messages, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema or the summary section does not have it |
-| `message_encoding` | `String` | Encoding of the messages, for example `cdr` (ROS 2), `json` or `protobuf` |
-| `metadata` | `Map(String, String)` | Metadata of the channel that the writer added |
-| `num_messages` | `Nullable(UInt64)` | Number of messages of the channel. `NULL` if the writer did not count the messages of each channel |
-
-The elements of `chunks`:
-
-| Element | Type | Description |
-|---------|------|-------------|
-| `message_start_time` | `DateTime64(9)` | The earliest `log_time` of a message in the chunk |
-| `message_end_time` | `DateTime64(9)` | The latest `log_time` of a message in the chunk |
-| `offset` | `UInt64` | Offset of the chunk record from the start of the file, in bytes |
-| `length` | `UInt64` | Length of the chunk record in the file, in bytes |
-| `compression` | `String` | Compression of the chunk: `zstd`, `lz4`, or an empty string for no compression |
-| `compressed_size` | `UInt64` | Size of the messages of the chunk in the file, in bytes |
-| `uncompressed_size` | `UInt64` | Size of the messages of the chunk after decompression, in bytes |
-| `channel_ids` | `Array(UInt16)` | Identifiers of the channels that have a message index for the chunk. A channel that is not in the list has no messages in the chunk, and some writers list every channel of the file. Empty if the writer did not write message indexes |
-
-The elements of `attachments`:
-
-| Element | Type | Description |
-|---------|------|-------------|
-| `name` | `String` | Name of the attachment, for example `calibration.yaml` |
-| `media_type` | `String` | Media type of the attachment, for example `text/plain` |
-| `log_time` | `DateTime64(9)` | Time when the attachment was recorded |
-| `data_size` | `UInt64` | Size of the attachment, in bytes |
-| `offset` | `UInt64` | Offset of the attachment record from the start of the file, in bytes |
-| `length` | `UInt64` | Length of the attachment record in the file, in bytes |
-
-The elements of `metadata`:
-
-| Element | Type | Description |
-|---------|------|-------------|
-| `name` | `String` | Name of the metadata record |
-| `metadata` | `Map(String, String)` | Key-value pairs of the metadata record |
+MCAP stores a time as a number of nanoseconds and leaves the epoch to the writer. The format assumes the Unix epoch.
 
 ## Example usage {#example-usage}
 
-List the channels of a file:
+List the topics of a recording:
 
 ```sql title="Query"
-SELECT
-    channel.topic AS topic,
-    channel.schema_name AS schema_name,
-    channel.message_encoding AS message_encoding,
-    channel.num_messages AS num_messages
+SELECT channel.topic AS topic, channel.schema_name AS schema_name, channel.num_messages AS num_messages
 FROM file('recording.mcap', MCAPMetadata)
 ARRAY JOIN channels AS channel
 ```
 
 ```text title="Response"
-┌─topic─┬─schema_name─────────────┬─message_encoding─┬─num_messages─┐
-│ /imu  │ Imu                     │ json             │           10 │
-│ /pose │ geometry_msgs/msg/Point │ cdr              │           10 │
-│ /log  │                         │ json             │           10 │
-└───────┴─────────────────────────┴──────────────────┴──────────────┘
+┌─topic───────────────┬─schema_name────────────┬─num_messages─┐
+│ /camera/front/image │ sensor_msgs/msg/Image  │        18000 │
+│ /imu/data           │ sensor_msgs/msg/Imu    │        60000 │
+│ /tf                 │ tf2_msgs/msg/TFMessage │        30000 │
+└─────────────────────┴────────────────────────┴──────────────┘
 ```
 
-Read the statistics and the metadata records of a file:
-
-```sql title="Query"
-SELECT library, num_messages, num_chunks, message_start_time, message_end_time, metadata
-FROM file('recording.mcap', MCAPMetadata)
-FORMAT Vertical
-```
-
-```text title="Response"
-Row 1:
-──────
-library:            clickhouse-test
-num_messages:       30
-num_chunks:         7
-message_start_time: 2026-01-01 00:00:00.000000000
-message_end_time:   2026-01-01 00:00:00.029000000
-metadata:           [('robot',{'name':'r2','site':'lab'})]
-```
-
-Keep a catalog of files in a table, with a row for each topic of a file:
+Build a catalog of the recordings in a bucket, with one row for each topic of a file. `LEFT ARRAY JOIN` keeps the files without topics. The query mostly waits for the storage, so for thousands of files use more threads than CPU cores:
 
 ```sql title="Query"
 CREATE TABLE recordings
-(
-    path String,
-    size UInt64,
-    topic LowCardinality(String),
-    schema_name LowCardinality(String),
-    start_time DateTime64(9),
-    end_time DateTime64(9),
-    num_messages Nullable(UInt64)
-)
 ENGINE = MergeTree
-ORDER BY (topic, start_time);
-
-INSERT INTO recordings
-SELECT _path, _size, channel.topic, channel.schema_name, message_start_time, message_end_time, channel.num_messages
-FROM
-(
-    SELECT _path, _size, message_start_time, message_end_time, channels
-    FROM file('recordings/*.mcap', MCAPMetadata)
-)
+ORDER BY (schema_name, topic)
+AS SELECT
+    _path AS path,
+    channel.topic AS topic,
+    channel.schema_name AS schema_name,
+    channel.num_messages AS num_messages,
+    message_start_time AS start_time,
+    message_end_time AS end_time
+FROM s3('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', MCAPMetadata)
 LEFT ARRAY JOIN channels AS channel
-SETTINGS input_format_mcap_allow_truncated_file = 1;
+SETTINGS max_threads = 128
 ```
 
-`LEFT ARRAY JOIN` keeps the files without channels in their summary section, such
-as a recording that was interrupted. Such a file has one row with an empty topic,
-and its `num_messages` is `NULL`.
-
-A query reads `max_threads` files at the same time. If it reads thousands of
-files from an object storage, it mostly waits for the storage, so it is faster
-with more threads than CPU cores, for example with `max_threads = 128`. The
-setting `max_threads_min_free_memory_per_thread` can lower this number.
-
-Different robots often have different topics for the same kind of data, but the
-types of the messages are usually standard. For example, the condition
-`schema_name = 'sensor_msgs/msg/Imu'` finds the data of IMU sensors under any topic.
-
-Find the files that have the messages of a topic for a time range:
+Find the recordings of a time range that have IMU data. The names of the topics differ between robots, but the names of the schemas are usually standard:
 
 ```sql title="Query"
-SELECT basename(path) AS file, num_messages
+SELECT path, topic, num_messages
 FROM recordings
-WHERE topic = '/log' AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
+WHERE schema_name = 'sensor_msgs/msg/Imu' AND start_time < '2026-12-01 09:40:00' AND end_time >= '2026-12-01 09:35:00'
 ```
 
 ```text title="Response"
-┌─file───────────┬─num_messages─┐
-│ recording.mcap │           10 │
-└────────────────┴──────────────┘
+┌─path───────────────────────────┬─topic─────┬─num_messages─┐
+│ bucket/recordings/drive_1.mcap │ /imu/data │        60000 │
+└────────────────────────────────┴───────────┴──────────────┘
 ```
 
-Keep the places of the chunks in a table. A chunk without message indexes does not
-name its channels, so it gets all the topics of the file:
-
-```sql title="Query"
-CREATE TABLE recording_chunks
-(
-    path String,
-    topics Array(LowCardinality(String)),
-    start_time DateTime64(9),
-    end_time DateTime64(9),
-    offset UInt64,
-    length UInt64
-)
-ENGINE = MergeTree
-ORDER BY (path, start_time);
-
-INSERT INTO recording_chunks
-SELECT
-    _path,
-    arrayMap(c -> c.topic, arrayFilter(c -> empty(chunk.channel_ids) OR has(chunk.channel_ids, c.id), channels)),
-    chunk.message_start_time,
-    chunk.message_end_time,
-    chunk.offset,
-    chunk.length
-FROM
-(
-    SELECT _path, channels, chunks
-    FROM file('recordings/*.mcap', MCAPMetadata)
-)
-ARRAY JOIN chunks AS chunk
-SETTINGS input_format_mcap_allow_truncated_file = 1;
-```
-
-Find the parts of the files that can have the messages of a topic for a time range:
-
-```sql title="Query"
-SELECT basename(path) AS file, offset, length
-FROM recording_chunks
-WHERE has(topics, '/log') AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
-ORDER BY path, offset
-```
-
-```text title="Response"
-┌─file───────────┬─offset─┬─length─┐
-│ recording.mcap │   1598 │    214 │
-│ recording.mcap │   1937 │    225 │
-└────────────────┴────────┴────────┘
-```
-
-Keep the catalog up to date. A table of the `S3Queue` engine finds the new
-files of a bucket, and a materialized view puts their metadata into the
-`recordings` table. The `_path` column of the `s3` table function starts with the
-name of the bucket and the `_path` column of an `S3Queue` table does not, so the
-view adds the name:
+To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
 
 ```sql title="Query"
 CREATE TABLE recordings_queue
 (
-    message_start_time DateTime64(9),
-    message_end_time DateTime64(9),
-    channels Array(Tuple(topic String, schema_name String, num_messages Nullable(UInt64)))
+    channels Array(Tuple(topic String, schema_name String, num_messages Nullable(UInt64))),
+    message_start_time Nullable(DateTime64(9)),
+    message_end_time Nullable(DateTime64(9))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
-SETTINGS mode = 'unordered', input_format_mcap_allow_truncated_file = 1;
+SETTINGS mode = 'unordered';
 
 CREATE MATERIALIZED VIEW recordings_view TO recordings AS
 SELECT
     concat('bucket/', _path) AS path,
-    _size AS size,
     channel.topic AS topic,
     channel.schema_name AS schema_name,
+    channel.num_messages AS num_messages,
     message_start_time AS start_time,
-    message_end_time AS end_time,
-    channel.num_messages AS num_messages
+    message_end_time AS end_time
 FROM recordings_queue
 LEFT ARRAY JOIN channels AS channel;
 ```
+
+## Format settings {#format-settings}
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its counts and times are `NULL` and its arrays are empty. If the setting is disabled, such a file causes an exception. | `false` |
 )DOCS_MD"});
 }
 
