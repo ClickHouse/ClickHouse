@@ -1,39 +1,39 @@
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-read the tables it resolved
-0
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
+query-based, dropped: read the tables it resolved
+plan-based, dropped: read the tables it resolved
+query-based, exchanged: read the tables it resolved
+query-based, JOIN: read the tables it resolved
+query-based, IN: read the tables it resolved
+query-based, JOIN in a subquery: read the tables it resolved
+custom key, IN: read the tables it resolved
+plan-based, Set, local plan 0: read the tables it resolved
+plan-based, Set, local plan 1: read the tables it resolved
+plan-based, nested Set: read the tables it resolved
+plan-based, Alias of a Set: read the tables it resolved
+query-based, timeSeriesSamples: read the tables it resolved
+query-based, refreshed: read the tables it resolved
+plan-based, refreshed: read the tables it resolved
+swap: query-based, dropped	local
+swap: plan-based, dropped	local
+swap: query-based, exchanged	local
+swap: query-based, JOIN	local
+swap: query-based, IN	local
+swap: query-based, JOIN in a subquery	local
+swap: custom key, IN	local
+swap: plan-based, Set, local plan 0	local
+swap: plan-based, Set, local plan 1	local
+swap: plan-based, nested Set	local
+swap: plan-based, Alias of a Set	local
+swap: query-based, timeSeriesSamples	local
+swap: query-based, refreshed	local
+swap: plan-based, refreshed	local
+no swap: query-based	parallel replicas
+no swap: plan-based	parallel replicas
+no swap: query-based, JOIN	parallel replicas
+no swap: query-based, IN	parallel replicas
+no swap: custom key, IN	parallel replicas
+no swap: plan-based, Set	parallel replicas
+no swap: plan-based, nested Set	parallel replicas
+no swap: plan-based, Alias of a Set	parallel replicas
+no swap: query-based, timeSeriesSamples	parallel replicas
+no swap: query-based, timeSeriesSamples in a subquery	parallel replicas
+no swap: query-based, target of the view	parallel replicas
