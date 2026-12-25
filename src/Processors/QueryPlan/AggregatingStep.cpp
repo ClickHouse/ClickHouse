@@ -20,6 +20,7 @@
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -1842,6 +1843,26 @@ QueryPlanStepPtr AggregatingStep::clone() const
     step->uniq_exact_in_order_disjoint_streams = uniq_exact_in_order_disjoint_streams;
     step->order_decided_before_projections = order_decided_before_projections;
     return step;
+}
+
+Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const
+{
+    /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
+    const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
+    if (!final || !can_have_buckets)
+        return groups;
+
+    /// Each thread has its own hash table. In the worst case, no group is in two of them.
+    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.max_threads, 1));
+    if (!params.reachesTwoLevelThreshold(
+            QueryPlanOptimizations::toUInt64Saturating(groups_of_table),
+            QueryPlanOptimizations::toUInt64Saturating(groups * bytes_per_group)))
+        return groups;
+
+    constexpr Float64 buckets = 256;
+    if (!params.selectsBestGroups(QueryPlanOptimizations::toUInt64Saturating(groups / buckets)))
+        return groups;
+    return std::min(groups, buckets * Float64(std::max(params.bucket_top_k, params.result_bucket_top_k)));
 }
 
 void AggregatingStep::setFinal(bool new_value)
