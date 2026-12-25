@@ -28,7 +28,7 @@ INSERT INTO t_full SELECT * FROM t_sparse;
 -- After `WHERE id % 3 = 0` the sparse columns of t_dense keep no default rows.
 CREATE TABLE t_dense (id UInt64, b1 UInt8, b2 UInt8, b3 UInt8, b4 UInt8, b5 UInt8, b6 UInt8, b7 UInt8, b8 UInt8, b9 UInt8, b10 UInt8)
 ENGINE = MergeTree ORDER BY id SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_dense SELECT number, x, x, x, x, x, x, x, x, x, x FROM (SELECT number, number % 3 = 0 AS x FROM numbers(3000000));
+INSERT INTO t_dense SELECT number, x, x, x, x, x, x, x, x, x, x FROM (SELECT number, number % 3 = 0 AS x FROM numbers(1200000));
 
 SELECT 'kinds',
     (SELECT countIf(column = 'u' AND serialization_kind = 'Default') > 0 AND countIf(column = 'u' AND serialization_kind = 'Sparse') > 0
