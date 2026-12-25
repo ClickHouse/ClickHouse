@@ -95,3 +95,8 @@ SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT c FROM 
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT c FROM folded_condition WHERE if(c = 2 AND c = 3, 'a', 'x') = 'a' SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0)
 WHERE explain ILIKE '%WHERE equals(if(0,%';
 1
+-- So a source without an index is not read.
+SELECT count() FROM numbers(100000000) WHERE if(number = 2 AND number = 3, 1, 0) SETTINGS max_rows_to_read = 1000;
+0
+SELECT count() FROM numbers(100000000) WHERE if(number = 2 AND number = 3, 1, 0) SETTINGS max_rows_to_read = 1000, optimize_if_transform_const_strings_to_lowcardinality = 0;
+0
