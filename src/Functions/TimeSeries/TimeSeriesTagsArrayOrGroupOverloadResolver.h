@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
@@ -34,7 +35,7 @@ public:
 
     explicit TimeSeriesTagsArrayOrGroupOverloadResolver(ContextPtr context)
         : function_with_tags_array(std::make_shared<Function>(/* has_group_argument = */ false))
-        , query_context(context->hasQueryContext() ? context->getQueryContext() : nullptr)
+        , context_in_query(context->hasQueryContext() ? context : nullptr)
     {
     }
 
@@ -72,11 +73,11 @@ private:
         if (!hasGroupArgument(arguments))
             return function_with_tags_array;
 
-        auto context = query_context.lock();
-        if (!context)
+        auto context = context_in_query.lock();
+        if (!context || !context->hasQueryContext())
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be used with a group of tags only in a query", name);
 
-        return std::make_shared<Function>(/* has_group_argument = */ true, context->getTimeSeriesTagsCollector());
+        return std::make_shared<Function>(/* has_group_argument = */ true, TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context));
     }
 
     [[nodiscard]] static bool hasGroupArgument(const ColumnsWithTypeAndName & arguments)
@@ -92,8 +93,8 @@ private:
 
     /// The tags collector is stored in the query context. It's taken only for a function accepting a group,
     /// so a query passing only the tags themselves gets no tags collector.
-    /// Empty if there is no query context.
-    const ContextWeakMutablePtr query_context;
+    /// The context the function was created with, empty if there is no query context.
+    const ContextWeakPtr context_in_query;
 };
 
 }
