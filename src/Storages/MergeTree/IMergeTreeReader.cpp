@@ -36,6 +36,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Databases/enableAllExperimentalSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -480,17 +482,24 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
 
 ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const
 {
-    /// The values are not passed to the analysis, because constants among them would be folded into the expressions.
-    Block header = input.cloneWithoutColumns();
-
-    if (missing_defaults_actions)
+    WriteBufferFromOwnString structure;
+    auto write_column = [&](const auto & column)
     {
-        chassert(blocksHaveEqualStructure(missing_defaults_actions->input_header, header));
-        return missing_defaults_actions->actions;
-    }
+        writeStringBinary(column.name, structure);
+        writeStringBinary(column.type->getName(), structure);
+    };
 
-    MissingDefaultsActions result{.input_header = header, .actions = nullptr};
+    writeVarUInt(input.columns(), structure);
+    std::ranges::for_each(input, write_column);
+    std::ranges::for_each(requested_columns, write_column);
 
+    const String & key = structure.str();
+    auto it = missing_defaults_actions.find(key);
+    if (it != missing_defaults_actions.end())
+        return it->second;
+
+    /// The values are not passed, because constants among them would be folded into the expressions.
+    Block header = input.cloneWithoutColumns();
     /// The analysis does not accept an empty list of columns. It drops the unused ones, so the expressions do not require the dummy.
     if (header.empty())
         addDummyColumnWithRowCount(header, 0);
@@ -498,14 +507,15 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
     auto context_copy = createContextForDefaultExpressions();
     auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
 
+    ExpressionActionsPtr actions;
     if (dag)
     {
         dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-        result.actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
+        actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
     }
 
-    missing_defaults_actions = std::move(result);
-    return missing_defaults_actions->actions;
+    missing_defaults_actions.emplace(key, actions);
+    return actions;
 }
 
 void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
