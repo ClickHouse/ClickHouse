@@ -89,14 +89,14 @@ public:
     static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
 
     /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER changes or removes the `DEFAULT` of its
-    /// column `id`, or clears, drops or renames a column which identifies a time series: the stored identifiers were calculated
-    /// with that expression from these columns.
+    /// column `id`, or clears, drops, renames, recalculates or changes the type of a column which identifies a time series:
+    /// the stored identifiers were calculated with that expression from these columns.
     static void checkAlterOfInnerTableIsPossible(
         const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
 
-    /// The same for mutations: throws if they update or materialize a column which identifies a time series.
+    /// The same for mutations: throws if they update, materialize or recalculate a column which identifies a time series.
     static void checkMutationOfInnerTableIsPossible(
-        const StorageID & table_id, const MutationCommands & commands, const ContextPtr & local_context);
+        const StoragePtr & table, const MutationCommands & commands, const ContextPtr & local_context);
 
     void readImpl(
         QueryPlan & query_plan,

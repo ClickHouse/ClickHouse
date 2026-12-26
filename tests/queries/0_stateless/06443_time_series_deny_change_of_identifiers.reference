@@ -33,12 +33,16 @@ CLEAR COLUMN b: refused
 CLEAR COLUMN b IN PARTITION ID '202601': refused
 DROP COLUMN b, ADD COLUMN b String: refused
 RENAME COLUMN b TO c: refused
+MODIFY COLUMN b FixedString(16): refused
+MODIFY COLUMN b LowCardinality(Nullable(String)): refused
 1	m	{'__name__':'m','a':'1','b':'2'}	2	0
 UPDATE extra = 1 WHERE 1: accepted
 1	m	{'__name__':'m','a':'1','b':'2'}	2	1
 CLEAR COLUMN extra: accepted
 DROP COLUMN extra: accepted
 DELETE WHERE 0: accepted
+MODIFY COLUMN b LowCardinality(String): accepted
+MODIFY COLUMN tags Map(String, String): accepted
 -- id is not in the sorting key
 MODIFY COLUMN id UInt64 ALIAS cityHash64(tags): refused, same
 MODIFY COLUMN id UInt64 EPHEMERAL: refused, same
@@ -47,6 +51,15 @@ CLEAR COLUMN id: refused, same
 DROP COLUMN id: refused, same
 UPDATE id = 1 WHERE 1: refused
 MATERIALIZE COLUMN id: refused
+MODIFY COLUMN id UInt32: refused, same
+MODIFY COLUMN id UInt32 DEFAULT sipHash64(tags): refused, same
+DROP INDEX tags_idx: accepted
+MODIFY COLUMN tags Map(LowCardinality(String), FixedString(16)): refused
+-- a label is calculated from another column
+UPDATE extra = 'z' WHERE 1: refused
+CLEAR COLUMN extra: refused
+UPDATE other = 1 WHERE 1: accepted
+CLEAR COLUMN other: accepted
 -- lightweight updates
 ADD COLUMN extra UInt8: accepted
 UPDATE ... SET tags = map(): refused

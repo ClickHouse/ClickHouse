@@ -13,7 +13,7 @@ ordinary_db="$CLICKHOUSE_DATABASE_2"
 
 function query()
 {
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&allow_experimental_time_series_table=1&allow_deprecated_database_ordinary=1&mutations_sync=2&ignore_drop_queries_probability=0" --data-binary "$1"
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&allow_experimental_time_series_table=1&allow_deprecated_database_ordinary=1&mutations_sync=2&alter_update_mode=heavy&ignore_drop_queries_probability=0" --data-binary "$1"
 }
 
 # inner_tags <database>: the name of the only inner tags table of the database
@@ -125,12 +125,16 @@ mutate "$db" "$tags" "CLEAR COLUMN b"
 mutate "$db" "$tags" "CLEAR COLUMN b IN PARTITION ID '202601'"
 mutate "$db" "$tags" "DROP COLUMN b, ADD COLUMN b String"
 mutate "$db" "$tags" "RENAME COLUMN b TO c"
+mutate "$db" "$tags" "MODIFY COLUMN b FixedString(16)"
+mutate "$db" "$tags" "MODIFY COLUMN b LowCardinality(Nullable(String))"
 query "SELECT id = sipHash64(tags), metric_name, tags, b, extra FROM $db.\`$tags\`"
 mutate "$db" "$tags" "UPDATE extra = 1 WHERE 1"
 query "SELECT id = sipHash64(tags), metric_name, tags, b, extra FROM $db.\`$tags\`"
 mutate "$db" "$tags" "CLEAR COLUMN extra"
 mutate "$db" "$tags" "DROP COLUMN extra"
 mutate "$db" "$tags" "DELETE WHERE 0"
+mutate "$db" "$tags" "MODIFY COLUMN b LowCardinality(String)"
+mutate "$db" "$tags" "MODIFY COLUMN tags Map(String, String)"
 query "DROP TABLE $db.ts SYNC"
 
 echo "-- id is not in the sorting key"
@@ -143,6 +147,20 @@ alter "$db" "$tags" "CLEAR COLUMN id"
 alter "$db" "$tags" "DROP COLUMN id"
 mutate "$db" "$tags" "UPDATE id = 1 WHERE 1"
 mutate "$db" "$tags" "MATERIALIZE COLUMN id"
+alter "$db" "$tags" "MODIFY COLUMN id UInt32"
+alter "$db" "$tags" "MODIFY COLUMN id UInt32 DEFAULT sipHash64(tags)"
+# The engine refuses to change the type of a column with an index.
+mutate "$db" "$tags" "DROP INDEX tags_idx"
+mutate "$db" "$tags" "MODIFY COLUMN tags Map(LowCardinality(String), FixedString(16))"
+query "DROP TABLE $db.ts SYNC"
+
+echo "-- a label is calculated from another column"
+query "CREATE TABLE $db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'b': 'b'} TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(b, tags), extra String, other UInt8, b String MATERIALIZED extra)"
+tags=$(inner_tags "$db")
+mutate "$db" "$tags" "UPDATE extra = 'z' WHERE 1"
+mutate "$db" "$tags" "CLEAR COLUMN extra"
+mutate "$db" "$tags" "UPDATE other = 1 WHERE 1"
+mutate "$db" "$tags" "CLEAR COLUMN other"
 query "DROP TABLE $db.ts SYNC"
 
 echo "-- lightweight updates"

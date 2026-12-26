@@ -12,6 +12,7 @@
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTDropQuery.h>
@@ -140,6 +141,19 @@ namespace
             && (setting_name != "tags_deduplication_cache_expiration_seconds"))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Setting '{}' of storage {} cannot be changed after the table is created", setting_name, storage_name);
+    }
+
+    /// Finds a column of `identifying_columns` whose stored values are changed by a mutation of `changed_columns`,
+    /// directly or because a mutation recalculates the MATERIALIZED columns which read a changed column.
+    std::optional<String> findChangedIdentifyingColumn(
+        const NameSet & identifying_columns, const NameSet & changed_columns, const MaterializedColumnDependencies & dependencies)
+    {
+        for (const auto & column_name : identifying_columns)
+        {
+            if (changed_columns.contains(column_name) || !dependencies.findColumnsToRecalculate(column_name, changed_columns).empty())
+                return column_name;
+        }
+        return std::nullopt;
     }
 
     /// Whether a target of the given kind is optional: the RecentSamples target is enabled by the `recent_samples_ttl_seconds`
@@ -715,18 +729,31 @@ void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
         return !(new_default == id_default);
     };
 
-    auto removes_identifying_column = [&](const AlterCommand & command)
+    /// `LowCardinality` doesn't change the values, and so it doesn't change their hashes.
+    auto changes_type_of_identifying_column = [&](const AlterCommand & command)
+    {
+        if (command.type != AlterCommand::MODIFY_COLUMN || !command.data_type || !identifying_columns->contains(command.column_name))
+            return false;
+        const auto * column = columns.tryGet(command.column_name);
+        return column && !recursiveRemoveLowCardinality(command.data_type)->equals(*recursiveRemoveLowCardinality(column->type));
+    };
+
+    const MaterializedColumnDependencies dependencies{columns, local_context};
+
+    auto find_removed_identifying_column = [&](const AlterCommand & command) -> std::optional<String>
     {
         if (command.type != AlterCommand::DROP_COLUMN && command.type != AlterCommand::RENAME_COLUMN)
-            return false;
+            return std::nullopt;
+        if (command.type == AlterCommand::DROP_COLUMN && command.clear)
+            return findChangedIdentifyingColumn(*identifying_columns, {command.column_name}, dependencies);
         if (identifying_columns->contains(command.column_name))
-            return true;
+            return command.column_name;
         if (command.type != AlterCommand::RENAME_COLUMN || !id_default.expression)
-            return false;
+            return std::nullopt;
         /// The new name of the column is written to the `DEFAULT` expression of `id`.
         IdentifierNameSet names;
         id_default.expression->collectIdentifierNames(names);
-        return names.contains(command.column_name);
+        return names.contains(command.column_name) ? std::make_optional(command.column_name) : std::nullopt;
     };
 
     for (const auto & command : commands)
@@ -739,16 +766,22 @@ void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
                 "Cannot change or remove the DEFAULT expression of column `id` of the inner tags table of a TimeSeries table: "
                 "the same time series would get another identifier");
 
-        if (removes_identifying_column(command))
+        if (changes_type_of_identifying_column(command))
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                "Cannot clear, drop or rename column {} of the inner tags table of a TimeSeries table: "
+                "Cannot change the type of column {} of the inner tags table of a TimeSeries table from {} to {}: "
+                "the same time series could get another identifier",
+                backQuote(command.column_name), columns.get(command.column_name).type->getName(), command.data_type->getName());
+
+        if (auto column_name = find_removed_identifying_column(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot clear, drop, rename or recalculate column {} of the inner tags table of a TimeSeries table: "
                 "the identifiers and the labels of the stored time series can't be changed",
-                backQuote(command.column_name));
+                backQuote(*column_name));
     }
 }
 
 void StorageTimeSeries::checkMutationOfInnerTableIsPossible(
-    const StorageID & table_id, const MutationCommands & commands, const ContextPtr & local_context)
+    const StoragePtr & table, const MutationCommands & commands, const ContextPtr & local_context)
 {
     /// A replica must apply what its initiator has already committed.
     if (isSecondaryDDLReplay(local_context))
@@ -763,18 +796,17 @@ void StorageTimeSeries::checkMutationOfInnerTableIsPossible(
     if (changed_columns.empty())
         return;
 
-    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table_id, local_context);
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table->getStorageID(), local_context);
     if (!identifying_columns)
         return;
 
-    for (const auto & column_name : changed_columns)
-    {
-        if (identifying_columns->contains(column_name))
-            throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
-                "Cannot update or materialize column {} of the inner tags table of a TimeSeries table: "
-                "the identifiers and the labels of the stored time series can't be changed",
-                backQuote(column_name));
-    }
+    const auto metadata_snapshot = table->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
+    const MaterializedColumnDependencies dependencies{metadata_snapshot->getColumns(), local_context};
+    if (auto column_name = findChangedIdentifyingColumn(*identifying_columns, changed_columns, dependencies))
+        throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
+            "Cannot update, materialize or recalculate column {} of the inner tags table of a TimeSeries table: "
+            "the identifiers and the labels of the stored time series can't be changed",
+            backQuote(*column_name));
 }
 
 
@@ -1850,11 +1882,12 @@ CREATE TABLE my_table ENGINE=TimeSeries
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))
 ```
 
-The identifiers can't be changed after the table is created.
 Since version 27.1, the following statements on the inner tags table are refused:
 
 - an `ALTER` which changes or removes the `DEFAULT` expression of the `id` column, because the same time series would get another identifier;
-- a statement which updates, materializes, clears, drops or renames `id`, `metric_name`, `tags`, or a column from the `tags_to_columns` setting.
+- an `ALTER` which changes the type of `id`, `metric_name`, `tags`, or a column from the `tags_to_columns` setting. Only `LowCardinality` can be added or removed;
+- a statement which clears, drops or renames one of these columns;
+- a statement which updates or materializes one of these columns. If one of them is `MATERIALIZED`, the columns from which it is calculated can't be updated or cleared either.
 
 The `id` column can be of any comparable non-Nullable type. The `id` types declared in the samples and tags inner tables must match.
 

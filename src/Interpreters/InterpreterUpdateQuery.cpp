@@ -246,7 +246,7 @@ BlockIO InterpreterUpdateQuery::execute()
 
     auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
-    StorageTimeSeries::checkMutationOfInnerTableIsPossible(table->getStorageID(), commands, getContext());
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(table, commands, getContext());
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());
