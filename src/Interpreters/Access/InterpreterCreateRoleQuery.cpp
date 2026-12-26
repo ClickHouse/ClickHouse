@@ -70,6 +70,9 @@ BlockIO InterpreterCreateRoleQuery::execute()
     if (settings_from_query && !query.attach)
         getContext()->checkSettingsConstraints(*settings_from_query, SettingSource::ROLE);
 
+    if (query.or_replace)
+        getContext()->checkSettingsConstraintsForRemoval(AccessEntityType::ROLE, names, query.storage_name);
+
     if (!query.cluster.empty())
         return executeDDLQueryOnCluster(updated_query_ptr, getContext());
 

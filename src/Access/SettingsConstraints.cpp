@@ -624,6 +624,36 @@ Field castValueOfSetting(const String & name, const Field & value)
         return SettingsT::castValueUtil(name, value);
 }
 
+/// Whether `name` has the same value in both, an absent value included.
+static bool hasSameValueOfSetting(const Settings & lhs, const Settings & rhs, const String & name)
+{
+    if (Settings::hasBuiltin(name))
+        return lhs.get(name) == rhs.get(name);
+    Field lhs_value;
+    Field rhs_value;
+    bool has_lhs = getCurrentValueOfSetting(lhs, name, lhs_value);
+    bool has_rhs = getCurrentValueOfSetting(rhs, name, rhs_value);
+    if (!has_lhs || !has_rhs)
+        return has_lhs == has_rhs;
+    /// A profile keeps a `merge_tree_` value as written, so `'8192'` and `8192` are the same value.
+    return castValueOfSetting<Settings>(name, lhs_value) == castValueOfSetting<Settings>(name, rhs_value);
+}
+
+void SettingsConstraints::checkConstrainedSettingsKept(
+    const Settings & values, const SettingsConstraints & new_constraints, const Settings & new_values) const
+{
+    for (const auto & [name, constraint] : constraints)
+    {
+        if (constraint == Constraint{})
+            continue;
+        auto it = new_constraints.constraints.find(name);
+        bool kept = it != new_constraints.constraints.end() && it->second == constraint
+            && hasSameValueOfSetting(values, new_values, name);
+        if (!kept)
+            throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
+    }
+}
+
 /// Casts `change.value` to the setting's declared type and returns the result. Returns Null if we should skip the setting: either because
 /// the value is unchanged (when `ignore_unchanged_settings` is false) or because the cast failed (when `throw_on_failure` is false).
 template <typename SettingsT>
