@@ -56,7 +56,6 @@
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
-#include <Interpreters/RewriteUniqToCountVisitor.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/Context.h>
 
@@ -189,7 +188,6 @@ namespace Setting
     extern const SettingsBool adaptive_aggregator_disable_thaw;
     extern const SettingsBool adaptive_aggregator_combine_rows;
     extern const SettingsBool use_aggregation_memory_tracker;
-    extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsString parallel_replicas_custom_key;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
@@ -651,12 +649,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     }
 
     query_info.query = query_ptr->clone();
-
-    if (settings[Setting::optimize_uniq_to_count])
-    {
-        RewriteUniqToCountMatcher::Data data_rewrite_uniq_count;
-        RewriteUniqToCountVisitor(data_rewrite_uniq_count).visit(query_ptr);
-    }
 
     JoinedTables joined_tables(getSubqueryContext(context), getSelectQuery(), options.with_all_cols, options_.is_create_parameterized_view);
 
@@ -1763,7 +1755,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
 
     if (options.only_analyze)
     {
-        auto read_nothing = std::make_unique<ReadNothingStep>(source_header);
+        auto read_nothing = ReadNothingStep::create(source_header);
         query_plan.addStep(std::move(read_nothing));
 
         if (expressions.row_policy_info)

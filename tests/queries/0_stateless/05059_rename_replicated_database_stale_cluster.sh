@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest
-# no-fasttest: the fast test builds without SSL, and the interserver secret handshake
-# (`Connection::sendClusterNameAndSalt` / `TCPHandler::receiveHello`) is compiled out there.
+# Tags: zookeeper
 
 # `DatabaseReplicated` caches the implicit cluster it builds in `getClusterImpl`, and every
 # `Cluster::Address` in it is stamped with the database name as `ClusterConnectionParameters::cluster_name`.
