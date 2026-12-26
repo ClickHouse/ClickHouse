@@ -1,0 +1,42 @@
+16
+one_asc: 0 0 0
+one_desc: 1000000 1000000 1000000
+nulls_last: 0 0 0
+nulls_first: \N 0 0
+two_asc: 0,1504 0,1503 0,1502
+two_desc: 1000000,1509 1000000,1508 1000000,1507
+group_by: 0,80
+battery_0_1: 0 0 0 0 0 0 0
+battery_0_16: 0 0 0 0 0 0 0
+battery_1_1: 1000000 1000000 1000000 1000000 1000000 1000000 1000000
+battery_1_16: 1000000 1000000 1000000 1000000 1000000 1000000 1000000
+battery_2_1: 28 29 30 31 32 33 34
+battery_2_16: 28 29 30 31 32 33 34
+battery_3_1: 0 0 0 0 0 0 0
+battery_3_16: 0 0 0 0 0 0 0
+battery_4_1: 11 12 13 14 15 16 17
+battery_4_16: 11 12 13 14 15 16 17
+battery_5_1: 7,7
+battery_5_16: 7,7
+battery_6_1: 80
+battery_6_16: 80
+battery_7_1: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+battery_7_16: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+battery_8_1: \N 0 0 0 0 0 0
+battery_8_16: \N 0 0 0 0 0 0
+battery_group_by_16: 0,80
+cache_1: 0 0 0
+cache_2: 0 0 0
+cache_3: 0 0 0
+plan_copies: 3 9
+plan_copies_buffered: 3 9
+group_by	1
+nulls_first	1
+nulls_last	1
+one_asc	1
+one_asc_off	1
+one_desc	1
+plan_copies	1
+plan_copies_buffered	1
+two_asc	1
+two_desc	1

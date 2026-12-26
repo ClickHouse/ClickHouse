@@ -26,6 +26,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
+#include <Processors/TopKThresholdTracker.h>
 
 namespace DB
 {
@@ -299,6 +300,16 @@ std::pair<ColumnNameMap, ColumnNameMap> ColumnMapper::makeMapping(
         }
     }
     return {clickhouse_to_parquet_names, parquet_names_to_clickhouse};
+}
+
+bool FormatTopKFilterInfo::isBeyondThreshold(const Field & bound) const
+{
+    const auto & tracker = *threshold_tracker;
+    if (!tracker.isSet())
+        return false;
+    if (single_sort_column && !tracker.isSharedByPlanCopies())
+        return !tracker.isValueStrictlyInsideThreshold(bound);
+    return !tracker.isValueInsideThreshold(bound);
 }
 
 void validateIcebergFieldIds(
