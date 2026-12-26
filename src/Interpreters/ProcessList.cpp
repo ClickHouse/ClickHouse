@@ -400,7 +400,7 @@ ProcessList::EntryPtr ProcessList::insert(
     }
 
     if (!is_unlimited_query)
-        admit(*query, query_context, settings);
+        admit(query, query_context, settings);
 
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
@@ -497,8 +497,10 @@ ProcessList::EntryPtr ProcessList::insert(
 }
 
 
-void ProcessList::admit(QueryStatus & query, ContextPtr query_context, const Settings & settings)
+void ProcessList::admit(const QueryStatusPtr & query_ptr, ContextMutablePtr query_context, const Settings & settings)
 {
+    QueryStatus & query = *query_ptr;
+
     /// One deadline shared by the query slot and the memory reservation (acquired sequentially below), so the whole admission
     /// wait is bounded by a single `workload_admission_timeout_ms` budget. `saturatedMilliseconds` caps the wait at ~1 year (a
     /// longer timeout is effectively no timeout); 0 is the explicit "no timeout" and maps to an infinite deadline.
@@ -539,6 +541,11 @@ void ProcessList::admit(QueryStatus & query, ContextPtr query_context, const Set
             },
             check_period);
     }
+
+    /// The checks find the query through the context. The caller of `insert` sets it there once the query is admitted.
+    const QueryStatusPtr outer_query = query_context->getProcessListElementSafe();
+    query_context->setProcessListElement(query_ptr);
+    SCOPE_EXIT(query_context->setProcessListElement(outer_query));
 
     query.admission_wait_start_ns.store(clock_gettime_ns(CLOCK_MONOTONIC), std::memory_order_relaxed);
 

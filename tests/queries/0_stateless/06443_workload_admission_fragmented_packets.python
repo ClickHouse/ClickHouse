@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+
+# A client sends an empty block after a query without external tables. While the query waits for workload admission, the
+# server reads this block to see a `Cancel` packet after it. The block can arrive in parts, and waiting for the rest of it
+# must not delay `KILL QUERY` or the admission timeout.
+
+import os
+import socket
+import time
+import urllib.parse
+import urllib.request
+
+HOST = os.environ.get("CLICKHOUSE_HOST", "localhost")
+PORT_TCP = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+PORT_HTTP = int(os.environ.get("CLICKHOUSE_PORT_HTTP", "8123"))
+DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
+
+# `Data` packet: type, table name, block info, number of columns and rows
+END_OF_EXTERNAL_TABLES = bytes.fromhex("02 00 010002ffffffff00 00 00")
+CANCEL = b"\x03"
+
+
+def sql(query):
+    url = f"http://{HOST}:{PORT_HTTP}/?database={urllib.parse.quote(DATABASE)}"
+    return urllib.request.urlopen(url, query.encode(), timeout=60).read().decode().strip()
+
+
+def string(value):
+    assert len(value) < 128
+    return bytes([len(value)]) + value.encode()
+
+
+def long_string(value):
+    size, data = len(value), bytearray()
+    while size > 127:
+        data.append(size & 127 | 128)
+        size >>= 7
+    return bytes(data) + bytes([size]) + value.encode()
+
+
+def read_var_uint(connection):
+    result = shift = 0
+    while True:
+        byte = connection.recv(1)[0]
+        result |= (byte & 127) << shift
+        if byte < 128:
+            return result
+        shift += 7
+
+
+def start_query(name, query):
+    """Sends a query without the packets that follow it. An old protocol revision keeps the packets short."""
+    connection = socket.create_connection((HOST, PORT_TCP), timeout=60)
+    revision = bytes([54000 & 127 | 128, 54000 >> 7 & 127 | 128, 54000 >> 14])
+    connection.sendall(b"\x00" + string("test") + b"\x01\x01" + revision + string(DATABASE) + string("default") + string(""))
+    assert read_var_uint(connection) == 0
+    for _ in range(read_var_uint(connection)):
+        connection.recv(1)
+    for _ in range(3):
+        read_var_uint(connection)
+    # Query id, no settings, stage `Complete`, no compression
+    connection.sendall(b"\x01" + string(f"{DATABASE}_{name}") + b"\x00\x02\x00" + long_string(query))
+    return connection
+
+
+def wait_for(name, condition, expected):
+    query = f"SELECT count() FROM system.processes WHERE query_id = '{DATABASE}_{name}' AND {condition}"
+    for _ in range(600):
+        if sql(query) == expected:
+            return
+        time.sleep(0.05)
+    print(f"{name}: timeout waiting for {condition} = {expected}")
+
+
+def start_waiting(name, sent_bytes, settings=""):
+    query = f"SELECT 1 SETTINGS workload = '{DATABASE}_wl', interactive_delay = 10000{settings}"
+    connection = start_query(name, query)
+    connection.sendall(END_OF_EXTERNAL_TABLES[:sent_bytes])
+    wait_for(name, "admission_state = 'WaitingForQuerySlot'", "1")
+    # Let the server read what is sent
+    time.sleep(0.1)
+    return connection
+
+
+connections = []
+sql(f"CREATE RESOURCE {DATABASE}_query (QUERY)")
+sql(f"CREATE WORKLOAD {DATABASE}_wl SETTINGS max_concurrent_queries = 1")
+try:
+    holder = start_query(
+        "holder",
+        f"SELECT count() FROM system.numbers SETTINGS workload = '{DATABASE}_wl', max_rows_to_read = 0, max_execution_time = 0",
+    )
+    connections.append(holder)
+    holder.sendall(END_OF_EXTERNAL_TABLES)
+    wait_for("holder", "read_rows > 0", "1")
+
+    # 1: only the packet type is received, 2: the type and the table name
+    for sent_bytes in (1, 2):
+        name = f"cancel_{sent_bytes}"
+        connection = start_waiting(name, sent_bytes)
+        connections.append(connection)
+        connection.sendall(END_OF_EXTERNAL_TABLES[sent_bytes:] + CANCEL)
+        wait_for(name, "1", "0")
+
+        name = f"kill_{sent_bytes}"
+        connections.append(start_waiting(name, sent_bytes))
+        sql(f"KILL QUERY WHERE query_id = '{DATABASE}_{name}' SYNC FORMAT Null")
+
+        name = f"timeout_{sent_bytes}"
+        connections.append(start_waiting(name, sent_bytes, ", workload_admission_timeout_ms = 1000"))
+        wait_for(name, "1", "0")
+
+    # The rest is received when the query is admitted
+    connection = start_waiting("admitted_1", 1)
+    connections.append(connection)
+    sql(f"KILL QUERY WHERE query_id = '{DATABASE}_holder' SYNC FORMAT Null")
+    connection.sendall(END_OF_EXTERNAL_TABLES[1:])
+    wait_for("admitted_1", "1", "0")
+finally:
+    for connection in connections:
+        connection.close()
+    sql(f"DROP WORKLOAD {DATABASE}_wl")
+    sql(f"DROP RESOURCE {DATABASE}_query")
+
+sql("SYSTEM FLUSH LOGS query_log")
+print(
+    sql(
+        f"""
+        SELECT replaceOne(query_id, '{DATABASE}_', '') AS name, if(exception_code = 0, toString(type), errorCodeToName(exception_code))
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart'
+            AND startsWith(query_id, '{DATABASE}_') AND name != 'holder'
+        ORDER BY name
+        """
+    )
+)

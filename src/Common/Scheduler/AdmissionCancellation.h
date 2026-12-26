@@ -50,6 +50,9 @@ public:
 
     bool isCancelled() const { return cancelled.load(std::memory_order_acquire); }
 
+    /// For the periodic check: the wait is cancelled or its deadline has passed, so the check must not block any longer.
+    bool isStopped() const { return isCancelled() || std::chrono::steady_clock::now() >= wait_deadline; }
+
     /// Throws the reason if cancelled.
     void throwIfCancelled() const
     {
@@ -97,6 +100,7 @@ private:
     {
         attach(mutex_, cv);
         SCOPE_EXIT(detach());
+        wait_deadline = deadline;
 
         auto next_check = std::chrono::steady_clock::now() + period;
         std::unique_lock lock(mutex_);
@@ -114,7 +118,10 @@ private:
             }
             catch (...)
             {
+                /// Cancelled in any case: an allocation admitted at this moment must not be used after a failed check.
                 cancel(std::current_exception());
+                if (std::chrono::steady_clock::now() >= deadline)
+                    return WaitResult::TimedOut;
             }
             lock.lock();
         }
@@ -142,9 +149,10 @@ private:
     std::mutex * waiter_mutex TSA_GUARDED_BY(mutex) = nullptr;
     std::condition_variable * waiter_cv TSA_GUARDED_BY(mutex) = nullptr;
 
-    /// Set before the waits by the query thread, then read only by the waiting (same) thread.
+    /// Used only by the waiting thread.
     std::function<void()> check;
     std::chrono::microseconds period{0};
+    std::chrono::steady_clock::time_point wait_deadline = std::chrono::steady_clock::time_point::max();
 };
 
 }

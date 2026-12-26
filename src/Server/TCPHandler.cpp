@@ -62,6 +62,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/AsyncCallback.h>
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/OpenSSLHelpers.h>
@@ -1448,7 +1449,10 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
         UInt64 packet_type = 0;
         /// The type is a varuint, so a client can leave the input mid-packet by truncating it.
         state.at_packet_boundary = false;
-        readVarUInt(packet_type, *in);
+        if (state.pending_packet_type)
+            packet_type = std::exchange(state.pending_packet_type, 0);
+        else
+            readVarUInt(packet_type, *in);
 
         switch (packet_type)
         {
@@ -1531,6 +1535,23 @@ void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
     /// The query has nothing to return partially.
     auto off_setting_guard = TurnOffBoolSettingTemporary(state.allow_partial_result_on_first_cancel);
 
+    /// A packet can arrive in parts. Waiting for the rest of it must not outlive the wait for admission.
+    auto query_status = state.query_context->getProcessListElementSafe();
+    in->setAsyncCallback(
+        [&](int, Poco::Timespan timeout, AsyncEventTimeoutType, const std::string &, uint32_t events)
+        {
+            const int mode = (events & AsyncEvent::WRITE) ? Poco::Net::Socket::SELECT_WRITE : Poco::Net::Socket::SELECT_READ;
+            Stopwatch watch;
+            do
+            {
+                if (query_status && query_status->isAdmissionStopped())
+                    throw NetException(ErrorCodes::ABORTED, "The query stopped waiting for admission before a packet from the client was received completely");
+                if (watch.elapsedMicroseconds() > static_cast<UInt64>(timeout.totalMicroseconds()))
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while receiving a packet from the client");
+            } while (!socket().impl()->poll(Poco::Timespan(0, 10000), mode | Poco::Net::Socket::SELECT_ERROR));
+        });
+    SCOPE_EXIT(in->setAsyncCallback({}));
+
     try
     {
         while (in->poll(0))
@@ -1538,16 +1559,31 @@ void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
             if (in->isCanceled() || in->eof())
                 throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
 
-            const std::string_view input(in->position(), in->available());
-            auto next_packet_is = [&](UInt8 packet_type, std::string_view name)
+            /// Look at the packet type and the name that follows it.
+            std::string_view input(in->position(), in->available());
+            UInt64 packet_type = state.pending_packet_type;
+            if (!packet_type)
             {
-                return input.size() >= 2 + name.size() && static_cast<UInt8>(input[0]) == packet_type
-                    && static_cast<UInt8>(input[1]) == name.size() && input.substr(2, name.size()) == name;
-            };
+                packet_type = static_cast<UInt8>(input[0]);
+                input.remove_prefix(1);
+            }
 
-            const bool is_end_of_external_tables = !state.received_all_external_tables && next_packet_is(Protocol::Client::Data, "");
-            if (static_cast<UInt8>(input[0]) != Protocol::Client::Cancel && !is_end_of_external_tables
-                && !next_packet_is(Protocol::Client::Scalar, "_shard_num") && !next_packet_is(Protocol::Client::Scalar, "_shard_count"))
+            const bool is_data = packet_type == Protocol::Client::Data && !state.received_all_external_tables;
+            const bool is_scalar = packet_type == Protocol::Client::Scalar && !state.received_all_external_tables;
+
+            if ((is_data || is_scalar) && input.empty())
+            {
+                /// The buffer gets more data only when it is read to the end.
+                state.at_packet_boundary = false;
+                state.pending_packet_type = packet_type;
+                in->ignore(1);
+                continue;
+            }
+
+            /// The names are written with their length.
+            const bool is_end_of_external_tables = is_data && input[0] == 0;
+            const bool is_shard_scalar = is_scalar && (input.starts_with("\x0A_shard_num") || input.starts_with("\x0C_shard_count"));
+            if (packet_type != Protocol::Client::Cancel && !is_end_of_external_tables && !is_shard_scalar)
                 return;
 
             const bool has_data = receivePacketsExpectData(state);

@@ -359,6 +359,10 @@ public:
 
     bool isKilled() const { return is_killed; }
 
+    /// For a check of the client connection during the wait for workload admission: the wait is over because the query is
+    /// cancelled or the admission timeout has passed. Called by the waiting thread only.
+    bool isAdmissionStopped() const { return admission_cancellation.isStopped(); }
+
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
     /// Always returns `UNDEFINED` when `isKilled` is false, so consult `isKilled` first.
     CancelReason getCancelReason() const;
@@ -582,7 +586,7 @@ protected:
     QueryAmount getQueryKindAmount(const IAST::QueryKind & query_kind) const;
 
     /// Waits for the query slot and the memory reservation of `query`, if its workload needs them.
-    static void admit(QueryStatus & query, ContextPtr query_context, const Settings & settings);
+    static void admit(const QueryStatusPtr & query_ptr, ContextMutablePtr query_context, const Settings & settings);
 
     /// WARNING: for non-internal queries only. The increase throws if `max_waiting_queries_amount`
     /// is reached, in which case the query does not become a waiter and must not be decreased.

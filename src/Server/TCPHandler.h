@@ -116,6 +116,8 @@ struct QueryState
     bool execution_started = false;
     /// The empty block that ends the external tables was received.
     bool received_all_external_tables = false;
+    /// The type of the next packet, if `receivePacketsBeforeExecution` has already read it; otherwise 0.
+    UInt64 pending_packet_type = 0;
 
     /// Is request cancelled
     bool allow_partial_result_on_first_cancel = false;
