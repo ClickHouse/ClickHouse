@@ -187,6 +187,9 @@ struct QueryGraph
     /// Per relation. Called by DPsub only when it uses interesting orders, since it probes the storage order of every input.
     std::function<VectorWithMemoryTracking<ReadInOrder>(const VectorWithMemoryTracking<NameSet> & candidates)> find_read_in_order_prefixes;
 
+    /// Whether `columns` of a relation include all the columns of the sorting key of the table it reads.
+    std::function<bool(size_t relation, const NameSet & columns)> covers_sorting_key;
+
     /// Build equivalence classes from existing edges. Call after all edges are populated.
     void buildColumnEquivalences();
 
