@@ -1,0 +1,24 @@
+<test>
+    <create_query>CREATE TABLE correlated_window_groups_100 (k UInt32, v UInt32, id UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE correlated_window_groups_1000 (k UInt32, v UInt32, id UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE correlated_window_unique (k UInt32, v UInt32, id UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+
+    <fill_query>INSERT INTO correlated_window_groups_100 SELECT number % 50000, cityHash64(number) % 1000000, number FROM numbers(5000000)</fill_query>
+    <fill_query>INSERT INTO correlated_window_groups_1000 SELECT number % 1000, cityHash64(number) % 1000000, number FROM numbers(1000000)</fill_query>
+    <fill_query>INSERT INTO correlated_window_unique SELECT number, cityHash64(number) % 1000000, number FROM numbers(10000000)</fill_query>
+
+    <fill_query>OPTIMIZE TABLE correlated_window_groups_100 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE correlated_window_groups_1000 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE correlated_window_unique FINAL</fill_query>
+
+    <query>SELECT k, v FROM correlated_window_groups_100 AS o WHERE COALESCE((SELECT count() FROM correlated_window_groups_100 AS i WHERE i.k = o.k AND i.v > o.v), 0) &lt; 3 FORMAT Null</query>
+    <query>SELECT k, id, (SELECT sum(v) FROM correlated_window_groups_100 AS i WHERE i.k = o.k AND i.id &lt;= o.id) FROM correlated_window_groups_100 AS o FORMAT Null</query>
+    <query>SELECT k, v FROM correlated_window_groups_1000 AS o WHERE COALESCE((SELECT count() FROM correlated_window_groups_1000 AS i WHERE i.k = o.k AND i.v > o.v), 0) &lt; 3 FORMAT Null</query>
+    <query>SELECT k, id, (SELECT sum(v) FROM correlated_window_groups_1000 AS i WHERE i.k = o.k AND i.id &lt;= o.id) FROM correlated_window_groups_1000 AS o FORMAT Null</query>
+    <query>SELECT k, v FROM correlated_window_unique AS o WHERE COALESCE((SELECT count() FROM correlated_window_unique AS i WHERE i.k = o.k AND i.v > o.v), 0) &lt; 3 FORMAT Null</query>
+    <query>SELECT k, id, (SELECT sum(v) FROM correlated_window_unique AS i WHERE i.k = o.k AND i.id &lt;= o.id) FROM correlated_window_unique AS o FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS correlated_window_groups_100</drop_query>
+    <drop_query>DROP TABLE IF EXISTS correlated_window_groups_1000</drop_query>
+    <drop_query>DROP TABLE IF EXISTS correlated_window_unique</drop_query>
+</test>
