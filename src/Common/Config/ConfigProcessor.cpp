@@ -600,20 +600,22 @@ void ConfigProcessor::doIncludesRecursive(
         {
             if (node->nodeName() == "include")
             {
-                const NodeListPtr children = node_to_include->childNodes();
-                Node * next_child = nullptr;
-                for (Node * child = children->item(0); child; child = next_child)
+                if (merge)
                 {
-                    next_child = child->nextSibling();
-
                     /// Recursively replace existing nodes in merge mode
-                    if (merge)
+                    if (node_to_include->hasChildNodes())
                     {
-                        NodePtr new_node = config->importNode(child->parentNode(), true);
+                        NodePtr new_node = config->importNode(const_cast<Node *>(node_to_include), true);
                         mergeRecursive(config, node->parentNode(), new_node);
                     }
-                    else  /// Append to existing node by default
+                }
+                else  /// Append to existing node by default
+                {
+                    const NodeListPtr children = node_to_include->childNodes();
+                    Node * next_child = nullptr;
+                    for (Node * child = children->item(0); child; child = next_child)
                     {
+                        next_child = child->nextSibling();
                         NodePtr new_node = config->importNode(child, true);
                         node->parentNode()->insertBefore(new_node, node);
                     }
