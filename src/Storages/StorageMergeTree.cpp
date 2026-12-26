@@ -6195,6 +6195,9 @@ void StorageMergeTree::removeCommittingBlock(CommittingBlock block)
 
 std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumber(CommittingBlock::Op op)
 {
+    /// Declared before the lock: if the insertion below throws, the holder's destructor calls `removeCommittingBlock`,
+    /// which locks `committing_blocks_mutex` again, so it must be destroyed after the lock is released.
+    std::unique_ptr<PlainCommittingBlockHolder> block_holder;
     std::lock_guard lock(committing_blocks_mutex);
 
     CommittingBlock block(op, increment.get());
@@ -6203,7 +6206,7 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumbe
     if (leader_election_ptr)
         leader_election_ptr->reserveBlockNumber(static_cast<UInt64>(block.number));
 
-    auto block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);
+    block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);
     committing_blocks.insert(block_holder->block);
 
     LOG_DEBUG(log, "Allocated block number {}", block_holder->block.number);
