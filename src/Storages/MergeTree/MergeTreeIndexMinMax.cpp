@@ -205,7 +205,11 @@ void MergeTreeIndexAggregatorMinMax::update(const Block & block, size_t * pos, s
 namespace
 {
 
-KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
+KeyCondition buildCondition(
+    const IndexDescription & index,
+    const AlternativeKeyExpressionPtr & alternative_key,
+    const ActionsDAGWithInversionPushDown & filter_dag,
+    ContextPtr context)
 {
     /// A `NOT IN` atom can skip only a granule that holds one value.
     return KeyCondition{
@@ -216,15 +220,19 @@ KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWith
         /* single_point_ = */ false,
         /* skip_analysis_ = */ false,
         /* require_ready_sets_ = */ false,
-        /* require_ready_sets_for_not_in_ = */ true};
+        /* require_ready_sets_for_not_in_ = */ true,
+        alternative_key};
 }
 
 }
 
 MergeTreeIndexConditionMinMax::MergeTreeIndexConditionMinMax(
-    const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
+    const IndexDescription & index,
+    const AlternativeKeyExpressionPtr & alternative_key,
+    const ActionsDAGWithInversionPushDown & filter_dag,
+    ContextPtr context)
     : index_data_types(index.data_types)
-    , condition(buildCondition(index, filter_dag, context))
+    , condition(buildCondition(index, alternative_key, filter_dag, context))
 {
     /// The granule bound comes from `getExtremes`, which skips NaN.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
@@ -271,8 +279,14 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexMinMax::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
     const ActionsDAG::Node * predicate, ContextPtr context) const
 {
+    return createIndexConditionWithAlternativeKey(predicate, context, /*alternative_key=*/ nullptr);
+}
+
+MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexConditionWithAlternativeKey(
+    const ActionsDAG::Node * predicate, ContextPtr context, const AlternativeKeyExpressionPtr & alternative_key) const
+{
     ActionsDAGWithInversionPushDown filter_dag(predicate, context, /* boolean_context */ true);
-    return std::make_shared<MergeTreeIndexConditionMinMax>(index, filter_dag, context);
+    return std::make_shared<MergeTreeIndexConditionMinMax>(index, alternative_key, filter_dag, context);
 }
 
 bool MergeTreeIndexMinMax::mayBeUsefulForFilter(const NameSet & filter_leaf_names) const

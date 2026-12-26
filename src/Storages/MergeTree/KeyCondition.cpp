@@ -1755,27 +1755,41 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
     return names;
 }
 
-std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(
+    const ExpressionActions & key_expr, const ExpressionActions * alternative_key_expr, const ColumnIndices & key_columns)
 {
     auto result = std::make_shared<KeyStructure>();
     /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
     result->classes = std::make_unique<ActionsDAGStructuralClasses>(
         ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
 
-    const auto & key_dag = key_expr.getActionsDAG();
-    result->classes->addNodes(key_dag);
+    /// The alternative key expression is the same key in the form the query's rewrite passes give it (e.g. `if` instead of
+    /// `multiIf`, a subcolumn instead of a map element), so a rewritten filter matches it by structure. Its nodes are added
+    /// after the nodes of the key expression, so a node of the key expression comes first in its class.
+    std::vector<const ActionsDAG *> dags{&key_expr.getActionsDAG()};
+    if (alternative_key_expr)
+        dags.push_back(&alternative_key_expr->getActionsDAG());
+
+    for (const auto * dag : dags)
+        result->classes->addNodes(*dag);
+
     /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
-    for (const auto & node : key_dag.getNodes())
+    for (const auto * dag : dags)
     {
-        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
-        if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
-            nodes.push_back(&node);
+        for (const auto & node : dag->getNodes())
+        {
+            auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+            if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
+                nodes.push_back(&node);
+        }
     }
 
-    for (const auto * output : key_dag.getOutputs())
-        if (key_columns.contains(output->result_name))
-            result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
+    /// The outputs of the alternative key expression are registered in `key_columns` under their own names.
+    for (const auto * dag : dags)
+        for (const auto * output : dag->getOutputs())
+            if (key_columns.contains(output->result_name))
+                result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
 
     return result;
 }
@@ -1838,14 +1852,14 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
         {
             /// A curve is only usable here through its key column position, so a curve that is
             /// an intermediate value of the key expression rather than a key column is skipped.
-            auto it = key_columns.find(action.node->result_name);
-            if (it == key_columns.end())
+            const size_t * key_column_pos = findKeyColumnComputedByNode(*info.key_expr, /*is_alternative_key_expr=*/ false, *action.node);
+            if (!key_column_pos)
                 continue;
 
             SpaceFillingCurveDescription curve;
             curve.function_name = action.node->function_base->getName();
             curve.type = space_filling_curve_name_to_type.at(curve.function_name);
-            curve.key_column_pos = it->second;
+            curve.key_column_pos = *key_column_pos;
             for (const auto & child : action.node->children)
             {
                 /// All arguments should be regular input columns.
@@ -1872,6 +1886,16 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
     }
 }
 
+ActionsDAG cloneDAGForIndexAnalysisNames(const ActionsDAG::NodeRawConstPtrs & outputs, const ContextPtr & context)
+{
+    ActionsDAG cloned;
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> inputs_mapping;
+    for (const auto * output : outputs)
+        cloned.getOutputs().push_back(
+            &cloneDAGWithInversionPushDown(*output, cloned, inputs_mapping, context, /*need_inversion=*/ false, /*boolean_context=*/ false));
+    return cloned;
+}
+
 ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context)
 {
     if (!predicate_)
@@ -1890,6 +1914,88 @@ ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDA
 }
 
 
+/// Index analysis names a constant of the filter and of the alternative form of a key by its
+/// spelling alone, which does not identify its type: `toUInt128(1)` and `'1'` are both `'1'`, an
+/// `Enum8` value `1` and a `UInt8` `1` are both `1`. The stored key expression names a constant whose
+/// spelling has another type as a `_CAST` of the spelling to its type, so its names identify the key,
+/// but the names of the alternative form do not. A filter expression named like a subexpression of
+/// the alternative form then computes something else if one of its constants has the spelling of a
+/// constant of the alternative form but another type (e.g. the key `cityHash64(x, toUInt128(1))`
+/// and the filter `cityHash64(x, '1')`), and matching it would prune granules with matching rows.
+/// The other parts of a name identify the computation (inputs are columns of the table, and a
+/// function is determined by its name and the types of its arguments), so the alternative form is
+/// used only if no constant of the filter has the spelling of a constant of the alternative form
+/// with another type. `LowCardinality` is only a representation of the same values. Types are
+/// compared by their names, because `equals` ignores parameters that change the computation, such as
+/// the timezone of `DateTime` (`toString(toDateTime(0, 'UTC'))` and `toString(toDateTime(0, 'Europe/Berlin'))`
+/// both name the constant `0`).
+/// Equal spellings and type names do not establish equal values either: an `Array(Dynamic)` constant
+/// names its elements without their types (`[toUInt8(1)]` and `[toUInt64(1)]` are both `[1]`), and
+/// every NaN is `nan` whatever its payload, while a function such as `cityHash64` distinguishes them.
+/// So the values are compared too, by their binary serialization, which keeps both.
+/// The constants of a lambda are inside its function (`FunctionCapture` or a constant `ColumnFunction`),
+/// not nodes of the DAG, but the name of the lambda includes their spellings. They cannot be checked here,
+/// so the alternative form is not used if it contains a lambda.
+/// A set (of `IN`) is a constant without a value: its name in the alternative form does not identify
+/// its contents (e.g. the key `multiIf(x IN (1, 2), 1, 0)` and the filter `multiIf(x IN (50, 51), 1, 0)`
+/// get the same name), so the alternative form is not used if it contains a set either.
+static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionActions & alternative_key_expr, const ActionsDAG & filter_dag)
+{
+    auto is_constant = [](const ActionsDAG::Node & node)
+    {
+        return node.type == ActionsDAG::ActionType::COLUMN && node.column && isColumnConst(*node.column);
+    };
+
+    /// The value of a constant in the binary format of its type without `LowCardinality`.
+    /// `Nothing` has no values to tell apart and no serialization.
+    auto serialize_constant = [](const ActionsDAG::Node & node, const DataTypePtr & type) -> String
+    {
+        if (isNothing(type))
+            return {};
+        const auto column = assert_cast<const ColumnConst &>(*node.column).getDataColumnPtr()->convertToFullColumnIfLowCardinality();
+        WriteBufferFromOwnString buf;
+        type->getDefaultSerialization()->serializeBinary(*column, 0, buf, FormatSettings{});
+        return std::move(buf.str());
+    };
+
+    struct ConstantDescription
+    {
+        DataTypePtr type;
+        String value;
+    };
+
+    std::unordered_map<String, std::vector<ConstantDescription>> constants;
+    for (const auto & node : alternative_key_expr.getActionsDAG().getNodes())
+    {
+        if (node.result_type && (WhichDataType(node.result_type).isFunction() || WhichDataType(node.result_type).isSet()))
+            return false;
+        if (is_constant(node))
+        {
+            auto type = removeLowCardinality(node.result_type);
+            auto value = serialize_constant(node, type);
+            constants[node.result_name].push_back({std::move(type), std::move(value)});
+        }
+    }
+
+    for (const auto & node : filter_dag.getNodes())
+    {
+        if (!is_constant(node))
+            continue;
+        auto it = constants.find(node.result_name);
+        if (it == constants.end())
+            continue;
+        const auto filter_type = removeLowCardinality(node.result_type);
+        for (const auto & constant : it->second)
+        {
+            if (!constant.type->equals(*filter_type) || constant.type->getName() != filter_type->getName())
+                return false;
+            if (constant.value != serialize_constant(node, filter_type))
+                return false;
+        }
+    }
+    return true;
+}
+
 KeyCondition::KeyCondition(
     const ActionsDAGWithInversionPushDown & filter_dag,
     ContextPtr context,
@@ -1898,7 +2004,8 @@ KeyCondition::KeyCondition(
     bool single_point_,
     bool skip_analysis_,
     bool require_ready_sets_,
-    bool require_ready_sets_for_not_in_)
+    bool require_ready_sets_for_not_in_,
+    const AlternativeKeyExpressionPtr & alternative_key_original)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , date_time_overflow_behavior_ignore(
@@ -1911,6 +2018,43 @@ KeyCondition::KeyCondition(
     {
         key_columns.try_emplace(name, key_index);
         ++key_index;
+    }
+
+    /// The alternative form is not used if its names can match filter expressions over constants
+    /// of other types, see `alternativeKeyConstantsHaveTypesOfFilterConstants`.
+    AlternativeKeyExpressionPtr alternative_key_ = alternative_key_original;
+    if (alternative_key_ && alternative_key_->expression && filter_dag.dag
+        && !alternativeKeyConstantsHaveTypesOfFilterConstants(*alternative_key_->expression, *filter_dag.dag))
+        alternative_key_ = nullptr;
+
+    /// Additionally match key columns by the names their expressions get after the query
+    /// analyzer's rewrite passes. Register them after the original names so an alternative
+    /// name never shadows an original one.
+    if (alternative_key_ && alternative_key_->column_names.size() == key_column_names_.size())
+    {
+        auto register_alternative_name = [&](const String & alternative_name, size_t i)
+        {
+            if (alternative_name.empty() || alternative_name == key_column_names_[i])
+                return;
+            if (key_columns.try_emplace(alternative_name, i).second)
+                alternative_to_original_key_column_name.emplace(alternative_name, key_column_names_[i]);
+        };
+
+        for (size_t i = 0; i < alternative_key_->column_names.size(); ++i)
+            register_alternative_name(alternative_key_->column_names[i], i);
+
+        /// The alternative expression's DAG output names can differ from the canonical
+        /// index-analysis names above (e.g. in the representation of constants); the walks over
+        /// the alternative key expression look its outputs up in `key_columns` by these names.
+        if (alternative_key_->expression)
+        {
+            const auto & outputs = alternative_key_->expression->getActionsDAG().getOutputs();
+            if (outputs.size() == key_column_names_.size())
+            {
+                for (size_t i = 0; i < outputs.size(); ++i)
+                    register_alternative_name(outputs[i]->result_name, i);
+            }
+        }
     }
 
     /// Skip any analysis. Toggled by the `use_primary_key` setting. This is useful for catching bugs
@@ -1933,11 +2077,20 @@ KeyCondition::KeyCondition(
         key_subexpr_names.erase(name);
     }
 
+    ExpressionActionsPtr alternative_key_expr = alternative_key_ ? alternative_key_->expression : nullptr;
+    if (alternative_key_expr)
+    {
+        NameSet alternative_subexpr_names = getAllSubexpressionNames(*alternative_key_expr);
+        key_subexpr_names.insert(alternative_subexpr_names.begin(), alternative_subexpr_names.end());
+    }
+
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
+    auto key_structure = match_by_structure ? makeKeyStructure(*key_expr_, alternative_key_expr.get(), key_columns) : nullptr;
     auto info = BuildInfo {
         .key_expr = key_expr_,
+        .alternative_key_expr = std::move(alternative_key_expr),
         .key_subexpr_names = std::move(key_subexpr_names),
-        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        .key_structure = std::move(key_structure),
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
@@ -1987,8 +2140,11 @@ KeyCondition::KeyCondition(
     ContextPtr context,
     const KeyDescription & key_description,
     bool single_point_,
-    bool skip_analysis_)
-    : KeyCondition(filter_dag, context, key_description.column_names, key_description.expression, single_point_, skip_analysis_)
+    bool skip_analysis_,
+    const AlternativeKeyExpressionPtr & alternative_key)
+    : KeyCondition(
+        filter_dag, context, key_description.column_names, key_description.expression, single_point_, skip_analysis_,
+        /*require_ready_sets_=*/ false, /*require_ready_sets_for_not_in_=*/ false, alternative_key)
 {
     key_order = KeyOrder(key_description.reverse_flags);
 
@@ -3037,6 +3193,35 @@ static bool typeHasValueCarriers(const IDataType & type)
     return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
 }
 
+/// Merges the key-wrapping candidates found in the alternative (analyzer-rewritten) form of the key
+/// expression into the candidates found in its original form. Each form can constrain different key
+/// columns: e.g. the original form wraps the expression only into a later key column, while the
+/// rewritten form wraps it into the leading one, so the alternative candidates are needed even when
+/// the original form has some. A key column already constrained by an original candidate is not
+/// added again. With `first_match_only`, each list holds at most one candidate, and the one on the
+/// earliest key column is kept, because a constraint on a leading key column prunes the most.
+template <typename Candidate>
+static void mergeAlternativeKeyCandidates(
+    std::vector<Candidate> & result, std::vector<Candidate> && alternative, bool first_match_only)
+{
+    std::unordered_set<size_t> key_columns;
+    for (const auto & candidate : result)
+        key_columns.insert(candidate.key_column_num);
+
+    for (auto & candidate : alternative)
+        if (!key_columns.contains(candidate.key_column_num))
+            result.push_back(std::move(candidate));
+
+    if (first_match_only && result.size() > 1)
+    {
+        auto earliest = std::min_element(
+            result.begin(), result.end(), [](const auto & lhs, const auto & rhs) { return lhs.key_column_num < rhs.key_column_num; });
+        auto first = std::move(*earliest);
+        result.clear();
+        result.push_back(std::move(first));
+    }
+}
+
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns
 /// from a single key subexpression (`key_subexpression`), without depending on any other inputs.
 /// This is used to "push" a constant/IN-set through deterministic key functions so that index
@@ -3052,8 +3237,27 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
     const BuildInfo & info,
     bool first_match_only) const
 {
-    const auto & dag = info.key_expr->getActionsDAG();
-    const auto & sample_block = info.key_expr->getSampleBlock();
+    std::vector<DeterministicKeyDag> result
+        = collectKeyWrappingDagsFromKeyExpr(*info.key_expr, /*is_alternative_key_expr=*/ false, key_subexpression, first_match_only);
+
+    /// The filter expression can be in the analyzer-rewritten form: search the alternative key expression too.
+    if (info.alternative_key_expr)
+        mergeAlternativeKeyCandidates(
+            result,
+            collectKeyWrappingDagsFromKeyExpr(*info.alternative_key_expr, /*is_alternative_key_expr=*/ true, key_subexpression, first_match_only),
+            first_match_only);
+
+    return result;
+}
+
+std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingDagsFromKeyExpr(
+    const ExpressionActions & key_expr,
+    bool is_alternative_key_expr,
+    const KeySubexpression & key_subexpression,
+    bool first_match_only) const
+{
+    const auto & dag = key_expr.getActionsDAG();
+    const auto & sample_block = key_expr.getSampleBlock();
 
     std::vector<const ActionsDAG::Node *> expr_nodes;
     for (const auto & node : dag.getNodes())
@@ -3127,8 +3331,8 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
         if (key_node.type == ActionsDAG::ActionType::INPUT && !expr_set.contains(&key_node))
             continue;
 
-        auto it = key_columns.find(key_node.result_name);
-        if (it == key_columns.end())
+        const size_t * key_column_num = findKeyColumnComputedByNode(key_expr, is_alternative_key_expr, key_node);
+        if (!key_column_num)
             continue;
 
         if (!can_fold_from_expr_only(&key_node))
@@ -3150,7 +3354,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
         transform_dag.input_name = required.front().name;
 
         result.push_back(DeterministicKeyDag{
-            .key_column_num = it->second,
+            .key_column_num = *key_column_num,
             .key_column_type = sample_block.getByName(key_node.result_name).type,
             .dag = std::move(transform_dag)});
 
@@ -3787,9 +3991,6 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     if (dags.empty())
         return {};
 
-    /// The input of every sub-DAG.
-    const String & expr_name = key_subexpression->name;
-
     std::vector<TransformedConstant> result;
     result.reserve(dags.size());
 
@@ -3828,13 +4029,13 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         /// even a relaxed atom would be a superset of the matching rows. Such a candidate cannot constrain
         /// the key column.
         if (anyFieldSatisfies(transform_input, isFloatZeroField)
-            && !deterministicTransformMapsFloatZerosAlike(candidate.dag, transform_input_type, expr_name))
+            && !deterministicTransformMapsFloatZerosAlike(candidate.dag, transform_input_type, candidate.dag.input_name))
             continue;
 
         ColumnPtr transformed_const_column;
         DataTypePtr transformed_const_type;
         if (!executeDeterministicDag(
-                candidate.dag, transform_input_column, transform_input_type, expr_name,
+                candidate.dag, transform_input_column, transform_input_type, candidate.dag.input_name,
                 transformed_const_column, transformed_const_type))
             continue;
 
@@ -3853,7 +4054,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         const bool requires_relaxed_atom = transform_input_has_nan
             || deterministicTransformMayHideNull(candidate.dag.input_type, candidate.key_column_type, nested_null_is_ordinary_value)
             || !normalization_is_exact
-            || !isDeterministicTransformInjective(candidate.dag.actions->getActionsDAG(), expr_name, candidate.dag.output_name);
+            || !isDeterministicTransformInjective(candidate.dag.actions->getActionsDAG(), candidate.dag.input_name, candidate.dag.output_name);
 
         Field transformed_value = (*transformed_const_column)[0];
 
@@ -5129,6 +5330,38 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
     return true;
 }
 
+const String & KeyCondition::originalKeyColumnName(const String & name) const
+{
+    auto it = alternative_to_original_key_column_name.find(name);
+    return it != alternative_to_original_key_column_name.end() ? it->second : name;
+}
+
+const size_t * KeyCondition::findKeyColumnComputedByNode(
+    const ExpressionActions & key_expr, bool is_alternative_key_expr, const ActionsDAG::Node & node) const
+{
+    auto it = key_columns.find(node.result_name);
+    if (it == key_columns.end())
+        return nullptr;
+
+    if (is_alternative_key_expr)
+    {
+        /// Only an output of the alternative key expression computes a key column: an intermediate
+        /// node can be named like a key column of the original expression without being one.
+        const auto & outputs = key_expr.getActionsDAG().getOutputs();
+        if (std::find(outputs.begin(), outputs.end(), &node) == outputs.end())
+            return nullptr;
+    }
+    else if (alternative_to_original_key_column_name.contains(it->first))
+    {
+        /// An alternative name is the name of an output of the alternative key expression. In the
+        /// original key expression the node of that name is not a key column (e.g. the analyzer folds
+        /// `if(1 = 1, a, b)` to `a`, and `a` is an input of the original expression).
+        return nullptr;
+    }
+
+    return &it->second;
+}
+
 /// Whether the node is `CAST(x, T)` where `T` is the type of `x` without `LowCardinality`, which keeps every value.
 /// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle. `Bool` and `SimpleAggregateFunction(f, Bool)`
 /// are excluded: the cast normalizes a raw byte other than 0 or 1 (e.g. from `reinterpret`) to 1.
@@ -5168,7 +5401,8 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     if (key_columns.end() != it)
     {
         out_key_column_num = it->second;
-        out_key_column_type = sample_block.getByName(name).type;
+        /// The sample block contains the key columns under their original names.
+        out_key_column_type = sample_block.getByName(originalKeyColumnName(name)).type;
         return true;
     }
 
@@ -5317,14 +5551,36 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
     bool first_match_only,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
-    const auto & sample_block = info.key_expr->getSampleBlock();
+    std::vector<KeyWrappingChain> result = collectKeyWrappingChainsFromKeyExpr(
+        context, *info.key_expr, /*is_alternative_key_expr=*/ false, key_subexpression, first_match_only, allow_key_function);
+
+    /// The filter expression can be in the analyzer-rewritten form: search the alternative key expression too.
+    if (info.alternative_key_expr)
+        mergeAlternativeKeyCandidates(
+            result,
+            collectKeyWrappingChainsFromKeyExpr(
+                context, *info.alternative_key_expr, /*is_alternative_key_expr=*/ true, key_subexpression, first_match_only, allow_key_function),
+            first_match_only);
+
+    return result;
+}
+
+std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChainsFromKeyExpr(
+    ContextPtr context,
+    const ExpressionActions & key_expr,
+    bool is_alternative_key_expr,
+    const KeySubexpression & key_subexpression,
+    bool first_match_only,
+    const std::function<bool(const IFunctionBase &, const IDataType &)> & allow_key_function) const
+{
+    const auto & sample_block = key_expr.getSampleBlock();
 
     std::vector<KeyWrappingChain> result;
 
-    for (const auto & node : info.key_expr->getNodes())
+    for (const auto & node : key_expr.getNodes())
     {
-        auto it = key_columns.find(node.result_name);
-        if (it != key_columns.end())
+        const size_t * key_column_num = findKeyColumnComputedByNode(key_expr, is_alternative_key_expr, node);
+        if (key_column_num)
         {
             std::stack<const ActionsDAG::Node *> chain;
 
@@ -5371,8 +5627,8 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
             if (is_valid_chain && key_subexpression.contains(*cur_node))
             {
                 KeyWrappingChain candidate;
-                candidate.key_column_num = it->second;
-                candidate.key_column_type = sample_block.getByName(it->first).type;
+                candidate.key_column_num = *key_column_num;
+                candidate.key_column_type = sample_block.getByName(node.result_name).type;
 
                 bool candidate_valid = true;
                 bool chain_is_positive = true;
@@ -6282,7 +6538,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
             return;
 
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(
-            info.key_expr->getSampleBlock().getByName(name).type.get());
+            info.key_expr->getSampleBlock().getByName(originalKeyColumnName(name)).type.get());
         if (!tuple_type || tuple_type->getElements().size() != 2
             || !isNativeNumber(tuple_type->getElements()[0])
             || !isNativeNumber(tuple_type->getElements()[1]))
@@ -7651,7 +7907,13 @@ KeyCondition::Description KeyCondition::getDescription() const
     std::vector<bool> is_key_used(num_key_columns, false);
 
     for (const auto & key : key_columns)
+    {
+        /// A key column can also be registered under alternative names (the names the query
+        /// analyzer's rewrite passes give its expression); describe it by the original name.
+        if (alternative_to_original_key_column_name.contains(key.first))
+            continue;
         key_names[key.second] = key.first;
+    }
 
     WriteBufferFromOwnString buf;
 
