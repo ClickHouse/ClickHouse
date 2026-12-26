@@ -2,7 +2,10 @@
 
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>
+#include <IO/PackedFilesReader.h>
+#include <IO/PackedFilesWriter.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 
@@ -41,15 +44,26 @@ struct PartStorageFixture
         std::error_code ec;
         std::filesystem::remove_all(base_path, ec);
     }
-
-    [[nodiscard]] std::filesystem::path partFile(const std::string & name) const { return base_path / part_dir / name; }
 };
 
-/// A plain staged file under the carried name for `version`, as a merge writes its union.
-inline void writeCarried(
-    IDataPartStorage & storage, UInt64 version, const String & target, const DeleteBitmap & bitmap)
+/// Adds a bitmap to the part's pack: writes the pack again with the other members it had, and lists it in the part's
+/// checksums.
+inline void writeBitmap(const IMergeTreeDataPart & part, const DeleteBitmapFileOps::BitmapFile & file, const DeleteBitmap & bitmap)
 {
-    DeleteBitmapFileOps::stageBitmap(storage, {version, target}, bitmap, /*sync=*/ false);
+    auto & storage = const_cast<IDataPartStorage &>(part.getDataPartStorage());
+    auto & checksums = const_cast<IMergeTreeDataPart &>(part).checksums;
+    PackedFilesWriter pack;
+    if (checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        const PackedFilesReader old(PackedFilesReader::readIndex(
+            *storage.readFile(DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}, /*read_hint=*/{})));
+        for (const auto & member : DeleteBitmapFileOps::enumerateFiles(&old))
+            if (!(member == file))
+                DeleteBitmapFileOps::addBitmap(pack, member, *DeleteBitmapFileOps::tryReadBitmap(storage, &old, member));
+        storage.removeFile(DeleteBitmapFileOps::PACKED_FILE_NAME);
+    }
+    DeleteBitmapFileOps::addBitmap(pack, file, bitmap);
+    checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, pack, /*sync=*/ false);
 }
 
 }

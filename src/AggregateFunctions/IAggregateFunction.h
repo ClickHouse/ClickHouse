@@ -1061,6 +1061,11 @@ public:
             derived.insertMergeResultInto(places[i], to, arena);
     }
 
+    void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
+    {
+        static_cast<const Derived &>(*this).destroy(place);
+    }
+
     void insertResultIntoBatchWithoutDestroying(
         size_t row_begin,
         size_t row_end,

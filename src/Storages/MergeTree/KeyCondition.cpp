@@ -59,6 +59,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Settings.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
@@ -73,7 +74,7 @@
 #include <span>
 #include <stack>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 #include <Common/Geometry/BoxPredicates.h>
 #include <Common/Geometry/Envelope.h>
@@ -757,6 +758,38 @@ static std::string_view reverseComparisonOperator(std::string_view op)
     return {};
 }
 
+
+static std::optional<KeyCondition::RPNElement::DirectComparison::Operator> directComparisonOperator(
+    std::string_view comparison)
+{
+    using Operator = KeyCondition::RPNElement::DirectComparison::Operator;
+    if (comparison == "equals" || comparison == "isNotDistinctFrom") return Operator::Equals;
+    if (comparison == "notEquals") return Operator::NotEquals;
+    if (comparison == "less") return Operator::Less;
+    if (comparison == "lessOrEquals") return Operator::LessOrEquals;
+    if (comparison == "greater") return Operator::Greater;
+    if (comparison == "greaterOrEquals") return Operator::GreaterOrEquals;
+    return std::nullopt;
+}
+
+static void setDirectComparison(
+    KeyCondition::RPNElement & element,
+    std::string_view comparison,
+    const Field & value,
+    const DataTypePtr & type)
+{
+    const auto op = directComparisonOperator(comparison);
+    if (!op || !type)
+        return;
+
+    /// `tryBuildComparisonAtom` does not build an atom from a NULL constant, so the constant needs
+    /// neither Nullable nor LowCardinality wrappers.
+    chassert(!value.isNull());
+    element.direct_comparison = KeyCondition::RPNElement::DirectComparison{
+        *op,
+        std::make_shared<ConstantValue>(value, removeLowCardinalityAndNullable(type)),
+    };
+}
 
 static bool isLogicalOperator(const String & func_name)
 {
@@ -1465,13 +1498,17 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::COLUMN:
         {
             String name;
-            if (node.column && node.column->getDataType() != TypeIndex::Function)
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            if (node.column && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set)
             {
                 /// Re-generate column name for constant.
                 /// DAG from the query (with enabled analyzer) uses suffixes for constants, like 1_UInt8.
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
-                name = ASTLiteral(node.column->getField()).getColumnName();
+                /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
+                /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
+                /// The types of `Nullable` and `LowCardinality` constants are removed later where it is correct, see `RPNBuilderTreeNode::getColumnName`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
             }
             else
                 name = node.result_name;
@@ -1894,9 +1931,11 @@ KeyCondition::KeyCondition(
     bool single_point_,
     bool skip_analysis_,
     bool require_ready_sets_,
-    bool require_ready_sets_for_not_in_)
+    bool require_ready_sets_for_not_in_,
+    bool preserve_direct_comparisons_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
+    , preserve_direct_comparisons(preserve_direct_comparisons_)
     , date_time_overflow_behavior_ignore(
           context->getSettingsRef()[Setting::date_time_overflow_behavior] == FormatSettings::DateTimeOverflowBehavior::Ignore)
     , validate_enum_literals_in_operators(context->getSettingsRef()[Setting::validate_enum_literals_in_operators])
@@ -1921,10 +1960,18 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    /// The same name of such a key expression does not give the same value, so no condition can use it.
+    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
+    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
+    {
+        key_columns.erase(name);
+        key_subexpr_names.erase(name);
+    }
+
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
+        .key_subexpr_names = std::move(key_subexpr_names),
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
@@ -2156,6 +2203,89 @@ KeyCondition KeyCondition::createWithUnknownAtomsAssumedTrue() const
 bool KeyCondition::hasOnlyConjunctions() const
 {
     return std::ranges::none_of(rpn, [](const RPNElement & element) { return element.function == RPNElement::FUNCTION_OR; });
+}
+
+namespace
+{
+
+/// Whether the scalar evaluator may report `false` for this leaf into the partial-disjunction bitset.
+/// `FUNCTION_UNKNOWN` is reported as unknown and `ALWAYS_TRUE` reports the default, so neither is owned.
+/// `ALWAYS_FALSE` is owned: an atom of the filter folded to a constant for this index (e.g. `a = 0.5`
+/// with `a UInt8`) is still `FUNCTION_UNKNOWN` in the template RPN, so its reported `false` is what lets
+/// the final merge prune the disjunction.
+bool isOwnedLeaf(const KeyCondition::RPNElement & element)
+{
+    switch (element.function)
+    {
+        case KeyCondition::RPNElement::FUNCTION_UNKNOWN:
+        case KeyCondition::RPNElement::ALWAYS_TRUE:
+        case KeyCondition::RPNElement::FUNCTION_NOT:
+        case KeyCondition::RPNElement::FUNCTION_AND:
+        case KeyCondition::RPNElement::FUNCTION_OR:
+            return false;
+        default:
+            /// An atom leaf (`FUNCTION_IN_RANGE`, `FUNCTION_IN_SET`, polygon, etc.) or `ALWAYS_FALSE`.
+            return true;
+    }
+}
+
+}
+
+bool KeyCondition::everyOwnedLeafIsUnderConjunctionsOnly() const
+{
+    /// Walk the postfix RPN keeping, per pending subexpression, whether it contains a leaf owned by this condition.
+    std::vector<bool> owns_leaf;
+    owns_leaf.reserve(rpn.size());
+
+    for (const auto & element : rpn)
+    {
+        switch (element.function)
+        {
+            case RPNElement::FUNCTION_NOT:
+                /// `mergePartialResultsForDisjunctions` evaluates every `NOT` to `true`, so a `false` reported
+                /// for a leaf below it could not exclude the mark.
+                if (owns_leaf.empty() || owns_leaf.back())
+                    return false;
+                break;
+
+            case RPNElement::FUNCTION_AND:
+            {
+                if (owns_leaf.size() < 2)
+                    return false;
+                const bool a = owns_leaf.back();
+                owns_leaf.pop_back();
+                const bool b = owns_leaf.back();
+                owns_leaf.back() = a || b;
+                break;
+            }
+
+            case RPNElement::FUNCTION_OR:
+            {
+                if (owns_leaf.size() < 2)
+                    return false;
+                const bool a = owns_leaf.back();
+                owns_leaf.pop_back();
+                const bool b = owns_leaf.back();
+                if (a || b)
+                    return false; /// A disjunction crosses an owned leaf.
+                owns_leaf.back() = false;
+                break;
+            }
+
+            default:
+                owns_leaf.push_back(isOwnedLeaf(element));
+                break;
+        }
+    }
+
+    return owns_leaf.size() == 1;
+}
+
+void KeyCondition::reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+{
+    for (const auto & element : rpn)
+        if (element.position_in_filter_rpn && isOwnedLeaf(element))
+            update_partial_disjunction_result_fn(*element.position_in_filter_rpn, false, false);
 }
 
 
@@ -5799,7 +5929,7 @@ bool isRealNullOrNaN(const Field & field)
 /// depth of the value off the native stack.
 bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const Field &))
 {
-    absl::InlinedVector<const Field *, 16> pending{&field};
+    InlinedVectorWithMemoryTracking<const Field *, 16> pending{&field};
 
     while (!pending.empty())
     {
@@ -6934,11 +7064,16 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
         = (isNativeInteger(key_expr_type_not_null) || isDateTimeOrDateTime64(key_expr_type_not_null))
         && (isNativeInteger(const_type) || isDateTimeOrDateTime64(const_type));
 
+    /// The constant for the direct comparison, which must match `const_type`. The rewrite below changes
+    /// only the `Range` bound, so the SQL comparison of the bulk minmax filtering keeps the original constant.
+    Field direct_comparison_value;
+
     /// `Range` closes the open integer bound of a strict comparison by stepping it by 1, a whole second here;
     /// a scale-0 decimal compares the same and is not stepped.
     if (cast_not_needed && (func_name == "less" || func_name == "greater") && isDateTime64(key_expr_type_not_null)
         && assert_cast<const DataTypeDateTime64 &>(*key_expr_type_not_null).getScale() > 0)
     {
+        direct_comparison_value = const_value;
         if (const_value.getType() == Field::Types::Int64)
             const_value = DecimalField<Decimal256>(Decimal256(const_value.safeGet<Int64>()), 0);
         else if (const_value.getType() == Field::Types::UInt64 || const_value.getType() == Field::Types::Bool)
@@ -7033,6 +7168,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 const_value = tryConvertFieldToType(const_value, *key_expr_type_not_null);
                 if (const_value.isNull())
                     return std::nullopt;
+                const_type = key_expr_type_not_null;
+                /// `tryConvertFieldToType` keeps a string longer than `FixedString(N)` as is (its tail is
+                /// not all zero bytes, see above). Such a bound is not a value of the key type, so label it
+                /// as `String`: the comparison of `FixedString` with `String` zero-pads the shorter operand.
+                if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get());
+                    fixed_key && const_value.safeGet<String>().size() > fixed_key->getN())
+                    const_type = make_intrusive<DataTypeString>();
                 /// This exact conversion preserves the candidate's relaxation state.
             }
         }
@@ -7075,6 +7217,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
 
                     const_value = converted;
+                    const_type = common_type;
 
                     /// Only an exact conversion preserves the candidate's precision. An `Enum` is compared with
                     /// a number by its value, which an integer supertype holds exactly.
@@ -7146,6 +7289,12 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
 
     if (!atom_it->second(element, const_value))
         return std::nullopt;
+
+    /// Only preserve exact comparisons. `relaxAtomsOverNaNHidingColumns` can later mark even an
+    /// exact comparison as relaxed, which the bulk minmax expression handles separately.
+    if (preserve_direct_comparisons && !element.relaxed)
+        setDirectComparison(
+            element, func_name, direct_comparison_value.isNull() ? const_value : direct_comparison_value, const_type);
 
     return element;
 }
@@ -9069,6 +9218,44 @@ bool KeyCondition::mayReadNullKeyValue(
     return false;
 }
 
+/// Whether a set can contain an element equal to NaN, for a column whose bounds hide one.
+/// `ordered_set` is sorted, NaN sorts after every finite value and NULL sorts after NaN,
+/// so for a single-column set this is the last non-NULL element.
+static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan)
+{
+    const auto & mapping = set_index.getIndexesMapping();
+    const auto & columns = set_index.getOrderedSet();
+    for (size_t i = 0; i < mapping.size(); ++i)
+    {
+        const size_t key_column = mapping[i].key_index;
+        if (key_column >= bounds_may_hide_nan.size() || !bounds_may_hide_nan[key_column])
+            continue;
+
+        /// The last-element test below is valid only for a lone column storing the set's own values:
+        /// lexicographic tuple order can place a NaN anywhere, and a chain can map any element to NaN.
+        if (mapping.size() != 1 || !mapping[i].functions.empty())
+            return true;
+
+        const IColumn & column = *columns[i];
+        size_t size = column.size();
+        while (size > 0 && column.isNullAt(size - 1))
+            --size;
+        if (size > 0 && column[size - 1].isNaN())
+            return true;
+    }
+    return false;
+}
+
+static bool anyBoundsMayHideNaN(const std::vector<size_t> & key_columns, const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan)
+{
+    if (!bounds_may_hide_nan)
+        return false;
+    return std::any_of(
+        key_columns.begin(),
+        key_columns.end(),
+        [&](size_t c) { return c < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[c]; });
+}
+
 bool KeyCondition::fieldHasNullInside(const Field & field)
 {
     switch (field.getType())
@@ -9105,9 +9292,10 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const Hyperrectangle & hyperrectangle,
     const DataTypes & data_types,
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
-    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
+    const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9200,6 +9388,9 @@ BoolMask KeyCondition::checkInHyperrectangle(
             ///   invisible to `Field::isNaN` and `Field::isNull`, and key order does not reproduce the
             ///   row-level comparison for it either, so the containment claim is dropped.
             ///   `intersects` is left alone: keeping the granule is the safe direction.
+            /// - If the bounds were computed from non-NaN values only, a NaN row may sit outside them,
+            ///   so containing them is not containing every row, and a monotonic chain can map that
+            ///   row to a value outside the image of the bounds, so the atom can also be true.
             if (unlikely(key_range.left.isNaN()))
             {
                 intersects = false;
@@ -9212,6 +9403,13 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else if (unlikely(hasNullOrNaNInside(key_range.left) || hasNullOrNaNInside(key_range.right)))
             {
                 contains = false;
+            }
+
+            if (bounds_may_hide_nan && key_column < bounds_may_hide_nan->size() && (*bounds_may_hide_nan)[key_column])
+            {
+                contains = false;
+                if (!element.monotonic_functions_chain.empty())
+                    intersects = true;
             }
 
             rpn_stack.emplace_back(intersects, !contains);
@@ -9525,6 +9723,16 @@ BoolMask KeyCondition::checkInHyperrectangle(
             if (element.relaxed)
                 rpn_stack.back().can_be_false = true;
 
+            /// A row outside bounds computed from non-NaN values only is not covered by the lookup above:
+            /// it does not have to satisfy the set, and set membership treats NaN as equal to NaN, so it
+            /// may also match a set holding a NaN.
+            if (anyBoundsMayHideNaN(element.key_columns, bounds_may_hide_nan))
+            {
+                rpn_stack.back().can_be_false = true;
+                if (setMayMatchHiddenNaN(*element.set_index, *bounds_may_hide_nan))
+                    rpn_stack.back().can_be_true = true;
+            }
+
             if (element.function == RPNElement::FUNCTION_NOT_IN_SET)
                 rpn_stack.back() = !rpn_stack.back();
         }
@@ -9606,7 +9814,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const DataTypes & sparse_data_types,
     const DataTypes & key_types) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto get_sparse_info = [&](size_t key_column) -> std::pair<bool, size_t>
     {

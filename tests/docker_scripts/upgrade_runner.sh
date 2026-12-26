@@ -190,6 +190,18 @@ function restore_keeper_feature_flags()
         sudo sed -i "/<feature_flags>/,/<\/feature_flags>/s|<${flag%=*}>[01]</${flag%=*}>|<${flag%=*}>${flag#*=}</${flag%=*}>|" \
             /etc/clickhouse-server/config.d/keeper_port.xml
     done
+
+    # A feature flag that the previous release does not know is not in its config (see `remove_keeper_config` in
+    # tests/config/install.sh), so the upgraded server does not get it either: a new feature flag is enabled when
+    # all servers of the Keeper cluster are upgraded, not by the upgrade itself.
+    local name
+    for flag in $(read_keeper_feature_flags); do
+        name=${flag%=*}
+        if [[ " $1 " != *" $name="* ]]; then
+            sudo sed -i "/<feature_flags>/,/<\/feature_flags>/{/<$name>[01]<\/$name>/d}" \
+                /etc/clickhouse-server/config.d/keeper_port.xml
+        fi
+    done
 }
 
 keeper_feature_flags=$(read_keeper_feature_flags)
@@ -287,6 +299,15 @@ fi
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 
+# The previous release's copy of `05443_elasticsearch_query_function` detaches `es_query_persisted_collection`, which uses a named
+# collection, without `PERMANENTLY`, so an interrupted run leaves it detached and its cleanup drops the collection. Mark every leftover of
+# the table detached permanently, except in a `Replicated` database as above, as the test does on master. The copies of 27.1 do it.
+if previous_release_at_most 26.12 "the permanent detach of the table of 05443 that uses its named collection"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name es_query_persisted_collection.sql \
+        -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
+fi
+
 # The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
 # `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
 # server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
@@ -295,6 +316,16 @@ if previous_release_at_most 26.12 "the named collections of the databases that 0
 then
     grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
         | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
+
+# The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
+# (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
+# table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
+# release's tests leave detached permanently, except in a `Replicated` database as above.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
+        | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 fi
 
 detached_objects=unknown
@@ -638,8 +669,9 @@ then
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
         # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
-        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # credentials or the host of a `URL` table with a glob that nothing listens on, or its glob cannot be compiled
+        # (427), tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -660,7 +692,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
@@ -172,7 +173,7 @@ public:
     /// the subquery.
     void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
     /// `external_data`: the plan is from an untrusted source, e.g. a client, so a step header mismatch is `INCORRECT_DATA`,
-    /// not `LOGICAL_ERROR`.
+    /// not `LOGICAL_ERROR`, and its root step must have an output.
     static QueryPlanAndSets deserialize(
         ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
@@ -534,6 +535,8 @@ struct DistributedQueryPlan
     /// Maps exchange_id to exchange description
     ExchangeDescriptions exchange_descriptions;
     String final_result_stream_name;
+    /// The version of the formats of the data its tasks and the initiator exchange (see `DistributedExecutionFormatsVersion`).
+    UInt64 formats_version = DistributedExecutionFormatsVersion::max;
 };
 
 class FutureSetFromSubquery;

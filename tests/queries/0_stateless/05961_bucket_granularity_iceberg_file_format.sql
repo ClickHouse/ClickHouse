@@ -5,6 +5,7 @@
 -- An Iceberg table can hold files of different formats. `bucket` granularity splits each file with the splitter of its own
 -- format, as the reader reads it: an `ORC` file has no splitter and stays one task, instead of being split as `Parquet`.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET async_insert = 0;
 
