@@ -19,6 +19,10 @@ nested maps
 [{true:1},{},{false:2,true:3}]
 {true:1}	Map(Bool, UInt8)
 {[1,2]:1}	Map(Array(UInt8), UInt8)
+{'true':1,'a':2}	Map(String, UInt8)
+{true:1}	Map(Bool, UInt8)
+{'a':1}	Map(String, UInt8)
+{'1':1}	Map(String, UInt8)
 {"1":1}	String
 bool representations
 {true:1}

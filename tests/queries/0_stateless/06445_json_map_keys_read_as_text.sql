@@ -25,6 +25,7 @@ SELECT 'nested maps';
 SELECT m FROM format(JSONEachRow, 'm Array(Map(Bool, UInt8))', '{"m":[{"true":1},{},{"false":2,"true":3}]}');
 SELECT m, variantType(m) FROM format(JSONEachRow, 'm Variant(Map(Bool, UInt8), String)', '{"m":{"true":1}}');
 SELECT m, variantType(m) FROM format(JSONEachRow, 'm Variant(Map(Array(UInt8), UInt8), String)', '{"m":{"[1,2]":1}}');
+SELECT m, variantType(m) FROM format(JSONEachRow, 'm Variant(Map(Bool, UInt8), Map(String, UInt8))', '{"m":{"true":1,"a":2}}\n{"m":{"true":1}}\n{"m":{"a":1}}\n{"m":{"1":1}}');
 -- 1 is not a Bool inside a Variant.
 SELECT m, variantType(m) FROM format(JSONEachRow, 'm Variant(Map(Bool, UInt8), String)', '{"m":{"1":1}}');
 
