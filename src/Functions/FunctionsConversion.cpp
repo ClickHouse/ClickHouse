@@ -3075,6 +3075,7 @@ bool newLeafTypedPathsNeedFormatParse(
 FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_settings)
 {
     FormatSettings result = format_settings;
+    result.useDefaultValueOutputSettings();
     result.json.quote_64bit_integers = false;
     result.json.quote_64bit_floats = false;
     result.json.quote_denormals = true;
