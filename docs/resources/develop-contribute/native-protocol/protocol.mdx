@@ -902,7 +902,7 @@ The server sends the packet only if the negotiated version allows it, the query 
 
 #### Backup stream {#backup-stream}
 
-`BACKUP ... TO Client` makes a backup that is not stored: it is sent to the client as one sequential stream, which a receiver can restore from while it arrives. This is how `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)` moves a partition from one server to another: the server that runs it sends `BACKUP TABLE db.table PARTITION partition TO Client` to the other one. `BACKUP ... TO Client` accepts neither `ASYNC` nor `ON CLUSTER`, and cannot be incremental.
+`BACKUP ... TO Client` sends a sequential stream that the client can restore as it arrives. Remote `ATTACH` and `FETCH` request a partition with `BACKUP TABLE db.table PARTITION partition TO Client`. For `PARTITION ALL`, they omit the partition clause. For a single `PART`, they specify `SETTINGS backup_part_name = 'part_name'` instead. The receiver waits for the source query to finish successfully before attaching the parts or moving them to `detached`. `BACKUP ... TO Client` does not support `ASYNC`, `ON CLUSTER` or incremental backups.
 
 The stream is the list of the files of the backup, followed by the files:
 

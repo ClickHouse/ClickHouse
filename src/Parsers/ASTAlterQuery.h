@@ -192,15 +192,12 @@ public:
     /// For MODIFY REFRESH
     IAST * refresh = nullptr;
 
-    /** For FETCH PARTITION ... FROM remote(...) | remoteSecure(...): the server and the table to download the partition
-      * from, written with the syntax of the table functions `remote` and `remoteSecure`. It is an ASTFunction.
-      * Either this or `from` is set.
-      */
+    /// The `remote` or `remoteSecure` function for `ATTACH` or `FETCH` of a part or partition.
     IAST * from_remote = nullptr;
 
     bool detach = false;        /// true for DETACH PARTITION
 
-    bool part = false;          /// true for ATTACH PART, DROP DETACHED PART and MOVE
+    bool part = false;          /// True for `PART` and false for `PARTITION`.
     bool part_like = false;     /// Match detached part names with LIKE instead of an exact name.
 
     bool clear_column = false;  /// for CLEAR COLUMN (do not drop column from metadata)
@@ -228,9 +225,7 @@ public:
 
     String move_destination_name;             /// option for MOVE PART/PARTITION
 
-    /** For FETCH PARTITION - the path in ZK to the shard, from which to download the partition.
-     *  Empty if the partition is downloaded from another server, see `from_remote`.
-     */
+    /// Keeper path for `FETCH` or source path for `ATTACH PART`. Empty for `from_remote`.
     String from;
 
     /**

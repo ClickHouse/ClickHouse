@@ -20,3 +20,5 @@ a month does not fit one day, unless all its rows are of one day
 20261205	2026-12-05	2026-12-05	100
 a partition key with a column that the source does not partition by
 0
+202611
+202611	2026-11-30	2026-11-30	250

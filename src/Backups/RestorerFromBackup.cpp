@@ -742,7 +742,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 }
             }
 
-            if (restore_settings.shouldRestoreTableData() && (table_info.has_data || restore_settings.adopt_data_of_another_table))
+            if (restore_settings.shouldRestoreTableData() && (table_info.has_data || restore_settings.remote_table_data))
             {
                 flags |= AccessType::INSERT;
             }

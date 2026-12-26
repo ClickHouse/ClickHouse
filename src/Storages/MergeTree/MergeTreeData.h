@@ -2465,6 +2465,9 @@ protected:
     };
     using PartsBackupEntries = std::vector<PartBackupEntries>;
 
+    DataPartsVector getDataPartsForBackup(
+        const std::optional<ASTs> & partitions, const BackupSettings & backup_settings, const ContextPtr & local_context) const;
+
     /// Makes backup entries to backup the parts of this table.
     PartsBackupEntries backupParts(const DataPartsVector & data_parts, const String & data_path_in_backup, const BackupSettings & backup_settings, const ContextPtr & local_context);
 

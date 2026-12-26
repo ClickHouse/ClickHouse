@@ -9,8 +9,11 @@ the user of this server
 without grants: ACCESS_DENIED
 with ALTER FETCH PARTITION: ACCESS_DENIED
 with INSERT: ACCESS_DENIED
+fetch without REMOTE: ACCESS_DENIED
 50
 with REMOTE: ok
+fetch with REMOTE: ok
 100
+attach without ALTER FETCH PARTITION: ACCESS_DENIED
 the password is not in the logs
-0	1
+0	1	1

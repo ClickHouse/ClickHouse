@@ -7,3 +7,7 @@ from a plain table to the other replica: the data of both sources is there
 1260	2325162
 from a replicated table to a plain table
 1
+fetch_replica_1
+0
+992
+504	1

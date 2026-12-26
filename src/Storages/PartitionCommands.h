@@ -41,7 +41,7 @@ struct PartitionCommand
     /// true for DETACH PARTITION.
     bool detach = false;
 
-    /// true for ATTACH PART and DROP DETACHED PART (and false for PARTITION)
+    /// True for `PART` and false for `PARTITION`.
     bool part = false;
 
     /// For DROP DETACHED PART LIKE.
@@ -56,11 +56,10 @@ struct PartitionCommand
     String to_database;
     String to_table;
 
-    /// For FETCH PARTITION - path in ZK to the shard, from which to download the partition.
+    /// Keeper path for `FETCH` or source path for `ATTACH PART`.
     String from_path;
 
-    /// For FETCH PARTITION ... FROM remote(...) - the function, which tells the server and the table
-    /// to download the partition from. If it is set, `from_path` is empty.
+    /// Source of a remote `ATTACH` or `FETCH`. Mutually exclusive with `from_path`.
     ASTPtr from_remote;
 
     /// For FREEZE PARTITION and UNFREEZE

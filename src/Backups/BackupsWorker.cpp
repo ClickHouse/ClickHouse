@@ -556,6 +556,16 @@ struct BackupsWorker::BackupStarter
                 "`BACKUP ... TO Client` cannot be `ASYNC` or `ON CLUSTER`: "
                 "the backup is sent through the connection of the query while the query runs");
 
+        if (!backup_settings.backup_part_name.empty())
+        {
+            const auto & elements = backup_query->elements;
+            if (backup_info.backup_engine_name != "Client" || elements.size() != 1
+                || elements.front().type != ASTBackupQuery::ElementType::TABLE || elements.front().partitions
+                || elements.front().except_data || backup_settings.structure_only)
+                throw Exception(ErrorCodes::WRONG_BACKUP_SETTINGS,
+                    "`backup_part_name` requires `BACKUP TABLE ... TO Client` with a single table and no partition filter");
+        }
+
         /// BackupCoordinationOnCluster doesn't pass the packing settings on, so packing would silently do nothing.
         if (on_cluster && backup_settings.backup_use_packed_format)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -1545,7 +1555,7 @@ void BackupsWorker::restoreTableDataFromOpenedBackup(
     const String & table_name_in_backup,
     const String & database_name,
     const String & table_name,
-    const String & time_zone_of_table_in_backup,
+    const RemoteTableData & remote_table_data,
     const ContextMutablePtr & context)
 {
     ASTBackupQuery::Elements elements;
@@ -1562,8 +1572,7 @@ void BackupsWorker::restoreTableDataFromOpenedBackup(
     restore_settings.allow_different_table_def = true;
     restore_settings.allow_different_database_def = true;
     restore_settings.allow_non_empty_tables = true;
-    restore_settings.adopt_data_of_another_table = true;
-    restore_settings.time_zone_of_another_table = time_zone_of_table_in_backup;
+    restore_settings.remote_table_data = remote_table_data;
     restore_settings.restore_table_data = true;
     restore_settings.restore_access_entities = false;
     restore_settings.restore_functions = false;

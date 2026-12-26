@@ -47,6 +47,14 @@ using RestoreNamedCollectionCreationMode = RestoreAccessCreationMode;
 using RestoreWorkloadsAndResourcesCreationMode = RestoreAccessCreationMode;
 using RestoreHandlerCreationMode = RestoreAccessCreationMode;
 
+/// What to restore from the stream of a remote `ATTACH` or `FETCH`. These are not SQL settings.
+struct RemoteTableData
+{
+    String time_zone;
+    String part_name;  /// Empty for a partition or the whole table.
+    bool detached = false;
+};
+
 /// Settings specified in the "SETTINGS" clause of a RESTORE query.
 struct RestoreSettings
 {
@@ -192,18 +200,8 @@ struct RestoreSettings
     /// to the `detached` folder with names starting with `broken-from-backup'.
     bool restore_broken_parts_as_detached = false;
 
-    /// The data is restored to a table which is not the table of the backup: e.g. to a table of another server, as
-    /// `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)` does. A `MergeTree` table then checks by the definition
-    /// of the table in the backup that the data parts fit (the columns and the keys are the same), instead of relying
-    /// on the definitions being the same, and accepts the data parts of a table with a more granular partition key.
-    /// It is not a setting of the RESTORE query: it is set only in the code.
-    bool adopt_data_of_another_table = false;
-
-    /// With `adopt_data_of_another_table`: the time zone of the server that the table of the backup belongs to,
-    /// or an empty string if it is not known. A partition key over a `DateTime` without a time zone has other values
-    /// on a server with another time zone: `toYYYYMM(time)` puts the last hours of a month into the next month there.
-    /// So a `MergeTree` table gives such data parts their partitions anew, as it does for a different partition key.
-    String time_zone_of_another_table;
+    /// Validate the source definition and adapt partitions for a transfer from another server.
+    std::optional<RemoteTableData> remote_table_data;
 
     /// Internal, should not be specified by user.
     bool internal = false;

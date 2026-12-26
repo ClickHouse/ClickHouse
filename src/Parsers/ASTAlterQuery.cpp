@@ -436,11 +436,13 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
 
     readTypedChild.operator()<ASTRefreshStrategy>("refresh", refresh);
 
-    /// `FETCH PARTITION ... FROM remote(...)`: the parser accepts only these two names, and `formatImpl` hides
-    /// the password among the arguments as it does for the table functions.
+    /// For remote `ATTACH` and `FETCH`, hide passwords as for the table functions.
     readTypedChild.operator()<ASTFunction>("from_remote", from_remote);
     if (from_remote)
     {
+        if ((type != ASTAlterCommand::ATTACH_PARTITION && type != ASTAlterCommand::FETCH_PARTITION) || !from.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'from_remote' requires ATTACH or FETCH without a 'from' path during AST JSON deserialization");
         auto & remote_function = from_remote->as<ASTFunction &>();
         if (remote_function.name != "remote" && remote_function.name != "remoteSecure")
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -605,17 +607,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
                     "REPLACE/ATTACH PARTITION FROM requires a non-empty 'from_table' during AST JSON deserialization");
             break;
         case ASTAlterCommand::FETCH_PARTITION:
-            /// `FETCH PART[ITION] ... FROM '<path>'` — the parser always requires the `FROM` path; an empty
-            /// path is never a valid source. `formatImpl` emits `FROM <from>`.
-            /// `FETCH PARTITION ... FROM remote(...)` has the function instead of the path, and no `PART` form.
             require(partition, "partition");
-            if (from_remote)
-            {
-                if (!from.empty() || part)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "FETCH PARTITION with 'from_remote' must have neither 'from' nor 'part' during AST JSON deserialization");
-            }
-            else if (from.empty())
+            if (!from_remote && from.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "FETCH PARTITION requires a non-empty 'from' (FROM path) during AST JSON deserialization");
             break;
@@ -1008,15 +1001,16 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
                      ;
         partition->format(ostr, settings, state, frame);
     }
-    else if (type == ASTAlterCommand::ATTACH_PARTITION)
+    else if (type == ASTAlterCommand::ATTACH_PARTITION || type == ASTAlterCommand::FETCH_PARTITION)
     {
-        ostr << "ATTACH " << (part ? "PART " : "PARTITION ")
-                     ;
+        ostr << (type == ASTAlterCommand::ATTACH_PARTITION ? "ATTACH " : "FETCH ") << (part ? "PART " : "PARTITION ");
         partition->format(ostr, settings, state, frame);
-        /// `ATTACH PART '...' FROM '<path>'` stores the source path in `from` (the parser only sets it for
-        /// the PART form). `PartitionCommand::parse` consumes it as `from_path`, so the path must be emitted
-        /// for the JSON round trip; otherwise the formatted SQL would hide the source the command uses.
-        if (part && !from.empty())
+        if (from_remote)
+        {
+            ostr << " FROM ";
+            from_remote->format(ostr, settings, state, frame);
+        }
+        else if (type == ASTAlterCommand::FETCH_PARTITION || (part && !from.empty()))
             ostr << " FROM " << DB::quote << from;
     }
     else if (type == ASTAlterCommand::MOVE_PARTITION)
@@ -1066,17 +1060,6 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
                           << ".";
         }
         ostr << backQuoteIfNeed(from_table);
-    }
-    else if (type == ASTAlterCommand::FETCH_PARTITION)
-    {
-        ostr << "FETCH " << (part ? "PART " : "PARTITION ")
-                     ;
-        partition->format(ostr, settings, state, frame);
-        ostr << " FROM ";
-        if (from_remote)
-            from_remote->format(ostr, settings, state, frame);
-        else
-            ostr << DB::quote << from;
     }
     else if (type == ASTAlterCommand::FREEZE_PARTITION)
     {

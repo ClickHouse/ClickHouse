@@ -2,9 +2,7 @@
 # Tags: no-replicated-database
 # no-replicated-database: the ALTER runs with no user there, as in 06418.
 
-# ALTER TABLE ... FETCH PARTITION ... FROM remote(...) adds nothing to the table if the query of the other server
-# fails after it has sent the whole backup: the data is attached only when the other server has told that
-# the query has succeeded.
+# Both `ATTACH` and `FETCH` wait for the remote query to succeed before publishing any parts.
 #
 # The query of the other server is BACKUP ... TO Client. It sends the backup while it runs and its result,
 # one row, at the end. The user of the other server has a limit that this row exceeds, so the query fails
@@ -33,14 +31,18 @@ GRANT BACKUP ON $db.fetch_end_src TO $remote_user;
 
 fetch="ALTER TABLE fetch_end_dst FETCH PARTITION ALL FROM remote('127.0.0.1', $db.fetch_end_src, '$remote_user', '')"
 
+attach=${fetch/FETCH/ATTACH}
+
 echo "the query of the other server ends with an error"
 ${CLICKHOUSE_CLIENT} -q "ALTER USER $remote_user SETTINGS max_result_bytes = 1, result_overflow_mode = 'throw'"
 ${CLICKHOUSE_CLIENT} -q "$fetch" 2>&1 | grep -o -m1 'TOO_MANY_ROWS_OR_BYTES' | head -1
+${CLICKHOUSE_CLIENT} -q "$attach" 2>&1 | grep -o -m1 'TOO_MANY_ROWS_OR_BYTES' | head -1
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM fetch_end_dst"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 'fetch_end_dst'"
 
 echo "the query of the other server succeeds"
 ${CLICKHOUSE_CLIENT} -q "ALTER USER $remote_user SETTINGS NONE"
-${CLICKHOUSE_CLIENT} -q "$fetch"
+${CLICKHOUSE_CLIENT} -q "$attach"
 ${CLICKHOUSE_CLIENT} -q "SELECT * FROM fetch_end_dst"
 
 ${CLICKHOUSE_CLIENT} -q "

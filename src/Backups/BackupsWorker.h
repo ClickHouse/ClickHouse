@@ -22,6 +22,7 @@ namespace DB
 class ASTBackupQuery;
 struct BackupSettings;
 struct RestoreSettings;
+struct RemoteTableData;
 struct BackupInfo;
 class IBackupCoordination;
 class IRestoreCoordination;
@@ -98,21 +99,16 @@ public:
     BackupOperationInfo getInfo(const BackupOperationID & id) const;
     std::vector<BackupOperationInfo> getAllInfos() const;
 
-    /// Adds the data of the table `table_name_in_backup` of a backup, which the caller has opened, to the existing
-    /// table `table_name`, and returns when it is done. The definitions of the two tables do not have to be the same:
-    /// the caller decides if the data fits.
-    /// The backup can be one that gives its files only in order (`BackupStreamReader`): the restore tasks run one by one.
-    /// It is a part of the query of the caller, such as `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`,
-    /// not an operation of its own, so it does not appear in `system.backups`.
-    /// `time_zone_of_table_in_backup` is the time zone of the server that the table of the backup belongs to,
-    /// see `RestoreSettings::time_zone_of_another_table`.
+    /// Restore a remote table's data into an existing table or its `detached` directory.
+    /// Run the tasks sequentially so `BackupStreamReader` can supply files in stream order.
+    /// This is part of `ATTACH` or `FETCH` and has no separate entry in `system.backups`.
     void restoreTableDataFromOpenedBackup(
         const BackupPtr & backup,
         const String & database_name_in_backup,
         const String & table_name_in_backup,
         const String & database_name,
         const String & table_name,
-        const String & time_zone_of_table_in_backup,
+        const RemoteTableData & remote_table_data,
         const ContextMutablePtr & context);
 
 #if CLICKHOUSE_CLOUD

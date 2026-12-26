@@ -2,7 +2,7 @@
 # Tags: no-replicated-database
 # no-replicated-database: the ALTER runs with no user there, so the grants of the local user are not checked.
 
-# The access rights of ALTER TABLE ... FETCH PARTITION ... FROM remote(...):
+# Access checks for remote `ATTACH` and `FETCH`
 # - the user of the other server (the one in the arguments) needs BACKUP for the source table;
 # - the user of this server needs ALTER FETCH PARTITION and INSERT for the destination table and the REMOTE source;
 # - the password in the arguments is not written to the logs.
@@ -39,35 +39,43 @@ run()
     fi
 }
 
-fetch="ALTER TABLE $db.fetch_access_dst FETCH PARTITION 0 FROM remote('127.0.0.1', $db.fetch_access_src, '$remote_user', '$password')"
+attach="ALTER TABLE $db.fetch_access_dst ATTACH PARTITION 0 FROM remote('127.0.0.1', $db.fetch_access_src, '$remote_user', '$password')"
+fetch=${attach/ATTACH/FETCH}
 
 echo "the user of the other server"
-echo "without BACKUP: $(run ${CLICKHOUSE_CLIENT} -q "$fetch")"
+echo "without BACKUP: $(run ${CLICKHOUSE_CLIENT} -q "$attach")"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON $db.fetch_access_src TO $remote_user"
-echo "with SELECT only: $(run ${CLICKHOUSE_CLIENT} -q "$fetch")"
+echo "with SELECT only: $(run ${CLICKHOUSE_CLIENT} -q "$attach")"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM fetch_access_dst"
 ${CLICKHOUSE_CLIENT} -q "GRANT BACKUP ON $db.fetch_access_src TO $remote_user"
-echo "with BACKUP: $(run ${CLICKHOUSE_CLIENT} -q "$fetch")"
+echo "with BACKUP: $(run ${CLICKHOUSE_CLIENT} -q "$attach")"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM fetch_access_dst"
-echo "with a wrong password: $(run ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $db.fetch_access_dst FETCH PARTITION 0 FROM remote('127.0.0.1', $db.fetch_access_src, '$remote_user', 'wrong_$password')")"
+echo "with a wrong password: $(run ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $db.fetch_access_dst ATTACH PARTITION 0 FROM remote('127.0.0.1', $db.fetch_access_src, '$remote_user', 'wrong_$password')")"
 
 echo "the user of this server"
-echo "without grants: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
+echo "without grants: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$attach")"
 ${CLICKHOUSE_CLIENT} -q "GRANT ALTER FETCH PARTITION ON $db.fetch_access_dst TO $local_user"
-echo "with ALTER FETCH PARTITION: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
+echo "with ALTER FETCH PARTITION: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$attach")"
 ${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON $db.fetch_access_dst TO $local_user"
-echo "with INSERT: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
+echo "with INSERT: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$attach")"
+echo "fetch without REMOTE: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM fetch_access_dst"
 ${CLICKHOUSE_CLIENT} -q "GRANT REMOTE ON *.* TO $local_user"
-echo "with REMOTE: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
+echo "with REMOTE: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$attach")"
+echo "fetch with REMOTE: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$fetch")"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM fetch_access_dst"
+
+${CLICKHOUSE_CLIENT} -q "REVOKE ALTER FETCH PARTITION ON $db.fetch_access_dst FROM $local_user"
+echo "attach without ALTER FETCH PARTITION: $(run ${CLICKHOUSE_CLIENT} --user "$local_user" -q "$attach")"
 
 echo "the password is not in the logs"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} -q "
-SELECT countIf(query LIKE '%$password%') AS with_password, countIf(query LIKE '%[HIDDEN]%') > 0 AS with_hidden
+SELECT countIf(query LIKE '%$password%') AS with_password,
+       countIf(query LIKE '%ATTACH PARTITION%[HIDDEN]%') > 0,
+       countIf(query LIKE '%FETCH PARTITION%[HIDDEN]%') > 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query LIKE '%FETCH PARTITION%fetch\\_access\\_src%' AND query NOT LIKE '%system.query_log%'
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query LIKE '%PARTITION%fetch\\_access\\_src%' AND query NOT LIKE '%system.query_log%'
 "
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER $remote_user, $local_user"

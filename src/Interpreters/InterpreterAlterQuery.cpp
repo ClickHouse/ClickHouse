@@ -1616,6 +1616,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         }
         case ASTAlterCommand::ATTACH_PARTITION:
         {
+            /// Downloading physical parts requires the same privileges whether or not we attach them immediately.
+            if (command.from_remote)
+                required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION, database, table);
             required_access.emplace_back(AccessType::INSERT, database, table);
             break;
         }

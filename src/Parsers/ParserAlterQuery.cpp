@@ -81,8 +81,8 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_drop(Keyword::DROP);
     ParserKeyword s_modify(Keyword::MODIFY);
 
-    ParserKeyword s_attach_partition(Keyword::ATTACH_PARTITION);
-    ParserKeyword s_attach_part(Keyword::ATTACH_PART);
+    ParserKeyword s_attach(Keyword::ATTACH);
+    ParserKeyword s_part(Keyword::PART);
     ParserKeyword s_detach_partition(Keyword::DETACH_PARTITION);
     ParserKeyword s_detach_part(Keyword::DETACH_PART);
     ParserKeyword s_drop_partition(Keyword::DROP_PARTITION);
@@ -93,8 +93,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_drop_detached_partition(Keyword::DROP_DETACHED_PARTITION);
     ParserKeyword s_drop_detached_part(Keyword::DROP_DETACHED_PART);
     ParserKeyword s_like(Keyword::LIKE);
-    ParserKeyword s_fetch_partition(Keyword::FETCH_PARTITION);
-    ParserKeyword s_fetch_part(Keyword::FETCH_PART);
+    ParserKeyword s_fetch(Keyword::FETCH);
     ParserKeyword s_replace_partition(Keyword::REPLACE_PARTITION);
     ParserKeyword s_freeze(Keyword::FREEZE);
     ParserKeyword s_unfreeze(Keyword::UNFREEZE);
@@ -643,23 +642,56 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 command->part = true;
                 command->detach = true;
             }
-            else if (s_attach_partition.ignore(pos, expected))
+            else if (const bool is_attach = s_attach.ignore(pos, expected); is_attach || s_fetch.ignore(pos, expected))
             {
-                if (!parser_partition.parse(pos, command_partition, expected))
+                command->type = is_attach ? ASTAlterCommand::ATTACH_PARTITION : ASTAlterCommand::FETCH_PARTITION;
+                command->part = s_part.ignore(pos, expected);
+                if (command->part)
+                {
+                    if (!parser_string_and_substituion.parse(pos, command_partition, expected))
+                        return false;
+                }
+                else if (!s_partition.ignore(pos, expected) || !parser_partition.parse(pos, command_partition, expected))
                     return false;
 
                 if (s_from.ignore(pos, expected))
                 {
-                    if (!parseDatabaseAndTableName(pos, expected, command->from_database, command->from_table))
-                        return false;
+                    /// `ATTACH PARTITION ... FROM remote` can also refer to a local table named `remote`.
+                    auto next = pos;
+                    if (pos->type == TokenType::BareWord && (++next)->type == TokenType::OpeningRoundBracket)
+                    {
+                        const std::string_view name(pos->begin, pos->end);
+                        if (name != "remote" && name != "remoteSecure")
+                        {
+                            expected.add(pos, "function remote or remoteSecure");
+                            return false;
+                        }
 
-                    command->replace = false;
-                    command->type = ASTAlterCommand::REPLACE_PARTITION;
+                        ParserFunction parser_remote_function(/* allow_function_parameters_= */ false, /* is_table_function_= */ true);
+                        if (!parser_remote_function.parse(pos, command_from_remote, expected))
+                            return false;
+
+                        /// Hide the password in the logs as for the table functions.
+                        command_from_remote->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
+                    }
+                    else if (is_attach && !command->part)
+                    {
+                        if (!parseDatabaseAndTableName(pos, expected, command->from_database, command->from_table))
+                            return false;
+
+                        command->replace = false;
+                        command->type = ASTAlterCommand::REPLACE_PARTITION;
+                    }
+                    else
+                    {
+                        ASTPtr ast_from;
+                        if (!parser_string_literal.parse(pos, ast_from, expected))
+                            return false;
+                        command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
+                    }
                 }
-                else
-                {
-                    command->type = ASTAlterCommand::ATTACH_PARTITION;
-                }
+                else if (!is_attach)
+                    return false;
             }
             else if (s_replace_partition.ignore(pos, expected))
             {
@@ -674,72 +706,6 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
 
                 command->replace = true;
                 command->type = ASTAlterCommand::REPLACE_PARTITION;
-            }
-            else if (s_attach_part.ignore(pos, expected))
-            {
-                if (!parser_string_and_substituion.parse(pos, command_partition, expected))
-                    return false;
-
-                if (s_from.ignore(pos, expected))
-                {
-                    ASTPtr ast_from;
-                    if (!parser_string_literal.parse(pos, ast_from, expected))
-                        return false;
-
-                    command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
-                }
-
-                command->part = true;
-                command->type = ASTAlterCommand::ATTACH_PARTITION;
-            }
-            else if (s_fetch_partition.ignore(pos, expected))
-            {
-                if (!parser_partition.parse(pos, command_partition, expected))
-                    return false;
-
-                if (!s_from.ignore(pos, expected))
-                    return false;
-
-                ASTPtr ast_from;
-                if (parser_string_literal.parse(pos, ast_from, expected))
-                {
-                    command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
-                }
-                else
-                {
-                    /// FROM remote(...) | remoteSecure(...): another server, written as the table functions are.
-                    const bool is_remote_function = pos->type == TokenType::BareWord
-                        && (std::string_view(pos->begin, pos->end) == "remote" || std::string_view(pos->begin, pos->end) == "remoteSecure");
-                    if (!is_remote_function)
-                    {
-                        expected.add(pos, "function remote or remoteSecure");
-                        return false;
-                    }
-
-                    ParserFunction parser_remote_function(/* allow_function_parameters_= */ false, /* is_table_function_= */ true);
-                    if (!parser_remote_function.parse(pos, command_from_remote, expected))
-                        return false;
-
-                    /// The password among the arguments is hidden in the logs as it is for the table functions.
-                    command_from_remote->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
-                }
-
-                command->type = ASTAlterCommand::FETCH_PARTITION;
-            }
-            else if (s_fetch_part.ignore(pos, expected))
-            {
-                if (!parser_string_and_substituion.parse(pos, command_partition, expected))
-                    return false;
-
-                if (!s_from.ignore(pos, expected))
-                    return false;
-
-                ASTPtr ast_from;
-                if (!parser_string_literal.parse(pos, ast_from, expected))
-                    return false;
-                command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
-                command->part = true;
-                command->type = ASTAlterCommand::FETCH_PARTITION;
             }
             else if (s_freeze.ignore(pos, expected))
             {
@@ -1895,7 +1861,7 @@ The following operations with [partitions](/reference/engines/table-engines/merg
 - [DROP PARTITION\|PART](#drop-partitionpart) — Deletes a partition or part.
 - [DROP DETACHED PARTITION\|PART](#drop-detached-partitionpart) - Delete a part or all parts of a partition from `detached`.
 - [FORGET PARTITION](#forget-partition) — Deletes a partition metadata from zookeeper if it's empty.
-- [ATTACH PARTITION\|PART](#attach-partitionpart) — Adds a partition or part from the `detached` directory to the table.
+- [ATTACH PARTITION\|PART](#attach-partitionpart) — Adds a partition or part from `detached` or a remote server.
 - [ATTACH PARTITION FROM](#attach-partition-from) — Copies the data partition from one table to another and adds.
 - [REPLACE PARTITION](#replace-partition) — Copies the data partition from one table to another and replaces.
 - [MOVE PARTITION TO TABLE](#move-partition-to-table) — Moves the data partition from one table to another.
@@ -1903,7 +1869,7 @@ The following operations with [partitions](/reference/engines/table-engines/merg
 - [CLEAR INDEX IN PARTITION](#clear-index-in-partition) — Resets the specified secondary index in a partition.
 - [FREEZE PARTITION](#freeze-partition) — Creates a backup of a partition.
 - [UNFREEZE PARTITION](#unfreeze-partition) — Removes a backup of a partition.
-- [FETCH PARTITION\|PART](#fetch-partitionpart) — Downloads a part or partition from another server.
+- [FETCH PARTITION\|PART](#fetch-partitionpart) — Downloads a part or partition to `detached` on the local server.
 - [MOVE PARTITION\|PART](#move-partitionpart) — Move partition/data part to another disk or volume.
 - [MOVE PART TO SHARD](#move-part-to-shard) - Moves a data part to the table of another shard.
 - [UPDATE IN PARTITION](#update-in-partition) — Update data inside the partition by condition.
@@ -2006,18 +1972,23 @@ ALTER TABLE mt FORGET PARTITION '20201121';
 
 ```sql
 ALTER TABLE table_name ATTACH PARTITION|PART partition_expr
+ALTER TABLE table_name ATTACH {PARTITION partition_expr | PART 'part_name'}
+    FROM remote|remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
 ```
 
-Adds data to the table from the `detached` directory. It is possible to add data for an entire partition or for a separate part. Examples:
+With `FROM remote(...)` or `FROM remoteSecure(...)`, [copy data directly from another server](#fetch-partition-from-remote).
+ClickHouse assigns new block numbers and adds the rows to the destination table. Repeating the query duplicates the data.
+
+Without `FROM`, `ATTACH` adds data to the table from the `detached` directory. It is possible to add data for an entire partition or for a separate part. Examples:
 
 ```sql
 ALTER TABLE visits ATTACH PARTITION 201901;
-ALTER TABLE visits ATTACH PART 201901_2_2_0;
+ALTER TABLE visits ATTACH PART '201901_2_2_0';
 ```
 
 Read more about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
-This query is replicated. The replica-initiator checks whether there is data in the `detached` directory.
+For a replicated table, attaching data from `detached` is replicated. The initiating replica checks whether there is data in the `detached` directory.
 If data exists, the query checks its integrity. If everything is correct, the query adds the data to the table.
 
 If the non-initiator replica, receiving the attach command, finds the part with the correct checksums in its own `detached` folder, it attaches the data without fetching it from other replicas.
@@ -2031,7 +2002,7 @@ You can put data to the `detached` directory on one replica and use the `ALTER .
 ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM table1
 ```
 
-This query copies the data partition from `table1` to `table2`.
+This query copies the data partition from `table1` to `table2`. To copy from another server, use [the remote form](#fetch-partition-from-remote).
 
 Note that:
 
@@ -2192,13 +2163,12 @@ The query works similar to `CLEAR COLUMN`, but it resets an index instead of a c
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] FETCH PARTITION|PART partition_expr FROM 'path-in-zookeeper'
-ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote('host[:port]', db.table[, 'user'[, 'password']])
-ALTER TABLE table_name FETCH PARTITION partition_expr FROM remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name FETCH {PARTITION partition_expr | PART 'part_name'}
+    FROM remote|remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
 ```
 
-Downloads a partition from another server. There are two forms of the query: the first one downloads a partition of
-a shard that is registered in ZooKeeper, and the second one downloads a partition of a table of
-[any other server](#fetch-partition-from-remote), which can belong to another cluster.
+Downloads parts to the local `detached` directory from a shard registered in ZooKeeper or from
+[another ClickHouse server](#fetch-partition-from-remote). The rows become visible only after [ATTACH](#attach-partitionpart).
 
 ### FETCH PARTITION|PART FROM a path in ZooKeeper {#fetch-partition-from-zookeeper}
 
@@ -2218,8 +2188,8 @@ ALTER TABLE users ATTACH PARTITION 201902;
 ```
 2. FETCH PART
 ```sql
-ALTER TABLE users FETCH PART 201901_2_2_0 FROM '/clickhouse/tables/01-01/visits';
-ALTER TABLE users ATTACH PART 201901_2_2_0;
+ALTER TABLE users FETCH PART '201901_2_2_0' FROM '/clickhouse/tables/01-01/visits';
+ALTER TABLE users ATTACH PART '201901_2_2_0';
 ```
 
 Note that:
@@ -2231,41 +2201,44 @@ Before downloading, the system checks if the partition exists and the table stru
 
 Although the query is called `ALTER TABLE`, it does not change the table structure and does not immediately change the data available in the table.
 
-### FETCH PARTITION FROM remote {#fetch-partition-from-remote}
+### ATTACH and FETCH from a remote server {#fetch-partition-from-remote}
+
+Copy data parts between `MergeTree` tables, including tables on different clusters. The destination server
+connects to one source server over the native protocol. Specify the address, table and optional credentials
+as for [remote and remoteSecure](/reference/functions/table-functions/remote). Use `remoteSecure` for TLS.
 
 ```sql
-ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote('host[:port]', db.table[, 'user'[, 'password']])
-ALTER TABLE table_name FETCH PARTITION partition_expr FROM remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name {ATTACH | FETCH} PARTITION partition_expr FROM remote('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name {ATTACH | FETCH} PART 'part_name' FROM remote('host[:port]', db.table[, 'user'[, 'password']])
 ```
 
-Downloads a partition of the table `db.table` of another server and adds its data to the table `table_name`.
-The other server can belong to an entirely different cluster, located on another infrastructure:
-the two servers only have to reach each other through the native protocol.
-This is a way to move data in bulk between ClickHouse installations: it is more efficient than `INSERT ... SELECT`,
-because the data parts are transferred as they are, without reading and writing the rows,
-and more convenient than making a backup and restoring it, because it needs no storage for the backup.
-
-The source is written with the syntax of the table functions [remote and remoteSecure](/reference/functions/table-functions/remote):
-the address of the server, the table, the user and the password. The table functions themselves are not used.
-The address has to name one server, and `remoteSecure` connects to it with TLS.
-`PARTITION ALL` downloads all the partitions of the table.
-
-For example:
+`ATTACH` adds the data immediately and assigns new block numbers. You can collect data from several shards in one table.
+Running the same query twice duplicates the rows.
 
 ```sql
-ALTER TABLE users FETCH PARTITION 202612 FROM remoteSecure('myserver.example.com', default.users, 'default', 'qwerty');
+ALTER TABLE users ATTACH PARTITION 202612 FROM remoteSecure('myserver.example.com', default.users);
 ```
 
-The query works as [BACKUP and RESTORE](/concepts/features/backup-restore/overview) do, with the backup sent through the connection instead of being stored:
-the server that runs the query asks the other server to make a backup of the partition `TO Client`,
-receives the backup as a stream and restores from it while it arrives.
+`FETCH` leaves the parts in the local `detached` directory. They keep their source block numbers until you attach them.
+If a partition ID changes to match the destination key, use the new name shown in [system.detached_parts](/reference/system-tables/detached_parts).
+`FETCH` fails if the resulting block ranges overlap each other or an existing attachable part in `detached`.
 
-Note that:
+```sql
+ALTER TABLE users FETCH PART '202612_1_1_0' FROM remote('myserver.example.com', default.users);
+SELECT name FROM system.detached_parts WHERE database = currentDatabase() AND table = 'users';
+ALTER TABLE users ATTACH PART '202612_1_1_0';
+```
 
-- The data is attached to the table at once, and it is added to the data that the table already has: the partition is not replaced.
-  So the query can be run for several sources, for example to collect the data of the shards of a cluster into one table.
-  Running it twice for the same source duplicates the data.
-- The partition is a partition of the source table, as the other server understands `partition_expr`.
+The source server evaluates `partition_expr` using its own partition key. `PARTITION ID 'id'` selects a partition by ID,
+and `PARTITION ALL` selects the whole table. `PART 'part_name'` selects exactly one active data part from
+[system.parts](/reference/system-tables/parts). If a merge has replaced it, the query fails.
+
+Both commands use [BACKUP and RESTORE](/concepts/features/backup-restore/overview). The source streams the requested
+parts with `BACKUP TABLE ... TO Client`. The destination restores the files as they arrive, without storing a separate
+backup or decoding and rewriting the rows.
+
+The following requirements and restrictions apply to both commands.
+
 - Both tables must be of the `MergeTree` family and must have the same columns, sorting key and primary key.
   The secondary indices and the projections of the source table must be defined in the destination table as well.
 - The partition key of the destination table can differ if the partition key of the source table is more granular:
@@ -2294,17 +2267,16 @@ Note that:
     until the part is merged.
 - The setting `share_nested_offsets` must have the same value for both tables.
 - The data parts are transferred as the source table has them at the moment: the mutations and the lightweight updates that it has not finished are not applied to them.
-- The query isn't replicated, but the data it adds to a replicated table is: the other replicas download it from the replica that ran the query.
+- `FETCH` affects only the local replica. After `ATTACH`, the other replicas download the new parts from the initiating replica.
 - The settings `max_network_bandwidth`, `max_network_bytes` and `max_network_bandwidth_for_user` limit the data that the query receives.
 - The data of one partition is transferred through one connection. To transfer faster, run the queries for several partitions at once:
   the server settings `backups.allow_concurrent_backups` and `backups.allow_concurrent_restores` do not limit them.
-- The data parts are attached after all of them have been received and the other server has reported that it has sent everything:
-  if the query fails or is canceled while the data is being transferred, nothing is added to the table.
-  The data parts are then attached one after another, as `RESTORE` does it: if this last step is interrupted
-  (for example, the connection to ZooKeeper is lost), the data parts that have already been attached stay in the table.
-- The form with `PART` and the `ON CLUSTER` clause are not supported.
+- ClickHouse waits for all files and the source server's success response before attaching parts or moving them to `detached`.
+  If the transfer fails or is canceled, no parts become available. The final step processes parts one at a time.
+  If interrupted during that step, parts already attached or moved to `detached` remain there.
+- `ON CLUSTER` is unsupported.
 
-The query requires the `ALTER FETCH PARTITION` and `INSERT` privileges for the table `table_name`
+Both commands require the `ALTER FETCH PARTITION` and `INSERT` privileges for the table `table_name`
 and the `READ` privilege for the `REMOTE` source, and the user of the other server needs the `BACKUP` privilege for the table `db.table`.
 
 The query accepts data in its physical representation from the other server, as `RESTORE` does from a backup.
@@ -2445,7 +2417,7 @@ ALTER TABLE mt REWRITE PARTS IN PARTITION 2;
 You can specify the partition expression in `ALTER ... PARTITION` queries in different ways:
 
 - As a value from the `partition` column of the `system.parts` table. For example, `ALTER TABLE visits DETACH PARTITION 201901`.
-- Using the keyword `ALL`. It can be used only with DROP/DETACH/ATTACH/ATTACH FROM. For example, `ALTER TABLE visits ATTACH PARTITION ALL`.
+- Using the keyword `ALL`. It can be used with `DROP`, `DETACH`, `ATTACH`, and `FETCH` from a remote server. For example, `ALTER TABLE visits ATTACH PARTITION ALL`.
 - As a tuple of expressions or constants that matches (in types) the table partitioning keys tuple. In the case of a single element partitioning key, the expression should be wrapped in the `tuple (...)` function. For example, `ALTER TABLE visits DETACH PARTITION tuple(toYYYYMM(toDate('2019-01-25')))`.
 - Using the partition ID. Partition ID is a string identifier of the partition (human-readable, if possible) that is used as the names of partitions in the file system and in ZooKeeper. The partition ID must be specified in the `PARTITION ID` clause, in a single quotes. For example, `ALTER TABLE visits DETACH PARTITION ID '201901'`.
 - In the [ALTER ATTACH PART](#attach-partitionpart) and [DROP DETACHED PART](#drop-detached-partitionpart) query, to specify the name of a part, use string literal with a value from the `name` column of the [system.detached_parts](/reference/system-tables/detached_parts) table. For example, `ALTER TABLE visits ATTACH PART '201901_1_1_0'`.
@@ -2479,7 +2451,8 @@ ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION 
 ALTER TABLE table_name [ON CLUSTER cluster] FREEZE [PARTITION partition_expr] [WITH NAME 'backup_name']
 ALTER TABLE table_name [ON CLUSTER cluster] UNFREEZE [PARTITION partition_expr] WITH NAME 'backup_name'
 ALTER TABLE table_name [ON CLUSTER cluster] FETCH PARTITION|PART partition_expr FROM 'path-in-zookeeper'
-ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote|remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name {ATTACH | FETCH} {PARTITION partition_expr | PART 'part_name'}
+    FROM remote|remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
 ALTER TABLE table_name [ON CLUSTER cluster] MODIFY PARTITION|PART partition_expr ...
 )",
         .parent = "ALTER",

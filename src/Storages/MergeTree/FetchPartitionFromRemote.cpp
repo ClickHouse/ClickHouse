@@ -3,6 +3,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Backups/BackupStreamReader.h>
 #include <Backups/BackupsWorker.h>
+#include <Backups/RestoreSettings.h>
 #include <Client/Connection.h>
 #include <Core/Defines.h>
 #include <Core/Protocol.h>
@@ -23,6 +24,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/PartitionCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Common/Exception.h>
@@ -57,7 +59,8 @@ namespace ErrorCodes
 namespace
 {
 
-constexpr auto SYNTAX_HELP = "The syntax is: FETCH PARTITION partition FROM remote('host[:port]', database.table[, 'user'[, 'password']]), "
+constexpr auto SYNTAX_HELP = "The syntax is: {ATTACH | FETCH} {PARTITION partition | PART 'name'} FROM "
+                             "remote('host[:port]', database.table[, 'user'[, 'password']]), "
                              "or the same with remoteSecure";
 
 /// The table of another server, as the arguments of `remote` or `remoteSecure` name it.
@@ -101,7 +104,7 @@ RemoteTable parseRemoteTable(const ASTPtr & remote_function, const ContextPtr & 
     if (args.size() < 2 || args.size() > 5)
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-            "The function `{}` in FETCH PARTITION takes from 2 to 5 arguments, and {} are given. {}",
+            "The function `{}` takes from 2 to 5 arguments, and {} are given. {}",
             function.name,
             args.size(),
             SYNTAX_HELP);
@@ -112,7 +115,7 @@ RemoteTable parseRemoteTable(const ASTPtr & remote_function, const ContextPtr & 
     if (!tryGetStringLiteral(*args[arg_num], address))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "The first argument of the function `{}` in FETCH PARTITION must be the address of a server "
+            "The first argument of the function `{}` must be the address of a server "
             "as a string literal (in single quotes). {}",
             function.name,
             SYNTAX_HELP);
@@ -167,7 +170,7 @@ RemoteTable parseRemoteTable(const ASTPtr & remote_function, const ContextPtr & 
     if (arg_num < args.size())
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-            "Too many arguments of the function `{}` in FETCH PARTITION: there is no sharding key here. {}",
+            "Too many arguments of the function `{}`: there is no sharding key here. {}",
             function.name,
             SYNTAX_HELP);
 
@@ -178,7 +181,7 @@ RemoteTable parseRemoteTable(const ASTPtr & remote_function, const ContextPtr & 
     if (shards.size() != 1 || shards.front().replicas.size() != 1)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "FETCH PARTITION downloads a partition from one server, and the address {} names several. "
+            "ATTACH and FETCH take data from one server, and the address {} names several. "
             "Run the query for every server",
             quoteString(address));
 
@@ -294,23 +297,32 @@ private:
 }
 
 
-void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition, const ASTPtr & remote_function, ContextPtr query_context)
+void fetchPartitionFromRemote(MergeTreeData & storage, const PartitionCommand & command, ContextPtr query_context)
 {
     /// The same grant as for a query to the table function.
     ITableFunction::checkSourceAccessForURI(query_context, AccessType::READ, AccessTypeObjects::Source::REMOTE, "");
 
-    const auto remote_table = parseRemoteTable(remote_function, query_context);
+    const auto remote_table = parseRemoteTable(command.from_remote, query_context);
     const auto storage_id = storage.getStorageID();
     const auto log = getLogger("FetchPartitionFromRemote (" + storage_id.getNameForLogs() + ")");
+
+    RemoteTableData remote_data;
+    remote_data.detached = command.type == PartitionCommand::FETCH_PARTITION;
 
     /// The other server decides what the partition is: its table can have another partition key.
     WriteBufferFromOwnString backup_query;
     backup_query << "BACKUP TABLE " << backQuoteIfNeed(remote_table.database) << "." << backQuoteIfNeed(remote_table.table);
-    if (!partition->as<const ASTPartition &>().all)
-        backup_query << " PARTITION " << partition->formatWithSecretsOneLine();
+    if (!command.part && !command.partition->as<const ASTPartition &>().all)
+        backup_query << " PARTITION " << command.partition->formatWithSecretsOneLine();
     /// The files of an encrypted disk are sent as they are read from it, not as the disk stores them:
     /// the disks of this server have other keys, or are not encrypted.
     backup_query << " TO Client SETTINGS decrypt_files_from_encrypted_disks = 1";
+
+    if (command.part)
+    {
+        remote_data.part_name = command.partition->as<ASTLiteral &>().value.safeGet<String>();
+        backup_query << ", backup_part_name = " << quoteString(remote_data.part_name);
+    }
 
     const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithoutFailover(query_context->getSettingsRef());
 
@@ -339,7 +351,7 @@ void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition,
     connection->setThrottler(getThrottler(query_context));
 
     /// The partition key of the other table is calculated in the time zone of its server.
-    const String remote_time_zone = connection->getServerTimezone(timeouts);
+    remote_data.time_zone = connection->getServerTimezone(timeouts);
 
     const UInt64 server_revision = connection->getServerRevision(timeouts);
     if (server_revision < DBMS_MIN_REVISION_WITH_BINARY_DATA_PACKET)
@@ -385,11 +397,11 @@ void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition,
         remote_table.table,
         storage_id.getDatabaseName(),
         storage_id.getTableName(),
-        remote_time_zone,
+        remote_data,
         Context::createCopy(query_context));
 
-    /// The restore checks that the stream is complete before it attaches the data parts. It has not done it
-    /// if there was nothing to attach, and the end of the stream tells if the query has succeeded on the other server.
+    /// The restore checks that the stream is complete before publishing the data parts. It has not done it
+    /// if there were no parts, and the end of the stream tells if the query has succeeded on the other server.
     backup->ensureComplete();
 
     LOG_DEBUG(log, "Fetched {} files of {} bytes from {}", backup->getNumReadFiles(), backup->getNumReadBytes(), remote_table.getDescription());

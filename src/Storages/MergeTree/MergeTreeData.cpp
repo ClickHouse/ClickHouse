@@ -11926,11 +11926,9 @@ void MergeTreeData::checkAlterPartitionIsPossible(
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Partition operation ALTER TABLE {} is not supported for disk '{}'", command.typeToString(), disk->getName());
         }
 
-        /// The partition of `FETCH PARTITION ... FROM remote(...)` is a partition of the table on the other server,
-        /// which can have another partition key. That server is the one to tell if the partition is right.
-        const bool is_fetch_from_remote = command.type == PartitionCommand::FETCH_PARTITION && command.from_remote;
-
-        if (command.partition && command.type != PartitionCommand::DROP_DETACHED_PARTITION && !is_fetch_from_remote)
+        /// The remote server validates partition expressions against its own partition key.
+        /// Validate part names here even for remote transfers.
+        if (command.partition && command.type != PartitionCommand::DROP_DETACHED_PARTITION && (!command.from_remote || command.part))
         {
             if (command.part)
             {
@@ -12301,8 +12299,15 @@ Pipe MergeTreeData::alterPartition(
                 break;
 
             case PartitionCommand::ATTACH_PARTITION:
-                current_command_results = attachPartition(command, metadata_snapshot, query_context);
+            case PartitionCommand::FETCH_PARTITION:
+                if (command.from_remote)
+                    fetchPartitionFromRemote(*this, command, query_context);
+                else if (command.type == PartitionCommand::ATTACH_PARTITION)
+                    current_command_results = attachPartition(command, metadata_snapshot, query_context);
+                else
+                    fetchPartition(command.partition, metadata_snapshot, command.from_path, command.part, query_context);
                 break;
+
             case PartitionCommand::MOVE_PARTITION:
             {
                 switch (*command.move_destination_type)
@@ -12364,13 +12369,6 @@ Pipe MergeTreeData::alterPartition(
             }
             break;
 
-            case PartitionCommand::FETCH_PARTITION:
-                if (command.from_remote)
-                    fetchPartitionFromRemote(*this, command.partition, command.from_remote, query_context);
-                else
-                    fetchPartition(command.partition, metadata_snapshot, command.from_path, command.part, query_context);
-                break;
-
             case PartitionCommand::FREEZE_PARTITION:
             {
                 auto lock = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -12412,6 +12410,22 @@ Pipe MergeTreeData::alterPartition(
         return convertCommandsResultToSource(result);
 
     return {};
+}
+
+MergeTreeData::DataPartsVector MergeTreeData::getDataPartsForBackup(
+    const std::optional<ASTs> & partitions, const BackupSettings & backup_settings, const ContextPtr & local_context) const
+{
+    if (const auto & name = backup_settings.backup_part_name; !name.empty())
+    {
+        /// A covering part would transfer extra rows if the requested part has already been merged.
+        auto part = getPartIfExists(name, {DataPartState::Active});
+        if (!part || part->name != name || part->info.isPatch())
+            throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "No active data part {} in table {}", name, getStorageID().getNameForLogs());
+        return {part};
+    }
+    if (partitions)
+        return getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));
+    return getVisibleDataPartsVector(local_context);
 }
 
 MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
@@ -12565,7 +12579,7 @@ void MergeTreeData::restoreDataFromBackup(RestorerFromBackup & restorer, const S
     /// The data parts of another table are checked to fit this one also when there are none of them:
     /// whether the tables are alike does not depend on the data (see `restorePartsFromBackup`).
     auto backup = restorer.getBackup();
-    if (!backup->hasFiles(data_path_in_backup) && !restorer.getRestoreSettings().adopt_data_of_another_table)
+    if (!backup->hasFiles(data_path_in_backup) && !restorer.getRestoreSettings().remote_table_data)
         return;
 
     /// TODO(unique-key): support RESTORE.
@@ -12589,7 +12603,7 @@ public:
         const ContextPtr & query_context_,
         const ZooKeeperRetriesInfo & zookeeper_retries_info_,
         bool reset_level_,
-        bool parts_of_another_table_,
+        const std::optional<RemoteTableData> & remote_table_data,
         const String & another_time_zone_of_parts_,
         const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_,
         const String & note_about_another_partition_key_)
@@ -12598,7 +12612,8 @@ public:
         , query_context(query_context_)
         , zookeeper_retries_info(zookeeper_retries_info_)
         , reset_level(reset_level_)
-        , parts_of_another_table(parts_of_another_table_)
+        , parts_of_another_table(remote_table_data.has_value())
+        , restore_as_detached(remote_table_data && remote_table_data->detached)
         , another_time_zone_of_parts(another_time_zone_of_parts_)
         , metadata_of_parts_with_another_partition_key(metadata_of_parts_with_another_partition_key_)
         , note_about_another_partition_key(note_about_another_partition_key_)
@@ -12607,7 +12622,7 @@ public:
 
     BackupPtr getBackup() const { return backup; }
 
-    /// Whether the data parts were made by another table, see `RestoreSettings::adopt_data_of_another_table`.
+    /// Whether the data parts were made by another table, see `RestoreSettings::remote_table_data`.
     bool arePartsOfAnotherTable() const { return parts_of_another_table; }
 
     /// The time zone of the server that has made the data parts, if it is another one than the time zone of this server.
@@ -12626,14 +12641,14 @@ public:
     {
         std::lock_guard lock{mutex};
         num_parts = num_parts_;
-        attachIfAllPartsRestored();
+        finishIfAllPartsRestored();
     }
 
     void increaseNumBrokenParts()
     {
         std::lock_guard lock{mutex};
         ++num_broken_parts;
-        attachIfAllPartsRestored();
+        finishIfAllPartsRestored();
     }
 
     /// A part with nothing to attach, such as a part with no rows of a table with a different partition key.
@@ -12641,14 +12656,14 @@ public:
     {
         std::lock_guard lock{mutex};
         ++num_skipped_parts;
-        attachIfAllPartsRestored();
+        finishIfAllPartsRestored();
     }
 
     void addPart(MutableDataPartPtr part)
     {
         std::lock_guard lock{mutex};
         parts.emplace_back(part);
-        attachIfAllPartsRestored();
+        finishIfAllPartsRestored();
     }
 
     String getTemporaryDirectory(const DiskPtr & disk, const String & part_name)
@@ -12670,7 +12685,39 @@ public:
     }
 
 private:
-    void attachIfAllPartsRestored()
+    void moveToDetached()
+    {
+        /// Serialize the check and the renames with other remote fetches on this table.
+        auto parts_lock = storage->lockOperationsWithParts();
+
+        /// A later `ATTACH PARTITION` would ignore covered or intersecting parts. Check the whole
+        /// batch before moving anything, including parts mapped to the same destination partition.
+        SetWithMemoryTracking<MergeTreePartInfo> incoming;
+        auto check_disjoint = [&](const MergeTreePartInfo & info)
+        {
+            auto it = incoming.lower_bound(info);
+            if ((it != incoming.end() && !it->isDisjoint(info)) || (it != incoming.begin() && !std::prev(it)->isDisjoint(info)))
+                throw Exception(ErrorCodes::DUPLICATE_DATA_PART,
+                    "Part {} overlaps another part in the detached directory of table {}",
+                    info.getPartNameForLogs(), storage->getStorageID().getNameForLogs());
+            return it;
+        };
+
+        for (const auto & part : parts)
+            incoming.emplace_hint(check_disjoint(part->info), part->info);
+
+        for (const auto & existing : storage->getDetachedParts())
+            if (existing.valid_name && existing.prefix.empty() && !existing.has_try_suffix)
+                check_disjoint(existing);
+
+        for (const auto & part : parts)
+        {
+            part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part->name), /* remove_new_dir_if_exists= */ false);
+            part->is_temp = false;
+        }
+    }
+
+    void finishIfAllPartsRestored()
     {
         if (!num_parts || (parts.size() + num_broken_parts + num_skipped_parts < num_parts))
             return;
@@ -12681,7 +12728,7 @@ private:
             parts.end(),
             [](const MutableDataPartPtr & lhs, const MutableDataPartPtr & rhs) { return lhs->info.min_block < rhs->info.min_block; });
 
-        if (reset_level)
+        if (reset_level && !restore_as_detached)
         {
             for (const auto & part : parts)
             {
@@ -12694,7 +12741,10 @@ private:
         /// only if the stream ended as it should: find it out before the table gets the parts.
         backup->ensureComplete();
 
-        storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
+        if (restore_as_detached)
+            moveToDetached();
+        else
+            storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
         parts.clear();
         temp_part_dirs.clear();
         num_parts = 0;
@@ -12706,6 +12756,7 @@ private:
     const ZooKeeperRetriesInfo zookeeper_retries_info;
     const bool reset_level;
     const bool parts_of_another_table;
+    const bool restore_as_detached;
     const String another_time_zone_of_parts;
     const StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     const String note_about_another_partition_key;
@@ -12782,6 +12833,12 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     Strings part_names = backup->listFiles(data_path_in_backup, /*recursive*/ false);
     std::erase(part_names, "mutations");
 
+    const auto & remote_table_data = restorer.getRestoreSettings().remote_table_data;
+    if (remote_table_data && !remote_table_data->part_name.empty()
+        && (part_names.size() != 1 || part_names.front() != remote_table_data->part_name))
+        throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE,
+            "Expected only part {} in the backup from the remote server", remote_table_data->part_name);
+
     bool restore_broken_parts_as_detached = restorer.getRestoreSettings().restore_broken_parts_as_detached;
 
     /// FINAL treats a part with a non-zero level as already collapsed, which holds only if the part was merged
@@ -12789,14 +12846,13 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     bool reset_level = merging_params.mode != MergingParams::Ordinary
         && (merging_params.mode == MergingParams::Graphite || !restorer.isTableDefinitionSameAsInBackup(*this));
 
-    /// The data parts of another table, e.g. of a table of another server (see `RestoreSettings::adopt_data_of_another_table`).
-    /// Nothing but the definition of that table tells if they fit this one, so it is checked as it is for
-    /// `ATTACH PARTITION ... FROM`: the columns and the keys have to be the same. Only the partition key can differ,
-    /// if every data part belongs to one partition of this table: the parts get these partitions before they are loaded.
+    /// As for `ATTACH PARTITION ... FROM`, check that the columns and keys match the source definition.
+    /// The partition key can differ if each part fits one destination partition. In that case we adapt
+    /// the parts to their new partitions before loading them.
     StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     String note_about_another_partition_key;
     String another_time_zone_of_parts;
-    if (restorer.getRestoreSettings().adopt_data_of_another_table)
+    if (remote_table_data)
     {
         if (format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -12826,7 +12882,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         /// A function that takes the time zone of the server, such as `toYYYYMM(time)` of a `DateTime` without a time zone,
         /// gives other values on a server with another time zone, although the definitions are the same.
         /// See `ServerTimeZoneDependence.h` for what is taken to be such a function.
-        const String & other_time_zone = restorer.getRestoreSettings().time_zone_of_another_table;
+        const String & other_time_zone = remote_table_data->time_zone;
         const auto & my_time_zone = DateLUT::serverTimezoneInstance();
         if (!other_time_zone.empty() && !isSameTimeZone(other_time_zone, my_time_zone))
         {
@@ -12873,7 +12929,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         restorer.getContext(),
         restorer.getZooKeeperRetriesInfo(),
         reset_level,
-        restorer.getRestoreSettings().adopt_data_of_another_table,
+        remote_table_data,
         another_time_zone_of_parts,
         metadata_of_parts_with_another_partition_key,
         note_about_another_partition_key);
