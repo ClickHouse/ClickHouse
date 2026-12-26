@@ -65,6 +65,7 @@ struct BaseSettingsHelpers
     /// Returns true (and logs a warning) if `e` is `BAD_ARGUMENTS` or a parse error (`isParseError`); other errors are not skipped.
     static bool skipInvalidSettingValue(std::string_view name, const Exception & e);
     static void flushWarnings();
+    static void discardWarnings();
 
     /// The value as it is echoed in the "while setting '<name>' to value <value>" context of a rejected value.
     /// A URI-typed setting may carry basic-auth credentials, so a password of the form `scheme://user:password@`
@@ -108,7 +109,6 @@ private:
     /// For logging the summary of unknown settings instead of logging each one separately.
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static thread_local Strings unknown_settings;
-    static thread_local bool unknown_settings_warning_logged;
 };
 
 /// Maps a Traits type to its owning settings class (e.g. `SettingsTraits` -> `Settings`,
@@ -854,6 +854,8 @@ template <typename TTraits>
 void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
 {
     resetToDefault();
+    /// A previous read that threw did not flush its names.
+    BaseSettingsHelpers::discardWarnings();
     const auto & accessor = Traits::Accessor::instance();
     size_t num_settings = 0;
     while (true)
