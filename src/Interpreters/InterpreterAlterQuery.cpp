@@ -32,6 +32,7 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -224,6 +225,40 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
+}
+
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataHandle metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    required_access.emplace_back(
+        AccessType::SELECT, database, table,
+        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -779,6 +814,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty())
             run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+            run_as_submitting_user = true;
     }
 
     checkAddedIndexPermissions(alter, table, getContext());
@@ -1134,6 +1171,15 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
             columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
     }
 
     return required_access;
