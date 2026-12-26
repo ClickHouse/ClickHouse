@@ -40,6 +40,11 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 
+/** Returns true if reading a column of `stored_type` as `read_type` keeps every stored value as it is:
+  * the types differ at most by `LowCardinality` or by a `Nullable` that `stored_type` does not have.
+  */
+bool readKeepsStoredValues(const DataTypePtr & stored_type, const DataTypePtr & read_type);
+
 /** Returns true if row `n` of `lhs` (of type `lhs_type`) and row `m` of `rhs` (of type `rhs_type`) are the same value.
   *
   * Unlike `Field::operator==` and `IColumn::compareAt`, it is exact: a function of the same value gives the same result.
