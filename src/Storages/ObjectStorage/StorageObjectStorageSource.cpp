@@ -312,12 +312,6 @@ namespace
             || configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE;
     }
 
-    String getObjectStorageHash(const IObjectStorage & object_storage)
-    {
-        const String description = object_storage.getDescription();
-        return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
-    }
-
     /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
     /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
     /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
