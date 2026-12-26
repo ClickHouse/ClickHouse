@@ -31,3 +31,8 @@ x
 r
 other
 y
+--- an alias defined in the default of another column
+2	11	[2]
+other	3
+z	((id + 8 AS not_used) * 1)
+z2	((id + 9 AS not_used) * 1)

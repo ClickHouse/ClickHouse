@@ -155,3 +155,33 @@ ALTER TABLE t_projection_default_codec MODIFY COLUMN other UInt64 DEFAULT 2;
 ALTER TABLE t_projection_default_codec MODIFY COLUMN x Float64 DEFAULT 5; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_codec' ORDER BY position;
 DROP TABLE t_projection_default_codec;
+
+SELECT '--- an alias defined in the default of another column';
+DROP TABLE IF EXISTS t_projection_default_shared;
+CREATE TABLE t_projection_default_shared
+(
+    id UInt64,
+    base UInt64 DEFAULT 1,
+    x UInt64 DEFAULT ((id + base AS shared) * 1),
+    y UInt64 DEFAULT shared,
+    f UInt64 DEFAULT arrayMap((v -> v + 1) AS inc, [id])[1],
+    g UInt64 DEFAULT inc(10),
+    z UInt64 DEFAULT ((id + 7 AS not_used) * 1),
+    a Array(UInt64) DEFAULT arrayMap(not_used -> not_used + 1, [1]),
+    other UInt64 DEFAULT 1,
+    PROJECTION p (SELECT id, y, g, a ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_shared (id) VALUES (1);
+SELECT y, g, a FROM t_projection_default_shared;
+ALTER TABLE t_projection_default_shared MODIFY COLUMN other UInt64 DEFAULT 2;
+-- The alias is changed in the default of `x`, and `y` computes another value.
+ALTER TABLE t_projection_default_shared MODIFY COLUMN x UInt64 DEFAULT ((id + 100 AS shared) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_shared MODIFY COLUMN base UInt64 DEFAULT 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_shared MODIFY COLUMN f UInt64 DEFAULT arrayMap((v -> v + 2) AS inc, [id])[1]; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- A parameter of a lambda is not the alias with its name, and equal aliases in two defaults do not matter if no other default uses them.
+ALTER TABLE t_projection_default_shared MODIFY COLUMN z UInt64 DEFAULT ((id + 8 AS not_used) * 1);
+ALTER TABLE t_projection_default_shared ADD COLUMN z2 UInt64 DEFAULT ((id + 9 AS not_used) * 1);
+ALTER TABLE t_projection_default_shared MODIFY COLUMN other UInt64 DEFAULT 3;
+SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_shared' AND name IN ('other', 'z', 'z2') ORDER BY name;
+DROP TABLE t_projection_default_shared;

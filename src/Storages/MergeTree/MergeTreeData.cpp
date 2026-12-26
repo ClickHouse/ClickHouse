@@ -18,6 +18,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -7215,6 +7216,98 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return result;
 }
 
+/// The aliases defined in an expression, which another expression of the same list can use, with the expressions that define them.
+/// An alias inside a lambda is visible only there. A lambda, or an identifier, which can be the alias of a lambda, cannot be
+/// resolved on its own, so the function that takes it (`function`) is returned for it.
+void collectAliasDefinitions(const ASTPtr & ast, std::unordered_map<String, ASTPtr> & definitions, const ASTPtr & function = nullptr)
+{
+    checkStackSize();
+
+    const auto * ast_function = ast->as<ASTFunction>();
+    const bool is_lambda = ast_function && ast_function->name == "lambda";
+
+    if (const auto alias = ast->tryGetAlias(); !alias.empty())
+        definitions.emplace(alias, function && (is_lambda || ast->as<ASTIdentifier>()) ? function : ast);
+
+    if (is_lambda)
+        return;
+
+    for (const auto & child : ast->children)
+        collectAliasDefinitions(child, definitions, ast_function ? ast : function);
+}
+
+/// The names that an expression can take from the aliases of another one: of its columns and of its functions.
+void collectReferencedNames(const ASTPtr & ast, NameSet & names)
+{
+    RequiredSourceColumnsVisitor::Data required;
+    RequiredSourceColumnsVisitor(required).visit(ast->clone());
+    for (const auto & name : required.requiredColumns())
+    {
+        names.insert(name);
+        /// `t.2` is an element of the alias `t`.
+        names.insert(name.substr(0, name.find('.')));
+    }
+
+    std::vector<const IAST *> to_visit{ast.get()};
+    while (!to_visit.empty())
+    {
+        const auto * node = to_visit.back();
+        to_visit.pop_back();
+        if (const auto * function = node->as<ASTFunction>())
+            names.insert(function->name);
+        for (const auto & child : node->children)
+            to_visit.push_back(child.get());
+    }
+}
+
+/// The columns that the default expression of a column reads. The defaults of a table are validated and evaluated as one list,
+/// so an expression can use an alias defined in the default of another column: `x DEFAULT (id + 1 AS a) * 2, y DEFAULT a`. Only
+/// the definitions it uses are resolved with it: other defaults can have equal aliases, which is an error in one list. The column
+/// whose default defines the alias is returned too, as a change of its default can change the alias.
+Names defaultSourceColumns(const String & column_name, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    const auto & expression = columns.get(column_name).default_desc.expression;
+    if (!expression)
+        return {};
+
+    std::unordered_map<String, ASTPtr> resolved_aliases;
+    collectAliasDefinitions(expression, resolved_aliases);
+
+    Names result;
+    ASTPtr expression_list = make_intrusive<ASTExpressionList>();
+    expression_list->children.push_back(expression->clone());
+    for (size_t i = 0; i < expression_list->children.size(); ++i)
+    {
+        NameSet names;
+        collectReferencedNames(expression_list->children[i], names);
+        for (const auto & column : columns)
+        {
+            if (column.name == column_name || !column.default_desc.expression)
+                continue;
+
+            std::unordered_map<String, ASTPtr> definitions;
+            collectAliasDefinitions(column.default_desc.expression, definitions);
+            for (const auto & [alias, definition] : definitions)
+            {
+                if (!names.contains(alias) || resolved_aliases.contains(alias)
+                    || columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, alias) || columns.hasNested(alias))
+                    continue;
+
+                result.push_back(column.name);
+                expression_list->children.push_back(definition->clone());
+                collectAliasDefinitions(definition, resolved_aliases);
+            }
+        }
+    }
+
+    /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression, which may have
+    /// the names of columns, and with the members of a `Nested` table that the expression reads by its name, such as `n` of
+    /// `toString(n)`.
+    const auto names = expressionSourceColumns(expression_list, columns, context, /*with_alias_columns=*/ true);
+    result.insert(result.end(), names.begin(), names.end());
+    return result;
+}
+
 /// Whether a part that does not store the column computes the same values from both defaults. `DEFAULT` and `MATERIALIZED` differ
 /// only for an `INSERT`, so a change between them with the same expression keeps the values.
 bool computesSameMissingValues(ColumnDefault lhs, ColumnDefault rhs)
@@ -7317,11 +7410,7 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
                     backQuoteIfNeed(column_name),
                     projection.name);
 
-            /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression,
-            /// which may have the names of columns, and with the members of a `Nested` table that the expression reads by
-            /// its name, such as `n` of `toString(n)`.
-            const auto names = expressionSourceColumns(
-                old_columns.get(column_name).default_desc.expression, old_columns, context, /*with_alias_columns=*/ true);
+            const auto names = defaultSourceColumns(column_name, old_columns, context);
             to_visit.insert(to_visit.end(), names.begin(), names.end());
         }
     }
