@@ -954,14 +954,14 @@ def test_nats_overloaded_insert(nats_cluster):
         time.sleep(random.uniform(0, 1))
         thread.start()
 
+    for thread in threads:
+        thread.join()
+
     result = instance.query_with_retry(
         "SELECT count() FROM test.view_overload",
         retry_count = 300,
         sleep_time = 1,
         check_callback = lambda num_rows: int(num_rows) >= messages_num * threads_num)
-
-    for thread in threads:
-        thread.join()
 
     if int(result) != messages_num * threads_num:
         repeated_msgs = TSV(
