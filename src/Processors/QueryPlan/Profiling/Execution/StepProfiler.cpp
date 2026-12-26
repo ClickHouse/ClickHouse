@@ -27,8 +27,9 @@ StepWallClocks collectWallClocksForPlanSteps(const PlanAnalysisSnapshot & plan_s
 
 }
 
-StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_)
+StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_, bool time_stages_)
     : collect_work_intervals(collect_work_intervals_)
+    , time_stages(time_stages_)
     , plan_snapshot(PlanAnalysisSnapshot::capture(walk))
     , clocks(collectWallClocksForPlanSteps(plan_snapshot))
 {
@@ -87,9 +88,11 @@ void StepProfiler::addProcessors(const Processors & processors)
     for (const auto & processor : processors)
     {
         const UInt64 step_id = processor->getQueryPlanStepIndex();
-        const UInt64 elapsed_ns = processor->getElapsedNs();
-        if (step_id == PlanStepIndex::NONE || elapsed_ns == 0)
+        /// A processor that did work counts even if it was not timed; its time is 0 then.
+        if (step_id == PlanStepIndex::NONE || processor->getNumExecutedJobs() == 0)
             continue;
+
+        const UInt64 elapsed_ns = processor->getElapsedNs();
 
         auto & time = processors_elapsed_times[{step_id, processor->getQueryPlanStepGroup()}];
         if (time.sampled_times_ns.size() < ProcessorsElapsedTime::max_sampled_times)

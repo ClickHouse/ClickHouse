@@ -20,6 +20,8 @@ struct StepStatsContext
     UInt64 max_num_threads_per_query = 0;
     const StepTimeAndConcurrency * time_and_conc_stats = nullptr;
     StepGroupStatsByGroupId group_stats;
+    /// Whether the executor timed the processors; their times are zero otherwise, and not reported.
+    bool processors_timed = false;
 };
 
 AnalyzedStepData analyzeDefaultStep(const StepStatsContext & context, StepAnalysisReport report);

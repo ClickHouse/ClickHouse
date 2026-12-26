@@ -103,10 +103,13 @@ AnalyzedStages buildAnalyzedStages(const StepStatsContext & context)
             ? static_cast<double>(timing.sum_elapsed_ns) / static_cast<double>(timing.wall_clock_time_ns)
             : 0.0;
         stage.max_parallelism = std::min(context.max_num_threads_per_query, timing.total_num_processors);
-        stage.processor_distribution.emplace_back(MetricKey::Min, timing.min_elapsed_ns);
-        stage.processor_distribution.emplace_back(MetricKey::Median, timing.median_elapsed_ns);
-        stage.processor_distribution.emplace_back(MetricKey::Max, timing.max_elapsed_ns);
-        stage.processor_distribution.emplace_back(MetricKey::Sum, timing.sum_elapsed_ns);
+        if (context.processors_timed)
+        {
+            stage.processor_distribution.emplace_back(MetricKey::Min, timing.min_elapsed_ns);
+            stage.processor_distribution.emplace_back(MetricKey::Median, timing.median_elapsed_ns);
+            stage.processor_distribution.emplace_back(MetricKey::Max, timing.max_elapsed_ns);
+            stage.processor_distribution.emplace_back(MetricKey::Sum, timing.sum_elapsed_ns);
+        }
 
         stages.push_back(std::move(stage));
     }

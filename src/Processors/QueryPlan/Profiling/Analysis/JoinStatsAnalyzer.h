@@ -2,6 +2,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 #include <Core/Joins.h>
@@ -33,6 +34,9 @@ struct JoinAnalysisInputs
 
     /// The input columns of the two sides, already shaped into metric groups.
     VectorWithMemoryTracking<MetricGroup> input_columns;
+
+    /// The algorithm that ran, for `AnalyzedStepData::join_algorithm`. Called once the query ran.
+    std::function<String()> executed_algorithm;
 };
 
 /// A report generator that knows some join specific information and builds the report

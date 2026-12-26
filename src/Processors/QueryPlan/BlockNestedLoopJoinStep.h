@@ -45,6 +45,9 @@ public:
 
     [[nodiscard]] String getName() const override { return "BlockNestedLoopJoin"; }
 
+    /// The algorithm of the join, as `system.query_log.used_join_algorithms` names it.
+    static constexpr auto executed_algorithm = "BLOCK_NESTED_LOOP";
+
     /// The join the step executes. It never swaps its inputs, so its left input is the probe side and
     /// its right one the build side.
     [[nodiscard]] JoinKind getKind() const { return kind; }

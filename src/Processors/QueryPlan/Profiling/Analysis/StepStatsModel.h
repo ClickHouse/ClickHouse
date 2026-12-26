@@ -57,6 +57,14 @@ struct AnalyzedStepData
     StepAnalysisReport step_metric_groups;
     AnalyzedStages stage_reports;
     bool label_stages = false;
+    /// A join reports its sides in the order of the children of its step, as `Left` and `Right`. Its
+    /// algorithm builds from its right input and probes with its left one, which are those children in
+    /// reverse order when this is set (`JoinStep::swap_streams`): the side reported as `Left` is then the
+    /// one the join built.
+    bool join_sides_swapped = false;
+    /// For a join, the algorithm that ran (`IJoin::getAlgorithm`), as `HASH` or `GRACE_HASH`. Read after
+    /// the query ran, because a join can switch to another algorithm while it runs.
+    String join_algorithm;
 };
 
 struct StepTimeAndConcurrency
