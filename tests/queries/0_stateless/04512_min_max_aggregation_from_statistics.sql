@@ -68,6 +68,10 @@ SELECT min(date), max(date) FROM t_min_max_from_stats WHERE key < 1000;
 SELECT count() FROM (EXPLAIN SELECT min(date), max(date) FROM t_min_max_from_stats WHERE key < 1000) WHERE explain LIKE '%_statistics_projection%';
 
 SELECT 'applied: monotonic arithmetic is rewritten to be applied over the aggregation';
+SELECT min(value + 1), max(value + 1) FROM t_min_max_from_stats;
+SELECT count() FROM (EXPLAIN SELECT min(value + 1), max(value + 1) FROM t_min_max_from_stats) WHERE explain LIKE '%_statistics_projection%';
+
+SELECT 'not applied: arithmetic on a date can wrap around, so it stays inside the aggregation';
 SELECT min(date + 1), max(date + 1) FROM t_min_max_from_stats;
 SELECT count() FROM (EXPLAIN SELECT min(date + 1), max(date + 1) FROM t_min_max_from_stats) WHERE explain LIKE '%_statistics_projection%';
 

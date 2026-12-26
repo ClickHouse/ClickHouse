@@ -1,0 +1,11 @@
+<test>
+    <!-- Merges of two full `quantile` reservoirs of equal size, of sizes 2:1, 1:2, 10:1 and 1:10, and of 64 equal ones in a row. -->
+    <settings><max_threads>1</max_threads></settings>
+
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 2, 1)(number, intDiv(number, 10000)) AS states FROM numbers(20000)) ARRAY JOIN range(16000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 2, 1)(number, number >= 20000) AS states FROM numbers(30000)) ARRAY JOIN range(16000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 2, 1)(number, number >= 10000) AS states FROM numbers(30000)) ARRAY JOIN range(16000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 2, 1)(number, number >= 100000) AS states FROM numbers(110000)) ARRAY JOIN range(16000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 2, 1)(number, number >= 10000) AS states FROM numbers(110000)) ARRAY JOIN range(16000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+    <query>SELECT quantileMergeState(s) FROM (SELECT quantileStateResample(0, 64, 1)(number, intDiv(number, 10000)) AS states FROM numbers(640000)) ARRAY JOIN range(1000) AS i ARRAY JOIN states AS s GROUP BY i FORMAT Null</query>
+</test>

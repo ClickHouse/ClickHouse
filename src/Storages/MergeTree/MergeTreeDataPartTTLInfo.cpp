@@ -24,7 +24,13 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
     if (time && (!min || time < min))
         min = time;
 
-    max = std::max(time, max);
+    if (!time)
+        has_zero_ttl = true;
+    else if ((!max && !has_zero_ttl) || time > max)
+        max = time;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
 }
 
 void MergeTreeDataPartTTLInfo::updateZeroAsNever(time_t time)
@@ -40,7 +46,16 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    max = std::max(other_info.max, max);
+    /// `ttl.txt` keeps only `min` and `max`, so a zero TTL is seen here only as a `max` of 0 next to a nonzero `min`.
+    /// This way a part loaded from disk merges the same as a freshly written one, whose `has_zero_ttl` is lost on load.
+    if (other_info.min && !other_info.max)
+        has_zero_ttl = true;
+    else if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
+        max = other_info.max;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
+
     if (ttl_finished.has_value())
         ttl_finished = ttl_finished.value() && other_info.finished();
     else
@@ -394,7 +409,7 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
         if (!info.initialized() || info.finished())
             continue;
 
-        /// `max` stays zero when all the TTLs of the part are before 1970: then all of them have expired, as `min` has.
+        /// `max` is zero when the expiring TTLs of the part are all before 1970, so they have expired as `min` has.
         const time_t max_ttl = info.max ? info.max : info.min;
         if (!min_of_max_ttl || max_ttl < min_of_max_ttl)
             min_of_max_ttl = max_ttl;

@@ -1,7 +1,7 @@
 #include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Parsers/IAST.h>
 

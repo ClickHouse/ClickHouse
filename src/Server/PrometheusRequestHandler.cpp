@@ -370,7 +370,7 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
 #if USE_PROMETHEUS_PROTOBUFS
         /// Unsupported content types and encodings get 415 Unsupported Media Type.
@@ -430,6 +430,7 @@ public:
         response.setChunkedTransferEncoding(false);
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote write protocol is disabled");
 #endif
     }
@@ -448,7 +449,7 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
 #if USE_PROMETHEUS_PROTOBUFS
         checkHTTPHeader(request, "Content-Type", "application/x-protobuf");
@@ -517,6 +518,7 @@ public:
         snappy_out.finalize();
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote read protocol is disabled");
 #endif
     }
@@ -1019,7 +1021,7 @@ PrometheusRequestHandler::PrometheusRequestHandler(
     , metrics_writer(metrics_writer_)
     , log(getLogger("PrometheusRequestHandler"))
 {
-    response_headers = response_headers_;
+    response_headers = std::move(response_headers_);
     createImpl();
 }
 

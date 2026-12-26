@@ -1,0 +1,22 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <!-- Use `Memory` to measure filter evaluation without index pruning. -->
+    <create_query>CREATE TABLE monotonic_filters (x Float64, n UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO monotonic_filters SELECT (number % 2000) / 100, number % 2000 FROM numbers(30000000)</fill_query>
+
+    <!-- Contradictions fold to a constant false filter. -->
+    <query>SELECT count() FROM monotonic_filters WHERE floor(x) = 3 AND x &gt; 10</query>
+    <query>SELECT count() FROM monotonic_filters WHERE intDiv(n, 10) = 50 AND n &lt; 200</query>
+
+    <!-- The bound on `x` implies the function comparison. Half the rows pass. -->
+    <query>SELECT count() FROM monotonic_filters WHERE round(x, 1) &lt; 11 AND x &lt; 10</query>
+    <query>SELECT count() FROM monotonic_filters WHERE ceil(x / 2) &gt;= 5 AND x &gt;= 10</query>
+
+    <!-- Neither comparison implies the other. -->
+    <query>SELECT count() FROM monotonic_filters WHERE floor(x) = 3 AND x &gt;= 3.5</query>
+
+    <drop_query>DROP TABLE monotonic_filters</drop_query>
+</test>

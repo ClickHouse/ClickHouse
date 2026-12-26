@@ -1,0 +1,6 @@
+A: served, TYPE_MISMATCH
+B: served, TYPE_MISMATCH
+C: served, TYPE_MISMATCH
+D: served, TYPE_MISMATCH
+E: served, TYPE_MISMATCH
+F: old values first, new values last, QUERY_WAS_CANCELLED
