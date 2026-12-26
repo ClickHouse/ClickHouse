@@ -408,17 +408,23 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
-void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
+bool hasWatermarkClause(const TableNode & table_node)
 {
     const auto & modifiers = table_node.getTableExpressionModifiers();
-    if (!modifiers || !modifiers->hasStream() || !modifiers->getStreamSettings()->watermark)
-        return;
+    if (!modifiers || !modifiers->hasStream())
+        return false;
 
-    const auto & watermark = *modifiers->getStreamSettings()->watermark;
+    const auto & time_attribute = modifiers->getStreamSettings()->time_attribute;
+    return time_attribute && !time_attribute->proctime;
+}
+
+void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
+{
+    const auto & time_attribute = *table_node.getTableExpressionModifiers()->getStreamSettings()->time_attribute;
     const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
 
-    table_expression_data.markColumnForAccessCheck(watermark.time_attribute_column);
-    for (const auto & column_name : collectWatermarkSourceColumns(watermark.expression, columns.getAllPhysical(), context))
+    table_expression_data.markColumnForAccessCheck(time_attribute.event_time_column);
+    for (const auto & column_name : collectWatermarkSourceColumns(time_attribute.watermark_expression, columns.getAllPhysical(), context))
         table_expression_data.markColumnForAccessCheck(column_name);
 }
 
@@ -439,7 +445,8 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
         if (auto * table_node = table_expression_node->as<TableNode>())
         {
             storage = table_node->getStorage();
-            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, query_context);
+            if (hasWatermarkClause(*table_node))
+                markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, query_context);
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
             storage = table_function_node->getStorage();
