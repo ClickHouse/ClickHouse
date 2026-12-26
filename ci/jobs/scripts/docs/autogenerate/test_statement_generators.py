@@ -12,13 +12,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[4]
 REGISTERED_STATEMENT_RE = re.compile(
-    r'factory\.registerStatement\("(?P<name>[^"]+)",'
+    r'^\s*documentation\["(?P<name>[^"]+)"\]\s*=', re.MULTILINE
 )
+# Some parsers wrap the documentation string in `String` or `substitute`.
 SOURCE_STATEMENT_RE = re.compile(
-    r'factory\.registerStatement\("(?P<name>[^"]+)",\s*\{\s*'
-    r'\.description\s*=\s*R"DOCS_MD\(\n'
+    REGISTERED_STATEMENT_RE.pattern
+    + r'\s*\{\s*\.description\s*=\s*(?:\w+\()?R"DOCS_MD\(\n'
     r'(?P<description>.*?)\n\)DOCS_MD"',
-    re.DOTALL,
+    re.MULTILINE | re.DOTALL,
 )
 
 
@@ -136,7 +137,6 @@ def main():
             binary="unused",
             docs_dir=str(docs),
             repo_root=root,
-            lk=object(),
         )
         assert len(artifacts) == 1
         assert artifacts[0].path == page
