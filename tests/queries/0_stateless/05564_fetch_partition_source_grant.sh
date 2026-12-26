@@ -57,7 +57,9 @@ part=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.parts WHERE database = cur
 function check_access()
 {
     local output
-    output=$($CLICKHOUSE_CLIENT --user "$1" --password "password" -q "$2" 2>&1)
+    local extra_args=()
+    [ -n "${3:-}" ] && extra_args=(--query_id "$3")
+    output=$($CLICKHOUSE_CLIENT --user "$1" --password "password" "${extra_args[@]}" -q "$2" 2>&1)
     local rc=$?
     if [ $rc -eq 0 ]; then
         echo "OK"
@@ -128,20 +130,31 @@ echo "-- SELECT ON *.* allows a source no table of this server uses"
 $CLICKHOUSE_CLIENT --user "$user_glob" --password "password" -q "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/elsewhere'" 2>&1 | grep -o -m1 "KEEPER_EXCEPTION\|ACCESS_DENIED"
 
 echo "-- a lazily loaded source is checked without loading it"
+start=$($CLICKHOUSE_CLIENT -q "SELECT toUnixTimestamp(now())")
 $CLICKHOUSE_CLIENT -q "
 DROP DATABASE IF EXISTS $CLICKHOUSE_DATABASE_1;
 CREATE DATABASE $CLICKHOUSE_DATABASE_1 ENGINE = Atomic SETTINGS lazy_load_tables = 1;
 CREATE TABLE $CLICKHOUSE_DATABASE_1.lsrc (id UInt32, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/lsrc', 'r1') PARTITION BY id ORDER BY id;
 INSERT INTO $CLICKHOUSE_DATABASE_1.lsrc VALUES (1, 'a');
-DETACH DATABASE $CLICKHOUSE_DATABASE_1;
+DETACH DATABASE $CLICKHOUSE_DATABASE_1 SYNC;
 ATTACH DATABASE $CLICKHOUSE_DATABASE_1;
-SELECT engine FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE_1' AND name = 'lsrc';
 "
 $CLICKHOUSE_CLIENT -q "GRANT SHOW TABLES ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
-check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'"
+check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'" "${CLICKHOUSE_DATABASE}_lazy_denied"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
-$CLICKHOUSE_CLIENT --user "$user" --password "password" -q "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'" 2>&1 | grep -o -m1 "NO_ACTIVE_REPLICAS\|ACCESS_DENIED"
-$CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE_1' AND name = 'lsrc'"
+# No replica has this part, so the error does not depend on whether another query has loaded the table.
+$CLICKHOUSE_CLIENT --user "$user" --password "password" --query_id "${CLICKHOUSE_DATABASE}_lazy_allowed" -q "ALTER TABLE dst FETCH PART '9_0_0_0' FROM '$zk/lsrc'" 2>&1 | grep -o -m1 "NO_REPLICA_HAS_PART\|ACCESS_DENIED"
+# Concurrent tests can load the table at any time, so each load is attributed by `query_id`. Reading the table makes sure
+# the load line exists, whoever wrote it.
+$CLICKHOUSE_CLIENT -q "SELECT * FROM $CLICKHOUSE_DATABASE_1.lsrc FORMAT Null"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
+$CLICKHOUSE_CLIENT -q "
+SELECT countIf(query_id IN ('${CLICKHOUSE_DATABASE}_lazy_denied', '${CLICKHOUSE_DATABASE}_lazy_allowed')), count() > 0
+FROM system.text_log
+WHERE event_date >= yesterday() AND event_time >= toDateTime($start)
+    AND logger_name = 'StorageTableProxy ($CLICKHOUSE_DATABASE_1.lsrc)'
+    AND message = 'Loading lazy table on first access'
+SETTINGS max_rows_to_read = 0, enable_parallel_replicas = 0"
 
 $CLICKHOUSE_CLIENT -q "
 DROP DATABASE $CLICKHOUSE_DATABASE_1 SYNC;
