@@ -20,6 +20,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -35,6 +36,7 @@
 
 #include <Access/ContextAccess.h>
 #include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
@@ -52,12 +54,12 @@ extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_cascades_optimizer;
 extern const SettingsBool optimize_inverse_dictionary_lookup;
-extern const SettingsBool rewrite_in_to_join;
 extern const SettingsBool validate_enum_literals_in_operators;
 }
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int LOGICAL_ERROR;
 }
 
@@ -162,6 +164,12 @@ bool hasNullableComponentInComplexKey(const QueryTreeNodePtr & key_expr_node)
     return false;
 }
 
+/// The conversion into `Bool` or `SimpleAggregateFunction(f, Bool)` turns every nonzero byte into `true`.
+bool isBoolLike(const IDataType & type)
+{
+    return isBool(type.getPtr()) || isSimpleAggregateFunctionOfBool(type);
+}
+
 /// Comparing against the dictionary's keys is not equivalent to `dictGet` when either the probe
 /// expression's type or the dictionary's declared key type has a dynamic structure or a `Variant` at any level.
 /// For `Variant` and `Dynamic` the divergence is the key conversion: `dictGet` casts the key to the
@@ -174,12 +182,13 @@ bool hasNullableComponentInComplexKey(const QueryTreeNodePtr & key_expr_node)
 /// `Dynamic` and `JSON` always report a dynamic structure, a `Variant` over fixed alternatives does not.
 /// A floating point key diverges as well: a dictionary lookup tells `-0.0` from `0.0` by the representation,
 /// while `IN` matches them as equal (see `replaceNegativeZeros`).
+/// So does a `Bool`: the lookup matches the stored byte, while `IN` over a `Bool` key treats every nonzero byte as `true`.
 bool keyTypeBreaksInverseLookupEquivalence(const IDataType & key_type)
 {
     if (key_type.hasDynamicStructure())
         return true;
 
-    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested) || isFloat(nested); });
+    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested) || isFloat(nested) || isBoolLike(nested); });
 }
 
 /// Check whether `dictGet` accepts this key expression shape for the dictionary's key columns.
@@ -243,19 +252,19 @@ void unwrapSingleColumnTupleKey(QueryTreeNodePtr & key_expr_node, const ContextP
     key_expr_node = createTupleElementFunction(context, key_expr_node, 1);
 }
 
-/// Check whether the key column type is the common supertype, so that the rewrite needs no explicit
-/// cast of the probe. For numeric types, this permits only total widening, such as a narrow integer
-/// expression against a wide key type. `getLeastSupertype` also checks floating-point precision:
-/// it refuses `Int64` with `Float64` because there are not enough mantissa bits, so an integer
-/// expression passes only when the float key type represents every input value exactly.
-/// `canReplaceWithDictGetKeys` uses the same common-supertype criterion for the attribute side.
-/// The caller checks nullable lookup semantics separately from this type comparison.
-bool canCompareKeyWithoutCast(const DataTypePtr & expr_type, const DataTypePtr & key_col_type)
+/// Comparing a value of `type` with values of `target_type` by `=` or `IN` over constants is the same as converting it
+/// to `target_type` first (as `dictGet` and `dictGetKeys` do) only for the same type and for native integers that `target_type`
+/// holds. Otherwise `IN` converts the constant to the value's type, and `=` pads a `FixedString` compared with a `String`.
+bool canCompareWithoutCast(const DataTypePtr & type, const DataTypePtr & target_type)
 {
-    const DataTypePtr stripped_expr_type = removeLowCardinalityAndNullable(expr_type);
-    const DataTypePtr stripped_key_col_type = removeLowCardinalityAndNullable(key_col_type);
-    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_expr_type, stripped_key_col_type});
-    return supertype && supertype->equals(*stripped_key_col_type);
+    const DataTypePtr stripped_type = removeLowCardinalityAndNullable(type);
+    const DataTypePtr stripped_target_type = removeLowCardinalityAndNullable(target_type);
+    if (stripped_type->equals(*stripped_target_type))
+        return true;
+    if (!isNativeInteger(stripped_type) || !isNativeInteger(stripped_target_type))
+        return false;
+    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_type, stripped_target_type});
+    return supertype && supertype->equals(*stripped_target_type);
 }
 
 /// The type of the key component a single-column complex key is compared with: the element type of
@@ -278,7 +287,7 @@ DataTypePtr singleColumnKeyProbeType(const QueryTreeNodePtr & key_expr_node)
 bool canCompareKeysWithoutCasts(const DataTypePtr & key_expr_type, const NamesAndTypes & key_cols)
 {
     if (key_cols.size() == 1)
-        return canCompareKeyWithoutCast(key_expr_type, key_cols.front().type);
+        return canCompareWithoutCast(key_expr_type, key_cols.front().type);
 
     /// `keyExpressionMatchesDictionaryStructure` guarantees a tuple with one element per key column.
     const auto * key_expr_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(key_expr_type).get());
@@ -287,7 +296,7 @@ bool canCompareKeysWithoutCasts(const DataTypePtr & key_expr_type, const NamesAn
     const DataTypes & key_expr_elements = key_expr_tuple_type->getElements();
     for (size_t i = 0; i < key_cols.size(); ++i)
     {
-        if (!canCompareKeyWithoutCast(key_expr_elements[i], key_cols[i].type))
+        if (!canCompareWithoutCast(key_expr_elements[i], key_cols[i].type))
             return false;
     }
     return true;
@@ -318,11 +327,11 @@ bool convertSimpleKeyProbe(QueryTreeNodePtr & key_expr_node, const ContextPtr & 
     if (!WhichDataType(removeLowCardinalityAndNullable(probe_type)).isNativeInt())
         return false;
 
-    DataTypePtr lookup_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr lookup_type = make_intrusive<DataTypeUInt64>();
     if (isNullableOrLowCardinalityNullable(probe_type))
         lookup_type = makeNullable(lookup_type);
 
-    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), std::make_shared<DataTypeString>());
+    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), make_intrusive<DataTypeString>());
     key_expr_node = createResolvedFunction(context, "accurateCast", {key_expr_node, std::move(lookup_type_node)});
     return true;
 }
@@ -448,7 +457,7 @@ bool isRewriteSemanticallySafe(
 }
 
 /// Whether `dictGetX(dict, attr, key) = const` can be rewritten as `key IN dictGetKeys(dict, attr, const)`.
-/// The rewrite is only semantically equivalent under the three conditions checked below.
+/// The rewrite is only semantically equivalent under the conditions checked below.
 bool canReplaceWithDictGetKeys(
     const String & attr_comparison_function_name,
     const String & dictget_function_name,
@@ -472,24 +481,19 @@ bool canReplaceWithDictGetKeys(
     if (dictget_function_name != "dictGet" && !dict_attr_col_type->equals(*dictget_return_type))
         return false;
 
-    /// `=` coerces both sides to a least common supertype at the comparison site, while
-    /// `dictGetKeys` casts the comparison value to the attribute type internally. For the rewrite
-    /// to be equivalent, the supertype must be the attribute type itself. Otherwise the internal
-    /// cast can lose information that `=` would preserve.
-    /// Example: attribute `d` is `Date`, constant is `toDateTime('2025-01-01 12:00:00')`. We promote
-    /// both to `DateTime`, promoting `Date('2025-01-01')` to `DateTime('2025-01-01 00:00:00')`,
-    /// so the original predicate is false at noon. The rewrite would truncate `DateTime` to
-    /// `Date` inside `dictGetKeys` and find a spurious match for row `Date('2025-01-01')`. Skip
-    /// optimization for such case.
-    const DataTypePtr stripped_attr_type = removeLowCardinalityAndNullable(dict_attr_col_type);
-    const DataTypePtr stripped_const_type = removeLowCardinalityAndNullable(const_arg_type);
-    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_attr_type, stripped_const_type});
-    return supertype && supertype->equals(*stripped_attr_type);
+    /// `dictGetKeys` converts the constant into the attribute type, which turns every nonzero integer into `true`
+    /// where the attribute has a `Bool`, while `=` compares such values as integers.
+    if (!const_arg_type->equals(*dict_attr_col_type) && anyInTypeTree(*dict_attr_col_type, isBoolLike))
+        return false;
+
+    /// `=` compares both sides in a common type, while `dictGetKeys` converts the constant to the attribute type:
+    /// e.g. a `DateTime` constant at noon would be truncated to a matching `Date`.
+    return canCompareWithoutCast(const_arg_type, dict_attr_col_type);
 }
 
 bool isSensitiveToEvaluationCount(const QueryTreeNodePtr & node)
 {
-    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isOrdinaryFunction())
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isOrdinaryCall())
     {
         const auto function = function_node->getFunctionOrThrow();
         if (!function->isDeterministicInScopeOfQuery() || function->isStateful() || function->hasObservableSideEffects())
@@ -523,7 +527,7 @@ QueryTreeNodePtr restoreNullForNullKey(QueryTreeNodePtr key_expr, QueryTreeNodeP
     is_null_node->getArguments().getNodes().push_back(std::move(key_expr));
     resolveOrdinaryFunctionNodeByName(*is_null_node, "isNull", context);
 
-    auto null_node = std::make_shared<ConstantNode>(Field{}, makeNullable(std::make_shared<DataTypeUInt8>()));
+    auto null_node = std::make_shared<ConstantNode>(Field{}, makeNullable(make_intrusive<DataTypeUInt8>()));
 
     auto if_node = std::make_shared<FunctionNode>("if");
     if_node->getArguments().getNodes() = {std::move(is_null_node), std::move(null_node), std::move(set_membership)};
@@ -556,6 +560,7 @@ class InverseDictionaryLookupVisitor : public InDepthQueryTreeVisitorWithContext
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -581,6 +586,9 @@ public:
         auto * node_function = node->as<FunctionNode>();
 
         if (!node_function)
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         const String & function_name = node_function->getFunctionName();
@@ -711,7 +719,7 @@ public:
                 if (keys_size == 0 && original_result_type && !isNullableOrLowCardinalityNullable(original_result_type)
                     && !hasAggregateFunctionNodes(node) && !hasFunctionNode(node, "arrayJoin"))
                 {
-                    auto zero_type = std::make_shared<DataTypeUInt8>();
+                    auto zero_type = make_intrusive<DataTypeUInt8>();
                     auto zero_node = std::make_shared<ConstantNode>(Field(UInt8(0)), zero_type);
                     node = preserveResultType(zero_node, original_result_type);
                     return;
@@ -773,7 +781,7 @@ public:
             }
         }
 
-        if (!canBuildDictionarySubquery())
+        if (!canBuildDictionarySubquery(*lookup->dict))
             return;
 
         /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
@@ -1003,7 +1011,7 @@ private:
         if (!default_in_list)
             return;
 
-        if (!canBuildDictionarySubquery())
+        if (!canBuildDictionarySubquery(*lookup->dict))
             return;
 
         const String attr_in_function_name = *default_in_list ? "notIn" : "in";
@@ -1030,13 +1038,11 @@ private:
     }
 
     /// Whether the `IN (SELECT ... FROM dictionary(...))` rewrite is allowed.
-    bool canBuildDictionarySubquery()
+    bool canBuildDictionarySubquery(const IDictionary & dict)
     {
-        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with a forced IN->JOIN
-        /// rewrite and with the Cascades distributed planner's own IN handling, so skip it in those
-        /// cases. The constant-fold rewrites stay enabled.
-        if (getSettings()[Setting::rewrite_in_to_join]
-            || (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer]))
+        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with the Cascades distributed
+        /// planner's own IN handling, so skip it in that case. The constant-fold rewrites stay enabled.
+        if (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer])
             return false;
 
         /// We build an `IN` set from the dictionary subquery, which respects `max_rows_in_set`,
@@ -1056,7 +1062,11 @@ private:
         /// storage, and query analysis must not depend on it for queries that do not reach this path
         /// (in particular internal queries, which otherwise block whenever the replicated access
         /// storage is being refreshed).
-        return isCreateTemporaryTableGranted();
+        if (!isCreateTemporaryTableGranted())
+            return false;
+
+        /// Unlike `dictGet`, the `dictionary()` read is refused if a row policy restricts the user, maybe a remote connection user.
+        return !dictionaryHasRowPolicy(dict);
     }
 
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`,
@@ -1209,6 +1219,22 @@ private:
         if (!create_temporary_table_granted.has_value())
             create_temporary_table_granted = getContext()->getAccess()->isGranted(AccessType::CREATE_TEMPORARY_TABLE);
         return *create_temporary_table_granted;
+    }
+
+    bool dictionaryHasRowPolicy(const IDictionary & dict)
+    {
+        try
+        {
+            return getContext()->getRowPolicyFilter(
+                dict.getDatabaseOrNoDatabaseTag(), dict.getDictionaryID().getTableName(), RowPolicyFilterType::SELECT_FILTER) != nullptr;
+        }
+        catch (const Exception & e)
+        {
+            /// For example `throw_on_unmatched_row_policies` refuses a user none of the dictionary's row policies is for.
+            if (e.code() == ErrorCodes::ACCESS_DENIED)
+                return true;
+            throw;
+        }
     }
 
     std::optional<bool> create_temporary_table_granted;

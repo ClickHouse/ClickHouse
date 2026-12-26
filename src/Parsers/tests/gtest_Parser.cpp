@@ -6,6 +6,8 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
+#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
+#include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTAuthenticationData.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -18,6 +20,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -29,6 +32,7 @@
 #include <unordered_set>
 #include <gtest/gtest.h>
 #include <Parsers/tests/gtest_common.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <boost/algorithm/string/replace.hpp>
 
 
@@ -38,7 +42,7 @@ using namespace DB;
 using namespace std::literals;
 }
 
-[[maybe_unused]] static std::ostream & operator<<(std::ostream & ostr, const std::shared_ptr<IParser> parser)
+[[maybe_unused]] static std::ostream & operator<<(std::ostream & ostr, const std::shared_ptr<IParser> & parser)
 {
     return ostr << "Parser: " << parser->getName();
 }
@@ -69,6 +73,7 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
 
     const std::vector<TestCase> test_cases = {
         {"COPY t TO STDOUT", "COPY t TO STDOUT"},
+        {"COPY t TO STDOUT;", "COPY t TO STDOUT"},
         {"COPY t FROM STDIN", "COPY t FROM STDIN"},
         {"COPY db.t (a, b) TO STDOUT", "COPY db.t (a, b) TO STDOUT"},
         {"COPY db.t (a, b) FROM STDIN", "COPY db.t (a, b) FROM STDIN"},
@@ -77,11 +82,28 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
             "COPY `db name`.`table name` (`first col`, second) TO STDOUT",
         },
         {"COPY t TO STDOUT WITH (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT WITH FORMAT csv", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv);", "COPY t TO STDOUT WITH (FORMAT CSV)"},
         {"COPY t TO STDOUT WITH (FORMAT csv, HEADER)", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER)", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER);", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
         {"COPY t FROM STDIN WITH (HEADER)", "COPY t FROM STDIN WITH (HEADER)"},
         {"COPY t TO STDOUT WITH (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
         {"COPY t TO STDOUT WITH (FORMAT text)", "COPY t TO STDOUT"},
+        {"COPY t FROM STDIN (FORMAT text)", "COPY t FROM STDIN"},
         {"COPY t TO STDOUT WITH CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER;", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER;", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"copy t from stdin csv header", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER false", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT BINARY", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t FROM STDIN BINARY", "COPY t FROM STDIN WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT CSV DELIMITER AS ','", "COPY t TO STDOUT WITH (FORMAT CSV)"},
     };
 
     for (const auto & test_case : test_cases)
@@ -108,6 +130,30 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
         EXPECT_EQ(before->column_names, after->column_names) << "query: " << test_case.query;
         EXPECT_EQ(before->format, after->format) << "query: " << test_case.query;
         EXPECT_EQ(before->header, after->header) << "query: " << test_case.query;
+    }
+}
+
+/// The parser does not throw for options it cannot serve: it records the reason in `unsupported_option`,
+/// and the PostgreSQL handler answers with an `ErrorResponse`. This holds without `WITH` as well.
+TEST(ParserCopyQuery, RecordsUnsupportedOptionsWithoutWith)
+{
+    const std::vector<String> queries = {
+        "COPY t TO STDOUT (FORMAT csv, HEADER csv)",
+        "COPY t TO STDOUT CSV DELIMITER ';'",
+        "COPY t FROM STDIN CSV QUOTE '|'",
+        "COPY t TO STDOUT CSV ENCODING 'UTF8'",
+        "COPY t TO STDOUT (FORMAT csv, ENCODING 'UTF8')",
+        "COPY t TO STDOUT (FORMAT parquet)",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+        const auto * copy_query = ast->as<ASTCopyQuery>();
+        ASSERT_NE(nullptr, copy_query) << "query: " << query;
+        EXPECT_FALSE(copy_query->unsupported_option.empty()) << "query: " << query;
     }
 }
 
@@ -274,6 +320,50 @@ TEST(ParserQueryWithOutput, CloneOwnsItsChildren)
     }
 }
 
+/// In implicit-SELECT mode (no `SELECT` keyword, e.g. `clickhouse-local`'s `1 + 2`), the very
+/// first element of the SELECT expression list starts at the very first token of the whole
+/// query, i.e. there is no previous token at all. `ExpressionLayer`'s trailing-comma-before-alias
+/// lookahead used to decrement a copy of the token iterator without checking for this,
+/// underflowing `TokenIterator::index` (an unsigned `size_t`) to `SIZE_MAX` and corrupting the
+/// shared token cache used to compute where the statement ends - which broke splitting
+/// multi-statement input. This must parse cleanly, not hang or misparse.
+TEST(ParserQuery, ImplicitSelectTrailingCommaDoesNotUnderflow)
+{
+    const std::vector<String> queries = {
+        "1 AS from",
+        "1 AS from, FROM numbers(1)",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size(), /*allow_settings_after_format_in_insert*/ false, /*implicit_select*/ true);
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+
+        String formatted = ast->formatWithSecretsOneLine();
+        ASTPtr reparsed = parseQuery(parser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, reparsed) << "reparse of: " << formatted;
+        EXPECT_EQ(ast->getTreeHash(false), reparsed->getTreeHash(false)) << "roundtrip of: " << query;
+    }
+}
+
+/// The underflow corrupted the shared token cache used to compute where a statement ends, which
+/// is exactly what `splitMultipartQuery` relies on to find the boundary between two statements
+/// in multi-query input. Exercise that path directly rather than just parsing a single statement
+/// in isolation, matching the original bug report (`1 AS from; upper('Hello')` merged into one
+/// oversized "statement" and was rejected as "Multi-statements are not allowed").
+TEST(ParserQuery, ImplicitSelectTrailingCommaDoesNotCorruptMultiStatementSplit)
+{
+    const String queries_text = "1 AS from; upper('Hello')";
+    std::vector<String> queries_list;
+    auto parse_res = splitMultipartQuery(queries_text, queries_list, 0, 0, 0, false, true);
+
+    ASSERT_TRUE(parse_res.second) << "failed to fully split: " << queries_text;
+    ASSERT_EQ(2, queries_list.size());
+    EXPECT_EQ("1 AS from;", queries_list[0]);
+    EXPECT_EQ("upper('Hello')", queries_list[1]);
+}
+
 TEST(ParserShowTablesQuery, PreserveEmptyLike)
 {
     const std::vector<String> queries = {
@@ -330,6 +420,83 @@ TEST(ParserShowFunctionsQuery, PreserveEmptyLike)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
         EXPECT_EQ(query, ast->formatWithSecretsOneLine()) << "query: " << query;
+    }
+}
+
+/// A query built without a roles set (the parser never makes one for `CREATE` and `ATTACH`) applies to
+/// nobody, and a missing `TO` is read back as `ALL`, so it has to be formatted as `TO NONE`.
+/// A role or user named like a keyword of a roles list must stay quoted when its name comes from a query parameter
+/// too: `executeDDLQueryOnCluster` sends the formatted query to the other hosts, which would read a bare `NONE` as
+/// the keyword and grant to nobody.
+TEST(ParserRolesOrUsersSet, SubstitutedKeywordNameStaysQuoted)
+{
+    const std::string query = "GRANT USAGE ON *.* TO {target:Identifier}";
+
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast);
+    EXPECT_EQ("GRANT USAGE ON *.* TO {target:Identifier}", ast->formatWithSecretsOneLine());
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE`"},
+             {"all", "GRANT USAGE ON *.* TO `all`"},
+             {"Except", "GRANT USAGE ON *.* TO `Except`"},
+             {"r1", "GRANT USAGE ON *.* TO r1"}})
+    {
+        ASTPtr substituted = ast->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
+
+    /// With a host, the user name is checked without it, and the whole name is quoted: a bare `NONE` would end the list before `@`.
+    const std::string query_with_host = "GRANT USAGE ON *.* TO {target:Identifier}@localhost";
+    ParserQuery parser_with_host(query_with_host.data() + query_with_host.size());
+    ASTPtr ast_with_host = parseQuery(parser_with_host, query_with_host, "", 0, 0, 0);
+    ASSERT_NE(nullptr, ast_with_host);
+
+    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
+             {"NONE", "GRANT USAGE ON *.* TO `NONE@localhost`"},
+             {"r1", "GRANT USAGE ON *.* TO r1@'localhost'"}})
+    {
+        ASTPtr substituted = ast_with_host->clone();
+        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
+        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
+    }
+}
+
+TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
+{
+    struct Case
+    {
+        String query;
+        bool attach_mode;
+        String expected;
+    };
+
+    const std::vector<Case> cases = {
+        {"CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"},
+        {"ATTACH MASKING POLICY p ON db.t TO ALL", true, "ATTACH MASKING POLICY p ON db.t TO NONE"},
+        {"ALTER MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "ALTER MASKING POLICY p ON db.t UPDATE email = '***'"},
+    };
+
+    for (const auto & test_case : cases)
+    {
+        ParserCreateMaskingPolicy parser;
+        if (test_case.attach_mode)
+            parser.useAttachMode();
+
+        ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
+        ast->as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
+
+        const String formatted = ast->formatWithSecretsOneLine();
+        EXPECT_EQ(test_case.expected, formatted) << "query: " << test_case.query;
+
+        ASTPtr parsed_back = parseQuery(parser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, parsed_back) << "query: " << formatted;
+        const auto & roles = parsed_back->as<ASTCreateMaskingPolicyQuery &>().roles;
+        if (roles)
+            EXPECT_TRUE(roles->empty()) << "query: " << formatted;
     }
 }
 
@@ -855,6 +1022,16 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
         {
             "ATTACH MASKING POLICY p ON db.t TO ALL",
             "ATTACH MASKING POLICY p ON db.t TO ALL"
+        },
+        {
+            /// A missing `TO` means `ALL`, so an empty set must keep `TO NONE`.
+            "ATTACH MASKING POLICY p ON db.t TO NONE",
+            "ATTACH MASKING POLICY p ON db.t TO NONE"
+        },
+        {
+            /// CREATE and ALTER reject a top-level alias in WHERE, but a stored policy must still load.
+            "ATTACH MASKING POLICY p ON db.t WHERE ((SELECT 1) AS a) TO ALL",
+            "ATTACH MASKING POLICY p ON db.t WHERE ((\n    SELECT 1\n) AS a) TO ALL"
         }
 })));
 
@@ -868,12 +1045,45 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
             "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
         },
         {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***'",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
+        },
+        {
             "CREATE MASKING POLICY p ON db.t TO ALL",
             nullptr  // missing UPDATE clause
         },
         {
             "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
             nullptr  // only the loader of the access entities parses ATTACH
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' WHERE ((SELECT 1) AS a) TO ALL",
+            nullptr  // a top-level alias in WHERE
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5"
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0"
+        },
+        {
+            /// An explicit `PRIORITY 0` must be kept, so it can be told apart from omitting the clause.
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t",
+            "ALTER MASKING POLICY p ON db.t"
         }
 })));
 
@@ -1218,7 +1428,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
+///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1238,7 +1448,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());
@@ -1678,6 +1888,24 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         /// so the unrelated setting survives in two carriers (and the timeout is stripped from both).
         EXPECT_EQ(2u, countSettingOccurrences(ast, "max_block_size")) << "dropped an unrelated setting: " << query;
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
+    }
+}
+
+TEST(ParserSystemQuery, DropDatabaseReplicaOnClusterPreservesTarget)
+{
+    for (const String & suffix :
+         {"'r' FROM SHARD 's' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM ZKPATH '/db' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM DATABASE db WITH TABLES"s,
+          "'s|r'"s})
+    {
+        const String query = "SYSTEM DROP DATABASE REPLICA ON CLUSTER c " + suffix;
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        const auto & system_query = ast->as<ASTSystemQuery &>();
+        EXPECT_EQ(
+            "SYSTEM DROP DATABASE REPLICA " + suffix,
+            system_query.getRewrittenQueryWithoutOnCluster({.default_database = "worker_db", .host_id = "h"}));
     }
 }
 

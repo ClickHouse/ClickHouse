@@ -14,6 +14,9 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -104,63 +107,13 @@ void validateFilters(const QueryTreeNodePtr & query_node)
         validateFilter(query_node_typed.getLimitUntil(), "LIMIT UNTIL", query_node);
 }
 
-static bool areColumnSourcesEqual(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
-{
-    using NodePair = std::pair<const IQueryTreeNode *, const IQueryTreeNode *>;
-    std::vector<NodePair> nodes_to_process;
-    nodes_to_process.emplace_back(lhs.get(), rhs.get());
-
-    while (!nodes_to_process.empty())
-    {
-        const auto [lhs_node, rhs_node] = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (lhs_node->getNodeType() != rhs_node->getNodeType())
-            return false;
-
-        if (lhs_node->getNodeType() == QueryTreeNodeType::COLUMN)
-        {
-            const auto * lhs_column_node = lhs_node->as<ColumnNode>();
-            const auto * rhs_column_node = rhs_node->as<ColumnNode>();
-            if (!lhs_column_node->getColumnSource()->isEqual(*rhs_column_node->getColumnSource()))
-                return false;
-        }
-
-        const auto & lhs_children = lhs_node->getChildren();
-        const auto & rhs_children = rhs_node->getChildren();
-        if (lhs_children.size() != rhs_children.size())
-            return false;
-
-        for (size_t i = 0; i < lhs_children.size(); ++i)
-        {
-            const auto & lhs_child = lhs_children[i];
-            const auto & rhs_child = rhs_children[i];
-
-            if (!lhs_child && !rhs_child)
-                continue;
-            if (lhs_child && !rhs_child)
-                return false;
-            if (!lhs_child && rhs_child)
-                return false;
-
-            nodes_to_process.emplace_back(lhs_child.get(), rhs_child.get());
-        }
-    }
-    return true;
-}
-
 bool compareGroupByKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtr & group_by_key_node)
 {
-    if (node->isEqual(*group_by_key_node, {.compare_aliases = false}))
-    {
-        /** Column sources should be compared with aliases for correct GROUP BY keys validation,
-            * otherwise t2.x and t1.x will be considered as the same column:
-            * SELECT t2.x FROM t1 JOIN t1 as t2 ON t1.x = t2.x GROUP BY t1.x;
-            */
-        if (areColumnSourcesEqual(node, group_by_key_node))
-            return true;
-    }
-    return false;
+    /** The column sources are compared by identity for correct GROUP BY keys validation,
+      * otherwise t2.x and t1.x will be considered as the same column:
+      * SELECT t2.x FROM t1 JOIN t1 as t2 ON t1.x = t2.x GROUP BY t1.x;
+      */
+    return node->isEqualLocal(*group_by_key_node, {.compare_aliases = false});
 }
 
 namespace
@@ -174,7 +127,9 @@ public:
         const QueryTreeNodes & original_group_by_keys_nodes_,
         const QueryTreeNodePtr & query_node_)
         : group_by_keys_nodes(group_by_keys_nodes_)
+        , group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
+        , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
     {}
 
@@ -195,21 +150,12 @@ public:
             auto & grouping_function_arguments_nodes = function_node->getArguments().getNodes();
             for (auto & grouping_function_arguments_node : grouping_function_arguments_nodes)
             {
-                bool found_argument_in_group_by_keys = false;
-
                 /// Arguments of the `grouping` function only identify GROUP BY keys, so they are
                 /// not converted to Nullable when `group_by_use_nulls` is enabled and must be
-                /// compared with the keys in their original form.
-                for (const auto & group_by_key_node : original_group_by_keys_nodes)
-                {
-                    if (grouping_function_arguments_node->isEqual(*group_by_key_node))
-                    {
-                        found_argument_in_group_by_keys = true;
-                        break;
-                    }
-                }
-
-                if (!found_argument_in_group_by_keys)
+                /// compared with the keys in their original form. Equal constants can hash differently
+                /// (`-0.` and `0.`, `true` and `toUInt8(1)`), so a miss is checked by comparison.
+                if (!original_group_by_keys.contains(grouping_function_arguments_node)
+                    && !std::ranges::any_of(original_group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(grouping_function_arguments_node, key); }))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "GROUPING function argument {} is not in GROUP BY keys. In query {}",
                         grouping_function_arguments_node->formatASTForErrorMessage(),
@@ -227,6 +173,9 @@ public:
         if (column_node_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
             return;
         if (column_node_source->getNodeType() == QueryTreeNodeType::INTERPOLATE)
+            return;
+
+        if (isUnderGroupByKeyByComparison(node))
             return;
 
         throw Exception(ErrorCodes::NOT_AN_AGGREGATE,
@@ -253,29 +202,61 @@ public:
             return false;
 
         auto child_node_type = child_node->getNodeType();
-        return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
+        if (child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION)
+            return false;
+
+        parent_nodes[child_node.get()] = parent_node;
+        return true;
+    }
+
+    void validate(const QueryTreeNodePtr & node)
+    {
+        /// Only the parents within this expression lead up from its columns.
+        parent_nodes.clear();
+        visit(node);
     }
 
 private:
-
-    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node) const
+    /// The lookup misses a key whose equal constants hash differently, so this column and the expressions above it
+    /// are compared with every key before the column is rejected.
+    bool isUnderGroupByKeyByComparison(QueryTreeNodePtr node)
     {
-        if (auto * function_node = node->as<FunctionNode>())
-            if (function_node->isAggregationCall())
+        while (node)
+        {
+            bool & in_group_by_keys = node_is_aggregate_function_or_in_group_by_keys[node.get()];
+            if (!in_group_by_keys)
+                in_group_by_keys = std::ranges::any_of(group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(node, key); });
+            if (in_group_by_keys)
                 return true;
 
-        for (const auto & group_by_key_node : group_by_keys_nodes)
-        {
-            if (compareGroupByKeys(node, group_by_key_node))
-                return true;
+            auto it = parent_nodes.find(node.get());
+            node = it == parent_nodes.end() ? nullptr : it->second;
         }
 
         return false;
     }
 
+    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node)
+    {
+        /// needChildVisit asks this for the parent of every child.
+        auto it = node_is_aggregate_function_or_in_group_by_keys.find(node.get());
+        if (it != node_is_aggregate_function_or_in_group_by_keys.end())
+            return it->second;
+
+        const auto * function_node = node->as<FunctionNode>();
+        bool result = (function_node && function_node->isAggregationCall())
+            || (!group_by_keys.empty() && group_by_keys.contains(node));
+        node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
+        return result;
+    }
+
     const QueryTreeNodes & group_by_keys_nodes;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
     const QueryTreeNodes & original_group_by_keys_nodes;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> parent_nodes;
 };
 
 }
@@ -393,7 +374,7 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
 
         if (query_node_typed.hasHaving())
         {
-            validate_group_by_columns_visitor.visit(query_node_typed.getHaving());
+            validate_group_by_columns_visitor.validate(query_node_typed.getHaving());
 
             /// the query computes the totals together with this filter, so the filter cannot multiply rows
             /// a key can appear in both forms, `Nullable` with `group_by_use_nulls` and original inside `grouping`
@@ -406,24 +387,24 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
         }
 
         if (query_node_typed.hasQualify())
-            validate_group_by_columns_visitor.visit(query_node_typed.getQualify());
+            validate_group_by_columns_visitor.validate(query_node_typed.getQualify());
 
         if (query_node_typed.hasOrderBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getOrderByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getOrderByNode());
 
         if (query_node_typed.hasInterpolate())
-            validate_group_by_columns_visitor.visit(query_node_typed.getInterpolate());
+            validate_group_by_columns_visitor.validate(query_node_typed.getInterpolate());
 
         if (query_node_typed.hasLimitBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitByNode());
 
         if (query_node_typed.hasLimitAfter())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitAfter());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitAfter());
 
         if (query_node_typed.hasLimitUntil())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitUntil());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitUntil());
 
-        validate_group_by_columns_visitor.visit(query_node_typed.getProjectionNode());
+        validate_group_by_columns_visitor.validate(query_node_typed.getProjectionNode());
     }
 
     bool aggregation_with_rollup_or_cube_or_grouping_sets = query_node_typed.isGroupByWithRollup() ||
@@ -493,7 +474,7 @@ void assertNoArrayJoinOutside(const QueryTreeNodePtr & node,
     int exception_code,
     std::string_view exception_place_message)
 {
-    QueryTreeNodePtrWithHashIgnoreAliasesSet ready(ready_columns.begin(), ready_columns.end());
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet ready(ready_columns.begin(), ready_columns.end());
     QueryTreeNodes nodes_to_process{node};
     while (!nodes_to_process.empty())
     {
@@ -583,6 +564,28 @@ void validateTreeSize(const QueryTreeNodePtr & node,
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Query tree is too big. Maximum: {}",
             max_size);
+}
+
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
+{
+    size_t traversal_size = 0;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{node.get()};
+
+    /// A node that several nodes refer to is counted for every reference. So the loop makes at most max_size + 1 steps.
+    while (!nodes_to_process.empty())
+    {
+        const auto * node_to_process = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (++traversal_size > max_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Query tree is too big. Maximum: {}",
+                max_size);
+
+        for (const auto & child : node_to_process->getChildren())
+            if (child)
+                nodes_to_process.push_back(child.get());
+    }
 }
 
 void validateSubqueryDepth(const QueryTreeNodePtr &node, size_t initial_subquery_depth, size_t max_subquery_depth)
