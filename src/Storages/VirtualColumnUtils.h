@@ -167,6 +167,7 @@ std::optional<Strings> extractPathValuesFromFilter(const ActionsDAG * filter_dag
 /// `file_names`, if provided, must be parallel to `paths` and supplies the `_file` value for each path.
 /// Otherwise `_file` is derived from the path as the substring after the last '/'. It is needed when
 /// the user-visible `_file` differs from the path suffix, e.g. web paths with a query/fragment part.
+/// `hive_paths`, if provided, must be parallel to `paths` and supplies the path Hive partition columns are read from.
 ColumnPtr getFilterByPathAndFileIndexes(
     const std::vector<String> & paths,
     const ExpressionActionsPtr & actions,
@@ -174,7 +175,8 @@ ColumnPtr getFilterByPathAndFileIndexes(
     const NamesAndTypesList & hive_columns,
     const ContextPtr & context,
     const std::optional<FormatSettings> & format_settings,
-    const std::vector<String> * file_names = nullptr);
+    const std::vector<String> * file_names = nullptr,
+    const std::vector<String> * hive_paths = nullptr);
 ColumnPtr getFilterByPathAndFileIndexes(
     const std::vector<String> & paths,
     const ExpressionActionsPtr & actions,
@@ -227,6 +229,8 @@ struct VirtualsForFileLikeStorage
     ColumnPtr materialized_last_updated_sequence_numbers = {};
     /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
     const Map * http_response_headers { nullptr };
+    /// The path Hive partition columns are read from, when it is not `path`: the `_path` of a URL keeps its URI escaping.
+    const String * hive_partitioning_path { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(
