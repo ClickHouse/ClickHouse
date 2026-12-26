@@ -4644,24 +4644,47 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
         }
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        /// A copy, not a reference: moving between disks updates the path in the description.
+        const std::filesystem::path source_path = changelog_description->path;
+
+        /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
+        /// so pick a path that is not taken yet. Keep the file name intact (put the copy into a numbered
+        /// subfolder instead of appending a suffix), so the log index range and the compression method
+        /// can still be inferred from the name by `getChangelogFileDescription` and `ChangelogReader`.
+        auto new_path = fs::path(timestamp_folder) / source_path.filename();
+        for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
+            new_path = fs::path(timestamp_folder) / std::to_string(attempt) / source_path.filename();
+        if (!disk->existsDirectory(new_path.parent_path().generic_string()))
+            disk->createDirectories(new_path.parent_path().generic_string());
 
         auto changelog_disk = changelog_description->disk;
-        if (changelog_disk == disk)
+
+        bool move_between_disks = changelog_disk != disk;
+        if (!move_between_disks)
         {
             try
             {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
+                disk->moveFile(source_path.generic_string(), new_path.generic_string());
             }
             catch (const DB::Exception & e)
             {
-                if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
+                    throw;
+                move_between_disks = true;
             }
         }
-        else
+
+        if (move_between_disks)
             moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+
+        /// Keep the changelog registered if it was not detached, otherwise a stale file could be replayed after restart.
+        if (changelog_disk->existsFile(source_path.generic_string()))
+            throw Exception(
+                ErrorCodes::CANNOT_OPEN_FILE,
+                "Failed to detach changelog {} from disk {} to {}",
+                source_path.generic_string(),
+                changelog_disk->getName(),
+                new_path.generic_string());
 
         itr = existing_changelogs.erase(itr);
     }
