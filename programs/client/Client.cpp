@@ -293,6 +293,20 @@ void Client::initialize(Poco::Util::Application & self)
         if (config().has("connection"))
             connection_name.emplace(config().getString("connection"));
 
+        const auto have_user = config().has("user");
+        const auto have_password_or_ssh_key = config().has("password") || config().has("ssh-key-file");
+
+        /// Top-level `<ssh_key_file/>` and `<ssh_key_passphrase/>` are the configuration file counterparts
+        /// of `--ssh-key-file` and `--ssh-key-passphrase`, like `<user/>` and `<password/>` are for `--user` and `--password`.
+        if (configuration.has("ssh_key_file"))
+        {
+            if (configuration.has("password"))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "<password/> and <ssh_key_file/> cannot be specified at the same time");
+            configuration.setString("ssh-key-file", configuration.getString("ssh_key_file"));
+        }
+        if (configuration.has("ssh_key_passphrase"))
+            configuration.setString("ssh-key-passphrase", configuration.getString("ssh_key_passphrase"));
+
         /// Connection credentials overrides should be set via loaded_config.configuration to have proper order.
         auto overrides = parseConnectionsCredentials(configuration, default_host, connection_name);
         if (overrides.hostname.has_value())
@@ -306,10 +320,30 @@ void Client::initialize(Poco::Util::Application & self)
             else
                 configuration.setBool("no-secure", true);
         }
-        if (overrides.user.has_value())
+        if (overrides.user.has_value() && !have_user)
             configuration.setString("user", overrides.user.value());
+        /// The password and the SSH key are mutually exclusive: the connection credentials replace
+        /// whichever of them is specified at the top level of the configuration file.
         if (overrides.password.has_value())
+        {
+            configuration.remove("ssh-key-file");
             configuration.setString("password", overrides.password.value());
+        }
+        if (overrides.ssh_key_file.has_value())
+        {
+            configuration.remove("password");
+            configuration.setString("ssh-key-file", overrides.ssh_key_file.value());
+        }
+        if (overrides.ssh_key_passphrase.has_value())
+            configuration.setString("ssh-key-passphrase", overrides.ssh_key_passphrase.value());
+
+        /// The password or the SSH key from the command line replaces both of them from the configuration file.
+        /// The passphrase is independent of the key path and can be overridden by `--ssh-key-passphrase`.
+        if (have_password_or_ssh_key)
+        {
+            configuration.remove("password");
+            configuration.remove("ssh-key-file");
+        }
         if (overrides.database.has_value())
             configuration.setString("database", overrides.database.value());
         if (overrides.history_file.has_value())
@@ -365,7 +399,7 @@ void Client::initialize(Poco::Util::Application & self)
         config().setString("user", env_user);
 
     const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
-    if (env_password && !config().has("password"))
+    if (env_password && !config().has("password") && !config().has("ssh-key-file"))
         config().setString("password", env_password);
 
     if (env_host && !config().has("host"))
@@ -1435,6 +1469,9 @@ void Client::processOptions(
     }
     else
         config().setString("openSSL.client.invalidCertificateHandler.name", "RejectCertificateHandler");
+
+    if (config().has("password") && config().has("ssh-key-file"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--password' and '--ssh-key-file' cannot be specified at the same time");
 
     query_fuzzer_runs = options["query-fuzzer-runs"].as<int>();
     buzz_house_options_path = options.contains("buzz-house-config") ? options["buzz-house-config"].as<std::string>() : "";
