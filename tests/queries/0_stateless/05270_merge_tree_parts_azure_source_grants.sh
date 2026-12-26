@@ -17,7 +17,7 @@ CREDENTIALS="account_name = 'devstoreaccount1', account_key = 'Eby8vdM02xNOcqFlq
 
 function mtp()
 {
-    echo "mergeTreeParts(structure('id Int64'), parts(), disk(type = azure_blob_storage, $1, ${CREDENTIALS}), table_settings(index_granularity_bytes = 10485760))"
+    echo "mergeTreeParts(structure('id Int64'), parts(), disk(type = azure_blob_storage, metadata_type = plain, $1, ${CREDENTIALS}), table_settings(index_granularity_bytes = 10485760))"
 }
 
 # Only whether the access check passes matters here, not what happens with the disk after it.

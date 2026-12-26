@@ -4,6 +4,6 @@ x	UInt8
 BAD_ARGUMENTS
 -- a local object storage outside the base directory
 BAD_ARGUMENTS
--- the metadata of an object storage disk outside the base directory
+-- an object storage disk with local metadata
 BAD_ARGUMENTS
 no directory

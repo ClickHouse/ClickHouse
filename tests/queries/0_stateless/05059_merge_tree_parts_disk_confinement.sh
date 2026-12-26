@@ -59,19 +59,14 @@ do
             table_settings(index_granularity_bytes = ${INDEX_GRANULARITY_BYTES}))" 2>&1 | grep -o "cannot read from a disk of type \`${wrapper}, object_storage_type = local\`" | head -1
 done
 
-echo "-- the metadata of an object storage disk outside the base directory"
-read_empty "type = object_storage, object_storage_type = local, metadata_type = local, path = '${INSIDE_ROOT}', metadata_path = '${OUTSIDE_ROOT}'"
-check_outside
-
-# Without a `metadata_path`, `local` metadata would be kept in `disks/<disk name>/` under the data directory of the server.
-echo "-- an object storage disk with local metadata and without a metadata_path"
+# `local` metadata is a directory of the server, in `disks/<disk name>/` under its data directory unless a
+# `metadata_path` says otherwise, so a disk with it is not accepted. It is the default of these types.
+echo "-- an object storage disk with local metadata"
 read_empty "type = object_storage, object_storage_type = local, metadata_type = local, path = '${INSIDE_ROOT}object_default/'"
 read_empty "type = local_blob_storage, path = '${INSIDE_ROOT}blob_default/'"
 read_empty "type = object_storage, object_storage_type = local_plain, path = '${INSIDE_ROOT}plain_default/'"
 
 echo "-- inside the base directory, every local backend the factories register is readable"
 read_empty "type = local, path = '${INSIDE_ROOT}local/'"
-read_empty "type = local_blob_storage, metadata_type = local, path = '${INSIDE_ROOT}blob/', metadata_path = '${INSIDE_ROOT}blob_metadata/'"
-read_empty "type = object_storage, object_storage_type = local, metadata_type = local, path = '${INSIDE_ROOT}object/', metadata_path = '${INSIDE_ROOT}metadata/'"
 read_empty "type = object_storage, object_storage_type = local_plain, metadata_type = plain, path = '${INSIDE_ROOT}plain/'"
 read_empty "type = object_storage, object_storage_type = local_plain_rewritable, metadata_type = plain_rewritable, path = '${INSIDE_ROOT}plain_rewritable/'"

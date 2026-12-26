@@ -67,7 +67,8 @@ denied "CREATE TABLE mtp_grants_denied AS $(mtp "type = s3, metadata_type = plai
 denied "SELECT count() FROM $(mtp "type = s3, metadata_type = plain, endpoint = '${S3_ROOT}allowed/', endpoint_subpath = 'sub/', ${S3_CREDENTIALS}")"
 # With `local` metadata the object keys come from the metadata files, which can name objects outside the
 # endpoint, so the endpoint is not what the filter is matched against either. It is the default metadata of
-# an `s3` disk, and of an `object_storage` disk even when its backend is `s3_plain`.
+# an `s3` disk, and of an `object_storage` disk even when its backend is `s3_plain`. Such a disk is not
+# accepted at all, but that is found after the access check, so the query is denied first.
 METADATA_PATH="${DISK_ROOT}metadata/"
 function mtp_part()
 {
