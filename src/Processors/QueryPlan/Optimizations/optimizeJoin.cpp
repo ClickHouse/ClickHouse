@@ -1128,6 +1128,26 @@ static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & r
     return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
+/// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
+static bool coversSortingKey(const QueryPlan::Node & node, const NameSet & columns)
+{
+    const QueryPlan::Node * reading_node = nullptr;
+    NameSet read_columns;
+    for (String name : columns)
+    {
+        const auto * current = findColumnThroughRenames(node, name);
+        if (!current || !typeid_cast<const ReadFromMergeTree *>(current->step.get()))
+            continue;
+        reading_node = current;
+        read_columns.insert(name);
+    }
+    if (!reading_node)
+        return false;
+    const auto & sorting_key = typeid_cast<const ReadFromMergeTree &>(*reading_node->step).getStorageMetadata()->getSortingKey();
+    return !sorting_key.column_names.empty()
+        && std::ranges::all_of(sorting_key.column_names, [&](const auto & name) { return read_columns.contains(name); });
+}
+
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
 static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
     const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const VectorWithMemoryTracking<NameSet> & candidates)
@@ -1240,6 +1260,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         if (typeid_cast<const JoinStepLogicalLookup *>(query_graph_builder.inputs[i]->step.get()))
             query_graph.prepared_storage_relations.set(i);
     }
+
+    query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
+    {
+        return relation < inputs.size() && coversSortingKey(*inputs[relation], columns);
+    };
 
     /// The joins of this graph may become sort-merge joins unless their own `join_algorithm` is explicit without it.
     if (const auto & context = *query_graph_builder.context; context.optimization_settings.query_plan_join_order_use_interesting_orders)
