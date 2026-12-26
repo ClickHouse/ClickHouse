@@ -2780,6 +2780,18 @@ public:
         if (interval_function_can_throw)
             return true;
 
+        /// `least` and `greatest` of values with different scales throw only for the rows where the result does not fit.
+        /// A result of up to 64 bits is calculated eagerly, like the other operations on such decimals.
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            const auto left = removeLowCardinalityAndNullable(arguments[0].type);
+            const auto right = removeLowCardinalityAndNullable(arguments[1].type);
+            const auto is_wide_decimal = [](const DataTypePtr & type) { return isDecimal(type) && type->getSizeOfValueInMemory() > sizeof(Int64); };
+            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (is_wide_decimal(left) || is_wide_decimal(right))
+                && tryGetDecimalScale(*left).value_or(0) != tryGetDecimalScale(*right).value_or(0))
+                return true;
+        }
+
         /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
         {
@@ -4513,9 +4525,9 @@ template <typename LeftColumnType, typename A, typename B>
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// `intDivOrZero` that throws for some rows can throw for a value that no row uses: an unreferenced
+        /// `intDivOrZero`, `least` and `greatest` that throw for some rows can throw for a value that no row uses: an unreferenced
         /// `LowCardinality` dictionary entry or a value behind a NULL.
-        if constexpr (IsOperation<Op>::int_div_or_zero)
+        if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest)
         {
             DataTypesWithConstInfo types;
             for (const auto & argument : arguments)

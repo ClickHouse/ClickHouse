@@ -86,3 +86,53 @@ SELECT
 
 -- No exception without the check. The values are not specified.
 SELECT greatest(toInt32(2147484), toDecimal32(0, 3)), greatest(toInt128('170141183460469231731687303715884106'), toDecimal128(0, 3)) FORMAT Null SETTINGS decimal_check_overflow = 0;
+
+SELECT '-- a column and a constant on the right';
+SELECT least(materialize(toDecimal64('1.5', 17)), 1000000000), greatest(materialize(toDecimal64('-1.5', 17)), -1000000000);
+SELECT least(materialize(toDecimal128('1.5', 30)), 1000000000), greatest(materialize(-1000000000), toDecimal128('-1.5', 30));
+SELECT greatest(materialize(toDecimal128('1.5', 30)), 1000000000); -- { serverError DECIMAL_OVERFLOW }
+SELECT greatest(materialize(1000000000), toDecimal128('1.5', 30)); -- { serverError DECIMAL_OVERFLOW }
+
+SELECT '-- the rows that a condition rejects do not throw';
+SET short_circuit_function_evaluation = 'enable';
+SELECT if(x < 1000, greatest(x, toDecimal128(0, 3)), 0)
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x) ORDER BY x;
+SELECT multiIf(x >= 1000, 0, greatest(x, toDecimal128(0, 3)))
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x) ORDER BY x;
+SELECT x < 1000 AND greatest(x, toDecimal128(0, 3)) > 0
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x) ORDER BY x;
+SELECT x >= 1000 OR greatest(x, toDecimal128(0, 3)) > 0
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x) ORDER BY x;
+SELECT sum(if(x < 1000, greatest(x, toDecimal128(0, 3)), 0))
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x)
+SETTINGS optimize_rewrite_aggregate_function_with_if = 1;
+SELECT if(d > -1000, least(d, toDecimal128('1.5', 30)), 0)
+FROM (SELECT arrayJoin([toDecimal128(1, 0), toDecimal128(-1000000000, 0)]) AS d) ORDER BY d;
+-- The value behind a NULL is not used.
+SELECT greatest(nullIf(x, toInt128('332306998946228968225951765070086143')), toDecimal128(0, 3))
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x) ORDER BY x
+SETTINGS least_greatest_legacy_null_behavior = 1;
+
+DROP TABLE IF EXISTS t_least_greatest_short_circuit;
+CREATE TABLE t_least_greatest_short_circuit (x Int128) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_least_greatest_short_circuit VALUES (1), (332306998946228968225951765070086143);
+SELECT x FROM t_least_greatest_short_circuit WHERE x < 1000 AND greatest(x, toDecimal128(0, 3)) > 0;
+SELECT x FROM t_least_greatest_short_circuit PREWHERE x < 1000 AND greatest(x, toDecimal128(0, 3)) > 0;
+DROP TABLE t_least_greatest_short_circuit;
+
+-- A row that is not rejected still throws. Without the short-circuit evaluation, a rejected row throws too.
+SELECT if(x >= 1000, greatest(x, toDecimal128(0, 3)), 0)
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x); -- { serverError DECIMAL_OVERFLOW }
+SELECT if(x < 1000, greatest(x, toDecimal128(0, 3)), 0)
+FROM (SELECT arrayJoin([toInt128(1), toInt128('332306998946228968225951765070086143')]) AS x)
+SETTINGS short_circuit_function_evaluation = 'disable'; -- { serverError DECIMAL_OVERFLOW }
+
+SELECT '-- `sum(if(...))` is rewritten to `sumIf` if the scales are equal, the result has up to 64 bits, or nothing is checked';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal128(number, 3) AS a, toDecimal128(number * 2, 3) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal64(number, 3) AS a, toDecimal64(number, 5) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal128(number, 3) AS a, toDecimal128(number, 5) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal128(number, 3) AS a, toDecimal128(number, 5) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0, decimal_check_overflow = 0;

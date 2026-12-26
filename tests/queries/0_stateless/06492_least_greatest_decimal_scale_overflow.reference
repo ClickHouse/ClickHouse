@@ -17,3 +17,27 @@
 0	0
 -- the result types
 Decimal(38, 3)	Decimal(32, 32)	Decimal(9, 4)
+-- a column and a constant on the right
+1.5	-1.5
+1.5	-1.5
+-- the rows that a condition rejects do not throw
+1
+0
+1
+0
+1
+0
+1
+1
+1
+0
+1
+1
+\N
+1
+1
+-- `sum(if(...))` is rewritten to `sumIf` if the scales are equal, the result has up to 64 bits, or nothing is checked
+1
+1
+0
+1
