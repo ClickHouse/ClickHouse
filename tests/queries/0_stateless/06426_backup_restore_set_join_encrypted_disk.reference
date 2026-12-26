@@ -1,0 +1,4 @@
+set	1
+set reattached	0
+join	a
+join reattached	

@@ -3,11 +3,18 @@
 #include <optional>
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledRowPolicies.h>
+#include <Backups/BackupEntriesCollector.h>
+#include <Backups/BackupEntryFromImmutableFile.h>
+#include <Backups/BackupPathUtils.h>
+#include <Backups/BackupSettings.h>
+#include <Backups/IBackup.h>
+#include <Backups/RestorerFromBackup.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Disks/IDisk.h>
+#include <Disks/TemporaryFileOnDisk.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <IO/ReadBufferFromFileBase.h>
@@ -372,11 +379,32 @@ void StorageSetOrJoinBase::restore()
         return;
     }
 
+    /// Cancelling `ATTACH` discards the whole table. During `RESTORE` the table is already
+    /// visible, so interrupting a read could leave part of a file in memory only.
+    auto read_settings = getReadSettings();
+    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && query_context->getProcessListElementSafe())
+        read_settings.remote_fs_settings.interruptible_reads = true;
+
+    /// Replay files in insertion order so that `Join` with `ANY` strictness keeps the same row for each key.
+    for (const auto & [file_num, file_path] : listDataFiles())
+    {
+        if (file_num > increment)
+            increment = file_num;
+
+        restoreFromFile(file_path, read_settings);
+    }
+}
+
+
+std::vector<std::pair<UInt64, String>> StorageSetOrJoinBase::listDataFiles() const
+{
     static const char * file_suffix = ".bin";
     static const auto file_suffix_size = strlen(".bin");
 
-    using FilePriority = std::pair<UInt64, String>;
-    std::priority_queue<FilePriority, std::vector<FilePriority>, std::greater<>> backup_files;
+    std::vector<std::pair<UInt64, String>> files;
+    if (!disk->existsDirectory(path))
+        return files;
+
     for (auto dir_it{disk->iterateDirectory(path)}; dir_it->isValid(); dir_it->next())
     {
         const auto & name = dir_it->name();
@@ -386,33 +414,19 @@ void StorageSetOrJoinBase::restore()
             && endsWith(name, file_suffix)
             && disk->getFileSize(file_path) > 0)
         {
-            /// Calculate the maximum number of available files with a backup to add the following files with large numbers.
             UInt64 file_num = parse<UInt64>(name.substr(0, name.size() - file_suffix_size));
-            if (file_num > increment)
-                increment = file_num;
-
-            backup_files.push({file_num, file_path});
+            files.emplace_back(file_num, file_path);
         }
     }
 
-    /// Restore in the same order as blocks were written
-    /// It may be important for storage Join, user expect to get the first row (unless `join_any_take_last_row` setting is set)
-    /// but after restart we may have different order of blocks in memory.
-    while (!backup_files.empty())
-    {
-        restoreFromFile(backup_files.top().second);
-        backup_files.pop();
-    }
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 
-void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
+void StorageSetOrJoinBase::restoreFromFile(const String & file_path, const ReadSettings & read_settings)
 {
     ContextPtr ctx = nullptr;
-    auto read_settings = getReadSettings();
-    /// A cancellation exception only fails the table load, so a killed query may stop the read.
-    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && query_context->getProcessListElementSafe())
-        read_settings.remote_fs_settings.interruptible_reads = true;
     auto backup_buf = disk->readFile(file_path, read_settings);
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
 
@@ -434,6 +448,100 @@ void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
     /// TODO Add speed, compressed bytes, data volume in memory, compression ratio ... Generalize all statistics logging in project.
     LOG_INFO(getLogger("StorageSetOrJoinBase"), "Loaded from backup file {}. {} rows, {}. State has {} unique rows.",
         file_path, info.rows, ReadableSize(info.bytes), getSize(ctx));
+}
+
+
+void StorageSetOrJoinBase::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    /// The data files are what a restart loads, so they are what the backup holds.
+    /// A table with `persistent = 0` writes none, and its backup has only the metadata, as after a restart.
+    std::lock_guard mutate_lock(mutate_mutex);
+    auto files = listDataFiles();
+    if (files.empty())
+        return;
+
+    const auto & backup_settings = backup_entries_collector.getBackupSettings();
+
+    /// Hardlink the files: TRUNCATE or a Join mutation can remove them before the backup reads them.
+    auto temp_dir_owner = std::make_shared<TemporaryFileOnDisk>(disk, "tmp/");
+    String temp_dir = temp_dir_owner->getRelativePath();
+    disk->createDirectories(temp_dir);
+
+    auto directory = std::make_shared<const BackupEntryFromImmutableFile::Directory>(
+        disk,
+        temp_dir,
+        /* copy_encrypted_= */ !backup_settings.decrypt_files_from_encrypted_disks,
+        backup_settings.allow_checksums_from_remote_paths,
+        temp_dir_owner);
+
+    for (const auto & [file_num, file_path] : files)
+    {
+        String file_name = pathToGenericString(fs::path(file_path).filename());
+        disk->createHardLink(file_path, pathToGenericString(fs::path(temp_dir) / file_name));
+        backup_entries_collector.addBackupEntry(
+            joinBackupPath(data_path_in_backup, file_name), std::make_shared<BackupEntryFromImmutableFile>(directory, file_name));
+    }
+}
+
+
+void StorageSetOrJoinBase::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    auto backup = restorer.getBackup();
+    if (!backup->hasFiles(data_path_in_backup))
+        return;
+
+    if (!restorer.isNonEmptyTableAllowed() && getSize(restorer.getContext()))
+        RestorerFromBackup::throwTableIsNotEmpty(getStorageID());
+
+    restorer.addDataRestoreTask(
+        [storage = std::static_pointer_cast<StorageSetOrJoinBase>(shared_from_this()), backup, data_path_in_backup]
+        { storage->restoreDataImpl(backup, data_path_in_backup); });
+}
+
+
+void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup)
+{
+    static const char * file_suffix = ".bin";
+    static const auto file_suffix_size = strlen(".bin");
+
+    std::vector<std::pair<UInt64, String>> files_in_backup;
+    for (const auto & name : backup->listFiles(data_path_in_backup, /* recursive= */ false))
+    {
+        if (endsWith(name, file_suffix))
+            files_in_backup.emplace_back(parse<UInt64>(name.substr(0, name.size() - file_suffix_size)), name);
+    }
+    std::sort(files_in_backup.begin(), files_in_backup.end());
+
+    std::lock_guard mutate_lock(mutate_mutex);
+
+    /// Load the files in the order they were written. A persistent table also keeps them as its own data files,
+    /// numbered after the ones it already has, the same way an INSERT writes them.
+    for (const auto & [file_num, name] : files_in_backup)
+    {
+        String file_name = toString(++increment) + ".bin";
+        String tmp_file_path = pathToGenericString(fs::path(path) / "tmp" / file_name);
+
+        /// Copy the file to the table's disk even for a table with `persistent = 0`: a backup of an encrypted disk keeps
+        /// the file encrypted, and only an encrypted destination disk can read it.
+        backup->copyFileToDisk(joinBackupPath(data_path_in_backup, name), disk, tmp_file_path, WriteMode::Rewrite, /* sync= */ false);
+
+        /// Load the file before it becomes a data file of the table, as an INSERT does:
+        /// a data file that does not load would make the table fail to load at the next start.
+        try
+        {
+            restoreFromFile(tmp_file_path, getReadSettings());
+        }
+        catch (...)
+        {
+            disk->removeFileIfExists(tmp_file_path);
+            throw;
+        }
+
+        if (persistent)
+            disk->replaceFile(tmp_file_path, pathToGenericString(fs::path(path) / file_name));
+        else
+            disk->removeFile(tmp_file_path);
+    }
 }
 
 
