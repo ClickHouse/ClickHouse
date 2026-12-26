@@ -1,0 +1,15 @@
+partition fresh =	3	6
+partition reloaded =	3	6
+partition reloaded <=	3	6
+partition reloaded >=	6	21
+partition reloaded no pruning	3	6
+partition dynamic reloaded <=	3	6
+partition dynamic reloaded >=	6	21
+partition simple aggregate function reloaded <=	3	6
+partition prunes	1
+partition merged parts	1
+partition merged =	3	6
+partition merged reloaded =	3	6
+whatif dynamic	skip_ratio:   50.0%
+whatif dynamic typed constant	0
+whatif bool	skip_ratio:   50.0%

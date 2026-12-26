@@ -1,0 +1,29 @@
+decimal overflow no pruning	1
+decimal overflow skip index	1
+decimal overflow partition	1
+decimal fits	1
+decimal fits prunes	1
+datetime saturation no pruning	1
+datetime saturation skip index	1
+datetime saturation partition	1
+fixed string no pruning	2	3
+fixed string skip index	2	3
+fixed string partition	2	3
+fixed string typed constant	2	3
+string prunes	1
+fixed string nested tuple	1	1
+lossy bool no pruning	1
+lossy bool skip index	1
+lossy bool partition	1
+exact bool prunes	1
+lossy bool nested skip index	1
+lossy bool nested partition	1
+lossy bool typed path skip index	1
+lossy bool typed path partition	1
+order of types no pruning	1
+order of types skip index	1
+order of types partition	1
+mixed types no pruning	1
+mixed types skip index	1
+mixed types partition	1
+typed path overflow	1
