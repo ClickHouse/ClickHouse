@@ -165,8 +165,8 @@ kill -INT "$client_pid"
 wait_for_exit "${prefix}_tcp_cancel"
 wait "$client_pid"
 
-echo "--- client cancel over TCP without a delay between the checks"
-$CLICKHOUSE_CLIENT --query_id "${prefix}_tcp_cancel_no_delay" -q "SELECT 1 SETTINGS workload = '${wl}', interactive_delay = 0" > /dev/null 2>&1 &
+echo "--- client cancel over TCP without a delay between the checks, with compression"
+$CLICKHOUSE_CLIENT --compression 1 --query_id "${prefix}_tcp_cancel_no_delay" -q "SELECT 1 SETTINGS workload = '${wl}', interactive_delay = 0" > /dev/null 2>&1 &
 client_pid=$!
 wait_for_state "${prefix}_tcp_cancel_no_delay" WaitingForQuerySlot
 kill -INT "$client_pid"

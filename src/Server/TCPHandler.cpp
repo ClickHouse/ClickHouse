@@ -49,6 +49,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
+#include <base/unaligned.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Common/CurrentMemoryTracker.h>
@@ -63,6 +64,7 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/AsyncCallback.h>
+#include <IO/ReadBufferFromString.h>
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/OpenSSLHelpers.h>
@@ -103,6 +105,10 @@
 
 #include <Common/FailPoint.h>
 #include <base/sleep.h>
+
+#if !defined(OS_WINDOWS)
+#    include <poll.h>
+#endif
 
 using namespace std::literals;
 using namespace DB;
@@ -1524,11 +1530,99 @@ void TCPHandler::readTemporaryTables(QueryState & state)
 }
 
 
+namespace
+{
+
+/// Reads an empty block. Not with `NativeReader`: it allocates memory for what the block declares.
+void readEmptyBlock(ReadBuffer & in, UInt64 client_revision)
+{
+    auto check = [](bool is_expected)
+    {
+        if (!is_expected)
+            throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
+    };
+
+    if (client_revision > 0)
+    {
+        /// See `BlockInfo`. Every field is written once at most.
+        UInt64 previous_field = 0;
+        UInt64 field = 0;
+        for (readVarUInt(field, in); field != 0; readVarUInt(field, in))
+        {
+            check(field > previous_field);
+            previous_field = field;
+
+            UInt8 is_overflows = 0;
+            Int32 bucket_num = 0;
+            UInt64 out_of_order_buckets = 0;
+            if (field == 1)
+                readBinary(is_overflows, in);
+            else if (field == 2)
+                readBinary(bucket_num, in);
+            else if (field == 3)
+                readVarUInt(out_of_order_buckets, in);
+            else
+                check(false);
+            check(out_of_order_buckets == 0);
+        }
+    }
+
+    UInt64 columns = 0;
+    UInt64 rows = 0;
+    readVarUInt(columns, in);
+    readVarUInt(rows, in);
+    check(columns == 0 && rows == 0);
+}
+
+/// Whether the client has closed the connection, even if it has sent data that is not read yet.
+bool isClosedByPeer([[maybe_unused]] const Poco::Net::Socket & socket)
+{
+#if defined(POLLRDHUP)
+    pollfd fd{.fd = socket.impl()->sockfd(), .events = POLLRDHUP, .revents = 0};
+    return ::poll(&fd, 1, 0) > 0 && (fd.revents & (POLLRDHUP | POLLHUP | POLLERR));
+#else
+    return false;
+#endif
+}
+
+}
+
+
+void TCPHandler::readEndOfExternalTables(QueryState & state)
+{
+    if (state.compression != Protocol::Compression::Enable)
+    {
+        readEmptyBlock(*in, client_tcp_protocol_version);
+        return;
+    }
+
+    /// Read the compressed block to memory first, to check both of its sizes before it is decompressed.
+    constexpr size_t max_size = 1024;
+    constexpr size_t checksum_size = sizeof(CityHash_v1_0_2::uint128);
+    constexpr size_t header_size = 1 + 2 * sizeof(UInt32); /// Codec, compressed size with this header, decompressed size
+
+    String compressed(checksum_size + header_size, 0);
+    in->readStrict(compressed.data(), compressed.size());
+    const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1);
+    const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1 + sizeof(UInt32));
+    if (compressed_size < header_size || compressed_size > max_size || decompressed_size > max_size)
+        throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
+
+    compressed.resize(checksum_size + compressed_size);
+    in->readStrict(compressed.data() + checksum_size + header_size, compressed_size - header_size);
+
+    ReadBufferFromString compressed_in(compressed);
+    CompressedReadBuffer decompressed_in(compressed_in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
+    decompressed_in.refuseGatedCodecs();
+    readEmptyBlock(decompressed_in, client_tcp_protocol_version);
+}
+
+
 /// Detects a cancelled query or a closed connection while the query waits for workload admission.
-/// The client may have already sent external tables, a query plan or the data of an `INSERT`. They stay unread until the
-/// query is admitted, because a waiting query must not hold its input in memory. So only the small packets which precede a
-/// `Cancel` of a query without such input are read: the empty block that ends the external tables, and the shard scalars of
-/// a distributed query. A `Cancel` sent after other input is seen once the query is admitted.
+/// The client may have already sent external tables, scalars, a query plan or the data of an `INSERT`. They stay unread until
+/// the query is admitted, because a waiting query must not hold its input in memory. Only the empty block that ends the
+/// external tables is read, to see a `Cancel` packet after it. A `Cancel` sent after other input is seen once the query is
+/// admitted, but a closed connection is detected anyway: this is how the initiator of a distributed query cancels it.
 /// Nothing is sent to the client: it may not expect progress before the execution.
 void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
 {
@@ -1559,43 +1653,43 @@ void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
             if (in->isCanceled() || in->eof())
                 throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
 
-            /// Look at the packet type and the name that follows it.
-            std::string_view input(in->position(), in->available());
-            UInt64 packet_type = state.pending_packet_type;
-            if (!packet_type)
+            const bool is_type_read = state.pending_packet_type != 0;
+            const UInt64 packet_type = is_type_read ? state.pending_packet_type : static_cast<UInt8>(*in->position());
+
+            if (packet_type == Protocol::Client::Cancel)
             {
-                packet_type = static_cast<UInt8>(input[0]);
-                input.remove_prefix(1);
-            }
-
-            const bool is_data = packet_type == Protocol::Client::Data && !state.received_all_external_tables;
-            const bool is_scalar = packet_type == Protocol::Client::Scalar && !state.received_all_external_tables;
-
-            if ((is_data || is_scalar) && input.empty())
-            {
-                /// The buffer gets more data only when it is read to the end.
-                state.at_packet_boundary = false;
-                state.pending_packet_type = packet_type;
-                in->ignore(1);
-                continue;
-            }
-
-            /// The names are written with their length.
-            const bool is_end_of_external_tables = is_data && input[0] == 0;
-            const bool is_shard_scalar = is_scalar && (input.starts_with("\x0A_shard_num") || input.starts_with("\x0C_shard_count"));
-            if (packet_type != Protocol::Client::Cancel && !is_end_of_external_tables && !is_shard_scalar)
+                receivePacketsExpectData(state); /// Throws
                 return;
-
-            const bool has_data = receivePacketsExpectData(state);
-            if (is_end_of_external_tables)
-            {
-                if (has_data)
-                    throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Received a block of an external table without a name");
-                state.received_all_external_tables = true;
-                /// The same as after `readTemporaryTables`.
-                state.block_in.reset();
-                state.maybe_compressed_in.reset();
             }
+
+            if (packet_type == Protocol::Client::Data && !state.received_all_external_tables)
+            {
+                if (!is_type_read && in->available() == 1)
+                {
+                    /// The name of the table is not received yet, and the buffer gets more data only when it is read to the end.
+                    state.at_packet_boundary = false;
+                    state.pending_packet_type = packet_type;
+                    in->ignore(1);
+                    continue;
+                }
+
+                /// The name starts with its length. Only the block that ends the external tables has no name.
+                if (in->position()[is_type_read ? 0 : 1] == 0)
+                {
+                    state.at_packet_boundary = false;
+                    in->ignore(is_type_read ? 1 : 2);
+                    state.pending_packet_type = 0;
+                    readEndOfExternalTables(state);
+                    state.at_packet_boundary = true;
+                    state.received_all_external_tables = true;
+                    state.read_all_data = true;
+                    continue;
+                }
+            }
+
+            if (isClosedByPeer(socket()))
+                throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
+            return;
         }
     }
     catch (...)

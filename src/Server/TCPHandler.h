@@ -341,6 +341,7 @@ private:
 
     void readTemporaryTables(QueryState & state) TSA_REQUIRES(callback_mutex);
     void receivePacketsBeforeExecution(QueryState & state) TSA_REQUIRES(callback_mutex);
+    void readEndOfExternalTables(QueryState & state) TSA_REQUIRES(callback_mutex);
     void skipData(QueryState & state) TSA_REQUIRES(callback_mutex);
     bool skipDataPacket(QueryState & state) TSA_REQUIRES(callback_mutex);
 

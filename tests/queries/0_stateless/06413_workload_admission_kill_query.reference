@@ -18,7 +18,7 @@ passed
 --- a waiting query does not preempt running queries of a lower priority
 1	0
 --- client cancel over TCP
---- client cancel over TCP without a delay between the checks
+--- client cancel over TCP without a delay between the checks, with compression
 --- client cancel over HTTP
 http_cancel	QUERY_WAS_CANCELLED
 tcp_cancel	QUERY_WAS_CANCELLED_BY_CLIENT

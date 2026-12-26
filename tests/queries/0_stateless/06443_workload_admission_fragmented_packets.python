@@ -2,7 +2,7 @@
 
 # A client sends an empty block after a query without external tables. While the query waits for workload admission, the
 # server reads this block to see a `Cancel` packet after it. The block can arrive in parts, and waiting for the rest of it
-# must not delay `KILL QUERY` or the admission timeout.
+# must not delay `KILL QUERY` or the admission timeout. Other input stays unread, but a closed connection is noticed.
 
 import os
 import socket
@@ -63,6 +63,13 @@ def start_query(name, query):
     return connection
 
 
+def scalar_packet(size):
+    # One column `x` of the type `String` with one value
+    value_size = bytes([size & 127 | 128, size >> 7 & 127 | 128, size >> 14 & 127 | 128, size >> 21])
+    header = b"\x07" + string("_shard_num") + END_OF_EXTERNAL_TABLES[2:-2] + b"\x01\x01" + string("x") + string("String")
+    return header + value_size + b"x" * size
+
+
 def wait_for(name, condition, expected):
     query = f"SELECT count() FROM system.processes WHERE query_id = '{DATABASE}_{name}' AND {condition}"
     for _ in range(600):
@@ -109,6 +116,29 @@ try:
         name = f"timeout_{sent_bytes}"
         connections.append(start_waiting(name, sent_bytes, ", workload_admission_timeout_ms = 1000"))
         wait_for(name, "1", "0")
+
+    # The connection is closed while there is unread input
+    connection = start_waiting("closed", 0)
+    connection.sendall(scalar_packet(1000))
+    connection.close()
+    wait_for("closed", "1", "0")
+
+    # A large scalar is not read, whatever its name is. The server does not receive all of it, so sending it times out.
+    connection = start_waiting("large_scalar", 0)
+    connections.append(connection)
+    connection.settimeout(1)
+    try:
+        connection.sendall(scalar_packet(64 << 20))
+    except TimeoutError:
+        pass
+    wait_for("large_scalar", "admission_state = 'WaitingForQuerySlot' AND memory_usage < 8000000", "1")
+    sql(f"KILL QUERY WHERE query_id = '{DATABASE}_large_scalar' SYNC FORMAT Null")
+
+    # Not an empty block: one column
+    connection = start_waiting("not_empty", 0)
+    connections.append(connection)
+    connection.sendall(END_OF_EXTERNAL_TABLES[:-2] + b"\x01\x01")
+    wait_for("not_empty", "1", "0")
 
     # The rest is received when the query is admitted
     connection = start_waiting("admitted_1", 1)
