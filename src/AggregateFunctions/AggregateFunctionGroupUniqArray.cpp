@@ -461,7 +461,7 @@ public:
 };
 
 
-/// Substitute return type for Date and DateTime
+/// Substitute return type for Date
 template <typename HasLimit>
 class AggregateFunctionGroupUniqArrayDate final : public AggregateFunctionGroupUniqArray<DataTypeDate::FieldType, HasLimit>
 {
@@ -469,15 +469,6 @@ public:
     explicit AggregateFunctionGroupUniqArrayDate(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeDate::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
     static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate>()); }
-};
-
-template <typename HasLimit>
-class AggregateFunctionGroupUniqArrayDateTime final : public AggregateFunctionGroupUniqArray<DataTypeDateTime::FieldType, HasLimit>
-{
-public:
-    explicit AggregateFunctionGroupUniqArrayDateTime(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
-        : AggregateFunctionGroupUniqArray<DataTypeDateTime::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()); }
 };
 
 template <typename HasLimit>
@@ -495,7 +486,7 @@ IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, TAr
     WhichDataType which(argument_type);
     if (which.idx == TypeIndex::Date) return new AggregateFunctionGroupUniqArrayDate<HasLimit>(argument_type, args...);
     if (which.idx == TypeIndex::DateTime)
-        return new AggregateFunctionGroupUniqArrayDateTime<HasLimit>(argument_type, args...);
+        return new AggregateFunctionGroupUniqArray<DataTypeDateTime::FieldType, HasLimit>(argument_type, args...); /// Keeps the time zone.
     if (which.idx == TypeIndex::IPv4)
         return new AggregateFunctionGroupUniqArrayIPv4<HasLimit>(argument_type, args...);
 

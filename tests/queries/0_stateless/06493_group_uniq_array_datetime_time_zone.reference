@@ -1,0 +1,8 @@
+Array(DateTime(\'Asia/Tokyo\'))
+Array(DateTime(\'Asia/Tokyo\'))
+['2020-01-01 00:00:00']
+['2020-01-01 00:00:00']
+['2020-01-01 00:00:00','2020-01-01 00:00:01','2020-01-01 00:00:02']
+Array(DateTime(\'UTC\'))
+Array(DateTime(\'Asia/Tokyo\'))
+Array(Date)
