@@ -29,6 +29,7 @@
 #include <Functions/FunctionsLogical.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -6108,7 +6109,7 @@ ActionsDAG ActionsDAG::deserializeNodes(
             }
             else
             {
-                auto function = FunctionFactory::instance().get(function_name, context);
+                auto function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
                 node.function = node.function_base->prepare(arguments);
