@@ -121,9 +121,14 @@ SELECT '-- layouts read';
 -- Without the columns cache, which would serve the column the queries above read.
 SELECT toString(json.h.k1) FROM t_advanced SETTINGS log_comment = '05483_region', use_columns_cache = 0 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['ObjectTypedSharedDataRegionReads'] > 0, ProfileEvents['ObjectTypedSharedDataPlainLayoutReads'] > 0
+-- With parallel replicas a remote replica can do the whole read, so the counters are summed over all the queries of a read.
+SELECT log_comment, sum(ProfileEvents['ObjectTypedSharedDataRegionReads']) > 0, sum(ProfileEvents['ObjectTypedSharedDataPlainLayoutReads']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05483_region';
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id IN (
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
+        AND log_comment = '05483_region')
+GROUP BY log_comment;
 
 CHECK TABLE t_advanced;
 CHECK TABLE t_chunked;
