@@ -1158,8 +1158,7 @@ private:
             return Op::template apply<NativeResultType>(a, b);
     }
 
-    /// `least` and `greatest` of `value * bounds.multiplier` and `other`.
-    /// A product that does not fit is beyond every value of the other argument, so its sign decides.
+    /// A product that does not fit is beyond every value of `other`, so its sign decides.
     static NativeResultType compareScaled(NativeResultType value, NativeResultType other, const DecimalScaleBounds<NativeResultType> & bounds)
     {
         NativeResultType scaled;
@@ -2781,7 +2780,6 @@ public:
             return true;
 
         /// `least` and `greatest` of values with different scales throw only for the rows where the result does not fit.
-        /// A result of up to 64 bits is calculated eagerly, like the other operations on such decimals.
         if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
         {
             const auto left = removeLowCardinalityAndNullable(arguments[0].type);
