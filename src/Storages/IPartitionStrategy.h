@@ -86,7 +86,9 @@ struct PartitionStrategyFactory
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
         /// Only used by the `hive` strategy, to make the read glob match compressed files as well.
-        const std::string & compression_method = "auto");
+        const std::string & compression_method = "auto",
+        /// Whether the `hive` strategy accepts the format `auto`: only for a stored definition.
+        bool format_may_be_unresolved = false);
 };
 
 /*

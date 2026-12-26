@@ -1,0 +1,41 @@
+t_implicit	1	10
+t_implicit	2	20
+t_explicit	1	10
+t_explicit	2	20
+t_azure	1	10
+t_azure	2	20
+-- The format is auto: the tables load, their reads and writes make no request
+t_implicit	k
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+t_explicit	k
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+t_azure	k
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+(BAD_ARGUMENTS)
+needs an explicit format
+-- A definition the user writes is refused
+(BAD_ARGUMENTS)
+File format can't be empty for hive style partitioning
+(BAD_ARGUMENTS)
+File format can't be empty for hive style partitioning
+(BAD_ARGUMENTS)
+File format can't be empty for hive style partitioning
+-- The format is explicit again
+t_implicit	1	10
+t_implicit	2	20
+t_implicit	3	30
+t_azure	1	10
+t_azure	2	20
