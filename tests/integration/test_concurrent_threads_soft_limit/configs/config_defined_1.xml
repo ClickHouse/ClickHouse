@@ -1,4 +1,6 @@
 <clickhouse>
+    <workloads_respect_server_cpu_limit>false</workloads_respect_server_cpu_limit>
+    <implicit_default_workload>false</implicit_default_workload>
     <concurrent_threads_soft_limit_num>1</concurrent_threads_soft_limit_num>
     <query_log>
       <database>system</database>

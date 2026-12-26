@@ -17,11 +17,14 @@ SETTINGS max_threads = 4, use_concurrency_control = 0, log_comment = '06192 with
 
 SYSTEM FLUSH LOGS query_log;
 
--- The only slot that does not compete for the limit is the slot of the first thread of the query.
+-- The query takes slots only for its own threads, not one more slot for every file. The workload scheduler has no
+-- slots that do not compete for the limit, so both kinds are counted.
+WITH ProfileEvents['ConcurrencyControlSlotsAcquired'] + ProfileEvents['ConcurrencyControlSlotsAcquiredNonCompeting'] AS slots
 SELECT
     log_comment,
     ProfileEvents['EngineFileLikeReadFiles'] AS files,
-    ProfileEvents['ConcurrencyControlSlotsAcquiredNonCompeting'] AS noncompeting_slots
+    slots > 0,
+    slots < files
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Select' AND log_comment LIKE '06192 %'
 ORDER BY log_comment;
