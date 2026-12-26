@@ -46,8 +46,8 @@ SELECT b FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTyp
 SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
 
 -- An escaped quote is not the row delimiter.
-INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'it\'s', number FROM numbers(2) SETTINGS format_custom_row_after_delimiter = '\'';
-SELECT a FROM file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL SETTINGS format_custom_row_after_delimiter = '\'';
+INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 'a UInt32, s String') SELECT number, 'it\'s' FROM numbers(2) SETTINGS format_custom_row_after_delimiter = '\'';
+SELECT a FROM file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 'a UInt32, s String') ORDER BY ALL SETTINGS format_custom_row_after_delimiter = '\'';
 
 -- The row delimiter is a part of a value that is not the last one, also when this value is skipped.
 SET format_custom_row_after_delimiter = '>';
@@ -56,13 +56,17 @@ SELECT * FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's 
 SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
 SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
 
--- Every value can be the last one in its row.
-SET input_format_custom_allow_variable_number_of_columns = 1;
-SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
-SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
-INSERT INTO FUNCTION file(currentDatabase() || '_17.txt', RawBLOB, 'data String') SELECT 'a\tb\tc>1>2\t3\t4>';
-SELECT c FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 'a UInt32, b UInt32, c UInt32') ORDER BY ALL;
-SELECT count() FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 'a UInt32, b UInt32, c UInt32');
+-- Every value can be the last one in its row. A row delimiter with a line feed still shows where the row ends.
+SET input_format_custom_allow_variable_number_of_columns = 1, format_custom_row_after_delimiter = '>\n';
+SELECT * FROM format(CustomSeparated, 'a UInt32, b UInt32', '1>\n2\t3>\n4\t5\t6>\n');
+INSERT INTO FUNCTION file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'p>q', number FROM numbers(2);
+SELECT a FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 's String, a UInt32');
+-- Without a line feed it can be a part of any value: an error, and not lost or extra rows.
+SET format_custom_row_after_delimiter = '>';
+SELECT * FROM format(CustomSeparated, 'a UInt32, s String', '0\tx>1\ty>'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
 SET input_format_custom_allow_variable_number_of_columns = 0;
 SET format_custom_row_after_delimiter = '>\n';
 
@@ -95,6 +99,7 @@ SET format_custom_field_delimiter = '\t', format_custom_row_after_delimiter = '\
 SELECT * FROM format(CustomSeparated, 'a UInt32, t Tuple(String, String)', '"a"\t"t"\n1\t"x","y"\n');
 -- A tuple with the name of the column in it is not a header.
 SELECT * FROM format(CustomSeparated, 'x Tuple(String, String)', '"x","y"\n');
+SELECT * FROM format(CustomSeparated, '`x,"y"` Tuple(String, String)', '"x","y"\n"p","q"\n');
 SELECT * FROM format(CustomSeparatedIgnoreSpaces, 't Tuple(String, String), a UInt32', '"x" , "y" ; 1 \n') SETTINGS format_custom_field_delimiter = ';';
 
 -- The line feed is inside the quotes of the second element.

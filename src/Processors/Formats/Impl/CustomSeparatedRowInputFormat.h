@@ -110,8 +110,8 @@ private:
     template <typename Output>
     void readEscapedBeforeEndOfRow(Output & out);
 
-    [[nodiscard]] bool isAtCSVQuote() const;
-    void readRestOfCSVTuple(String & value, bool is_last);
+    /// Checks if the value that was just read is an element of a `Tuple` and more elements follow.
+    bool isInsideCSVTuple(bool is_last);
 
     PeekableReadBuffer * buf;
     bool ignore_spaces;

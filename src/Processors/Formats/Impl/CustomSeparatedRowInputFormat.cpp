@@ -35,8 +35,13 @@ namespace
     bool needsRowEndLookup(const FormatSettings & settings)
     {
         const auto & row_after_delimiter = settings.custom.row_after_delimiter;
-        return settings.custom.escaping_rule == FormatSettings::EscapingRule::Escaped && !row_after_delimiter.empty()
-            && row_after_delimiter.front() != '\t' && row_after_delimiter.front() != '\n';
+        if (settings.custom.escaping_rule != FormatSettings::EscapingRule::Escaped || row_after_delimiter.empty()
+            || row_after_delimiter.front() == '\t' || row_after_delimiter.front() == '\n')
+            return false;
+
+        /// With a variable number of columns every value can be the last one in its row,
+        /// so a delimiter that can be a part of a value does not show where the row ends.
+        return !settings.custom.allow_variable_number_of_columns || row_after_delimiter.contains('\n');
     }
 }
 
@@ -259,18 +264,12 @@ void CustomSeparatedFormatReader::readEscapedBeforeEndOfRow(Output & out)
     }
 }
 
-bool CustomSeparatedFormatReader::isAtCSVQuote() const
+/// The `CSV` rule writes a `Tuple` as several values separated by `csv.tuple_delimiter`.
+bool CustomSeparatedFormatReader::isInsideCSVTuple(bool is_last)
 {
     const auto & csv = format_settings.csv;
-    return !buf->eof() && ((csv.allow_single_quotes && *buf->position() == '\'') || (csv.allow_double_quotes && *buf->position() == '"'));
-}
-
-/// The `CSV` rule writes a `Tuple` as several values separated by `csv.tuple_delimiter`. Reads the values after the first one.
-void CustomSeparatedFormatReader::readRestOfCSVTuple(String & value, bool is_last)
-{
-    const auto & csv = format_settings.csv;
-    if (!csv.deserialize_separate_columns_into_tuple)
-        return;
+    if (format_settings.custom.escaping_rule != FormatSettings::EscapingRule::CSV || !csv.deserialize_separate_columns_into_tuple)
+        return false;
 
     auto is_at = [&](const String & delimiter)
     {
@@ -281,41 +280,13 @@ void CustomSeparatedFormatReader::readRestOfCSVTuple(String & value, bool is_las
 
     /// `csv.tuple_delimiter` can be the first character of these delimiters, so compare the whole strings.
     /// The field delimiter cannot follow the last value, but it can be the same as `csv.tuple_delimiter`.
-    auto is_at_end = [&]
-    {
-        return buf->eof() || (!is_last && is_at(format_settings.custom.field_delimiter))
-            || is_at(format_settings.custom.row_after_delimiter);
-    };
+    if ((!is_last && is_at(format_settings.custom.field_delimiter)) || is_at(format_settings.custom.row_after_delimiter))
+        return false;
 
     /// `SerializationTuple` allows whitespace around the delimiter.
-    auto check_tuple_delimiter = [&]
-    {
-        PeekableReadBufferCheckpoint checkpoint{*buf};
-        skipWhitespaceIfAny(*buf);
-        if (!checkChar(csv.tuple_delimiter, *buf))
-        {
-            buf->rollbackToCheckpoint();
-            return false;
-        }
-        skipWhitespaceIfAny(*buf);
-        return true;
-    };
-
-    while (!is_at_end() && check_tuple_delimiter())
-    {
-        value.push_back(csv.tuple_delimiter);
-        if (isAtCSVQuote())
-        {
-            value += readFieldByEscapingRule(*buf, FormatSettings::EscapingRule::CSV, format_settings);
-            continue;
-        }
-
-        while (!is_at_end() && *buf->position() != csv.tuple_delimiter)
-        {
-            value.push_back(*buf->position());
-            ++buf->position();
-        }
-    }
+    PeekableReadBufferCheckpoint checkpoint{*buf, true};
+    skipWhitespaceIfAny(*buf);
+    return checkChar(csv.tuple_delimiter, *buf);
 }
 
 template <CustomSeparatedFormatReader::ReadFieldMode mode>
@@ -335,16 +306,6 @@ String CustomSeparatedFormatReader::readFieldIntoString(bool is_first, bool is_l
 
         ReadBufferFromString value_buf(value);
         return readStringByEscapingRule(value_buf, format_settings.custom.escaping_rule, format_settings);
-    }
-
-    if constexpr (mode == ReadFieldMode::AS_POSSIBLE_STRING)
-    {
-        if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && isAtCSVQuote())
-        {
-            String value = readStringByEscapingRule(*buf, format_settings.custom.escaping_rule, format_settings);
-            readRestOfCSVTuple(value, is_last);
-            return value;
-        }
     }
 
     if constexpr (mode != ReadFieldMode::AS_FIELD)
@@ -393,13 +354,25 @@ VectorWithMemoryTracking<String> CustomSeparatedFormatReader::readRowImpl()
                     MAX_FIELDS_PER_ROW);
 
             values.push_back(readFieldIntoString<mode>(values.empty(), false, true));
+
+            /// A row with a `Tuple` is not a header. An empty string is never the name of a column or of a type,
+            /// so the caller returns to the start of this row.
+            if constexpr (mode == ReadFieldMode::AS_POSSIBLE_STRING)
+                if (isInsideCSVTuple(/*is_last=*/ false))
+                    return {String{}};
         } while (!checkForEndOfRow());
         columns = values.size();
     }
     else
     {
         for (size_t i = 0; i != columns; ++i)
+        {
             values.push_back(readFieldIntoString<mode>(i == 0, i + 1 == columns, false));
+
+            if constexpr (mode == ReadFieldMode::AS_POSSIBLE_STRING)
+                if (isInsideCSVTuple(/*is_last=*/ i + 1 == columns))
+                    return {String{}};
+        }
     }
 
     skipRowEndDelimiter();
@@ -645,19 +618,8 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
                 return std::make_shared<CustomSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, params, with_names, with_types, ignore_spaces, settings);
             }, /*supports_reset_parser=*/ true);
         };
-        const String base_format_name = ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated";
-        registerWithNamesAndTypes(base_format_name, register_func);
-
-        /// If every value can be the last one in its row, a row delimiter inside a skipped `Escaped` value
-        /// looks the same as the end of the row, so all columns must be read with their types.
-        auto supports_subset_of_columns = [](const FormatSettings & settings)
-        {
-            return settings.with_names_use_header
-                && !(settings.custom.allow_variable_number_of_columns && needsRowEndLookup(settings)
-                     && settings.custom.row_after_delimiter.find_first_of("\t\n") == String::npos);
-        };
-        factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNames", supports_subset_of_columns);
-        factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNamesAndTypes", supports_subset_of_columns);
+        registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);
+        markFormatWithNamesAndTypesSupportsSamplingColumns(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", factory);
     }
 
     factory.setDocumentation("CustomSeparated", Documentation{
