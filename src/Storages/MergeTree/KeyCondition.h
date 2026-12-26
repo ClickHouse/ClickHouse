@@ -48,6 +48,8 @@ struct ActionsDAGWithInversionPushDown
     explicit ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context);
 };
 
+/// a predicate node has the name of a key node but does not compute the same values
+bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key = nullptr);
 
 struct DeterministicKeyTransformDag
 {

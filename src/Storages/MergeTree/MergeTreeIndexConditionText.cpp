@@ -30,6 +30,7 @@
 #include <Interpreters/TokenizerFactory.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
@@ -812,9 +813,8 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
 
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
-    /// the condition finds the column of the index by name
     const auto & index_dag = index_expression->getActionsDAG();
-    if (hasKeyNameCollision(*node.getDAGNode(), index_dag, getContext(), /*derived_key_nodes=*/ index_dag.getOutputs()))
+    if (hasKeyNameCollision(node, index_dag, index_dag.getOutputs().front()))
         return false;
 
     {

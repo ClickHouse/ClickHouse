@@ -181,17 +181,6 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
         return;
     }
 
-    /// the nodes of the index that the atom uses
-    auto get_index_nodes = [&](const RPNElement & atom)
-    {
-        auto get_node = [&](size_t position) { return &index_dag.findInOutputs(index_columns.at(position)); };
-        if (atom.function == RPNElement::FUNCTION_IN || atom.function == RPNElement::FUNCTION_NOT_IN)
-            return atom.set_key_position | std::views::transform(get_node) | std::ranges::to<ActionsDAG::NodeRawConstPtrs>();
-        if (atom.function == RPNElement::ALWAYS_TRUE || atom.function == RPNElement::ALWAYS_FALSE)
-            return ActionsDAG::NodeRawConstPtrs{};
-        return ActionsDAG::NodeRawConstPtrs{get_node(atom.key_column)};
-    };
-
     RPNBuilder<RPNElement> builder(
         predicate,
         context,
@@ -199,8 +188,10 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
         {
             if (!extractAtomFromTree(node, out))
                 return false;
-            /// the condition finds the columns of the index by name
-            if (hasKeyNameCollision(*node.getDAGNode(), index_dag, context, get_index_nodes(out)))
+            /// only a comparison derives a key name, IN matches its operands by name
+            const auto * derived_key = out.set_key_position.empty() && out.function != RPNElement::ALWAYS_TRUE && out.function != RPNElement::ALWAYS_FALSE
+                ? &index_dag.findInOutputs(index_columns.at(out.key_column)) : nullptr;
+            if (hasKeyNameCollision(node, index_dag, derived_key))
                 return false;
             out.cannot_reject_granule = !canRejectSomeGranule(out);
             return true;
