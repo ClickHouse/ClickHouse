@@ -14368,6 +14368,9 @@ void MergeTreeData::validateDetachedPartName(const String & name)
 
 void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context)
 {
+    /// Declared before `renamed_parts`, so on an exception they sync `detached/` after its rollback rename.
+    VectorWithMemoryTracking<SyncGuardPtr> dir_sync_guards;
+
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
 
     if (part_like)
@@ -14409,6 +14412,20 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
 
     LOG_DEBUG(log, "Will drop {} detached parts.", renamed_parts.old_and_new_names.size());
 
+    if ((*getSettings())[MergeTreeSetting::fsync_part_directory])
+    {
+        /// `<part>` and `deleting_<part>` are both in `detached/`, so one guard per disk covers the rename
+        /// and the unlink. It is opened before the rename: close-reopen-fsync is kernel-dependent.
+        UnorderedSetWithMemoryTracking<String> synced_disks;
+        for (const auto & rename_info : renamed_parts.old_and_new_names)
+        {
+            if (!synced_disks.emplace(rename_info.disk->getName()).second)
+                continue;
+            if (auto guard = rename_info.disk->getDirectorySyncGuard(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME)))
+                dir_sync_guards.push_back(std::move(guard));
+        }
+    }
+
     renamed_parts.tryRenameAll();
 
     for (auto & [_, old_dir, new_dir, disk] : renamed_parts.old_and_new_names)
@@ -14417,6 +14434,10 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
         LOG_DEBUG(log, "Dropped detached part {}, keep shared data: {}", old_dir, keep_shared);
         old_dir.clear();
     }
+
+    /// The guard's destructor only logs a sync failure, and the drop must not be acknowledged unsynced.
+    for (auto & guard : dir_sync_guards)
+        guard->sync();
 }
 
 void MergeTreeData::optimizeDryRun(
