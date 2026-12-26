@@ -55,6 +55,15 @@ INSERT INTO FUNCTION file(currentDatabase() || '_13.txt', CustomSeparatedWithNam
 SELECT * FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
 SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
 SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
+
+-- Every value can be the last one in its row.
+SET input_format_custom_allow_variable_number_of_columns = 1;
+SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
+INSERT INTO FUNCTION file(currentDatabase() || '_17.txt', RawBLOB, 'data String') SELECT 'a\tb\tc>1>2\t3\t4>';
+SELECT c FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 'a UInt32, b UInt32, c UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithNames, 'a UInt32, b UInt32, c UInt32');
+SET input_format_custom_allow_variable_number_of_columns = 0;
 SET format_custom_row_after_delimiter = '>\n';
 
 SELECT * FROM format(CustomSeparated, '1\t0>\n2\t3>\n');
@@ -103,6 +112,14 @@ SELECT count() FROM file(currentDatabase() || '_15.txt', CustomSeparatedWithName
 -- The same without a header.
 INSERT INTO FUNCTION file(currentDatabase() || '_16.txt', CustomSeparated, 't Tuple(UInt8, String)') SELECT (1, 'x\ny') FROM numbers(3);
 SELECT count() FROM file(currentDatabase() || '_16.txt', CustomSeparated, 't Tuple(UInt8, String)');
+-- The row delimiter is the same as well.
+SET format_custom_row_after_delimiter = ',';
+INSERT INTO FUNCTION file(currentDatabase() || '_18.txt', CustomSeparated, 't Tuple(String, String)') SELECT ('x', 'y') FROM numbers(2);
+SELECT count() FROM file(currentDatabase() || '_18.txt', CustomSeparated, 't Tuple(String, String)');
+SET format_custom_row_after_delimiter = '\n';
+-- Whitespace around the delimiter of the elements.
+INSERT INTO FUNCTION file(currentDatabase() || '_19.txt', RawBLOB, 'data String') SELECT '"x" , "y"\n"x","y"\n';
+SELECT count() FROM file(currentDatabase() || '_19.txt', CustomSeparated, 't Tuple(String, String)');
 SET format_custom_field_delimiter = '\t';
 
 SELECT 'CSV, not a Tuple';

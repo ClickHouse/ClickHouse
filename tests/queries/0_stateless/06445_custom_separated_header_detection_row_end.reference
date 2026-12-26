@@ -36,6 +36,12 @@ p>q	1
 0
 1
 2
+0
+1
+2
+0
+4
+2
 1	0
 2	3
 1	0
@@ -61,6 +67,8 @@ CSV, a Tuple is written as several values
 2
 2
 3
+2
+2
 CSV, not a Tuple
 1	2
 p,"q	1

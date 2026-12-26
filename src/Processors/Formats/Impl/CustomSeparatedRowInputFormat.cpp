@@ -114,14 +114,9 @@ bool CustomSeparatedRowInputFormat::supportsCountRows() const
     if (needsRowEndLookup(format_settings))
         return false;
 
-    const auto & csv = format_settings.csv;
-    if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && csv.deserialize_separate_columns_into_tuple)
-    {
-        /// A header can have a single name for a `Tuple`, and then its elements are not counted as fields.
-        const bool elements_are_fields = format_settings.custom.field_delimiter == std::string_view(&csv.tuple_delimiter, 1)
-            && !with_names && !with_types && !is_header_detected;
-        return elements_are_fields || std::ranges::none_of(data_types, [](const auto & type) { return isTuple(type); });
-    }
+    /// The elements of a `Tuple` are several values of the `CSV` rule, so a row cannot be split without the types.
+    if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && format_settings.csv.deserialize_separate_columns_into_tuple)
+        return std::ranges::none_of(data_types, [](const auto & type) { return isTuple(type); });
 
     return true;
 }
@@ -650,8 +645,19 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
                 return std::make_shared<CustomSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, params, with_names, with_types, ignore_spaces, settings);
             }, /*supports_reset_parser=*/ true);
         };
-        registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);
-        markFormatWithNamesAndTypesSupportsSamplingColumns(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", factory);
+        const String base_format_name = ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated";
+        registerWithNamesAndTypes(base_format_name, register_func);
+
+        /// If every value can be the last one in its row, a row delimiter inside a skipped `Escaped` value
+        /// looks the same as the end of the row, so all columns must be read with their types.
+        auto supports_subset_of_columns = [](const FormatSettings & settings)
+        {
+            return settings.with_names_use_header
+                && !(settings.custom.allow_variable_number_of_columns && needsRowEndLookup(settings)
+                     && settings.custom.row_after_delimiter.find_first_of("\t\n") == String::npos);
+        };
+        factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNames", supports_subset_of_columns);
+        factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNamesAndTypes", supports_subset_of_columns);
     }
 
     factory.setDocumentation("CustomSeparated", Documentation{
