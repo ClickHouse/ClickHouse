@@ -1,0 +1,8 @@
+<test>
+    <query>SELECT count() FROM zeros(1000000) WHERE NOT ignore(JSONExtract(materialize('{{"a": 11, "b": 2222, "c": 33333333, "d": 4444444444444444}}'), 'Tuple(a Int8, b Int8, c Int8, d Int8)'))</query>
+    <query>SELECT count() FROM zeros(5000000) WHERE NOT ignore(JSONExtractUInt(materialize('{{"a": -1}}'), 'a'))</query>
+    <query>SELECT count() FROM zeros(5000000) WHERE NOT ignore(JSONExtractInt(materialize('{{"a": 18446744073709551615}}'), 'a'))</query>
+    <query>SELECT count() FROM zeros(30000) WHERE NOT ignore(JSONExtract(materialize('[' || arrayStringConcat(arrayMap(x -> '{{"a": 300}}', range(100)), ', ') || ']'), 'Array(JSON(a Int8))'))</query>
+    <query>SELECT count() FROM zeros(50000) WHERE NOT ignore(JSONExtract(materialize('[' || arrayStringConcat(arrayMap(x -> '[300]', range(100)), ', ') || ']'), 'Array(Variant(Tuple(Int8), String))'))</query>
+    <query>SELECT count() FROM zeros(50000) WHERE NOT ignore(JSONExtract(materialize('[' || arrayStringConcat(arrayMap(x -> '{{"k": 300}}', range(100)), ', ') || ']'), 'Array(Variant(Map(String, Int8), String))'))</query>
+</test>
