@@ -185,6 +185,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool enable_json_ast_dialect;
     extern const SettingsBool enable_polyglot_dialect;
@@ -2400,6 +2401,7 @@ void wrapPerArmConstructionSettings(
 static void applyQueryConstructionSettings(
     ASTPtr & ast,
     ContextMutablePtr context,
+    QueryProcessingStage::Enum stage,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks)
@@ -2419,7 +2421,7 @@ static void applyQueryConstructionSettings(
         if (const ASTPtr & explained = explain_query->getExplainedQuery())
         {
             ASTPtr wrapped = explained;
-            applyQueryConstructionSettings(wrapped, context, max_query_size, max_parser_depth, max_parser_backtracks);
+            applyQueryConstructionSettings(wrapped, context, stage, max_query_size, max_parser_depth, max_parser_backtracks);
             if (wrapped != explained)
                 explain_query->replaceExplainedQuery(wrapped);
         }
@@ -2487,8 +2489,14 @@ static void applyQueryConstructionSettings(
     const Float64 limit_setting = settings[Setting::limit];
     const Float64 offset_setting = settings[Setting::offset];
 
+    /// The planner applies `additional_result_filter` to each `SELECT` of a set operation, using that `SELECT`'s own column names.
+    /// A subquery is always planned to the `Complete` stage, so the wrap would ignore a requested intermediate stage.
+    const bool wrap_set_operation_for_result_filter = stage == QueryProcessingStage::Complete
+        && !settings[Setting::additional_result_filter].value.empty()
+        && base_select->list_of_selects->children.size() > 1;
+
     if (select_expr.empty() && filter_expr.empty() && order_expr.empty() && sort_expr.empty()
-        && limit_setting == 0 && offset_setting == 0)
+        && limit_setting == 0 && offset_setting == 0 && !wrap_set_operation_for_result_filter)
         return;
 
     if (!sort_expr.empty() && !order_expr.empty())
@@ -3462,7 +3470,7 @@ static BlockIO executeQueryImpl(
             /// every protocol (HTTP URL parameters, an in-query `SETTINGS` clause, the native TCP
             /// protocol). The HTTP-only `compression` setting (response-body shaping) is the only one
             /// that is still consumed before execution by `HTTPHandler`.
-            applyQueryConstructionSettings(out_ast, context,
+            applyQueryConstructionSettings(out_ast, context, stage,
                 max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
             /// A subquery's OWN `SETTINGS` clause (e.g. `… FROM (SELECT … SETTINGS filter = 'a > 0',

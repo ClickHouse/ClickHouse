@@ -70,9 +70,11 @@ public:
 
     /// Add mapping to ACLMap. Used during deserialization from snapshot.
     /// Does not increment usage counter, it starts at 0.
+    /// Throws CORRUPTED_DATA if the id or the ACLs are already in the map.
     void addMapping(ACLId acls_id, const Coordination::ACLs & acls);
 
     /// Add/remove usage of some id. Used to remove unused ACLs.
+    /// `addUsage` is used during deserialization from snapshot: it throws CORRUPTED_DATA if the id is not in the map.
     void addUsage(ACLId acl_id);
     /// Add `count` usages of the id at once.
     void addUsage(ACLId acl_id, uint64_t count);
