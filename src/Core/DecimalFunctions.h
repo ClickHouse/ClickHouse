@@ -254,9 +254,17 @@ inline bool dateTimeFromComponentsWithMultiplierImpl(
 {
     using T = DateTime64::NativeType;
     T result_value = 0;
+    T whole = whole_seconds;
+    T fraction = fractional % scale_multiplier;
 
-    if (!multiplyAdd<T, throw_on_error>(
-            T(whole_seconds), scale_multiplier, fractional % scale_multiplier, result_value))
+    /// For the first second of the range, `whole * scale_multiplier` alone overflows even though the result fits.
+    if (whole < 0 && fraction > 0)
+    {
+        ++whole;
+        fraction -= scale_multiplier;
+    }
+
+    if (!multiplyAdd<T, throw_on_error>(whole, scale_multiplier, fraction, result_value))
         return false;
 
     result = DateTime64(result_value);
