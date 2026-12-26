@@ -124,7 +124,6 @@ add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
 add_contrib (pocketfft-cmake pocketfft)
-add_contrib (crc32-vpmsum-cmake crc32-vpmsum)
 add_contrib (sparsehash-c11-cmake sparsehash-c11)
 add_contrib (magic-enum-cmake magic_enum)
 add_contrib (boost-cmake boost)
@@ -266,9 +265,6 @@ add_contrib (s2geometry-cmake s2geometry)
 add_contrib (c-ares-cmake c-ares)
 
 add_contrib (morton-nd-cmake morton-nd)
-if (ARCH_S390X)
-    add_contrib(crc32-s390x-cmake crc32-s390x)
-endif()
 
 option(ENABLE_SIMSIMD "Enable SimSIMD" ${ENABLE_LIBRARIES})
 if (ENABLE_SIMSIMD)
@@ -309,16 +305,13 @@ else()
     set(ENABLE_GOOGLE_CLOUD_CPP_DEFAULT OFF)
 endif()
 option(ENABLE_GOOGLE_CLOUD_CPP "Enable Google Cloud Cpp" ${ENABLE_GOOGLE_CLOUD_CPP_DEFAULT})
-# `crc32c` is a small portable library used by both `google-cloud-cpp` and the snappy framing format
-# in `SnappyWriteBuffer`/`SnappyFramedReadBuffer`, so it is always built when libraries are enabled.
-add_contrib (crc32c-cmake crc32c)
 # `nlohmann::json` is header-only and is used by both `google-cloud-cpp` and `ai-sdk-cpp`, which are
 # enabled independently of each other. It is added for everyone so that there is one copy of it in
 # the build: two copies of the same version define the same symbols with different layouts, which
 # the linker resolves silently - see `contrib/ai-sdk-cpp-cmake/CMakeLists.txt`.
 add_contrib (nlohmann-json-cmake nlohmann-json)
 if(ENABLE_GOOGLE_CLOUD_CPP)
-    add_contrib (google-cloud-cpp-cmake google-cloud-cpp) # requires grpc, protobuf, absl, nlohmann's json, crc32c
+    add_contrib (google-cloud-cpp-cmake google-cloud-cpp) # requires grpc, protobuf, absl, nlohmann's json
 else()
     message(STATUS "Not using Google Cloud Cpp")
 endif()
