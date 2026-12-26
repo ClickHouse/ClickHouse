@@ -9082,14 +9082,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     {
         auto check_no_array_in_structure = [](const NameAndTypePair & key_column, const NamesAndTypesList & stored_columns)
         {
-            const String nested_name = Nested::extractTableName(key_column.getNameInStorage());
+            const String key_name = key_column.getNameInStorage();
+            const String nested_name = Nested::extractTableName(key_name);
             for (const auto & other : stored_columns)
             {
-                if (isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
+                if (other.name != key_name && isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Column {} is added to the sorting key, but the existing parts do not store it and give it the array sizes of column {} "
                         "of the same Nested structure {}, so they are not sorted by it",
-                        backQuoteIfNeed(key_column.getNameInStorage()), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
+                        backQuoteIfNeed(key_name), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
             }
         };
 

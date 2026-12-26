@@ -8,12 +8,15 @@ SET force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS t_arrays;
 DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_mutation;
+DROP TABLE IF EXISTS t_dropped;
 DROP TABLE IF EXISTS t_no_stored_array;
 DROP TABLE IF EXISTS t_independent;
 
 SELECT 'an existing array in the structure';
 CREATE TABLE t_arrays (a UInt32, `n.a` Array(UInt32), x UInt32, `d.a.c` Array(UInt32), `l.a` Array(Array(UInt32)), `n.l` Array(UInt32) ALIAS range(x))
 ENGINE = MergeTree ORDER BY a;
+-- Another replica can have parts, so the columns of the table decide even without parts here.
+ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 INSERT INTO t_arrays VALUES (1, [1, 2, 3], 1, [1, 2, 3], [[1], [2], [3]]), (1, [1], 2, [1], [[1]]), (1, [], 3, [], []);
 
 ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
@@ -52,6 +55,16 @@ SYSTEM STOP MERGES t_mutation;
 ALTER TABLE t_mutation MODIFY COLUMN `n.a` String SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t_mutation ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 
+SELECT 'a column that was dropped before';
+CREATE TABLE t_dropped (a UInt32, c Array(UInt32), `n.b` Array(UInt32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_dropped VALUES (1, [1, 2, 3], [1, 2, 3]), (1, [1], [1]), (1, [], []);
+SYSTEM STOP MERGES t_dropped;
+ALTER TABLE t_dropped DROP COLUMN c, DROP COLUMN `n.b` SETTINGS alter_sync = 0, mutations_sync = 0;
+-- The parts still store the old columns, but they are not read.
+ALTER TABLE t_dropped ADD COLUMN c Array(UInt32), ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, c, n.b);
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_dropped';
+SELECT c, n.b FROM t_dropped ORDER BY a, c, n.b;
+
 SELECT 'no existing array in the structure';
 CREATE TABLE t_no_stored_array (a UInt32, `n.s` String, `n.l` Array(UInt32) ALIAS range(a)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_no_stored_array VALUES (3, 'x'), (1, 'y'), (3, 'z');
@@ -75,5 +88,6 @@ SELECT a, n.b FROM t_independent ORDER BY a, n.b;
 DROP TABLE t_arrays;
 DROP TABLE t_alias;
 DROP TABLE t_mutation;
+DROP TABLE t_dropped;
 DROP TABLE t_no_stored_array;
 DROP TABLE t_independent;

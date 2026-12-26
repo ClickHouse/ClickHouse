@@ -8,6 +8,11 @@ a, n.b
 []
 []
 []
+a column that was dropped before
+a, c, n.b
+[]	[]
+[]	[]
+[]	[]
 no existing array in the structure
 a, n.b, n.c
 1	[]	[]
