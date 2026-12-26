@@ -50,7 +50,8 @@ namespace Setting
 /// both bounds; a nested Dynamic's Fields carry per-element type tags, which Field ordering compares first.
 /// `Object` (JSON) is not descended into: its untyped paths are `Dynamic` anyway, so a minmax index over it is
 /// governed by the dedicated `allow_minmax_index_for_json` gate, and typed `Dynamic`/`Variant` paths change nothing.
-static bool hasMeaningfulFieldExtremes(const IDataType & type)
+/// This differs from the general `hasMeaningfulFieldExtremes`, which also descends into the typed paths of `Object`.
+static bool hasMeaningfulMinMaxExtremes(const IDataType & type)
 {
     checkStackSize();
 
@@ -59,7 +60,7 @@ static bool hasMeaningfulFieldExtremes(const IDataType & type)
     if (isObject(type))
         return true;
     for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
-        if (!hasMeaningfulFieldExtremes(*type.getChild(i)))
+        if (!hasMeaningfulMinMaxExtremes(*type.getChild(i)))
             return false;
     return true;
 }
@@ -73,7 +74,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(const String & index_na
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
-        has_meaningful_extremes.push_back(hasMeaningfulFieldExtremes(*type));
+        has_meaningful_extremes.push_back(hasMeaningfulMinMaxExtremes(*type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -90,7 +91,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
-        has_meaningful_extremes.push_back(hasMeaningfulFieldExtremes(*type));
+        has_meaningful_extremes.push_back(hasMeaningfulMinMaxExtremes(*type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -1120,7 +1121,7 @@ void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definit
                 column.type->getName(), column.name);
         }
 
-        if (!hasMeaningfulFieldExtremes(*column.type))
+        if (!hasMeaningfulMinMaxExtremes(*column.type))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "{} data type of column {} is not allowed in minmax index because the values of that data type can contain values "
                 "with different data types. Consider using typed subcolumns or cast column to a specific data type",
