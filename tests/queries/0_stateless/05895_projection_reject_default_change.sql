@@ -185,3 +185,46 @@ ALTER TABLE t_projection_default_shared ADD COLUMN z2 UInt64 DEFAULT ((id + 9 AS
 ALTER TABLE t_projection_default_shared MODIFY COLUMN other UInt64 DEFAULT 3;
 SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_shared' AND name IN ('other', 'z', 'z2') ORDER BY name;
 DROP TABLE t_projection_default_shared;
+
+SELECT '--- an alias of another default that the expression does not use';
+DROP TABLE IF EXISTS t_projection_default_unused;
+CREATE TABLE t_projection_default_unused
+(
+    id UInt64,
+    z UInt64 DEFAULT ((id + 7 AS x) * 1),
+    w UInt64 DEFAULT ((id + 7 AS plus) * 1),
+    a Array(UInt64) DEFAULT arrayMap(y -> (1 AS x) + x, [1, 2]),
+    PROJECTION p (SELECT id, a ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_unused (id) VALUES (1);
+ALTER TABLE t_projection_default_unused MODIFY COLUMN z UInt64 DEFAULT ((id + 8 AS x) * 1);
+ALTER TABLE t_projection_default_unused MODIFY COLUMN w UInt64 DEFAULT ((id + 8 AS plus) * 1);
+SELECT a FROM t_projection_default_unused;
+DROP TABLE t_projection_default_unused;
+
+SELECT '--- an alias of a constant, of a tuple, of an identifier, and an alias that uses another one';
+DROP TABLE IF EXISTS t_projection_default_forms;
+CREATE TABLE t_projection_default_forms
+(
+    id UInt64,
+    c UInt64 DEFAULT ((2 AS const) * 1),
+    t UInt64 DEFAULT ((id, 7) AS tup).1,
+    i UInt64 DEFAULT ((id AS ident) + 1),
+    n1 UInt64 DEFAULT ((id + 1 AS inner_alias) * 1),
+    n2 UInt64 DEFAULT ((inner_alias + 1 AS outer_alias) * 1),
+    r_const Decimal(18, 2) DEFAULT toDecimal64(1, const),
+    r_tuple UInt64 DEFAULT tup.2,
+    r_ident UInt64 DEFAULT ident,
+    r_chain UInt64 DEFAULT outer_alias,
+    PROJECTION p (SELECT id, r_const, r_tuple, r_ident, r_chain ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_projection_default_forms (id) VALUES (1);
+SELECT r_const, r_tuple, r_ident, r_chain FROM t_projection_default_forms;
+ALTER TABLE t_projection_default_forms MODIFY COLUMN c UInt64 DEFAULT ((1 AS const) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_forms MODIFY COLUMN t UInt64 DEFAULT ((id, 8) AS tup).1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_forms MODIFY COLUMN i UInt64 DEFAULT ((id + 5 AS ident) + 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_forms MODIFY COLUMN n1 UInt64 DEFAULT ((id + 2 AS inner_alias) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default_forms MODIFY COLUMN n2 UInt64 DEFAULT ((id + 3 AS outer_alias) * 1); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_projection_default_forms;

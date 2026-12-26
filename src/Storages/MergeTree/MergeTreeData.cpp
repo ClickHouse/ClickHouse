@@ -33,6 +33,8 @@
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/MatcherNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -7180,14 +7182,17 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
     }
 }
 
-/// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. ALIAS chains are expanded to their base columns; with `with_alias_columns`, the ALIAS columns
-/// of the chains are returned too.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, bool with_alias_columns = false)
+/// A stored expression resolved by the query analyzer over a fake table with the columns of the table.
+struct ResolvedStoredExpression
 {
-    if (!ast)
-        return {};
+    /// The columns of `expression` refer to it, but do not own it.
+    QueryTreeNodePtr table_node;
+    QueryTreeNodePtr expression;
+    ContextMutablePtr context;
+};
 
+ResolvedStoredExpression resolveStoredExpression(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
     /// The expression is stored: the query that defined it was checked against its settings, the current one is not.
     auto analysis_context = createContextForStoredDefinition(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
@@ -7199,15 +7204,21 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
     analyzer.resolve(expression, table_node, analysis_context);
+    return {std::move(table_node), std::move(expression), std::move(analysis_context)};
+}
 
+/// Source columns that `expression`, which is `resolved` or a part of it, reads. ALIAS chains are expanded to their base columns;
+/// with `with_alias_columns`, the ALIAS columns of the chains are returned too.
+Names collectSourceColumnNames(QueryTreeNodePtr expression, const ResolvedStoredExpression & resolved, bool with_alias_columns)
+{
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
-    auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
+    auto planner_context = std::make_shared<PlannerContext>(resolved.context, global_planner_context, SelectQueryOptions{});
     /// An ALIAS column that is kept is registered with its name, and the physical columns its expression reads as read columns.
     collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ with_alias_columns);
 
     /// Without `with_alias_columns`, ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
-    const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node);
+    const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(resolved.table_node);
     if (!table_expression_data)
         return {};
     Names result = table_expression_data->getColumnNames();
@@ -7216,95 +7227,169 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return result;
 }
 
-/// The aliases defined in an expression, which another expression of the same list can use, with the expressions that define them.
-/// An alias inside a lambda is visible only there. A lambda, or an identifier, which can be the alias of a lambda, cannot be
-/// resolved on its own, so the function that takes it (`function`) is returned for it.
-void collectAliasDefinitions(const ASTPtr & ast, std::unordered_map<String, ASTPtr> & definitions, const ASTPtr & function = nullptr)
+/// Source columns a stored expression reads, resolved against `columns`. ALIAS chains are expanded to their base columns.
+Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    if (!ast)
+        return {};
+
+    const auto resolved = resolveStoredExpression(ast, columns, context);
+    return collectSourceColumnNames(resolved.expression, resolved, /*with_alias_columns=*/ false);
+}
+
+/// Calls `callback` for every alias defined in an expression that another expression of the same list can use, with the node that
+/// has the alias, which the callback can replace. An alias inside a lambda is visible only there, but the lambda can have one.
+void forEachSharedAlias(ASTPtr & ast, const std::function<void(const String & alias, ASTPtr & node)> & callback)
 {
     checkStackSize();
 
-    const auto * ast_function = ast->as<ASTFunction>();
-    const bool is_lambda = ast_function && ast_function->name == "lambda";
+    auto * function = ast->as<ASTFunction>();
+    if (function && function->arguments && function->name != "lambda")
+        for (auto & argument : function->arguments->children)
+            forEachSharedAlias(argument, callback);
 
     if (const auto alias = ast->tryGetAlias(); !alias.empty())
-        definitions.emplace(alias, function && (is_lambda || ast->as<ASTIdentifier>()) ? function : ast);
-
-    if (is_lambda)
-        return;
-
-    for (const auto & child : ast->children)
-        collectAliasDefinitions(child, definitions, ast_function ? ast : function);
+        callback(alias, ast);
 }
 
-/// The names that an expression can take from the aliases of another one: of its columns and of its functions.
-void collectReferencedNames(const ASTPtr & ast, NameSet & names)
+bool isLambda(const ASTPtr & ast)
 {
-    RequiredSourceColumnsVisitor::Data required;
-    RequiredSourceColumnsVisitor(required).visit(ast->clone());
-    for (const auto & name : required.requiredColumns())
-    {
-        names.insert(name);
-        /// `t.2` is an element of the alias `t`.
-        names.insert(name.substr(0, name.find('.')));
-    }
+    const auto * function = ast->as<ASTFunction>();
+    return function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2;
+}
 
+/// The names that an expression could take from the aliases of another one. Only the analyzer knows whether it does.
+NameSet getNamesOfPossibleAliases(const ASTPtr & ast)
+{
+    NameSet names;
     std::vector<const IAST *> to_visit{ast.get()};
     while (!to_visit.empty())
     {
         const auto * node = to_visit.back();
         to_visit.pop_back();
-        if (const auto * function = node->as<ASTFunction>())
+        if (const auto * identifier = node->as<ASTIdentifier>())
+        {
+            names.insert(identifier->name());
+            /// `t.2` is an element of the alias `t`.
+            names.insert(identifier->name_parts.front());
+        }
+        else if (const auto * function = node->as<ASTFunction>())
+        {
             names.insert(function->name);
+        }
         for (const auto & child : node->children)
             to_visit.push_back(child.get());
     }
+    return names;
 }
 
-/// The columns that the default expression of a column reads. The defaults of a table are validated and evaluated as one list,
-/// so an expression can use an alias defined in the default of another column: `x DEFAULT (id + 1 AS a) * 2, y DEFAULT a`. Only
-/// the definitions it uses are resolved with it: other defaults can have equal aliases, which is an error in one list. The column
-/// whose default defines the alias is returned too, as a change of its default can change the alias.
+constexpr std::string_view SHARED_ALIAS_MARKER = "__shared_alias_of_column ";
+
+/// Marks an expression as defined in the default of a column, keeping its value, its type and whether it is constant.
+ASTPtr markDefinedInDefault(ASTPtr ast, const String & column_name)
+{
+    auto marked = makeASTFunction("tuple", std::move(ast), make_intrusive<ASTLiteral>(String(SHARED_ALIAS_MARKER) + column_name));
+    return makeASTFunction("tupleElement", std::move(marked), make_intrusive<ASTLiteral>(UInt64(1)));
+}
+
+/// The columns of the marks in a resolved expression.
+void collectMarks(const QueryTreeNodePtr & node, NameSet & column_names)
+{
+    checkStackSize();
+
+    if (const auto * constant = node->as<ConstantNode>())
+    {
+        const auto value = constant->getValue();
+        if (value.getType() == Field::Types::String && value.safeGet<String>().starts_with(SHARED_ALIAS_MARKER))
+            column_names.insert(value.safeGet<String>().substr(SHARED_ALIAS_MARKER.size()));
+        /// A constant expression is folded.
+        if (constant->hasSourceExpression())
+            collectMarks(constant->getSourceExpression(), column_names);
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectMarks(child, column_names);
+}
+
+/// The columns that the default expression of a column reads, resolved as the reader resolves it: without the parameters of lambdas
+/// and the aliases inside the expression, which may have the names of columns, and with the members of a `Nested` table that the
+/// expression reads by its name, such as `n` of `toString(n)`.
+/// The defaults of a table are validated and evaluated as one list, so an expression can use an alias defined in the default of
+/// another column: `x DEFAULT (id + 1 AS a) * 2, y DEFAULT a`. The defaults that define such aliases are resolved in one list with it,
+/// with the aliases marked: an alias that the expression uses brings the mark into it, and the column that defines the alias is
+/// returned too, as a change of its default can change the alias. The other defaults are left out: two of them can define equal
+/// aliases, which is an error in one list.
 Names defaultSourceColumns(const String & column_name, const ColumnsDescription & columns, const ContextPtr & context)
 {
-    const auto & expression = columns.get(column_name).default_desc.expression;
-    if (!expression)
+    const auto & default_expression = columns.get(column_name).default_desc.expression;
+    if (!default_expression)
         return {};
 
-    std::unordered_map<String, ASTPtr> resolved_aliases;
-    collectAliasDefinitions(expression, resolved_aliases);
-
-    Names result;
     ASTPtr expression_list = make_intrusive<ASTExpressionList>();
-    expression_list->children.push_back(expression->clone());
+    expression_list->children.push_back(default_expression->clone());
+
+    NameSet known_aliases;
+    forEachSharedAlias(expression_list->children.front(), [&](const String & alias, ASTPtr &) { known_aliases.insert(alias); });
+
+    /// The aliases that the defaults of the other columns define.
+    std::map<String, NameSet> shared_aliases;
+    NameSet lambda_aliases;
+    for (const auto & column : columns)
+    {
+        if (column.name == column_name || !column.default_desc.expression)
+            continue;
+        auto expression = column.default_desc.expression->clone();
+        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
+        {
+            shared_aliases[column.name].insert(alias);
+            if (isLambda(node))
+                lambda_aliases.insert(alias);
+        });
+    }
+
+    NameSet added_columns;
     for (size_t i = 0; i < expression_list->children.size(); ++i)
     {
-        NameSet names;
-        collectReferencedNames(expression_list->children[i], names);
-        for (const auto & column : columns)
+        const auto names = getNamesOfPossibleAliases(expression_list->children[i]);
+        for (const auto & [defining_column, aliases] : shared_aliases)
         {
-            if (column.name == column_name || !column.default_desc.expression)
+            const bool can_be_used = std::ranges::any_of(aliases, [&](const auto & alias)
+            {
+                return names.contains(alias) && !known_aliases.contains(alias)
+                    && !columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, alias) && !columns.hasNested(alias);
+            });
+            if (!can_be_used || !added_columns.insert(defining_column).second)
                 continue;
 
-            std::unordered_map<String, ASTPtr> definitions;
-            collectAliasDefinitions(column.default_desc.expression, definitions);
-            for (const auto & [alias, definition] : definitions)
+            auto expression = columns.get(defining_column).default_desc.expression->clone();
+            forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
             {
-                if (!names.contains(alias) || resolved_aliases.contains(alias)
-                    || columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, alias) || columns.hasNested(alias))
-                    continue;
-
-                result.push_back(column.name);
-                expression_list->children.push_back(definition->clone());
-                collectAliasDefinitions(definition, resolved_aliases);
-            }
+                known_aliases.insert(alias);
+                if (isLambda(node))
+                {
+                    auto & body = node->as<ASTFunction &>().arguments->children[1];
+                    body = markDefinedInDefault(body, defining_column);
+                }
+                /// Another name of a lambda is not a value, and the lambda is marked.
+                else if (const auto * identifier = node->as<ASTIdentifier>(); !identifier || !lambda_aliases.contains(identifier->name()))
+                {
+                    node->setAlias("");
+                    node = markDefinedInDefault(node, defining_column);
+                    node->setAlias(alias);
+                }
+            });
+            expression_list->children.push_back(std::move(expression));
         }
     }
 
-    /// Resolved as the reader resolves it: without the parameters of lambdas and the aliases inside the expression, which may have
-    /// the names of columns, and with the members of a `Nested` table that the expression reads by its name, such as `n` of
-    /// `toString(n)`.
-    const auto names = expressionSourceColumns(expression_list, columns, context, /*with_alias_columns=*/ true);
-    result.insert(result.end(), names.begin(), names.end());
+    const auto resolved = resolveStoredExpression(expression_list, columns, context);
+    const auto & expression = resolved.expression->as<ListNode &>().getNodes().front();
+
+    NameSet defining_columns;
+    collectMarks(expression, defining_columns);
+    Names result = collectSourceColumnNames(expression, resolved, /*with_alias_columns=*/ true);
+    result.insert(result.end(), defining_columns.begin(), defining_columns.end());
     return result;
 }
 
