@@ -2,6 +2,8 @@ The build of [Z3](https://github.com/Z3Prover/z3), an SMT solver. ClickHouse ask
 see `src/Interpreters/FilterSatisfiability.h`.
 
 `CMakeLists.txt` lists every source of `libz3`: all the components of Z3 but its command line shell and its tests.
+Only what the plain SMT core reaches stays in the binary: the headers in `no_registrations/` compile out the
+registration of the tactics by name, which would otherwise keep all of them, and the library is optimized for size.
 
 The build of Z3 generates a few sources with Python and CMake scripts. Our build runs no scripts, so these files are
 generated once for the version of the submodule and kept in `generated/`:

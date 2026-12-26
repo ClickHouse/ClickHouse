@@ -922,7 +922,17 @@ add_library (_z3 ${SRCS})
 # `_MP_INTERNAL`: the multi-precision integers of Z3 itself, not GMP.
 target_compile_definitions (_z3 PRIVATE _EXTERNAL_RELEASE _MP_INTERNAL)
 
-target_include_directories (_z3 PRIVATE "${Z3_GENERATED_DIR}" "${Z3_SOURCE_DIR}")
+# `no_registrations` comes first: it compiles out the registration of the tactics, the probes and the simplifiers by
+# name, which keeps most of Z3 in the binary while ClickHouse uses only its SMT core, see no_registrations/README.md.
+target_include_directories (_z3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/no_registrations" "${Z3_GENERATED_DIR}" "${Z3_SOURCE_DIR}")
+
+# Optimized for size: the solver answers a question in about a million instructions, and a question is asked only about
+# a read of millions of rows, while the code of the solver is several megabytes. `-Os` makes it 4 MB smaller (a third)
+# at the cost of about a fifth more instructions for a question.
+if (NOT CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
+    target_compile_options (_z3 PRIVATE -Os)
+endif ()
+
 target_include_directories (_z3 SYSTEM PUBLIC "${Z3_SOURCE_DIR}/api" "${Z3_SOURCE_DIR}/api/c++")
 
 add_library (ch_contrib::z3 ALIAS _z3)
