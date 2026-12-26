@@ -3778,7 +3778,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
             });
         }
 
-        bool scheduled = assignee.scheduleMergeMutateTask(task);
+        bool scheduled = assignee.scheduleMergeMutateTask(std::move(task));
         /// Selecting the TTL merge postponed the next TTL merge of its partition; a merge that never
         /// starts gives that back, so the next selection can pick it up again (see `selectPartsToMerge`).
         /// Its TTL merge slot is given back by `merge_entry` itself.
@@ -3806,7 +3806,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         const auto new_metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
         FailPointInjection::pauseFailPoint(FailPoints::mt_merge_selecting_task_pause_before_mutate_task);
         auto task = std::make_shared<MutatePlainMergeTreeTask>(*this, new_metadata_snapshot, mutate_entry, shared_lock, common_assignee_trigger);
-        return assignee.scheduleMergeMutateTask(task);
+        return assignee.scheduleMergeMutateTask(std::move(task));
     }
     if (has_mutations)
     {
