@@ -197,7 +197,7 @@ bool injectRequiredColumnsRecursively(
             if (isArray(member.type))
                 result |= injectRequiredColumnsRecursively(
                     member.name, storage_snapshot, alter_conversions, data_part_info_for_reader,
-                    index_read_tasks, options, columns, required_columns, injected_columns);
+                    index_read_tasks, options, columns, required_columns, injected_columns, is_default_dependency);
         return result;
     }
 
