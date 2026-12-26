@@ -134,6 +134,13 @@ struct TopKFilterInfo
     /// Set once `__topKFilter` drops the rows equal to the threshold. Only for `ORDER BY` of a single `String` column:
     /// for `GROUP BY key LIMIT n`, the later rows of the group on the boundary still count in its aggregates.
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr;
+
+    /// The same filter as planned: the state shared at run time is left out.
+    bool operator==(const TopKFilterInfo & other) const
+    {
+        return column_name == other.column_name && num_sort_columns == other.num_sort_columns && limit_n == other.limit_n
+            && direction == other.direction && where_clause == other.where_clause;
+    }
 };
 
 /// Whether the skip index `index` can select the top-K granules for `top_k_filter_info`.
@@ -178,6 +185,10 @@ public:
 
     using ReadType = MergeTreeReadType;
 
+    /// Automatic parallel replicas hand the analysis of a read to the matching read of another plan
+    /// (`transplantAnalysisToAllReads`), if `differenceInAnalysisInputs` finds no difference between the reads. Every field
+    /// here that determines what the read will actually read must be accounted for in `differenceInAnalysisInputs`, unless
+    /// the transplant replaces it with the read's own value, as it does for `column_names_to_read`.
     struct AnalysisResult
     {
         RangesInDataParts parts_with_ranges;
@@ -403,6 +414,8 @@ public:
         bool part_starting_offsets_known,
         const ContextPtr & local_context);
 
+    /// A new parameter that comes from the read, not from the table, the parts or the settings, has to be compared in
+    /// `differenceInAnalysisInputs`, or automatic parallel replicas may hand the result to a read it does not fit.
     static AnalysisResultPtr selectRangesToRead(
         const RangesInDataParts & parts,
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
@@ -521,6 +534,11 @@ public:
     /// plan of automatic parallel replicas estimates its joins from it to choose what this plan chose.
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
+    /// What makes the index analysis of `other` unfit for this read, or `nullptr`: the inputs of `selectRangesToRead`
+    /// besides the conditions, which the caller compares, and the parts, which the two reads share. Update it when
+    /// `selectRangesToRead` takes a new input from the read, or when a step changes the analysis of a read it has
+    /// already chosen, such as the count of an aggregate projection that leaves out the exactly counted ranges.
+    const char * differenceInAnalysisInputs(const ReadFromMergeTree & other) const;
 
     /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
     /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream

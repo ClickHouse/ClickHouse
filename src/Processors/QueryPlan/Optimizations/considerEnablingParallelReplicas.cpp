@@ -8,6 +8,7 @@
 #include <Common/Stopwatch.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
@@ -669,6 +670,64 @@ FindSingleNodeReadByOccurrence makeSingleNodeReadFinder(QueryPlan::Node & single
     };
 }
 
+using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree *, UnorderedSetWithMemoryTracking<UInt128>>;
+
+/// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
+/// the filters above the read, as index analysis collects them (see `optimizePrimaryKeyConditionAndLimit`). A
+/// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
+/// only when the query runs, so it selects no ranges, and only the join order of one plan may have it. If index
+/// analysis starts to take conditions from somewhere other than `collectFiltersAndLimitOfSource`, collect them here too.
+ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
+{
+    ConditionsOfReads conditions_of_reads;
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](auto & frame_node)
+        {
+            const auto * read = typeid_cast<const ReadFromMergeTree *>(frame_node.step.get());
+            if (!read)
+                return;
+            auto & conditions = conditions_of_reads[read];
+
+            /// Only the steps index analysis took the conditions from: the walk goes up from the read through filters,
+            /// expressions and `ARRAY JOIN`, and stops at any other step, such as a join or an aggregation.
+            const auto collected = collectFiltersAndLimitOfSource(stack);
+            ActionsDAG::NodeRawConstPtrs filter_nodes;
+            for (const auto & filter : collected.filters)
+                filter_nodes.push_back(&filter.dag.findInOutputs(filter.column_name));
+            /// One filter over the columns of the table, as the read builds it for index analysis (see
+            /// `SourceStepWithFilter::applyFilters`), split into conjuncts below: the plans can name the columns
+            /// differently, and split the same conditions differently between the row policy, `PREWHERE` and the filters.
+            const auto filter
+                = ActionsDAG::buildFilterActionsDAG(filter_nodes, read->getQueryInfo().buildNodeNameToInputNodeColumn());
+            if (!filter)
+                return;
+
+            const auto is_runtime_filter_id = [](const auto * node) { return node->is_runtime_filter_id; };
+            for (const auto * output : filter->getOutputs())
+            {
+                for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output))
+                {
+                    if (anyReachableNode({condition}, is_runtime_filter_id))
+                        continue;
+                    SipHash hash;
+                    /// With the values of large constants: each analysis folds a constant on its own, so the columns
+                    /// holding them differ even when the values are equal. This runs only once the plan was chosen.
+                    condition->updateHash(
+                        hash,
+                        /*build_independent=*/true,
+                        /*input_header=*/nullptr,
+                        /*with_variable_size_constant_values=*/true,
+                        /*for_autopr_plan_matching=*/true);
+                    conditions.insert(hash.get128());
+                }
+            }
+        });
+    return conditions_of_reads;
+}
+
 /// Hand every read in the parallel replicas plan the analysis the single-node plan already produced for
 /// the same read. Without this only the matched read gets an analysis and the rest scan everything - on
 /// TPC-H q03, 1045 marks against 614.
@@ -827,6 +886,39 @@ bool transplantAnalysisToAllReads(
         }
     }
 
+    /// The transplanted analysis was made for the single-node read, and the candidate reads by it under its own
+    /// conditions. The plans come from two analyses of the query, which may fold an expression to different constants
+    /// (`generateRandomStructure`, a SQL function replaced in between), and they were matched only on the subtree the
+    /// replicas execute. So the candidate has to apply the same conditions as the single-node read, and take the same
+    /// other inputs of the analysis (`differenceInAnalysisInputs`): the analysis holds more than the ranges, such as
+    /// the granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
+    /// them now, not as they were analyzed: direct read from a text index has rewritten them in both since.
+    const auto single_node_conditions = collectConditionsOfReads(single_node_root);
+    const auto replicas_conditions = collectConditionsOfReads(replicas_root);
+    for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
+    {
+        if (replicas_conditions.at(replicas_read) != single_node_conditions.at(single_node_read))
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan does not apply the same conditions as its counterpart in the single-node "
+                "plan; not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs());
+            return false;
+        }
+
+        if (const auto * difference = replicas_read->differenceInAnalysisInputs(*single_node_read))
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan differs from its counterpart in the single-node plan in {}; "
+                "not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs(),
+                difference);
+            return false;
+        }
+    }
+
     for (auto * replicas_read : replicas_reads)
     {
         auto * single_node_read = paired_by_replicas_read.at(replicas_read);
@@ -838,6 +930,16 @@ bool transplantAnalysisToAllReads(
 
         if (analyzed)
         {
+            /// The analysis also names the columns to read, and those are each read's own: lazy materialization can take
+            /// columns out of the read of one plan only, and a column only one plan reads above the read is not among
+            /// the conditions. Do not change the analysis in place, the single-node plan is still the one to run if the
+            /// adoption is declined later.
+            const auto & column_names = replicas_read->getAllColumnNames();
+            if (!column_names.empty() && column_names != analyzed->column_names_to_read)
+            {
+                analyzed = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analyzed);
+                analyzed->column_names_to_read = column_names;
+            }
             replicas_read->setAnalyzedResult(analyzed);
             /// Hand over the conditions as well, not only the ranges they produced. The replicas plan is
             /// built with `query_plan_optimize_primary_key` off, so `applyFilters` never runs on its reads

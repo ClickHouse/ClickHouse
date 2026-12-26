@@ -3534,6 +3534,42 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     return merging_pipes.empty() ? Pipe::unitePipes(std::move(no_merging_pipes)) : Pipe::unitePipes(std::move(merging_pipes));
 }
 
+const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTree & other) const
+{
+    /// The transplant gives each read its own columns to read (`transplantAnalysisToAllReads`), because lazy materialization
+    /// can take columns out of the read of one plan only. A read that needs no column has no list of its own: it reads
+    /// the column the analysis picked for it, so the analysis must come from a read that needs no column either.
+    if (all_column_names.empty() != other.all_column_names.empty())
+        return "columns";
+
+    /// The read order is not compared: the ranges do not depend on it, and each read takes it from itself when it reads.
+    /// The analysis only names it in `read_type`, for `EXPLAIN`.
+
+    /// For `ORDER BY ... LIMIT n` without `WHERE`, the analysis keeps only the granules whose min-max index says they can
+    /// hold the first `n` rows, so its ranges fit only a read with the same sort column, direction and `LIMIT`.
+    if (top_k_filter_info != other.top_k_filter_info)
+        return "top-K";
+
+    /// A read that replaced the vector column with `_distance` takes the distances from the analysis, which has them only if
+    /// the vector index was used for `other`. With equal parameters a primary key condition of one plan only can still keep
+    /// the index from being used for `other`, and every row of this read would get distance 0.
+    if (vector_search_parameters != other.vector_search_parameters || (isVectorColumnReplaced() && !other.isVectorColumnReplaced()))
+        return "vector search";
+
+    /// `LIMIT 0` skips the analysis of ranges.
+    if (no_rows_needed != other.no_rows_needed)
+        return "LIMIT 0";
+
+    /// `SELECT count() ... WHERE <condition on the primary key>` does not read the granules where the primary key shows
+    /// that every row passes the condition: it takes their row count from the index and removes them from the analysis.
+    /// Another read given this analysis would skip these granules too, but nothing would count their rows for it.
+    if (other.analyzed_result_ptr && other.analyzed_result_ptr->exact_ranges_excluded)
+        return "ranges counted from the primary key";
+
+    return nullptr;
+}
+
+/// An argument added here that comes from the read has to be compared in `differenceInAnalysisInputs` as well.
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
