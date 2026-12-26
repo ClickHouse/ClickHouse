@@ -1,0 +1,9 @@
+a quorum of 3 cannot be reached with 2 replicas
+TOO_FEW_LIVE_REPLICAS
+0
+sinks with a parallel quorum in the view: 4 for each table
+8
+sinks with a non-parallel quorum in the view: 1 for each table
+2
+both replicas have the rows as soon as the INSERT returns
+10	10
