@@ -448,7 +448,7 @@ TEST(TransformQueryForExternalDatabase, MultipleAndSubqueries)
         "SELECT column FROM test.table WHERE 1 = 1 AND toString(column) = '42' AND column = 42 AND left(toString(column), 10) = "
         "RIGHT(toString(column), 10) AND column IN (1, 42) AND SUBSTRING(toString(column) FROM 1 FOR 2) = 'Hello' AND column != 4",
         R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)) AND ("column" != 4))",
-        R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)))");
+        R"(SELECT "column" FROM "test"."table" WHERE ("column" = 42) AND ("column" IN (1, 42)))");
     check(state, 1, {"column"},
           "SELECT column FROM test.table WHERE toString(column) = '42' AND left(toString(column), 10) = RIGHT(toString(column), 10) AND column = 42",
           R"(SELECT "column" FROM "test"."table" WHERE "column" = 42)");
@@ -1025,8 +1025,7 @@ TEST(TransformQueryForExternalDatabase, RowValueOutsideComparison)
     /// In a conjunction only the tuple predicate stays local.
     check(state, 1, {"field", "value", "a"},
           "SELECT field, value, a FROM table WHERE ((field, value) IS NOT NULL) AND (a > 0)",
-          R"(SELECT "field", "value", "a" FROM "test"."table" WHERE ("a" > 0))",
-          R"(SELECT "field", "value", "a" FROM "test"."table" WHERE (1 = 1) AND ("a" > 0))");
+          R"(SELECT "field", "value", "a" FROM "test"."table" WHERE ("a" > 0))");
 
     /// A row value is still pushed down where the external database accepts it: as the left-hand
     /// side of `IN` (a tuple comparison is rewritten into per-column comparisons before the

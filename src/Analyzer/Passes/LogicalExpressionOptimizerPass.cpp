@@ -48,6 +48,7 @@ namespace Setting
     extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
+    extern const SettingsBool optimize_redundant_logical_operands;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
@@ -452,6 +453,87 @@ static bool hasNonDeterministicFunction(const QueryTreeNodePtr & node)
     return false;
 }
 
+/// The truth value of a constant operand of `and`/`or`: a number that is not NULL, read the way these functions read it.
+static std::optional<bool> tryGetLogicalConstant(const QueryTreeNodePtr & node)
+{
+    const auto * constant = node->as<ConstantNode>();
+    if (!constant || !isNativeNumber(removeLowCardinality(constant->getResultType())))
+        return {};
+
+    const auto & value = constant->getValue();
+    switch (value.getType())
+    {
+        case Field::Types::UInt64:
+            return value.safeGet<UInt64>() != 0;
+        case Field::Types::Int64:
+            return value.safeGet<Int64>() != 0;
+        case Field::Types::Float64:
+            return value.safeGet<Float64>() != 0;
+        case Field::Types::Bool:
+            return value.safeGet<bool>();
+        default:
+            return {};
+    }
+}
+
+static bool isIntegerZeroConstant(const QueryTreeNodePtr & node)
+{
+    const auto * constant = node->as<ConstantNode>();
+    if (!constant || !isNativeInteger(removeLowCardinality(constant->getResultType())))
+        return false;
+
+    const auto & value = constant->getValue();
+    return (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() == 0)
+        || (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() == 0);
+}
+
+/// A `Variant` or `Dynamic` value can be NULL without the type being `Nullable`, and a function of it decides on its own
+/// what it returns for such a value.
+static bool canBeNullWithoutNullable(const DataTypePtr & type)
+{
+    return canContainNull(*type) && !isNullableOrLowCardinalityNullable(type);
+}
+
+static bool isAndOrFunction(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    return function && (function->getFunctionName() == "and" || function->getFunctionName() == "or");
+}
+
+/// An operand of `and`/`or` as an expression and whether the operand is the negation of it, both read as truth values:
+/// `NOT e` and `e = 0` are the negation of `e`, and `e != 0` is `e`.
+static std::pair<QueryTreeNodePtr, bool> splitNegationOfLogicalOperand(QueryTreeNodePtr operand)
+{
+    bool negated = false;
+    while (const auto * function = operand->as<FunctionNode>())
+    {
+        const auto & name = function->getFunctionName();
+        const auto & arguments = function->getArguments().getNodes();
+        QueryTreeNodePtr expression;
+        if (name == "not" && arguments.size() == 1)
+        {
+            expression = arguments[0];
+            negated = !negated;
+        }
+        else if ((name == "equals" || name == "notEquals") && arguments.size() == 2)
+        {
+            if (isIntegerZeroConstant(arguments[1]))
+                expression = arguments[0];
+            else if (isIntegerZeroConstant(arguments[0]))
+                expression = arguments[1];
+            /// Only an integer is read by `and`/`or` exactly as the comparison with zero reads it.
+            if (!expression || !isNativeInteger(removeLowCardinality(expression->getResultType())))
+                break;
+            if (name == "equals")
+                negated = !negated;
+        }
+        else
+            break;
+        operand = std::move(expression);
+    }
+    return {std::move(operand), negated};
+}
+
 enum class ComparisonFunction : uint8_t
 {
     EQUALS,
@@ -478,6 +560,41 @@ static std::optional<ComparisonFunction> toComparisonFunction(const String & nam
     if (it == name_to_function.end())
         return std::nullopt;
     return it->second;
+}
+
+/// The function that returns the negation of `name` for the same arguments, also where the result is NULL: `notEquals`
+/// for `equals`, for example. The order comparisons are the negation of each other only for values that are all ordered,
+/// see `isTotallyOrderedType`: both `x < y` and `x >= y` are false for a NaN.
+static std::string_view tryGetOppositeFunctionName(std::string_view name)
+{
+    static const std::unordered_map<std::string_view, std::string_view> opposite_functions =
+    {
+        {"equals", "notEquals"},
+        {"notEquals", "equals"},
+        {"less", "greaterOrEquals"},
+        {"greaterOrEquals", "less"},
+        {"greater", "lessOrEquals"},
+        {"lessOrEquals", "greater"},
+        {"in", "notIn"},
+        {"notIn", "in"},
+        {"globalIn", "globalNotIn"},
+        {"globalNotIn", "globalIn"},
+        {"nullIn", "notNullIn"},
+        {"notNullIn", "nullIn"},
+        {"globalNullIn", "globalNotNullIn"},
+        {"globalNotNullIn", "globalNullIn"},
+        {"isNull", "isNotNull"},
+        {"isNotNull", "isNull"},
+        {"like", "notLike"},
+        {"notLike", "like"},
+        {"ilike", "notILike"},
+        {"notILike", "ilike"},
+        {"empty", "notEmpty"},
+        {"notEmpty", "empty"},
+    };
+
+    auto it = opposite_functions.find(name);
+    return it == opposite_functions.end() ? std::string_view{} : it->second;
 }
 
 static bool isLessThanCompare(ComparisonFunction f)
@@ -2330,6 +2447,16 @@ public:
         if (isKeptAsWritten(node))
             return;
 
+        if (getSettings()[Setting::optimize_redundant_logical_operands] && isAndOrFunction(node))
+        {
+            const bool is_and = function_node->getFunctionName() == "and";
+            tryOptimizeLogicalOperands(node);
+            /// Folded to a constant or to its only operand, which was rewritten when it was visited.
+            function_node = node->as<FunctionNode>();
+            if (!function_node || function_node->getFunctionName() != (is_and ? "and" : "or"))
+                return;
+        }
+
         if (function_node->getFunctionName() == "or")
         {
             tryReplaceOrEqualsChainWithIn(node);
@@ -2408,6 +2535,183 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Applies the laws of Boolean algebra to the operands of `and`/`or`:
+      *   identity:     `a AND 1` -> `a`,      `a OR 0` -> `a`
+      *   annihilation: `a AND 0` -> `0`,      `a OR 1` -> `1`
+      *   idempotence:  `a AND a` -> `a`,      `a OR a` -> `a`
+      *   complement:   `a AND NOT a` -> `0`,  `a OR NOT a` -> `1`, for `a` that is never NULL
+      * `NOT a` is also a function with the opposite result, e.g. `x != y` for `x = y`.
+      * The result has the type and the value of the original function, so it applies outside of filters too.
+      */
+    void tryOptimizeLogicalOperands(QueryTreeNodePtr & node)
+    {
+        auto & function_node = node->as<FunctionNode &>();
+        const bool is_and = function_node.getFunctionName() == "and";
+        const auto & arguments = function_node.getArguments().getNodes();
+        const auto result_type = function_node.getResultType();
+
+        /// No value has the type `Nothing`, so there is no constant to fold such a function to.
+        if (arguments.size() < 2 || isNothing(removeNullable(result_type)))
+            return;
+
+        /// A join finds its keys among the operands of its ON expression, and an ASOF join or a table of the `Join`
+        /// engine refuses an expression without them, so the operands stay as they are written there.
+        if (is_join_expression)
+            return;
+
+        /// What was seen of an expression: bit 0 is set for the expression itself, bit 1 for its negation,
+        /// and bit 2 if one of these operands can be NULL: `NULL AND NOT NULL` is NULL, not false.
+        /// The key is the expression, or the arguments of a function listed under its name.
+        static constexpr UInt8 seen_as_is = 1;
+        static constexpr UInt8 seen_negated = 2;
+        static constexpr UInt8 seen_nullable = 4;
+        std::unordered_map<std::string_view, QueryTreeNodePtrWithLocalHashMap<UInt8>> seen_expressions;
+
+        QueryTreeNodes operands;
+        operands.reserve(arguments.size());
+        bool has_absorbing_operand = false;
+
+        for (const auto & argument : arguments)
+        {
+            if (const auto constant = tryGetLogicalConstant(argument))
+            {
+                /// `true` is the identity of `and` and absorbs `or`, `false` is the opposite.
+                if (*constant != is_and)
+                {
+                    has_absorbing_operand = true;
+                    break;
+                }
+                continue;
+            }
+
+            auto [expression, negated] = splitNegationOfLogicalOperand(argument);
+
+            /// A nested `and`/`or` is not compared: hashing it at every level of a deep chain would be quadratic.
+            /// Operands with non-deterministic functions are left alone, like in the comparison rewrites,
+            /// and so is `indexHint`, which is implied or not while it compares equal.
+            const auto * expression_function = expression->as<FunctionNode>();
+            bool is_compared = !isAndOrFunction(expression) && !(expression_function && expression_function->getFunctionName() == "indexHint")
+                && !canBeNullWithoutNullable(expression->getResultType()) && !hasNonDeterministicFunction(expression);
+
+            /// A function of a `Variant` or `Dynamic` value need not agree with its opposite on a NULL.
+            /// The set of the `in` functions is not an expression and has no type.
+            if (is_compared && expression_function && !tryGetOppositeFunctionName(expression_function->getFunctionName()).empty())
+            {
+                const auto & function_arguments = expression_function->getArguments().getNodes();
+                const auto & function_name = expression_function->getFunctionName();
+                const size_t arguments_with_type = function_name == "in" || function_name.ends_with("In") ? 1 : function_arguments.size();
+                for (size_t i = 0; i < arguments_with_type && i < function_arguments.size(); ++i)
+                    is_compared = is_compared && !canBeNullWithoutNullable(function_arguments[i]->getResultType());
+            }
+
+            if (!is_compared)
+            {
+                operands.push_back(argument);
+                continue;
+            }
+
+            std::string_view key_function;
+            QueryTreeNodePtr key = expression;
+            /// The comparison that cannot be true together with this one without being its negation.
+            std::string_view excluded_comparison;
+            if (expression_function && expression_function->isOrdinaryCall() && expression_function->getParameters().getNodes().empty())
+            {
+                const auto & function_name = expression_function->getFunctionName();
+                if (const auto opposite_function = tryGetOppositeFunctionName(function_name); !opposite_function.empty())
+                {
+                    key = expression_function->getArgumentsNode();
+                    const auto comparison = toComparisonFunction(function_name);
+                    if (comparison && *comparison != ComparisonFunction::EQUALS && *comparison != ComparisonFunction::NOT_EQUALS)
+                    {
+                        /// Both `x < y` and `x >= y` are false for a NaN, so the two are kept apart.
+                        key_function = function_name;
+                        excluded_comparison = opposite_function;
+                    }
+                    else
+                    {
+                        /// A function and its opposite are one expression, seen as it is and negated.
+                        key_function = std::min<std::string_view>(function_name, opposite_function);
+                        negated = negated != (key_function != function_name);
+                    }
+                }
+            }
+
+            const UInt8 seen_now = negated ? seen_negated : seen_as_is;
+            auto & seen = seen_expressions[key_function][key];
+            if (seen & seen_now)
+                continue;
+            seen |= seen_now;
+
+            /// The operand as it is written can be NULL where the expression inside it cannot: `NOT d` of a `Dynamic` value.
+            if (isNullableOrLowCardinalityNullable(expression->getResultType()) || isNullableOrLowCardinalityNullable(argument->getResultType()))
+                seen |= seen_nullable;
+
+            if (seen == (seen_as_is | seen_negated))
+            {
+                has_absorbing_operand = true;
+                break;
+            }
+
+            /// `x < y AND x >= y` is false, while `x < y OR x >= y` is false as well for a NaN.
+            if (is_and && seen == seen_as_is && !excluded_comparison.empty())
+            {
+                auto & excluded_expressions = seen_expressions[excluded_comparison];
+                if (auto it = excluded_expressions.find(key); it != excluded_expressions.end() && it->second == seen_as_is)
+                {
+                    has_absorbing_operand = true;
+                    break;
+                }
+            }
+            operands.push_back(argument);
+        }
+
+        if (has_absorbing_operand)
+        {
+            /// The constant drops every operand, and with them an aggregate function or `arrayJoin` of the query.
+            if (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"))
+                return;
+            node = std::make_shared<ConstantNode>(static_cast<UInt8>(!is_and), result_type);
+            return;
+        }
+
+        if (operands.size() == arguments.size())
+            return;
+
+        if (operands.empty())
+        {
+            node = std::make_shared<ConstantNode>(static_cast<UInt8>(is_and), result_type);
+            return;
+        }
+
+        /// The type depends on the operands: a `Bool` operand makes the result `Bool`, which `equals` takes for `UInt8`.
+        const auto is_result_type = [&](const DataTypePtr & type) { return type->equals(*result_type) && type->getName() == result_type->getName(); };
+
+        /// The function converts its operands to 0 or 1, and an operand that is left alone stands for the function,
+        /// here or after the rewrite of comparisons has removed the others: every operand has to be 0 or 1 already.
+        const auto is_boolean_valued = [](const QueryTreeNodePtr & operand)
+        {
+            const auto * operand_function = operand->as<FunctionNode>();
+            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
+            return operand_function_base && operand_function_base->isBooleanValued();
+        };
+        if (!std::ranges::all_of(operands, is_boolean_valued))
+            return;
+
+        if (operands.size() == 1)
+        {
+            if (is_result_type(operands[0]->getResultType()))
+                node = std::move(operands[0]);
+            return;
+        }
+
+        auto new_function_node = std::make_shared<FunctionNode>(function_node.getFunctionName());
+        new_function_node->markAsOperator();
+        new_function_node->getArguments().getNodes() = std::move(operands);
+        resolveOrdinaryFunctionNodeByName(*new_function_node, function_node.getFunctionName(), getContext());
+        if (is_result_type(new_function_node->getResultType()))
+            node = std::move(new_function_node);
     }
 
     /** Factors the disjuncts that several conjuncts of a filter share out of them, if what is left of the conjuncts

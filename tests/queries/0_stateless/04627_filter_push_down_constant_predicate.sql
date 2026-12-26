@@ -12,6 +12,7 @@
 -- other lazy-materialization tests): parallel replicas rewrite the read before lazy materialization runs.
 
 SET query_plan_remove_unused_joins = 0; -- The joins are what is tested, including the ones whose other side is not read
+SET optimize_redundant_logical_operands = 0; -- The constant-true conjunct `AND 1` has to reach the plan: it is the trigger
 SET query_plan_filter_push_down = 1;
 SET query_plan_merge_expressions = 1;
 -- merged the pushed outer `cluster` predicate with the inner `ts` predicate into one filter node;
