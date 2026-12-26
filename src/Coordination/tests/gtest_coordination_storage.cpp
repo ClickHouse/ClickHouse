@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <set>
 #include <thread>
 #include <unordered_set>
 
@@ -3133,6 +3134,111 @@ TEST_P(CoordinationTest, TestListRecursiveInMultiRequest)
         ASSERT_TRUE(child_set.contains("/M/A/B"));
         ASSERT_TRUE(child_set.contains("/M/C"));
     }
+}
+
+/// The parent of both `/b` and `//b` is `/`, so its lists must give the two nodes different names.
+TEST_P(CoordinationTest, TestNodeWithTwoLeadingSlashes)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+    int64_t zxid = 0;
+
+    const auto process = [&](const ZooKeeperRequestPtr & request) -> ZooKeeperResponsePtr
+    {
+        ++zxid;
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, 1, zxid);
+        EXPECT_EQ(responses.size(), 1);
+        return responses.at(0).response;
+    };
+    const auto create = [&](const std::string & path)
+    {
+        const auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        return process(request)->error;
+    };
+    const auto remove = [&](const std::string & path)
+    {
+        const auto request = std::make_shared<ZooKeeperRemoveRequest>();
+        request->path = path;
+        return process(request)->error;
+    };
+    using NodeNames = std::multiset<std::string>;
+    const auto list = [&](const std::string & path)
+    {
+        const auto request = std::make_shared<ZooKeeperListRequest>();
+        request->path = path;
+        const auto response = process(request);
+        EXPECT_EQ(response->error, Error::ZOK);
+        const auto & names = dynamic_cast<const ZooKeeperListResponse &>(*response).names;
+        return NodeNames(names.begin(), names.end());
+    };
+
+    /// The requests below find a child by its name to return its stats or to check its ACL.
+    const auto expect_czxid_in_root = [&](const std::string & name, int64_t czxid)
+    {
+        SCOPED_TRACE(name);
+        const auto check = [&](const auto & response)
+        {
+            ASSERT_EQ(response.error, Error::ZOK);
+            ASSERT_EQ(response.names.size(), response.stats.size());
+            const auto it = std::ranges::find(response.names, name);
+            ASSERT_NE(it, response.names.end());
+            EXPECT_EQ(response.stats[it - response.names.begin()].czxid, czxid);
+        };
+
+        const auto list_request = std::make_shared<ZooKeeperListRequest>();
+        list_request->path = "/";
+        list_request->list_request_type = ListRequestType::ALL;
+        list_request->with_stat = true;
+        list_request->with_data = false;
+        check(dynamic_cast<const ZooKeeperListResponse &>(*process(list_request)));
+
+        const auto list_with_options_request = std::make_shared<ZooKeeperListWithOptionsRequest>();
+        list_with_options_request->path = "/";
+        list_with_options_request->options.with_stat = true;
+        list_with_options_request->options.recursive = true;
+        check(dynamic_cast<const ZooKeeperListWithOptionsResponse &>(*process(list_with_options_request)));
+    };
+    const auto list_root_recursive = [&]
+    {
+        const auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
+        request->path = "/";
+        request->children_nodes_limit = 1000;
+        const auto response = process(request);
+        EXPECT_EQ(response->error, Error::ZOK);
+        NodeNames paths;
+        for (const auto & path : dynamic_cast<const ZooKeeperListRecursiveResponse &>(*response).children)
+            if (!path.starts_with(DB::keeper_system_path))
+                paths.insert(path);
+        return paths;
+    };
+
+    ASSERT_EQ(create("//b"), Error::ZOK);
+    const int64_t double_slash_czxid = zxid;
+    EXPECT_EQ(list("/"), (NodeNames{"keeper", "/b"}));
+    ASSERT_NO_FATAL_FAILURE(expect_czxid_in_root("/b", double_slash_czxid));
+    EXPECT_EQ(list_root_recursive(), (NodeNames{"//b"}));
+
+    ASSERT_EQ(create("/b"), Error::ZOK);
+    const int64_t single_slash_czxid = zxid;
+    ASSERT_EQ(create("//b/c"), Error::ZOK);
+    EXPECT_EQ(list("/"), (NodeNames{"keeper", "b", "/b"}));
+    EXPECT_EQ(list("//b"), (NodeNames{"c"}));
+    EXPECT_EQ(list("/b"), (NodeNames{}));
+    ASSERT_NO_FATAL_FAILURE(expect_czxid_in_root("/b", double_slash_czxid));
+    ASSERT_NO_FATAL_FAILURE(expect_czxid_in_root("b", single_slash_czxid));
+    EXPECT_EQ(list_root_recursive(), (NodeNames{"/b", "//b", "//b/c"}));
+
+    ASSERT_EQ(remove("//b/c"), Error::ZOK);
+    ASSERT_EQ(remove("//b"), Error::ZOK);
+    EXPECT_EQ(list("/"), (NodeNames{"keeper", "b"}));
+    EXPECT_EQ(list_root_recursive(), (NodeNames{"/b"}));
+
+    /// The name of this node would be empty.
+    EXPECT_EQ(create("//"), Error::ZBADARGUMENTS);
 }
 
 TEST_P(CoordinationTest, TestListRecursiveAcls)
