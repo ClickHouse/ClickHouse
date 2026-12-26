@@ -2,6 +2,7 @@
 #include <mutex>
 #include <Storages/MergeTree/MergeTreeReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
@@ -104,7 +105,12 @@ protected:
     const PatchJoinCachePtr patch_join_cache;
     const Block header;
 
-    MergeTreeReadTaskInfo buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const;
+    /// `alter_conversions` are computed if null; `part_prewhere` replaces the PREWHERE of the pool if set.
+    MergeTreeReadTaskInfo buildReadTaskInfo(
+        const RangesInDataPart & part_with_ranges,
+        const Settings & settings,
+        AlterConversionsPtr alter_conversions = nullptr,
+        PartPrewherePtr part_prewhere = nullptr) const;
 
     /// Stage the columns cache write estimate of one part - the uncompressed size of the columns
     /// its readers can write to the cache (result, prewhere, mutation and patch-part columns),
@@ -199,6 +205,16 @@ private:
         MarkRangesPtr patch_maps_source;
         std::vector<MarkRangesPtr> actual_patch_maps;
     };
+
+    AlterConversionsPtr getAlterConversionsForPart(const DataPartPtr & data_part) const;
+
+    PartPrewherePtr makePartPrewhere(
+        PrewhereInfoPtr part_prewhere_info, Names part_column_names, IndexReadTasks part_index_read_tasks) const;
+    /// Reads the columns of the pool with the inputs of the rewritten PREWHERE instead of those of the query's PREWHERE.
+    PartPrewherePtr buildPartPrewhere(PartPrewhereRewriter && rewriter, IndexReadTasks part_index_read_tasks) const;
+    /// The PREWHERE of the parts where the virtual columns `columns` of text indexes are computed by their predicates.
+    PartPrewherePtr buildPartPrewhereWithTextIndexPredicates(const NameOrderedSet & columns) const;
+    void reportTextIndexPredicates(const IMergeTreeDataPartInfoForReader & part_info, const NameOrderedSet & columns) const;
 
     void recordDroppedRanges(const MergeTreeReadTaskInfo & info, MarkRanges cut, MarkRanges refined) const;
 

@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -196,6 +197,10 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
 {
     Readers new_readers;
 
+    auto reader_settings = extras.reader_settings;
+    if (read_info->part_prewhere)
+        reader_settings.string_value_filters = read_info->part_prewhere->string_value_filters;
+
     auto create_reader = [&](const NamesAndTypesList & columns_to_read, bool is_prewhere)
     {
         return createMergeTreeReader(
@@ -209,7 +214,7 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             extras.columns_cache,
             extras.mark_cache,
             is_prewhere ? nullptr : read_info->deserialization_prefixes_cache.get(),
-            extras.reader_settings,
+            reader_settings,
             extras.value_size_map,
             extras.profile_callback);
     };
@@ -409,12 +414,13 @@ void MergeTreeReadTask::initializeReadersChain(
     for (const auto & step : info->mutation_steps)
         all_prewhere_actions.steps.push_back(step);
 
-    for (const auto & step : prewhere_actions.steps)
+    for (const auto & step : info->part_prewhere ? info->part_prewhere->steps->steps : prewhere_actions.steps)
         all_prewhere_actions.steps.push_back(step);
 
+    /// The counters are per step of the query's PREWHERE, which the part's own steps do not match.
     readers_chain = createReadersChain(
         readers, all_prewhere_actions, read_steps_performance_counters,
-        collect_predicate_statistics);
+        collect_predicate_statistics && !info->part_prewhere);
 }
 
 UInt64 MergeTreeReadTask::estimateNumRows() const
