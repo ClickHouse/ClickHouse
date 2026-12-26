@@ -264,7 +264,7 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
-std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
+std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition, bool keep_version_0_lost_by_name)
 {
     const auto get_data_type = [&](const ASTPtr & type_ast)
     {
@@ -288,7 +288,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             /// A stored column has to spell its state version out in the metadata the same way
             /// `CREATE TABLE` does (see `InterpreterCreateQuery::getColumnType`): an unversioned
             /// name in stored metadata denotes the layout from before the function became versioned.
-            pinCurrentStateVersionToAggregateFunctions(command.data_type);
+            pinCurrentStateVersionToAggregateFunctions(command.data_type, keep_version_0_lost_by_name);
         }
         if (ast_col_decl.getDefaultExpression())
         {

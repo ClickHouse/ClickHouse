@@ -104,7 +104,8 @@ void setVersionToAggregateFunctions(DataTypePtr & type, bool if_empty, std::opti
 /// revision maps to, but only where that version is newer than the default the function would fall
 /// back to anyway, and never over an explicitly spelled version. The pin makes the version part of
 /// the persisted type name, so the column keeps its layout when a newer server changes the default.
-void pinCurrentStateVersionToAggregateFunctions(DataTypePtr & type);
+/// With `keep_version_0_lost_by_name`, a `SimpleAggregateFunction` over a version 0 its name cannot keep is left for the check to refuse.
+void pinCurrentStateVersionToAggregateFunctions(DataTypePtr & type, bool keep_version_0_lost_by_name);
 
 /// Checks type of any nested type is DataTypeAggregateFunction.
 bool hasAggregateFunctionType(const DataTypePtr & type);
