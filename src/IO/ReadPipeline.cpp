@@ -219,6 +219,15 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::build() const
     return impl;
 }
 
+bool ReadPipeline::usesReaderExecutorForObjectStorage(const ReadSettings & settings)
+{
+    /// The `threadpool` method adds async prefetch (`DiskObjectStorage::prepareRead`), which the executor does not implement.
+    return settings.reader_executor.enabled
+        && settings.remote_fs_settings.method == RemoteFSReadMethod::read
+        && !settings.read_through_distributed_cache
+        && !settings.remote_fs_settings.interruptible_reads;
+}
+
 std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() const
 {
     const auto & settings = source->read_settings;
