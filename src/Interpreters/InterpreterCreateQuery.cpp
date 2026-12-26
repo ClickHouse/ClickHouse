@@ -885,6 +885,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     DefaultExpressionsInfo default_expr_info;
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
     NamesAndTypesList column_names_and_types;
+    NameSet alias_columns;
 
     /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator.
     const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal();
@@ -923,6 +924,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
+        if (col_decl.default_specifier == ColumnDefaultSpecifier::Alias)
+            alias_columns.insert(col_decl.name);
     }
 
     Block defaults_sample_block;
@@ -938,7 +941,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         NameSet insert_time_default_columns;
         if (check_defaults_over_virtual_columns)
             insert_time_default_columns = default_expr_info.insert_time_default_columns;
-        defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
+        defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(
+            default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns, /* check_cycles = */ true, alias_columns);
     }
 
     bool skip_checks = !isFreshDefinition(mode);

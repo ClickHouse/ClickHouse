@@ -519,7 +519,9 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     {
         auto column_ttl_defaults = make_intrusive<ASTExpressionList>();
         column_ttl_defaults->children = expressions->column_ttl_defaults;
-        validateColumnsDefaultsAndGetSampleBlock(column_ttl_defaults, columns.getAll(), context);
+        /// Under their temporary names, the defaults are not the defaults of the columns: not checked for cycles.
+        validateColumnsDefaultsAndGetSampleBlock(
+            column_ttl_defaults, columns.getAll(), context, /* insert_time_default_columns = */ {}, /* check_cycles = */ false);
     }
 
     TTLTableDescription::getTTLForTableFromAST(expressions->table_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);

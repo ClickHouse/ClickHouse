@@ -58,6 +58,8 @@
 #include <Common/typeid_cast.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
@@ -1479,9 +1481,12 @@ void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_
     }
 }
 
+/// The dependencies of a default when the analyzer cannot bind it: every identifier named like a default, or like a subcolumn
+/// of one (`a.x` of `a`, when there is no column `a.x`).
 void collectAliasDependenciesFromAST(
     const ASTPtr & node,
     const NameSet & candidate_names,
+    const NameSet & column_names,
     NameSet & dependencies)
 {
     if (!node)
@@ -1489,7 +1494,7 @@ void collectAliasDependenciesFromAST(
 
     if (const auto * identifier = node->as<ASTIdentifier>())
     {
-        const auto & column_name = identifier->name();
+        auto column_name = Nested::tryGetColumnNameInStorage(identifier->name(), column_names).value_or(identifier->name());
         if (candidate_names.contains(column_name))
             dependencies.insert(column_name);
         return;
@@ -1497,7 +1502,128 @@ void collectAliasDependenciesFromAST(
 
     for (const auto & child : node->children)
         if (child)
-            collectAliasDependenciesFromAST(child, candidate_names, dependencies);
+            collectAliasDependenciesFromAST(child, candidate_names, column_names, dependencies);
+}
+
+/// For each default of `expression_list` (aliased by its column name), the columns of `candidate_names` that it reads, as the
+/// analyzer binds its identifiers: a local alias, a lambda parameter, a column or the column of a subcolumn, so `b.x` and
+/// `` `b.x` `` read `b`, and a name registered as the subcolumn of another column reads that column. The defaults are analysed
+/// together, as `validateDefaultsWithAnalyzer` analyses them (an alias of one default is seen by the others), but without their
+/// column names as aliases, so that a default reads the columns and not the expressions of the other defaults; and against the
+/// columns as the table registers them: the subcolumns of an ALIAS column are not registered (`ColumnsDescription::add`).
+/// Nothing is executed. Returns nullopt when the analyzer fails: for an error of the analysis of the defaults, which is reported
+/// after the cycle check, as for a structural read of a column whose type comes from its default when the defaults do not
+/// analyse (that type is then unknown).
+std::optional<std::unordered_map<String, NameSet>> tryCollectDefaultDependenciesWithAnalyzer(
+    const ASTExpressionList & expression_list,
+    const NameSet & candidate_names,
+    const NamesAndTypesList & all_columns,
+    const NameSet & alias_columns,
+    const ContextPtr & context)
+{
+    NameSet column_names;
+    std::unordered_map<String, DataTypePtr> column_types;
+    for (const auto & column : all_columns)
+    {
+        column_names.insert(column.name);
+        column_types.emplace(column.name, column.type);
+    }
+
+    /// A subcolumn that the table does not register, of an ALIAS column or a dynamic one (`j.x` of a JSON `j`), is read under
+    /// its full name (`AnalysisTableExpressionData::tryGetSubcolumnInfo`): it reads the column that this lookup found.
+    auto get_column_in_storage = [&](const String & name) -> String
+    {
+        if (column_names.contains(name))
+            return name;
+        for (auto [column, subcolumn] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (auto it = column_types.find(String(column)); it != column_types.end() && it->second->tryGetSubcolumnType(subcolumn))
+                return it->first;
+        return Nested::tryGetColumnNameInStorage(name, column_names).value_or(name);
+    };
+
+    /// The `_tmp_alter` copies of the typed defaults are left out: they hold the same expressions.
+    auto expressions = make_intrusive<ASTExpressionList>();
+    Names expression_columns;
+    for (const auto & child : expression_list.children)
+    {
+        if (!child || !column_names.contains(child->tryGetAlias()))
+            continue;
+        expression_columns.push_back(child->tryGetAlias());
+        expressions->children.push_back(child->clone());
+        expressions->children.back()->setAlias({});
+    }
+
+    try
+    {
+        ColumnsDescription columns;
+        for (const auto & column : all_columns)
+            columns.add(ColumnDescription(column.name, column.type), /* after_column = */ {}, /* first = */ false,
+                /* add_subcolumns = */ !alias_columns.contains(column.name));
+
+        auto execution_context = Context::createCopy(context);
+        execution_context->setAllowCompoundTableIdentifierQualification(false);
+
+        auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
+        auto table_expression = std::make_shared<TableNode>(storage, execution_context);
+        auto query_node = std::make_shared<QueryNode>(execution_context);
+        query_node->getProjectionNode() = buildQueryTree(expressions, execution_context);
+        query_node->getJoinTreeNode() = table_expression;
+        /// A matcher would read every column; it is rejected after the cycle check.
+        assertNoMatcherNodes(query_node->getProjectionNode(), "in column DEFAULT expression");
+
+        QueryTreeNodePtr query_tree = query_node;
+        QueryAnalyzer(/* only_analyze */ true).resolve(query_tree, nullptr, execution_context);
+
+        const auto & nodes = query_tree->as<QueryNode &>().getProjection().getNodes();
+        if (nodes.size() != expression_columns.size())
+            return std::nullopt;
+
+        std::unordered_map<String, NameSet> dependencies;
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            auto & expression_dependencies = dependencies[expression_columns[i]];
+            std::vector<const IQueryTreeNode *> stack{nodes[i].get()};
+            std::unordered_set<const IQueryTreeNode *> visited;
+            while (!stack.empty())
+            {
+                const auto * node = stack.back();
+                stack.pop_back();
+                if (!node || !visited.insert(node).second)
+                    continue;
+
+                if (const auto * column_node = node->as<ColumnNode>())
+                {
+                    /// A column of a lambda parameter has the lambda as its source.
+                    if (column_node->getColumnSourceOrNull() == table_expression)
+                    {
+                        auto column_name = get_column_in_storage(column_node->getColumn().getNameInStorage());
+                        if (candidate_names.contains(column_name))
+                            expression_dependencies.insert(column_name);
+                    }
+                    continue;
+                }
+
+                /// A `Nested` prefix `n` is read as `nested` of the members `n.*` (`tryResolveIdentifierAsNestedPrefix`, the only
+                /// `nested` node not built from the query), but a default is calculated from the members in the block, which do
+                /// not include those still to be calculated, so it reads no default through it.
+                if (const auto * function_node = node->as<FunctionNode>();
+                    function_node && function_node->getFunctionName() == "nested" && !function_node->hasOriginalAST())
+                    continue;
+
+                /// A folded constant still reads the columns of its expression (`toTypeName(b)`), as it did before.
+                if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+                    stack.push_back(constant_node->getSourceExpression().get());
+
+                for (const auto & child : node->getChildren())
+                    stack.push_back(child.get());
+            }
+        }
+        return dependencies;
+    }
+    catch (const Exception &)
+    {
+        return std::nullopt;
+    }
 }
 
 [[noreturn]] void throwDefaultCycleException(const Strings & cycle_path)
@@ -1522,12 +1648,20 @@ void collectAliasDependenciesFromAST(
  * The additional alias map is required because typed defaults are rewritten into temporary
  * aliases (e.g. `a_tmp_alter...`) before the analyzer runs, so we must consider every alias,
  * not only user-visible column names, to detect cycles that pass through those synthetic nodes.
+ * With `cycle_columns`, only a cycle through one of those columns is reported: a search starts
+ * from each of them and reports only a return to it.
+ * The edges are the columns that each default reads, as the analyzer binds them (`tryCollectDefaultDependenciesWithAnalyzer`),
+ * or, when it cannot, the identifiers named like a default.
  */
 void detectRecursiveDefaultCycles(
     const ASTPtr & expression_list,
-    const NameSet & default_column_names)
+    const NameSet & default_column_names,
+    const NamesAndTypesList & all_columns,
+    const NameSet & alias_columns,
+    const ContextPtr & context,
+    const NameSet * cycle_columns = nullptr)
 {
-    if (!expression_list || default_column_names.empty())
+    if (!expression_list)
         return;
 
     const auto * list_node = expression_list->as<ASTExpressionList>();
@@ -1554,6 +1688,18 @@ void detectRecursiveDefaultCycles(
         alias_to_expression.emplace(alias, child);
     }
 
+    auto dependencies = tryCollectDefaultDependenciesWithAnalyzer(*list_node, alias_names, all_columns, alias_columns, context);
+    if (!dependencies)
+    {
+        NameSet column_names;
+        for (const auto & column : all_columns)
+            column_names.insert(column.name);
+
+        dependencies.emplace();
+        for (const auto & [alias, expression] : alias_to_expression)
+            collectAliasDependenciesFromAST(expression, alias_names, column_names, (*dependencies)[alias]);
+    }
+
     enum class Color
     {
         White,
@@ -1567,6 +1713,8 @@ void detectRecursiveDefaultCycles(
     Strings dfs_stack;
     dfs_stack.reserve(alias_to_expression.size());
 
+    const String * target = nullptr;
+
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
         checkStackSize();
@@ -1576,6 +1724,9 @@ void detectRecursiveDefaultCycles(
             return;
         if (color == Color::Gray)
         {
+            if (target && vertex != *target)
+                return;
+
             auto it = std::find(dfs_stack.begin(), dfs_stack.end(), vertex);
             Strings cycle;
             if (it != dfs_stack.end())
@@ -1588,17 +1739,29 @@ void detectRecursiveDefaultCycles(
         color = Color::Gray;
         dfs_stack.push_back(vertex);
 
-        NameSet dependencies;
-        if (auto it = alias_to_expression.find(vertex); it != alias_to_expression.end())
+        if (auto it = dependencies->find(vertex); it != dependencies->end())
         {
-            collectAliasDependenciesFromAST(it->second, alias_names, dependencies);
-            for (const auto & dependency : dependencies)
+            for (const auto & dependency : it->second)
                 dfs(dependency);
         }
 
         dfs_stack.pop_back();
         color = Color::Black;
     };
+
+    if (cycle_columns)
+    {
+        for (const auto & column_name : *cycle_columns)
+        {
+            if (!alias_names.contains(column_name))
+                continue;
+
+            colors.clear();
+            target = &column_name;
+            dfs(column_name);
+        }
+        return;
+    }
 
     for (const auto & column_name : default_column_names)
     {
@@ -1664,7 +1827,7 @@ void assertInsertTimeDefaultsDoNotReferenceVirtuals(
     }
 }
 
-std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns, bool check_cycles, const NameSet & alias_columns)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1695,8 +1858,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
             default_column_names.insert(alias);
     }
 
-    detectRecursiveDefaultCycles(default_expr_list, default_column_names);
-
     ColumnsDescription fake_column_descriptions(all_columns);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
@@ -1707,19 +1868,47 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     QueryAnalyzer analyzer(/* only_analyze */ true);
 
     auto query_node = std::make_shared<QueryNode>(execution_context);
-    auto expression_list = buildQueryTree(default_expr_list, execution_context);
-
-    /// Fail fast before analyzer expands matchers into concrete columns.
-    assertNoMatcherNodes(expression_list, "in column DEFAULT expression");
-
-    query_node->getProjectionNode() = expression_list;
-    query_node->getJoinTreeNode() = fake_table_expression;
-
     QueryTreeNodePtr query_tree = query_node;
-    analyzer.resolve(query_tree, nullptr, execution_context);
+    try
+    {
+        auto expression_list = buildQueryTree(default_expr_list, execution_context);
+
+        /// Fail fast before analyzer expands matchers into concrete columns.
+        assertNoMatcherNodes(expression_list, "in column DEFAULT expression");
+
+        query_node->getProjectionNode() = expression_list;
+        query_node->getJoinTreeNode() = fake_table_expression;
+
+        analyzer.resolve(query_tree, nullptr, execution_context);
+    }
+    catch (...)
+    {
+        /// A cycle is reported first: it may be what the analysis failed on.
+        if (check_cycles)
+            detectRecursiveDefaultCycles(default_expr_list, default_column_names, all_columns, alias_columns, context);
+        throw;
+    }
 
     query_node = std::static_pointer_cast<QueryNode>(query_tree);
-    expression_list = query_node->getProjectionNode();
+    auto expression_list = query_node->getProjectionNode();
+
+    if (check_cycles)
+    {
+        /// The cycle check binds the defaults with the types that the analysis gave them: a column whose type comes from its
+        /// default has a placeholder type until then (`InterpreterCreateQuery::getColumnType`), and a structural read of it
+        /// (`d.1`) would not bind.
+        std::unordered_map<String, DataTypePtr> default_types;
+        for (const auto & column : query_node->getProjectionColumns())
+            default_types.emplace(column.name, column.type);
+
+        NamesAndTypesList typed_columns;
+        for (const auto & column : all_columns)
+        {
+            auto it = default_types.find(column.name);
+            typed_columns.emplace_back(column.name, it != default_types.end() ? it->second : column.type);
+        }
+        detectRecursiveDefaultCycles(default_expr_list, default_column_names, typed_columns, alias_columns, context);
+    }
 
     assertNoAggregateFunctionNodes(expression_list, "in column DEFAULT expression");
 
@@ -1768,7 +1957,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     return result_block;
 }
 
-std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns, bool check_cycles = true, const NameSet & alias_columns = {})
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1783,7 +1972,7 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default
 
     try
     {
-        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
+        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns, check_cycles, alias_columns);
     }
     catch (Exception & ex)
     {
@@ -1799,11 +1988,19 @@ void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList &
     validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/false, insert_time_default_columns);
 }
 
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
+Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns, bool check_cycles, const NameSet & alias_columns)
 {
-    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns);
+    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns, check_cycles, alias_columns);
     chassert(result.has_value());
     return std::move(*result);
+}
+
+void checkNoDefaultCyclesThrough(ASTPtr default_expr_list, const ColumnsDescription & all_columns, const NameSet & columns, ContextPtr context)
+{
+    NameSet alias_columns;
+    for (const auto & column : all_columns.getAliases())
+        alias_columns.insert(column.name);
+    detectRecursiveDefaultCycles(default_expr_list, /* default_column_names = */ {}, all_columns.getAll(), alias_columns, context, &columns);
 }
 
 bool prewhereSupportedColumnsContain(

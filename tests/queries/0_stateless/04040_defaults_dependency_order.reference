@@ -17,6 +17,3 @@ test_tuple_elem2
 (5,6)	(50,60)
 test_circ_regular
 test_circ_tuple
-2	(1,1)	(1,2)	(1,2)
-3	(1,1)	(1,1)	(1,2)
-4	(1,1)	(1,2)	(1,1)

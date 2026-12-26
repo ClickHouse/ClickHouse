@@ -412,7 +412,15 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
+/// check_cycles = false skips the `CYCLIC_ALIASES` check, for a list that is not the defaults of the table: those of an ALTER
+/// (a table may hold a cycle from before that check, and a later command may remove a default that a command sets;
+/// `checkNoDefaultCyclesThrough` checks the defaults after the query), or defaults under temporary names.
+/// alias_columns are the ALIAS columns of all_columns: the cycle check does not register their subcolumns, as the table does not.
+Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool check_cycles = true, const NameSet & alias_columns = {});
+
+/// Throws `CYCLIC_ALIASES` if the default of one of `columns` depends on itself through the defaults of
+/// `default_expr_list`, each aliased by its column name. Cycles through other columns only are not reported.
+void checkNoDefaultCyclesThrough(ASTPtr default_expr_list, const ColumnsDescription & all_columns, const NameSet & columns, ContextPtr context);
 
 /// Whether a PREWHERE contract (`IStorage::supportedPrewhereColumns`, a set of top-level names)
 /// admits `column_name`: directly, or - when `include_subcolumns` is set

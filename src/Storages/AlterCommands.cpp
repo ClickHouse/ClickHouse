@@ -2953,14 +2953,105 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    /// A replica replaying the `ALTER` of a Replicated database does not check the defaults for cycles: its initiator has
+    /// committed the query, maybe with a version that did not have the check.
+    const bool check_default_cycles = !isSecondaryDDLReplay(context);
+
+    /// A cycle through a default that the query sets is rejected. A cycle through stored defaults only is left alone: a table
+    /// may hold one from before that check, and the whole resulting metadata is analysed again without it (`validateCreateQuery`).
+    /// The cycles are those of the defaults after the query, not of `default_expr_list`: it keeps the defaults that a later
+    /// command of the query removes (`REMOVE DEFAULT`, a column dropped and added again).
+    const bool sets_defaults = std::ranges::any_of(*this, [](const AlterCommand & command)
+    {
+        return (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN) && command.default_expression;
+    });
+    auto check_resulting_default_cycles = [&]
+    {
+        if (!check_default_cycles || !sets_defaults)
+            return;
+
+        /// The defaults after the query, from the column commands applied as `apply` applies them (renames, a column dropped
+        /// and added again), to a copy of the columns. The commands get their own expressions: `apply` renames in place.
+        AlterCommands commands = *this;
+        for (auto & command : commands)
+        {
+            if (command.default_expression)
+                command.default_expression = command.default_expression->clone();
+            if (command.ttl)
+                command.ttl = command.ttl->clone();
+        }
+        commands.prepare(*metadata, share_nested);
+
+        StorageInMemoryMetadata resulting_metadata;
+        resulting_metadata.columns = metadata->columns;
+        /// The columns whose default the query sets, by their name after the query
+        NameSet columns_with_new_default;
+        for (const auto & command : commands)
+        {
+            if (command.ignore
+                || (command.type != AlterCommand::ADD_COLUMN && command.type != AlterCommand::DROP_COLUMN
+                    && command.type != AlterCommand::MODIFY_COLUMN && command.type != AlterCommand::RENAME_COLUMN))
+                continue;
+
+            /// The columns that the command gives a default are taken from what `apply` made, not from the command: an `ADD`
+            /// of a `Nested` column with `flatten_nested` adds its fields, an `ADD ... IF NOT EXISTS` may add nothing.
+            std::optional<ColumnsDescription> columns_before;
+            if (command.default_expression)
+                columns_before = resulting_metadata.columns;
+
+            command.apply(resulting_metadata, context, share_nested, &metadata->columns);
+            const auto & columns_after = resulting_metadata.columns;
+
+            if (command.type == AlterCommand::RENAME_COLUMN)
+            {
+                if (columns_with_new_default.erase(command.column_name))
+                    columns_with_new_default.insert(command.rename_to);
+                continue;
+            }
+
+            std::erase_if(columns_with_new_default, [&](const String & name) { return !columns_after.has(name); });
+
+            if (!columns_before)
+                continue;
+            for (const auto & column : columns_after)
+            {
+                const auto * column_before = columns_before->tryGet(column.name);
+                /// A `MODIFY` that sets the default the column already has sets it too.
+                if (!column_before || column_before->default_desc != column.default_desc
+                    || (command.type == AlterCommand::MODIFY_COLUMN && column.name == command.column_name))
+                    columns_with_new_default.insert(column.name);
+            }
+        }
+
+        auto resulting_defaults = make_intrusive<ASTExpressionList>();
+        for (const auto & column : resulting_metadata.columns)
+            if (column.default_desc.expression)
+                resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
+        /// The stored defaults among them are bound as stored definitions, as they are analysed above.
+        checkNoDefaultCyclesThrough(
+            resulting_defaults, resulting_metadata.columns, columns_with_new_default, createContextForStoredDefinition(context));
+    };
+
+    try
+    {
+        validateColumnsDefaultsAndGetSampleBlock(
+            default_expr_list, all_columns.getAll(), context, insert_time_default_columns, /* check_cycles = */ false);
+    }
+    catch (...)
+    {
+        /// A cycle is reported first: it may be what the analysis failed on.
+        check_resulting_default_cycles();
+        throw;
+    }
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
-    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
+    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
+    /// checked for cycles: the query does not change them.
     if (!stored_default_expr_list->children.empty())
     {
         auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns, /* check_cycles = */ false);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
@@ -2970,8 +3061,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     {
         auto background_context = Context::createCopy(context);
         background_context->setAnalyzingBackgroundExpressions(true);
-        validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
+        /// Under their temporary names, the defaults are not the defaults of the columns: not checked for cycles.
+        validateColumnsDefaultsAndGetSampleBlock(
+            background_default_expr_list, all_columns.getAll(), background_context, {}, /* check_cycles = */ false);
     }
+
+    /// It is checked last, as the analysis of the whole resulting metadata checked it before, so the other errors of the query
+    /// come first.
+    check_resulting_default_cycles();
 }
 
 bool AlterCommands::hasNonReplicatedAlterCommand() const
