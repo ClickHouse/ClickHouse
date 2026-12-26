@@ -67,8 +67,13 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     MutableColumns columns = header.cloneEmptyColumns(serializations);
 
     /// It is possible to display detailed diagnostics only if the last and next to last rows are still in the read buffer.
+    /// The first row has no previous row, so only its own start-of-buffer position has to match.
+    const bool has_previous_row = offset_of_prev_row != std::numeric_limits<size_t>::max();
+    const size_t expected_bytes_read_at_start_of_buffer = has_previous_row
+        ? bytes_read_at_start_of_buffer_on_prev_row
+        : bytes_read_at_start_of_buffer_on_current_row;
     size_t bytes_read_at_start_of_buffer = in->count() - in->offset();
-    if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_prev_row)
+    if (bytes_read_at_start_of_buffer != expected_bytes_read_at_start_of_buffer)
     {
         out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
         out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";

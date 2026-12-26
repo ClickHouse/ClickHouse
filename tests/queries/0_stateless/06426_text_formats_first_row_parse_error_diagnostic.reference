@@ -1,0 +1,21 @@
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+ERROR: There is no line feed. "2" found instead.
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+ERROR: There is no line feed. "2" found instead.
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+ERROR: Tab found where line feed is expected. It's like your file has more columns than expected.
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+ERROR: Tab found where line feed is expected. It's like your file has more columns than expected.
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+Column 1,   name: b, type: UInt64, parsed text: "2"
+ERROR: There is no delimiter after last field: expected "<LINE FEED>", got ",3<LINE FEED>   "
+Row 1:
+Column 0,   name: a, type: String, parsed text: "1"
+Row 2:
+Column 0,   name: a, type: String, parsed text: "2"
+ERROR: There is no line feed. "3" found instead.
