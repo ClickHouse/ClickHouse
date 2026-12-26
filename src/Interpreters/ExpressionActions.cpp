@@ -419,7 +419,7 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
     return lazy_executed_nodes.contains(node);
 }
 
-static bool hasLazilyExecutedNodesUsedOutside(
+static VectorWithMemoryTracking<const ActionsDAG::Node *> getLazilyExecutedNodesUsedOutside(
     const ActionsDAG::Node * argument,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
     const ActionsDAGReverseInfo & reverse_info)
@@ -430,9 +430,9 @@ static bool hasLazilyExecutedNodesUsedOutside(
     };
 
     if (!isLazilyExecuted(argument, lazy_executed_nodes))
-        return false;
+        return {};
     if (get_parents(argument).size() != 1)
-        return true;
+        return {argument};
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
     part.insert(argument);
@@ -447,12 +447,11 @@ static bool hasLazilyExecutedNodesUsedOutside(
                 nodes.push(child);
     }
 
+    VectorWithMemoryTracking<const ActionsDAG::Node *> res;
     for (const auto * node : part)
-        if (node != argument)
-            for (const auto * parent : get_parents(node))
-                if (!part.contains(parent))
-                    return true;
-    return false;
+        if (node != argument && std::ranges::any_of(get_parents(node), [&](const auto * parent) { return !part.contains(parent); }))
+            res.push_back(node);
+    return res;
 }
 
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
@@ -546,20 +545,41 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
     auto lazy_executed_nodes = find_lazy_executed_nodes();
 
     /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
-    /// is executed first again. This only shrinks the lazy set.
+    /// is executed first again.
     /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
-    bool order_restored = false;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<const ActionsDAG::Node *>> restored_shared_nodes;
     for (const auto & [node, _] : short_circuit_eager_arguments)
     {
-        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
+        auto shared_nodes = getLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info);
+        if (!shared_nodes.empty())
         {
             short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
-            order_restored = true;
+            restored_shared_nodes[node] = std::move(shared_nodes);
         }
     }
 
-    if (order_restored)
+    /// If all the shared nodes stay lazily executed after the restore (they are reached only through a lazily executed argument
+    /// of another short-circuit function), each use executes them again in either order, so the reorder is given back.
+    /// Giving it back can make a node lazy again for another restored function, so this repeats until nothing changes.
+    /// Example: `if(x, heavy(y), 0) AND z` with `y` used in a branch of another `if`.
+    bool order_changed = !restored_shared_nodes.empty();
+    while (order_changed)
+    {
         lazy_executed_nodes = find_lazy_executed_nodes();
+        order_changed = false;
+        for (auto it = restored_shared_nodes.begin(); it != restored_shared_nodes.end();)
+        {
+            const auto & [node, shared_nodes] = *it;
+            if (std::ranges::all_of(shared_nodes, [&](const auto * shared) { return isLazilyExecuted(shared, lazy_executed_nodes); }))
+            {
+                short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {short_circuit_eager_arguments.at(node)};
+                it = restored_shared_nodes.erase(it);
+                order_changed = true;
+            }
+            else
+                ++it;
+        }
+    }
 
     return lazy_executed_nodes;
 }
