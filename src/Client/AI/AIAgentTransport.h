@@ -108,7 +108,7 @@ public:
     static bool isModelUnavailableError(std::string_view error);
 
     /// The error of a provider without the stack trace at its end. The HTTP client that
-    /// ClickHouse gives to the AWS SDK reports a request that was not made - the host name of a
+    /// ClickHouse sends the requests to AWS with reports a request that was not made - the host name of a
     /// Region that does not exist is not resolved - as the message of its exception together
     /// with the stack trace, and the `bedrock` provider passes it on. Exposed for tests.
     static String withoutStackTrace(String error);

@@ -308,7 +308,7 @@ MetadataStorageFromPlainRewritableObjectStorage::readTombstoneMarkers(const Read
         catch (const S3Exception & e)
         {
             /// The removal has just been finished or rolled back by a concurrent transaction.
-            if (e.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY)
+            if (e.getS3ErrorCode() == S3::ErrorType::NO_SUCH_KEY)
                 continue;
             throw;
         }
@@ -865,7 +865,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                 catch (const S3Exception & e)
                 {
                     /// It is ok if a directory was removed just now.
-                    if (e.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY)
+                    if (e.getS3ErrorCode() == S3::ErrorType::NO_SUCH_KEY)
                         return;
                     throw;
                 }

@@ -27,56 +27,43 @@ namespace DB
 bool S3Exception::isRetryableError() const
 {
     /// Looks like these list is quite conservative, add more codes if you wish
-    static const UnorderedSetWithMemoryTracking<Aws::S3::S3Errors> unretryable_errors = {
-        Aws::S3::S3Errors::NO_SUCH_KEY,
-        Aws::S3::S3Errors::ACCESS_DENIED,
-        Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID,
-        Aws::S3::S3Errors::INVALID_SIGNATURE,
-        Aws::S3::S3Errors::NO_SUCH_UPLOAD,
-        Aws::S3::S3Errors::NO_SUCH_BUCKET,
-    };
-
-    return !unretryable_errors.contains(code);
+    switch (code)
+    {
+        case S3::ErrorType::NO_SUCH_KEY:
+        case S3::ErrorType::ACCESS_DENIED:
+        case S3::ErrorType::INVALID_ACCESS_KEY_ID:
+        case S3::ErrorType::INVALID_SIGNATURE:
+        case S3::ErrorType::NO_SUCH_UPLOAD:
+        case S3::ErrorType::NO_SUCH_BUCKET:
+            return false;
+        default:
+            return true;
+    }
 }
 
 bool S3Exception::isAccessTokenExpiredError() const
 {
-    return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
+    return code == S3::ErrorType::INVALID_ACCESS_KEY_ID || code == S3::ErrorType::ACCESS_DENIED || code == S3::ErrorType::INVALID_SIGNATURE || code == S3::ErrorType::UNKNOWN;
 }
 
-bool isSlowDownError(Aws::S3::S3Errors code)
+bool isSlowDownError(S3::ErrorType code)
 {
     switch (code)
     {
-        case Aws::S3::S3Errors::SLOW_DOWN:
-        case Aws::S3::S3Errors::THROTTLING:
-        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
+        case S3::ErrorType::SLOW_DOWN:
+        case S3::ErrorType::THROTTLING:
+        case S3::ErrorType::SERVICE_UNAVAILABLE:
             return true;
         default:
             return false;
     }
 }
 
-bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
+bool isTransientCompleteMultipartUploadError(const S3::Error & error)
 {
-    return error.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY
-        || error.GetExceptionName() == "InvalidPart"
-        || error.GetExceptionName() == "InvalidPartOrder";
-}
-
-namespace S3
-{
-
-Aws::Map<Aws::String, Aws::String> objectAttributesToAwsMap(const ObjectAttributes & attributes)
-{
-    return {attributes.begin(), attributes.end()};
-}
-
-ObjectAttributes objectAttributesFromAwsMap(const Aws::Map<Aws::String, Aws::String> & map)
-{
-    return {map.begin(), map.end()};
-}
-
+    return error.type == S3::ErrorType::NO_SUCH_KEY
+        || error.code == "InvalidPart"
+        || error.code == "InvalidPartOrder";
 }
 
 }

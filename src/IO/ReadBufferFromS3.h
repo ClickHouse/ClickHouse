@@ -13,8 +13,6 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
-#include <aws/s3/model/GetObjectResult.h>
-
 namespace DB
 {
 
@@ -127,7 +125,7 @@ private:
 
     size_t getObjectSizeFromS3() const;
 
-    Aws::S3::Model::GetObjectResult sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const;
+    S3::GetObjectResult sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const;
 
     ReadSettings read_settings;
 

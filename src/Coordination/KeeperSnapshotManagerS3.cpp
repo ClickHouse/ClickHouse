@@ -22,8 +22,6 @@
 #include <Interpreters/Context.h>
 #include <Common/Macros.h>
 
-#include <aws/s3/S3Errors.h>
-
 namespace DB
 {
 
@@ -126,7 +124,7 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
             /* request_throttler = */ {},
             new_uri.uri.getScheme());
 
-        client_configuration.endpointOverride = new_uri.endpoint;
+        client_configuration.endpoint_override = new_uri.endpoint;
 
         S3::ClientSettings client_settings{
             .use_virtual_addressing = new_uri.is_virtual_hosted_style,
@@ -266,12 +264,12 @@ void KeeperSnapshotManagerS3::uploadSnapshotImpl(const SnapshotFileInfo & snapsh
             try
             {
                 S3::DeleteObjectRequest delete_request;
-                delete_request.SetBucket(s3_client->uri.bucket);
-                delete_request.SetKey(lock_file);
-                auto delete_outcome = s3_client->client->DeleteObject(delete_request);
+                delete_request.bucket = s3_client->uri.bucket;
+                delete_request.key = lock_file;
+                auto delete_outcome = s3_client->client->deleteObject(delete_request);
 
-                if (!delete_outcome.IsSuccess())
-                    throw S3Exception(delete_outcome.GetError().GetMessage(), delete_outcome.GetError().GetErrorType());
+                if (!delete_outcome)
+                    throw S3Exception(delete_outcome.error().message, delete_outcome.error().type);
             }
             catch (...)
             {

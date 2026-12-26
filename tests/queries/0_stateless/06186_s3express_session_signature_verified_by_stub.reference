@@ -1,0 +1,14 @@
+-- an upload to a directory bucket, a read and a listing of it
+10	45
+10	45	1
+-- the sessions are revoked: a request that is rejected with 403 drops the session, and a new one is created
+10	45
+10	45
+-- what the stub has seen: the operations and what they were signed with, the reasons of the rejections
+CreateSession signed with the keys of the client
+GetObject signed with a session
+ListObjectsV2 signed with a session
+PutObject signed with a session
+rejected: an unknown or revoked session
+created a session: yes
+created a session after the revocation: yes

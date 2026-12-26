@@ -114,7 +114,7 @@ public:
         last_request_info.emplace();
         last_request_info->headers = request;
 
-        /// The parameters arrive form-encoded in the POST body, as the AWS SDK sends them.
+        /// The parameters arrive form-encoded in the POST body, as the Query protocol of AWS has them.
         Poco::URI form;
         form.setRawQuery(DB::readRequestBody(request));
         last_request_info->query_params = form.getQueryParameters();

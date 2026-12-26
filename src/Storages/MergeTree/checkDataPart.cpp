@@ -223,7 +223,7 @@ bool isObjectStorageNotFoundException(std::exception_ptr exception_ptr)
         /// Only the codes `unretryable_errors` (S3Common.cpp) actually classifies as
         /// non-retryable: `RESOURCE_NOT_FOUND` is retryable there and already gets the
         /// budget, and `NO_SUCH_BUCKET` is a whole-storage condition, not a per-object one.
-        return s3_exception.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY;
+        return s3_exception.getS3ErrorCode() == S3::ErrorType::NO_SUCH_KEY;
     }
 #endif
 #if USE_AZURE_BLOB_STORAGE

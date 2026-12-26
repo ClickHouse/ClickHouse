@@ -3,27 +3,15 @@
 
 #if USE_AWS_S3 && USE_AVRO
 
-#include <aws/core/auth/AWSCredentials.h>
-#include <aws/glue/model/Column.h>
-#include <aws/glue/model/Table.h>
-#include <aws/glue/model/TableInput.h>
+#include <Databases/DataLake/GlueClient.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <IO/AWS/Credentials.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
 
 #include <Common/SecretString.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
-
-namespace Aws::Glue
-{
-    class GlueClient;
-}
-
-namespace Aws::Auth
-{
-    class AWSCredentialsProvider;
-}
 
 namespace DataLake
 {
@@ -101,7 +89,7 @@ public:
         const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
 
     /// Converts top-level Iceberg fields to Glue columns with Hive types and `iceberg.field.*` parameters.
-    static Aws::Vector<Aws::Glue::Model::Column> glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);
+    static Glue::Columns glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);
 
     /// Selects the `schemas` entry referenced by `current-schema-id`, or the top-level v1 `schema` when there is no `schemas`.
     static Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata_object);
@@ -109,8 +97,8 @@ public:
 private:
     /// Updates `metadata_location` and columns while preserving the rest of the Glue table `existing`.
     /// Columns are rebuilt from `new_schema` if given, otherwise from the current schema of `new_metadata`.
-    static Aws::Glue::Model::TableInput buildUpdatedTableInput(
-        const Aws::Glue::Model::Table & existing,
+    static Glue::TableInput buildUpdatedTableInput(
+        const Glue::Table & existing,
         const String & new_metadata_path,
         const Poco::JSON::Object::Ptr & new_schema,
         const Poco::JSON::Object::Ptr & new_metadata);
@@ -125,9 +113,9 @@ private:
         const Poco::JSON::Object::Ptr & new_schema,
         const Poco::JSON::Object::Ptr & new_metadata) const;
 
-    std::unique_ptr<Aws::Glue::GlueClient> glue_client;
+    std::unique_ptr<Glue::Client> glue_client;
     const LoggerPtr log;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+    DB::AWS::CredentialsProviderPtr credentials_provider;
     std::string region;
     CatalogSettings settings;
     DB::SecretString table_engine_definition;

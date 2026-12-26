@@ -21,7 +21,6 @@
 #include <IO/S3/URI.h>
 #include <IO/S3AuthSettings.h>
 #include <IO/S3RequestSettings.h>
-#include <aws/core/auth/AWSCredentials.h>
 #endif
 
 #include <Poco/String.h>
@@ -152,7 +151,7 @@ std::unique_ptr<ReadBuffer> openS3Source(const String & location, const ContextP
         /*opt_disk_name=*/{},
         /*request_throttler=*/{},
         uri.uri.getScheme());
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     S3::ClientSettings client_settings{
         .use_virtual_addressing = uri.is_virtual_hosted_style,
