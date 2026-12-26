@@ -10,6 +10,9 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
+#include <Common/ProfileEvents.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -36,11 +39,19 @@
 #include <utility>
 #include <vector>
 
+namespace ProfileEvents
+{
+    extern const Event CascadesPlansPinned;
+    extern const Event CascadesPlansNotPinned;
+    extern const Event CascadesImportedStatisticsApplied;
+}
+
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INVALID_SETTING_VALUE;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
@@ -153,6 +164,16 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
 {
     memo.setContext(buildContext(getQueryContextOrThrow(), optimization_settings));
 
+    const auto & query_parameters = getQueryContextOrThrow()->getQueryParameters();
+    if (auto it = query_parameters.find(CascadesParams::STATISTICS); it != query_parameters.end())
+    {
+        const auto scope = query_parameters.find(CascadesParams::STATISTICS_SCOPE);
+        imported_statistics = parseImportedStatistics(it->second);
+        imported_statistics->only_leaves = scope != query_parameters.end() && importsOnlyLeaves(scope->second);
+        group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
+        statistics_derivation.setImportedStatistics(*imported_statistics, *group_identities);
+    }
+
     addRule(createJoinCommutativity());
     addRule(createHashJoinImplementation());
     addRule(createDefaultImplementation());
@@ -242,6 +263,9 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
     /// Set statistics on the group (shared by all expressions in the group)
     auto group = memo.getGroup(group_id);
     group->statistics = std::move(prepopulated_statistics);
+    /// A read and a filter over a read get their statistics here, before any derivation, so the import applies
+    /// here too.
+    statistics_derivation.tryImportStatistics(group_id, /*from_storage=*/ group->statistics.has_value() || node.children.empty());
 
     return {group_id, {}};
 }
@@ -364,6 +388,11 @@ void CascadesOptimizer::optimize()
             memo.getGroupCount(), tasks.size(), tasks.top()->describe());
 
     auto best_plan = buildBestPlan(root_group_id, root_required_properties);
+    if (imported_statistics)
+    {
+        ProfileEvents::increment(ProfileEvents::CascadesImportedStatisticsApplied, statistics_derivation.getImportedGroups().size());
+        LOG_DEBUG(log, "Imported statistics for {} of {} memo groups", statistics_derivation.getImportedGroups().size(), memo.getGroupCount());
+    }
 
     LOG_TEST(log, "Optimized plan:\n{}", dumpQueryPlanShort(*best_plan));
 
@@ -437,17 +466,95 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
     /// can still be reused in an independent sibling branch.
     UnorderedSetWithMemoryTracking<GroupExpression *> active_path;
 
-    /// Select the cheapest implementation of a group that is not on the current path.
-    auto select_best = [&](GroupId group_id, const ExpressionProperties & props) -> GroupExpressionPtr
+    /// Pins and the choices report (`PlanChoices.h`). Without them nothing below is computed.
+    const auto query_context = getQueryContextOrThrow();
+    const auto & query_parameters = query_context->getQueryParameters();
+    const UInt64 report_level = optimization_settings.cascades_choices_report ? optimization_settings.cascades_choices_level : 0;
+    const bool has_pins_parameter = query_parameters.contains(CascadesParams::CHOOSE);
+    const DecisionKey root_key{subtree_root_group_id, required_properties};
+    std::optional<DecisionLabels> labels;
+    Fingerprints * fingerprints = nullptr;
+    String plan_fingerprint;
+    std::optional<PlanPins> pins;
+    if (report_level > 0 || has_pins_parameter)
     {
-        auto group = memo.getGroup(group_id);
-        auto best = group->getBestImplementation(props, cost_config, active_path).expression;
-        if (!best)
+        labels.emplace(memo, root_key);
+        if (!group_identities)
+            group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
+        fingerprints = &*group_identities;
+        plan_fingerprint = fingerprints->ofPlan(subtree_root_group_id);
+    }
+    if (has_pins_parameter)
+    {
+        pins = parsePlanPins(query_parameters.at(CascadesParams::CHOOSE), memo, *labels, *fingerprints, plan_fingerprint);
+        if (pins)
+        {
+            ProfileEvents::increment(ProfileEvents::CascadesPlansPinned);
+            LOG_DEBUG(log, "Cascades plan with the fingerprint {} has {} pins", plan_fingerprint, pins->alternative_of_key.size());
+        }
+        else
+        {
+            ProfileEvents::increment(ProfileEvents::CascadesPlansNotPinned);
+            LOG_DEBUG(log, "Cascades plan with the fingerprint {} has no pins in the pins parameter", plan_fingerprint);
+        }
+    }
+    const bool pins_active = pins.has_value();
+    /// With the pins parameter, the trace log has the close calls of every plan of the query, also of the plans that
+    /// `EXPLAIN cascades_choices` does not show (an `IN` subquery): their labels are needed to pin them.
+    const bool log_close_calls = has_pins_parameter
+        && ((currentThreadHasGroup() && currentThreadLogsLevel() >= LogsLevel::trace) || log->is(Poco::Message::PRIO_TRACE));
+    const bool record_nodes = report_level > 0 || log_close_calls;
+    VectorWithMemoryTracking<ExtractedNode> extracted_nodes;
+
+    auto label_of = [&](const DecisionKey & key)
+    {
+        auto label = labels ? labels->find(key) : std::nullopt;
+        return label ? DecisionLabels::format(*label, fingerprints->ofKey(key))
+                     : fmt::format("group #{} {}", key.group_id, key.required_properties.dump());
+    };
+
+    /// Select the pinned alternative of a key, or the cheapest implementation that is not on the current path.
+    /// Returns null when there is none, so that the root and the children can report it differently.
+    auto select = [&](const DecisionKey & key) -> std::pair<GroupExpressionPtr, bool>
+    {
+        if (pins_active)
+        {
+            auto it = pins->alternative_of_key.find(key);
+            if (it != pins->alternative_of_key.end())
+            {
+                if (active_path.contains(it->second.get()))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The pins form a cycle: the pinned alternative '{}' of {} is already on the plan above it",
+                        getChoiceName(*it->second), label_of(key));
+                if (pins->used_keys.insert(key).second)
+                {
+                    const auto best = memo.getGroup(key.group_id)->getBestImplementation(key.required_properties, cost_config, active_path);
+                    LOG_DEBUG(log, "Pin {}: '{}', the search chose '{}'", pins->label_of_key.at(key), getChoiceName(*it->second),
+                        best.expression ? getChoiceName(*best.expression) : String("nothing"));
+                }
+                return {it->second, true};
+            }
+        }
+        return {memo.getGroup(key.group_id)->getBestImplementation(key.required_properties, cost_config, active_path).expression, false};
+    };
+
+    /// Select the implementation of an input.
+    auto select_best = [&](GroupId group_id, const ExpressionProperties & props) -> std::pair<GroupExpressionPtr, bool>
+    {
+        auto selected = select(DecisionKey{group_id, props});
+        if (!selected.first)
+        {
+            if (pins_active)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The pinned plan cannot be completed: {} has no implementation that is not already on the plan above it",
+                    label_of(DecisionKey{group_id, props}));
+            auto group = memo.getGroup(group_id);
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cascades optimizer: no acyclic implementation found for group #{} satisfying required properties {}.\n"
                 "Group state:\n{}",
                 group_id, props.dump(), group->dump(cost_config));
-        return best;
+        }
+        return selected;
     };
 
     /// DFS stack frame - one per expression (leaf, single-input, or multi-input).
@@ -458,18 +565,23 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
         size_t next_child = 0;
         QueryPlanPtrs child_plans;
         bool on_active_path = false;  /// whether this frame's expression was added to `active_path`
+        Float64 inputs_cost = 0;      /// The sum of the subtree costs of the selected inputs.
+        size_t extracted_node = 0;    /// The position in `extracted_nodes` when the report is built.
     };
 
     VectorWithMemoryTracking<Frame> stack;
     QueryPlanPtr result;
 
     /// Push a frame for `expression`, recording it on the active path if it is single-input.
-    auto push_frame = [&](GroupId group_id, GroupExpressionPtr expression)
+    auto push_frame = [&](GroupId group_id, const ExpressionProperties & props, GroupExpressionPtr expression, bool pinned)
     {
         const bool on_active_path = expression->inputs.size() == 1;
         if (on_active_path)
             active_path.insert(expression.get());
-        stack.push_back({group_id, std::move(expression), 0, {}, on_active_path});
+        if (record_nodes)
+            extracted_nodes.push_back({stack.size(), DecisionKey{group_id, props}, expression, pinned, 0});
+        const size_t extracted_node = record_nodes ? extracted_nodes.size() - 1 : 0;
+        stack.push_back({group_id, std::move(expression), 0, {}, on_active_path, 0, extracted_node});
     };
 
     /// No implementation at the root means no distributable plan exists for this query
@@ -477,15 +589,14 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
     /// Deeper selection failures stay logical errors: a recorded best implementation
     /// guarantees its inputs are satisfiable.
     {
-        auto root_group = memo.getGroup(subtree_root_group_id);
-        auto root_best = root_group->getBestImplementation(required_properties, cost_config, active_path).expression;
+        auto [root_best, pinned] = select(root_key);
         if (!root_best)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "make_distributed_plan cannot distribute this query: no plan satisfies {} at the root. "
                 "The distributed Cascades optimizer is experimental; disable enable_cascades_optimizer "
                 "or simplify the query.",
                 required_properties.dump());
-        push_frame(subtree_root_group_id, std::move(root_best));
+        push_frame(subtree_root_group_id, required_properties, std::move(root_best), pinned);
     }
 
     while (!stack.empty())
@@ -497,8 +608,8 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
         {
             const auto & input = frame.expression->inputs[frame.next_child];
             ++frame.next_child;
-            auto child = select_best(input.group_id, input.required_properties);
-            push_frame(input.group_id, std::move(child));
+            auto [child, pinned] = select_best(input.group_id, input.required_properties);
+            push_frame(input.group_id, input.required_properties, std::move(child), pinned);
             continue;
         }
 
@@ -524,9 +635,19 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
             result->unitePlans(std::move(step), std::move(frame.child_plans));
         }
 
+        /// The search costed this expression with the inputs it chose. With pins the inputs can be others, so the
+        /// subtree cost is the expression's own cost plus the costs of the inputs selected here. The own cost of
+        /// some operators depends on the physical rows of the input (a sorted gather, a partial top-N); it keeps
+        /// the value of the input the search chose.
+        const Float64 subtree_cost = pins_active
+            ? frame.expression->cost->cost.total(cost_config) + frame.inputs_cost
+            : frame.expression->cost->subtree_cost.total(cost_config);
+        if (record_nodes)
+            extracted_nodes[frame.extracted_node].subtree_cost = subtree_cost;
+
         result->getRootNode()->cost_estimation = CostEstimationInfo
             {
-                .cost = frame.expression->cost->subtree_cost.total(cost_config),
+                .cost = subtree_cost,
                 .rows = memo.getGroup(frame.group_id)->statistics->estimated_row_count
             };
         addLocalTopNLimitAbovePartialSort(*result);
@@ -538,7 +659,42 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, con
         stack.pop_back();
 
         if (!stack.empty())
+        {
             stack.back().child_plans.push_back(std::move(result));
+            stack.back().inputs_cost += subtree_cost;
+        }
+    }
+
+    if (pins_active)
+        for (const auto & [key, alternative] : pins->alternative_of_key)
+            if (!pins->used_keys.contains(key))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The pin of {} ('{}') was not used: the pinned plan does not reach this key", pins->label_of_key.at(key),
+                    getChoiceName(*alternative));
+
+    if (log_close_calls)
+    {
+        String close_calls = formatCloseCalls(memo, cost_config, *labels, *fingerprints, extracted_nodes);
+        while (!close_calls.empty() && close_calls.back() == '\n')
+            close_calls.pop_back();
+        LOG_TRACE(log, "Cascades plan with the fingerprint {}, planned for {} nodes, close calls:\n{}", plan_fingerprint,
+            memo.getContext().cluster_node_count, close_calls.empty() ? String("none") : close_calls);
+    }
+
+    if (report_level > 0)
+    {
+        auto & report = *optimization_settings.cascades_choices_report;
+        ++report.plans;
+        const String plan_label = fmt::format("P{}.{}", report.plans, plan_fingerprint);
+        if (!report.text.empty())
+            report.text += "\n";
+        if (report_level >= 3)
+        {
+            report.text += formatStatisticsBundle(
+                memo, *fingerprints, plan_label, memo.getContext().cluster_node_count, cost_config, statistics_derivation.getImportedGroups());
+        }
+        else
+            report.text += formatChoicesReport(memo, cost_config, *labels, *fingerprints, extracted_nodes, plan_label, pins, report_level);
     }
 
     return result;

@@ -25,17 +25,39 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
+#include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/logger_useful.h>
+#include <Poco/JSON/Array.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Common/StringUtils.h>
 #include <Common/typeid_cast.h>
 #include <base/defines.h>
 
+#include <ranges>
+#include <fmt/ranges.h>
+
+namespace ProfileEvents
+{
+    extern const Event PrewhereOrderPinsApplied;
+    extern const Event PrewhereOrderPinsNotApplied;
+}
+
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 namespace Setting
 {
     extern const SettingsBool move_all_conditions_to_prewhere;
@@ -157,6 +179,67 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 
 }
 
+/// The column name of a condition with the ids of the runtime filters removed, `__applyFilter(_runtime_filter_, l_suppkey)`.
+/// The id is a hash of the join that builds the filter, so it changes when a pinned join order changes the joins, while
+/// the filter of the read still filters the same column.
+static String withoutRuntimeFilterIds(String name)
+{
+    static constexpr std::string_view runtime_filter_prefix = "_runtime_filter_";
+    for (size_t pos = name.find(runtime_filter_prefix); pos != String::npos; pos = name.find(runtime_filter_prefix, pos + 1))
+    {
+        const size_t digits = pos + runtime_filter_prefix.size();
+        size_t digits_end = digits;
+        while (digits_end < name.size() && isNumericASCII(name[digits_end]))
+            ++digits_end;
+        name.erase(digits, digits_end - digits);
+    }
+    return name;
+}
+
+/// The orders of `_internal_prewhere_order` for the table. Each line of the value is `[{"table": "db.t", "prewhere":
+/// ["<condition>", ...]}, ...]`, or a line of the bundle of `EXPLAIN cascades_choices = 3`, which has such an array in
+/// `prewhere_orders`. A condition is named as in the PREWHERE expression of `EXPLAIN`.
+static VectorWithMemoryTracking<VectorWithMemoryTracking<String>> parsePinnedPrewhereOrders(const String & value, const String & table)
+{
+    VectorWithMemoryTracking<VectorWithMemoryTracking<String>> result;
+    auto add_orders = [&](const Poco::JSON::Array::Ptr & entries)
+    {
+        for (size_t i = 0; entries && i < entries->size(); ++i)
+        {
+            auto entry = entries->getObject(static_cast<unsigned>(i));
+            if (!entry || entry->getValue<String>("table") != table)
+                continue;
+            auto conditions = entry->getArray("prewhere");
+            auto & order = result.emplace_back();
+            for (size_t j = 0; conditions && j < conditions->size(); ++j)
+                order.push_back(conditions->getElement<String>(static_cast<unsigned>(j)));
+        }
+    };
+    try
+    {
+        std::string_view rest = value;
+        while (!rest.empty())
+        {
+            const size_t end = rest.find('\n');
+            const std::string_view line = rest.substr(0, end);
+            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+            if (line.find_first_not_of(" \t\r") == std::string_view::npos)
+                continue;
+            Poco::JSON::Parser parser;
+            const auto parsed = parser.parse(String(line));
+            if (parsed.type() == typeid(Poco::JSON::Array::Ptr))
+                add_orders(parsed.extract<Poco::JSON::Array::Ptr>());
+            else
+                add_orders(parsed.extract<Poco::JSON::Object::Ptr>()->getArray("prewhere_orders"));
+        }
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the query parameter `{}`: {}", CascadesParams::PREWHERE_ORDER, e.displayText());
+    }
+    return result;
+}
+
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes_,
     const StorageSnapshotPtr & storage_snapshot,
@@ -173,6 +256,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , sorting_key_names{getSortingKeyNamesSafeBeforeFinal(storage_snapshot)}
     , primary_key_names_positions(fillNamesPositions(storage_snapshot->metadata->getPrimaryKey().column_names))
     , storage_metadata(storage_snapshot->metadata)
+    , table_name(storage_snapshot->storage.getStorageID().getFullTableName())
     , log{log_}
     , column_sizes{std::move(column_sizes_)}
 {
@@ -254,6 +338,10 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
+
+    const auto & query_parameters = context->getQueryParameters();
+    if (auto it = query_parameters.find(CascadesParams::PREWHERE_ORDER); it != query_parameters.end())
+        where_optimizer_context.pinned_prewhere_orders = parsePinnedPrewhereOrders(it->second, table_name);
 
     const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
     /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
@@ -947,10 +1035,143 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     return res;
 }
 
+String MergeTreeWhereOptimizer::conditionName(const Condition & condition)
+{
+    return condition.nodes.front().getColumnName();
+}
+
+bool MergeTreeWhereOptimizer::isPinnedName(const String & pinned, const String & column_name, bool ignore_runtime_filter_ids)
+{
+    return ignore_runtime_filter_ids ? withoutRuntimeFilterIds(pinned) == withoutRuntimeFilterIds(column_name) : pinned == column_name;
+}
+
+std::optional<MergeTreeWhereOptimizer::ConditionIterators> MergeTreeWhereOptimizer::findPinnedConditions(
+    Conditions & conditions, const VectorWithMemoryTracking<String> & order, bool ignore_runtime_filter_ids)
+{
+    /// Without the ids, two runtime filters of a read on the same column have the same name: the k-th use of a name is
+    /// the k-th condition with this name.
+    UnorderedMapWithMemoryTracking<String, size_t> uses_of_name;
+    ConditionIterators result;
+    for (const auto & name : order)
+    {
+        size_t skip = uses_of_name[ignore_runtime_filter_ids ? withoutRuntimeFilterIds(name) : name]++;
+        auto it = std::ranges::find_if(conditions, [&](const Condition & condition)
+        {
+            for (const auto & node : condition.nodes)
+            {
+                if (!isPinnedName(name, node.getColumnName(), ignore_runtime_filter_ids))
+                    continue;
+                if (skip == 0)
+                    return true;
+                --skip;
+            }
+            return false;
+        });
+        if (it == conditions.end())
+            return std::nullopt;
+        /// The conditions on the same columns are one condition with several names.
+        if (std::ranges::find(result, it) == result.end())
+            result.push_back(it);
+    }
+    return result;
+}
+
+void MergeTreeWhereOptimizer::checkPinnedPrewhereOrder(
+    const Conditions & conditions, const ConditionIterators & moved, const VectorWithMemoryTracking<String> & order,
+    bool ignore_runtime_filter_ids, const WhereOptimizerContext & where_optimizer_context) const
+{
+    size_t name_index = 0;
+    for (size_t position = 0; position < moved.size(); ++position)
+    {
+        const auto & condition = *moved[position];
+        auto fail = [&](std::string_view reason)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot move `{}` of {} to PREWHERE in the order of `{}`: {}",
+                conditionName(condition), table_name, CascadesParams::PREWHERE_ORDER, reason);
+        };
+        /// Conditions on the same columns are one step of PREWHERE in the order of the query, so the order must name
+        /// each of them, together and in this order; otherwise PREWHERE would not have the order of the pin.
+        for (const auto & node : condition.nodes)
+        {
+            if (name_index >= order.size() || !isPinnedName(order[name_index], node.getColumnName(), ignore_runtime_filter_ids))
+                fail(fmt::format("the conditions on the same columns are one step of PREWHERE; name all of them together, in this "
+                    "order: {}", fmt::join(condition.nodes | std::views::transform([](const auto & group_node) { return group_node.getColumnName(); }), ", ")));
+            ++name_index;
+        }
+        if (!condition.viable)
+            fail("the condition cannot be in PREWHERE");
+        if (condition.must_be_first_in_prewhere
+            && (position != 0 || where_optimizer_context.has_existing_prewhere || moved[0] != conditions.begin()))
+            fail("the condition must be the first condition of the query and of PREWHERE");
+        if (condition.must_follow_preceding_conditions)
+            for (auto it = conditions.begin(); it != moved[position]; ++it)
+                if (std::ranges::find(moved.begin(), moved.begin() + position, it) == moved.begin() + position)
+                    fail(fmt::format("the condition can throw, so it must follow `{}`, which is before it in the query", conditionName(*it)));
+    }
+}
+
+std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::tryApplyPinnedPrewhereOrder(
+    Conditions & conditions, const WhereOptimizerContext & where_optimizer_context) const
+{
+    if (where_optimizer_context.pinned_prewhere_orders.empty())
+        return {};
+
+    /// Two reads of a table can have orders: a read takes the longest order whose conditions all are its conditions.
+    /// The names are compared as they are first. Only when no order matches, they are compared without the ids of the
+    /// runtime filters, as after a change of the join order. Otherwise the filters of two reads on the same column would
+    /// look the same, and a read could take the order of the other read.
+    VectorWithMemoryTracking<std::pair<ConditionIterators, const VectorWithMemoryTracking<String> *>> candidates;
+    bool ignore_runtime_filter_ids = false;
+    for (bool ignore_ids : {false, true})
+    {
+        ignore_runtime_filter_ids = ignore_ids;
+        for (const auto & order : where_optimizer_context.pinned_prewhere_orders)
+            if (auto candidate = findPinnedConditions(conditions, order, ignore_ids); candidate && !candidate->empty())
+                candidates.emplace_back(std::move(*candidate), &order);
+        if (!candidates.empty())
+            break;
+    }
+    std::optional<ConditionIterators> moved;
+    const VectorWithMemoryTracking<String> * moved_order = nullptr;
+    /// In names, not in conditions: several names can be one condition on the same columns.
+    size_t longest = 0;
+    for (const auto & candidate : candidates)
+        longest = std::max(longest, candidate.second->size());
+    for (auto & [candidate, candidate_order] : candidates)
+    {
+        if (candidate_order->size() != longest)
+            continue;
+        if (moved && candidate != *moved)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot choose the PREWHERE order of {} in `{}`: two different orders of the same length match its conditions",
+                table_name, CascadesParams::PREWHERE_ORDER);
+        moved = std::move(candidate);
+        moved_order = candidate_order;
+    }
+    if (!moved)
+    {
+        ProfileEvents::increment(ProfileEvents::PrewhereOrderPinsNotApplied);
+        LOG_WARNING(log, "No order of `{}` for {} names only conditions of this read, so the optimizer chooses its PREWHERE",
+            CascadesParams::PREWHERE_ORDER, table_name);
+        return {};
+    }
+    checkPinnedPrewhereOrder(conditions, *moved, *moved_order, ignore_runtime_filter_ids, where_optimizer_context);
+
+    OptimizeResult result;
+    for (auto it : *moved)
+        result.prewhere_conditions.splice(result.prewhere_conditions.end(), conditions, it);
+    result.where_conditions = std::move(conditions);
+    ProfileEvents::increment(ProfileEvents::PrewhereOrderPinsApplied);
+    LOG_DEBUG(log, "PREWHERE of {} from `{}`: {} conditions", table_name, CascadesParams::PREWHERE_ORDER, result.prewhere_conditions.size());
+    return result;
+}
+
 std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::optimizeImpl(const RPNBuilderTreeNode & node,
     const WhereOptimizerContext & where_optimizer_context) const
 {
     Conditions where_conditions = analyze(node, where_optimizer_context);
+    if (auto pinned = tryApplyPinnedPrewhereOrder(where_conditions, where_optimizer_context))
+        return pinned;
     Conditions prewhere_conditions;
 
     UInt64 total_size_of_moved_conditions = 0;

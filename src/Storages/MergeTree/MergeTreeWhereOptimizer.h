@@ -2,6 +2,7 @@
 
 #include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -170,6 +171,9 @@ private:
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+        /// From `_internal_prewhere_order`: for this table, lists of the conditions to move to PREWHERE, in this order,
+        /// named by their column names.
+        VectorWithMemoryTracking<VectorWithMemoryTracking<String>> pinned_prewhere_orders;
     };
 
     struct OptimizeResult
@@ -177,6 +181,22 @@ private:
         Conditions where_conditions;
         Conditions prewhere_conditions;
     };
+
+    /// The conditions of the longest pinned order whose conditions all are in `conditions`, moved to PREWHERE in that order.
+    [[nodiscard]] std::optional<OptimizeResult> tryApplyPinnedPrewhereOrder(Conditions & conditions, const WhereOptimizerContext & where_optimizer_context) const;
+    /// Throws when the pinned order moves a condition where the optimizer never would: one that cannot be in PREWHERE, or
+    /// one before a condition that it must follow; or when the order cannot be applied as written: it splits or reorders
+    /// conditions on the same columns, which are one step of PREWHERE.
+    using ConditionIterators = VectorWithMemoryTracking<Conditions::iterator>;
+    void checkPinnedPrewhereOrder(
+        const Conditions & conditions, const ConditionIterators & moved, const VectorWithMemoryTracking<String> & order,
+        bool ignore_runtime_filter_ids, const WhereOptimizerContext & where_optimizer_context) const;
+    /// The conditions of the names of the order, in its order; null when a name is not a condition of the read.
+    static std::optional<ConditionIterators> findPinnedConditions(
+        Conditions & conditions, const VectorWithMemoryTracking<String> & order, bool ignore_runtime_filter_ids);
+    /// Whether a name of a pinned order names the condition with this column name.
+    static bool isPinnedName(const String & pinned, const String & column_name, bool ignore_runtime_filter_ids);
+    static String conditionName(const Condition & condition);
 
     [[nodiscard]] std::optional<OptimizeResult> optimizeImpl(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
 
@@ -224,6 +244,8 @@ private:
     const NameSet sorting_key_names;
     const NameToIndexMap primary_key_names_positions;
     StorageMetadataPtr storage_metadata;
+    /// `database.table`, to find the pinned PREWHERE orders of this table.
+    String table_name;
     LoggerPtr log;
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes;
     UInt64 total_size_of_queried_columns = 0;

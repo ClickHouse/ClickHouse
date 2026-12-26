@@ -32,6 +32,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderPinned.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
@@ -1219,6 +1220,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     QueryGraph query_graph;
     query_graph.relation_stats = std::move(query_graph_builder.relation_stats);
+    nameRelations(query_graph.relation_stats, query_graph_builder.inputs);
+    const auto relation_hashes = relationContentHashes(query_graph_builder.inputs, query_graph_builder.context->optimization_settings);
+    applyImportedRelationStatistics(query_graph, relation_hashes);
     query_graph.edges = std::move(query_graph_builder.join_edges);
     query_graph.edge_conflict_ops = std::move(query_graph_builder.join_edge_ops);
     BitSet null_supplying_relations;
@@ -1272,7 +1276,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats,
-            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key};
+            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key,
+            .content_hash = i < relation_hashes.size() ? relation_hashes[i] : 0};
 
         if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);

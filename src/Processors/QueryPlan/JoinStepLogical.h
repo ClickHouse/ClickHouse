@@ -205,6 +205,9 @@ public:
         return {std::cref(left_relation.name), std::cref(right_relation.name)};
     }
 
+    [[nodiscard]] const RelationEstimateInfo & getLeftRelation() const { return left_relation; }
+    [[nodiscard]] const RelationEstimateInfo & getRightRelation() const { return right_relation; }
+
     [[nodiscard]] String getReadableRelationName() const;
 
     [[nodiscard]] ActionsDAG::NodeRawConstPtrs getActionsAfterJoin() const { return actions_after_join; }

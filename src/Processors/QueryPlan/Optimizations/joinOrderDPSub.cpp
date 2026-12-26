@@ -111,12 +111,19 @@ bool canSwap(JoinKind kind, JoinStrictness strictness)
 class DPSubJoinOrderOptimizer
 {
 public:
-    explicit DPSubJoinOrderOptimizer(QueryGraph & query_graph_)
+    DPSubJoinOrderOptimizer(QueryGraph & query_graph_, ForcedJoinTree * forced_tree_)
         : query_graph(query_graph_)
+        , forced_tree(forced_tree_)
     {
+        if (forced_tree)
+            for (const auto & [left, right] : forced_tree->joins)
+                forced_joins.emplace(splitKey(toMask(left), toMask(right)), ForcedJoinState::NotOffered);
     }
 
     DPJoinEntryPtr solve();
+
+    /// For a forced tree that `solve` could not build: sets the lowest join that it could not build.
+    void explainForcedTree() const;
 
 private:
     /// `plan_index` selects a plan of `S` from `ordered`, -1 is its cheapest plan.
@@ -143,6 +150,27 @@ private:
     /// a conflict detector (CD-A or CD-C) is enabled, otherwise to the per-relation
     /// `isValidJoinOrderMask` (with strictness fixed to All, its only supported case).
     [[nodiscard]] std::optional<std::pair<JoinKind, JoinStrictness>> resolveJoinMask(UInt32 left_mask, UInt32 right_mask) const;
+
+    /// Whether the search may join these two sides: always, unless a forced join tree allows only its own joins.
+    [[nodiscard]] bool isAllowedSplit(UInt32 left_mask, UInt32 right_mask) const
+    {
+        return !forced_tree || forced_joins.contains(splitKey(left_mask, right_mask));
+    }
+    /// Notes for a join of the forced tree whether the join kinds allow it, to explain a tree that cannot be built.
+    void noteForcedJoin(UInt32 left_mask, UInt32 right_mask, bool allowed)
+    {
+        if (!forced_tree)
+            return;
+        auto & state = forced_joins.at(splitKey(left_mask, right_mask));
+        if (allowed)
+            state = ForcedJoinState::Allowed;
+        else if (state == ForcedJoinState::NotOffered)
+            state = ForcedJoinState::Refused;
+    }
+    static UInt64 splitKey(UInt32 left_mask, UInt32 right_mask)
+    {
+        return (static_cast<UInt64>(std::min(left_mask, right_mask)) << 32) | std::max(left_mask, right_mask);
+    }
 
     /// True when an inner-join condition joins the two sides here: all its tables are present and it
     /// mentions both sides. Skips pinned conditions as those belong to an outer or semi/anti join's
@@ -217,6 +245,9 @@ private:
     SelectivityEstimate computeSelectivityMask(const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask);
 
     QueryGraph & query_graph;
+    ForcedJoinTree * forced_tree;
+    enum class ForcedJoinState : UInt8 { NotOffered, Refused, Allowed };
+    UnorderedMapWithMemoryTracking<UInt64, ForcedJoinState> forced_joins;
     SelectivityCache expression_selectivity;
     PlanMemo dp_table;
 
@@ -1372,9 +1403,28 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
 
 }
 
-DPJoinEntryPtr solveDPSubJoinOrder(QueryGraph & query_graph)
+void DPSubJoinOrderOptimizer::explainForcedTree() const
 {
-    return DPSubJoinOrderOptimizer(query_graph).solve();
+    for (size_t index = 0; index < forced_tree->joins.size(); ++index)
+    {
+        const auto & [left, right] = forced_tree->joins[index];
+        const auto state = forced_joins.at(splitKey(toMask(left), toMask(right)));
+        if (state != ForcedJoinState::Allowed)
+        {
+            forced_tree->refused_join = index;
+            forced_tree->refused_by_join_kinds = state == ForcedJoinState::Refused;
+            return;
+        }
+    }
+}
+
+DPJoinEntryPtr solveDPSubJoinOrder(QueryGraph & query_graph, ForcedJoinTree * forced_tree)
+{
+    DPSubJoinOrderOptimizer optimizer(query_graph, forced_tree);
+    auto result = optimizer.solve();
+    if (!result && forced_tree)
+        optimizer.explainForcedTree();
+    return result;
 }
 
 }
