@@ -56,7 +56,10 @@
 #include <Storages/StorageNull.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergViewMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <Storages/StorageView.h>
+#include <fmt/ranges.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
 
@@ -70,6 +73,7 @@
 
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTDataType.h>
@@ -146,6 +150,7 @@ namespace Setting
     extern const SettingsBool database_datalake_require_metadata_access;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
     extern const SettingsBool show_data_lake_catalogs_in_system_tables;
+    extern const SettingsUInt64 max_iceberg_view_depth;
 }
 
 namespace DataLakeStorageSetting
@@ -178,7 +183,9 @@ namespace ErrorCodes
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int ACCESS_DENIED;
+    extern const int INFINITE_LOOP;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace FailPoints
@@ -1466,12 +1473,104 @@ bool DatabaseDataLake::isTableExist(const String & name, ContextPtr /* context_ 
     const auto parsed = DataLake::tryParseTableName(name);
     if (!parsed)
         return false;
-    return getCatalog()->existsTable(parsed->first, parsed->second);
+    const auto & [namespace_name, table_name] = *parsed;
+    const auto catalog = getCatalog();
+    if (catalog->existsTable(namespace_name, table_name))
+        return true;
+    return catalog->supportsViews() && catalog->tryGetViewMetadata(namespace_name, table_name) != nullptr;
 }
 
 StoragePtr DatabaseDataLake::tryGetTable(const String & name, ContextPtr context_)  const
 {
-    return tryGetTableImpl(name, context_, false, false);
+    if (auto table = tryGetTableImpl(name, context_, false, false))
+        return table;
+    /// Tables and views share the names of a catalog, so a name that is not a table may be a view.
+    return tryGetViewImpl(name, context_, /*check_references*/ true);
+}
+
+StoragePtr DatabaseDataLake::tryGetViewImpl(const String & name, ContextPtr context_, bool check_references) const
+{
+    const auto catalog = getCatalog();
+    if (!catalog->supportsViews())
+        return nullptr;
+
+    /// a lookup must not throw on a name without a namespace, like `tryGetTableImpl`
+    const auto parsed = DataLake::tryParseTableName(name);
+    if (!parsed)
+        return nullptr;
+    const auto & [namespace_name, view_name] = *parsed;
+    const auto metadata = catalog->tryGetViewMetadata(namespace_name, view_name);
+    if (!metadata)
+        return nullptr;
+
+    auto definition = buildViewDefinition(*metadata, name, context_);
+    if (check_references && definition.inner_query)
+    {
+        try
+        {
+            std::vector<String> chain{name};
+            checkViewReferences(*catalog, chain, definition.referenced_tables, context_);
+        }
+        catch (const Exception & e)
+        {
+            /// Like an error in the SQL of the view: the view keeps its columns, and its query throws when it is run.
+            if (e.code() != ErrorCodes::INFINITE_LOOP && e.code() != ErrorCodes::TOO_DEEP_RECURSION)
+                throw;
+            definition.query = makeIcebergViewErrorQuery(e.message(), context_);
+        }
+    }
+
+    auto create_query = make_intrusive<ASTCreateQuery>();
+    create_query->setDatabase(getDatabaseName());
+    create_query->setTable(name);
+    create_query->is_ordinary_view = true;
+    create_query->set(create_query->select, definition.query);
+
+    const auto comment = metadata->properties.find("comment");
+    return std::make_shared<StorageView>(
+        StorageID(getDatabaseName(), name),
+        *create_query,
+        ColumnsDescription(definition.columns),
+        comment == metadata->properties.end() ? "" : comment->second);
+}
+
+IcebergViewDefinition
+DatabaseDataLake::buildViewDefinition(const Iceberg::ViewMetadata & metadata, const String & name, ContextPtr context_) const
+{
+    const auto settings_version = database_settings.get();
+    const String timezone = (*settings_version)[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz];
+    return buildIcebergViewDefinition(metadata, getDatabaseName(), name, timezone, context_);
+}
+
+void DatabaseDataLake::checkViewReferences(
+    const DataLake::ICatalog & catalog, std::vector<String> & chain, const std::vector<String> & referenced_tables, ContextPtr context_) const
+{
+    const UInt64 max_depth = context_->getSettingsRef()[Setting::max_iceberg_view_depth];
+    for (const auto & name : referenced_tables)
+    {
+        if (std::ranges::find(chain, name) != chain.end())
+            throw Exception(
+                ErrorCodes::INFINITE_LOOP, "Iceberg view `{}` refers to itself: {} -> {}", name, fmt::join(chain, " -> "), name);
+
+        const auto [namespace_name, view_name] = DataLake::parseTableName(name);
+        const auto metadata = catalog.tryGetViewMetadata(namespace_name, view_name);
+        /// A table, or nothing: a missing table is reported when the query runs.
+        if (!metadata)
+            continue;
+
+        if (chain.size() >= max_depth)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Iceberg views are nested deeper than allowed by the setting `max_iceberg_view_depth` ({}): {} -> {}",
+                max_depth,
+                fmt::join(chain, " -> "),
+                name);
+
+        const auto definition = buildViewDefinition(*metadata, name, context_);
+        chain.push_back(name);
+        checkViewReferences(catalog, chain, definition.referenced_tables, context_);
+        chain.pop_back();
+    }
 }
 
 void DatabaseDataLake::evictStatefulTable(const String & name) const
@@ -1824,9 +1923,16 @@ void DatabaseDataLake::dropTable( /// NOLINT
 
     auto table = tryGetTableImpl(name, context_, /*lightweight*/ false, /*ignore_if_not_iceberg*/ false, /*use_stateful_tables*/ false);
     if (table)
+    {
         table->drop();
-    else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot drop table {} because it does not exist", name);
+        return;
+    }
+
+    const auto catalog = getCatalog();
+    const auto [namespace_name, view_name] = DataLake::parseTableName(name);
+    if (catalog->supportsViews() && catalog->tryGetViewMetadata(namespace_name, view_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot drop {}: dropping Iceberg views is not supported", name);
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot drop table {} because it does not exist", name);
 }
 
 DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIterator(
@@ -1892,6 +1998,13 @@ DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIteratorImpl(
     /// ask for here too - each surviving name costs a per-table metadata fetch below.
     const auto iceberg_tables = getVisibleTableNames(catalog_tables, combineFilters(filter_by_table_name, tables_filter));
 
+    UnorderedSetWithMemoryTracking<String> iceberg_views;
+    for (const auto & catalog_table : catalog_tables)
+    {
+        if (catalog_table.is_view)
+            iceberg_views.insert(catalog_table.name);
+    }
+
     auto & pool = Context::getGlobalContextInstance()->getIcebergCatalogThreadpool();
 
     std::vector<std::shared_ptr<std::promise<StoragePtr>>> promises;
@@ -1904,7 +2017,7 @@ DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIteratorImpl(
             futures.emplace_back(promises.back()->get_future());
 
             pool.scheduleOrThrow(
-                [this, table_name, context_, keep_unresolved_tables, promise=promises.back()]() mutable
+                [this, table_name, context_, keep_unresolved_tables, is_view = iceberg_views.contains(table_name), promise=promises.back()]() mutable
                 {
                     StoragePtr storage = nullptr;
                     try
@@ -1912,7 +2025,10 @@ DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIteratorImpl(
                         LOG_INFO(log, "Get table information for table {}", table_name);
                         /// Tables marked unreadable at metadata time are skipped, not an error;
                         /// direct access still reports the reason.
-                        storage = tryGetTableImpl(table_name, context_, /*lightweight*/ false, /*ignore_if_not_iceberg*/ true);
+                        if (is_view)
+                            storage = tryGetViewImpl(table_name, context_, /*check_references*/ false);
+                        else
+                            storage = tryGetTableImpl(table_name, context_, /*lightweight*/ false, /*ignore_if_not_iceberg*/ true);
                     }
                     catch (...)
                     {
@@ -2222,6 +2338,24 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
     if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
     {
+        if (catalog->supportsViews())
+        {
+            if (const auto view_metadata = catalog->tryGetViewMetadata(namespace_name, table_name))
+            {
+                if (throw_on_error)
+                    return getCreateViewQuery(name, *view_metadata, context_);
+                try
+                {
+                    return getCreateViewQuery(name, *view_metadata, context_);
+                }
+                catch (...)
+                {
+                    /// The caller asked for no exception, for example `system.tables` for every table of the database.
+                    tryLogCurrentException(log, fmt::format("Cannot build the CREATE query of Iceberg view {}", name), LogsLevel::debug);
+                    return {};
+                }
+            }
+        }
         if (throw_on_error)
             throw Exception(ErrorCodes::CANNOT_GET_CREATE_TABLE_QUERY, "Table `{}` doesn't exist", name);
         return {};
@@ -2293,6 +2427,50 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     }
 
     return create_table_query;
+}
+
+ASTPtr DatabaseDataLake::getCreateViewQuery(const String & name, const Iceberg::ViewMetadata & metadata, ContextPtr context_) const
+{
+    const auto definition = buildViewDefinition(metadata, name, context_);
+
+    auto create_query = make_intrusive<ASTCreateQuery>();
+    create_query->setDatabase(getDatabaseName());
+    create_query->setTable(name);
+    create_query->is_ordinary_view = true;
+
+    auto columns_declare_list = make_intrusive<ASTColumns>();
+    auto columns_expression_list = make_intrusive<ASTExpressionList>();
+    columns_declare_list->set(columns_declare_list->columns, columns_expression_list);
+    for (const auto & column : definition.columns)
+    {
+        const auto column_declaration = make_intrusive<ASTColumnDeclaration>();
+        column_declaration->name = column.name;
+        column_declaration->setType(makeASTDataType(column.type->getName()));
+        columns_expression_list->children.emplace_back(column_declaration);
+    }
+    create_query->set(create_query->columns_list, columns_declare_list);
+
+    /// The SQL that a query of the view runs, with its tables resolved. A view without SQL that ClickHouse runs shows its SQL
+    /// in the comment instead, so that it can still be read.
+    String comment;
+    if (const auto it = metadata.properties.find("comment"); it != metadata.properties.end())
+        comment = it->second;
+    if (definition.inner_query)
+    {
+        create_query->set(create_query->select, definition.inner_query);
+    }
+    else
+    {
+        for (const auto & representation : metadata.getCurrentVersion().representations)
+        {
+            if (const auto * sql = std::get_if<Iceberg::ViewSQLRepresentation>(&representation))
+                comment += fmt::format("{}SQL in dialect '{}': {}", comment.empty() ? "" : "\n", sql->dialect, sql->sql);
+        }
+    }
+    if (!comment.empty())
+        create_query->set(create_query->comment, make_intrusive<ASTLiteral>(comment));
+
+    return create_query;
 }
 
 void DatabaseDataLake::shutdown()
@@ -2817,6 +2995,33 @@ parts, exactly as for column names: `` catalog_name.`a.b`.table ``,
 table. Catalog objects whose native names contain literal dots cannot be told
 apart from nested paths, because the catalogs themselves spell nested namespaces
 with dots.
+
+## Iceberg views {#iceberg-views}
+
+With `catalog_type = 'rest'`, the database also shows the [Iceberg views](https://iceberg.apache.org/view-spec/) of the catalog,
+read-only. A view is listed by `SHOW TABLES` and in `system.tables` with the engine `View`, `DESCRIBE` shows the columns of its
+schema, and `SHOW CREATE TABLE` shows its SQL. A catalog whose configuration lists its endpoints without the view endpoints has no views.
+
+A view can store its SQL in several dialects. A query of the view runs the SQL in the first dialect it has among those that the
+setting [iceberg_view_dialects](/reference/settings/session-settings/iceberg#iceberg_view_dialects) allows, `clickhouse` by default. The SQL is
+run as ClickHouse SQL whatever its dialect, without translation, so allow a dialect such as `spark` or `trino` only for views whose SQL
+is also valid ClickHouse SQL. A query of a view without SQL in an allowed dialect throws an exception that names the dialects it has.
+
+The tables that the SQL reads are tables of the same database:
+
+- a table name without a namespace, `t`, is the table `t` of the default namespace of the view;
+- a table name with a namespace, `ns.t`, is the table `t` of the namespace `ns`. A table name with more parts, such as `catalog.ns.t`, is not supported.
+
+The SQL cannot use table functions. Its result is matched to the schema of the view by position: each column is renamed to the
+column of the schema and cast to its type, and a query of the view throws an exception if the number of columns differs.
+A view can read other views, up to the depth set by [max_iceberg_view_depth](/reference/settings/session-settings/max#max_iceberg_view_depth);
+a view that refers to itself throws an exception when it is queried.
+
+```sql
+SHOW TABLES FROM database_name;
+DESCRIBE TABLE database_name.`namespace_name.view_name`;
+SELECT * FROM database_name.`namespace_name.view_name` SETTINGS iceberg_view_dialects = 'clickhouse, spark';
+```
 
 ## Examples {#examples}
 

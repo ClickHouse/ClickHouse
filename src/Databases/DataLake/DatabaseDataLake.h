@@ -7,6 +7,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/DataLake/IcebergViewQuery.h>
 #include <Disks/DiskType.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Common/MultiVersion.h>
@@ -223,6 +224,19 @@ private:
         const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true) const;
 
     void evictStatefulTable(const String & name) const;
+
+    /// The Iceberg view `name` as a `StorageView`, or nullptr if the catalog has no such view.
+    /// With `check_references`, the view also checks that it does not refer to itself and is not nested deeper than
+    /// `max_iceberg_view_depth`; if it does, its query throws. A query of the view needs the check; a listing does not run the view.
+    StoragePtr tryGetViewImpl(const String & name, ContextPtr context_, bool check_references) const;
+
+    IcebergViewDefinition buildViewDefinition(const Iceberg::ViewMetadata & metadata, const String & name, ContextPtr context_) const;
+
+    /// Follows the views among `referenced_tables`, the tables read by the last view of `chain`, down to the tables.
+    void checkViewReferences(
+        const DataLake::ICatalog & catalog, std::vector<String> & chain, const std::vector<String> & referenced_tables, ContextPtr context_) const;
+
+    ASTPtr getCreateViewQuery(const String & name, const Iceberg::ViewMetadata & metadata, ContextPtr context_) const;
 
     /// Shuts down all the cached tables with background compaction, and waits for the tables that were taken from the cache
     /// before and that another thread still shuts down. A query builds them again.
