@@ -205,7 +205,7 @@ namespace Setting
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsSetOperationMode except_default_mode;
-    extern const SettingsString framing_output_format;
+    extern const SettingsFramingOutputFormat framing_output_format;
     extern const SettingsBool implicit_transaction;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsSetOperationMode intersect_default_mode;
@@ -3407,7 +3407,7 @@ static BlockIO executeQueryImpl(
             const auto client_interface = context->getClientInfo().interface;
 
             if (client_interface == ClientInfo::Interface::HTTP
-                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+                && settings[Setting::framing_output_format] != FramingOutputFormat::None)
             {
                 const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
                 if (query_with_output && query_with_output->out_file)
@@ -5038,8 +5038,8 @@ FramingFormatPtr createFramingFormatIfApplicable(
     if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
         return nullptr;
 
-    const String & framing_name = context->getSettingsRef()[Setting::framing_output_format].value;
-    if (boost::iequals(framing_name, "None"))
+    const FramingOutputFormat framing_format = context->getSettingsRef()[Setting::framing_output_format];
+    if (framing_format == FramingOutputFormat::None)
         return nullptr;
 
     FormatSettings format_settings = output_format_settings ? *output_format_settings : getFormatSettings(context);
@@ -5059,7 +5059,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     }
 
     auto framing = createFramingFormat(
-        framing_name, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
+        framing_format, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
 
     /// A text framing embeds the output bytes as UTF-8 text, so an output format that can produce
     /// non-textual output would corrupt the stream. `EventStream` handles this by base64-encoding
@@ -5128,7 +5128,7 @@ void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQue
         return;
 
     const Settings & settings = context->getSettingsRef();
-    const bool framing_enabled = !boost::iequals(settings[Setting::framing_output_format].value, "None");
+    const bool framing_enabled = settings[Setting::framing_output_format] != FramingOutputFormat::None;
 
     const auto client_logs_level = settings[Setting::send_logs_level];
     if (framing_enabled && client_logs_level != LogsLevel::none)
@@ -5437,7 +5437,7 @@ void executeQuery(
         /// back to a plain HTTP error body.
         const bool unusable_for_framed_exception = output_format && !output_format->getFraming()
             && context->getClientInfo().interface == ClientInfo::Interface::HTTP
-            && !boost::iequals(context->getSettingsRef()[Setting::framing_output_format].value, "None");
+            && context->getSettingsRef()[Setting::framing_output_format] != FramingOutputFormat::None;
 
         if (!output_format || unusable_for_framed_exception)
         {

@@ -518,6 +518,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
+        data_snapshot->partition_specs,
         data_snapshot ? data_snapshot->name_mapping : nullptr,
         shared_file_pruners);
 }
