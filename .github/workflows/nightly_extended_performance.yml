@@ -52,7 +52,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_1_4:
     runs-on: [self-hosted, arm-medium-storage]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, 1/4)"
     timeout-minutes: 965
     outputs:
@@ -87,7 +87,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_2_4:
     runs-on: [self-hosted, arm-medium-storage]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, 2/4)"
     timeout-minutes: 965
     outputs:
@@ -122,7 +122,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_3_4:
     runs-on: [self-hosted, arm-medium-storage]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, 3/4)"
     timeout-minutes: 965
     outputs:
@@ -157,7 +157,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_4_4:
     runs-on: [self-hosted, arm-medium-storage]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, 4/4)"
     timeout-minutes: 965
     outputs:
@@ -192,7 +192,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_iceberg_local_1_2:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_local, 1/2)"
     timeout-minutes: 965
     outputs:
@@ -227,7 +227,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_iceberg_local_2_2:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_local, 2/2)"
     timeout-minutes: 965
     outputs:
@@ -262,7 +262,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_iceberg_s3_1_2:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_s3, 1/2)"
     timeout-minutes: 965
     outputs:
@@ -297,7 +297,7 @@ jobs:
   performance_comparison_arm_release_master_head_nightly_iceberg_s3_2_2:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_s3, 2/2)"
     timeout-minutes: 965
     outputs:
@@ -332,15 +332,15 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - config_workflow
-    - performance_comparison_arm_release_master_head_nightly_1_4
-    - performance_comparison_arm_release_master_head_nightly_2_4
-    - performance_comparison_arm_release_master_head_nightly_3_4
-    - performance_comparison_arm_release_master_head_nightly_4_4
-    - performance_comparison_arm_release_master_head_nightly_iceberg_local_1_2
-    - performance_comparison_arm_release_master_head_nightly_iceberg_local_2_2
-    - performance_comparison_arm_release_master_head_nightly_iceberg_s3_1_2
-    - performance_comparison_arm_release_master_head_nightly_iceberg_s3_2_2
+      - config_workflow
+      - performance_comparison_arm_release_master_head_nightly_1_4
+      - performance_comparison_arm_release_master_head_nightly_2_4
+      - performance_comparison_arm_release_master_head_nightly_3_4
+      - performance_comparison_arm_release_master_head_nightly_4_4
+      - performance_comparison_arm_release_master_head_nightly_iceberg_local_1_2
+      - performance_comparison_arm_release_master_head_nightly_iceberg_local_2_2
+      - performance_comparison_arm_release_master_head_nightly_iceberg_s3_1_2
+      - performance_comparison_arm_release_master_head_nightly_iceberg_s3_2_2
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:

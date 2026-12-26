@@ -43,10 +43,6 @@ _PRICING = {
 # the Anthropic provider's cap.
 _MAX_TOOL_ROUNDS = 12
 
-# converse() is non-streaming, so a whole reasoning turn must arrive within one
-# socket read.
-_CONVERSE_READ_TIMEOUT_S = 600
-
 # Appended to the system prompt for the forced final write-up once the model
 # exhausts its tool-call budget: stop investigating and produce the review now,
 # so the loop yields real text instead of another tool call.
@@ -112,10 +108,17 @@ class BedrockOpenAIProvider(AIProvider):
     # emitting the result, not more analysis.
     DEFAULT_REASONING_EFFORT = "high"
 
-    def __init__(self, model="", aws_region="", reasoning_effort=""):
+    # Default per-request read timeout (seconds) for the Bedrock Converse call.
+    # botocore's own default is 60s, which a reasoning model at "high" effort
+    # routinely exceeds on a single turn over a large PR, surfacing as a
+    # ReadTimeoutError. 100s gives a comfortable margin; override with --timeout.
+    DEFAULT_READ_TIMEOUT = 100
+
+    def __init__(self, model="", aws_region="", reasoning_effort="", read_timeout=0):
         super().__init__(model=model)
         self.aws_region = aws_region or ""
         self.reasoning_effort = reasoning_effort or self.DEFAULT_REASONING_EFFORT
+        self.read_timeout = read_timeout or self.DEFAULT_READ_TIMEOUT
         self._client = None  # lazily constructed on first complete()
 
     def _reasoning_fields(self, effort):
@@ -146,7 +149,6 @@ class BedrockOpenAIProvider(AIProvider):
         if self._client is None:
             try:
                 import boto3
-                from botocore.config import Config
             except ImportError as e:  # boto3 is a core dep; guard anyway
                 raise RuntimeError(
                     "boto3 not installed; required for AI_PROVIDER='bedrock-openai'"
@@ -156,13 +158,22 @@ class BedrockOpenAIProvider(AIProvider):
                 raise RuntimeError(
                     "no AWS region for Bedrock; set Settings.AWS_REGION or AWS_REGION"
                 )
+            from botocore.config import Config
+
+            # Raise the read timeout above botocore's 60s default: a single
+            # high-effort reasoning turn on a large PR can run longer and would
+            # otherwise die with ReadTimeoutError. We keep botocore's default
+            # retry backoff (throttling / 5xx / transient) rather than disabling
+            # it: with the timeout raised, a read timeout is a genuine failure
+            # worth retrying too, and the SDK's exponential backoff recovers from
+            # a ThrottlingException that the review job's own plain retries (no
+            # delay) could otherwise re-hit in the same throttle window.
+            config = Config(
+                read_timeout=self.read_timeout,
+                connect_timeout=10,
+            )
             self._client = boto3.client(
-                "bedrock-runtime",
-                region_name=region,
-                config=Config(
-                    read_timeout=_CONVERSE_READ_TIMEOUT_S,
-                    retries={"max_attempts": 1, "mode": "standard"},
-                ),
+                "bedrock-runtime", region_name=region, config=config
             )
         return self._client
 
@@ -308,10 +319,31 @@ class BedrockOpenAIProvider(AIProvider):
                 f"final blocks={last['blocks']} final text_len={last['text_len']} "
                 f"interim_chunks={len(interim)}"
             )
+            # This outcome is deterministic given the current model, reasoning
+            # effort and maxTokens, so it is NOT retryable: an identical re-run
+            # produces the same empty write-up. Explain the likely cause and the
+            # concrete remedy so the log is actionable, not just "no text".
+            if last["stop_reason"] == "max_tokens":
+                error = (
+                    f"model was cut off at the {max_tokens}-token per-turn budget "
+                    f"(stop_reason='max_tokens') while still emitting "
+                    f"{last['blocks']} and produced no review text. Reasoning effort "
+                    f"'{self.reasoning_effort}' spends the whole output budget on "
+                    f"reasoning before any answer. Lower --reasoning-effort (e.g. "
+                    f"'high') or raise the provider's per-turn maxTokens. Retrying "
+                    f"with the same settings will not help."
+                )
+            else:
+                error = (
+                    "model spent its entire tool-call budget investigating and "
+                    "produced no review text. Retrying with the same settings will "
+                    "not help; simplify the prompt or raise the tool-round budget."
+                )
             return Turn(
                 reasoning="",
                 usage=usage,
-                error="model produced no review text after investigation",
+                error=error,
+                retryable=False,
             )
 
         # ---- Phase 2: structure the findings via a forced tool call -------

@@ -138,6 +138,26 @@ class Job:
         # List of commands to call after job completes
         post_hooks: List[str] = field(default_factory=list)
 
+        # Job chain: name of the job this one is attached to (its predecessor in
+        # the chain). A job chain is a chain of jobs pinned to a single runner and
+        # run back-to-back with no cleanup in between. Empty = not attached.
+        # Native engines only (not GH_ACTIONS). See docs/job-chains.md.
+        attached_to: str = ""
+
+        # Job chain: if True, this member promotes its own `runs_on` as the whole
+        # job chain's runner. The last promoted member in chain order wins; if no
+        # member promotes, the head's `runs_on` is used.
+        promote_runs_on: bool = False
+
+        # Job chain: additional (job_name, attach_to_name, promote_runs_on) links
+        # declared by this member's `attach_to(...)` call for predecessors earlier
+        # than the immediate one (a multi-level prefix). They let the whole
+        # predecessor chain, including Praktika-native jobs (Config/Docker) that
+        # aren't in `jobs` and can't call attach_to() themselves, be configured
+        # from a single member. Applied to the mangled workflow by mangle.py once
+        # the native jobs exist. Empty for a plain single-predecessor attach.
+        job_chain_links: List[tuple] = field(default_factory=list)
+
         def __post_init__(self):
             # `enable_gh_auth` pre-authenticates `gh` before the job command
             # starts, which recreates exactly the credential exposure that
@@ -246,6 +266,55 @@ class Job:
                     res.run_after.append(job_.name)
                 else:
                     Utils.raise_with_error(f"Invalid dependency type [{job_}]")
+            return res
+
+        def attach_to(self, job, promote_runs_on=False):
+            """
+            Attach this job to `job` so both run on the same runner, back-to-back,
+            with no cleanup in between (a "job chain"). This one call can configure
+            the whole predecessor chain from a single member — including
+            Praktika-native jobs (Config Workflow, the Docker builds) that are
+            injected during mangle and so can't call attach_to() themselves.
+
+            `job` — this job's predecessor(s). A single Job.Config/name is the
+            immediate predecessor. An ordered LIST [head, ..., immediate_pred] also
+            wires the earlier links (prefix[i] attaches to prefix[i-1]), so a
+            member can pull native predecessors in front of it, e.g.
+            attach_to(["Config Workflow", "Dockers Build (arm)"]) ->
+            Config -> Docker -> self.
+
+            `promote_runs_on=True` promotes this member's `runs_on` as the whole
+            job chain's runner; the last promoted member in chain order wins, and if
+            no member promotes the head's `runs_on` is used.
+
+            A job chain is a single trust domain: members share one home / `gh`
+            credential store with no cleanup between them, so once any member sets
+            `enable_gh_auth=True` every later member can use that token. Only chain
+            members you'd grant the same GitHub credentials (accepted limitation —
+            see docs/job-chains.md).
+
+            Native engines only (not GH_ACTIONS). See docs/job-chains.md.
+            """
+
+            def _name(j):
+                if isinstance(j, Job.Config):
+                    return j.name
+                if isinstance(j, str):
+                    return j
+                Utils.raise_with_error(f"Invalid attach_to target [{j}]")
+
+            res = copy.deepcopy(self)
+            preds = [_name(j) for j in (job if isinstance(job, list) else [job])]
+            if not preds:
+                Utils.raise_with_error(f"Job [{res.name}]: attach_to needs a target")
+            # The immediate predecessor is the last element; earlier ones form an
+            # ordered prefix chained among themselves.
+            res.attached_to = preds[-1]
+            res.promote_runs_on = promote_runs_on
+            links = list(res.job_chain_links)
+            for i in range(1, len(preds)):
+                links.append((preds[i], preds[i - 1], False))
+            res.job_chain_links = links
             return res
 
         def set_provides(self, artifact_name, reset=False):

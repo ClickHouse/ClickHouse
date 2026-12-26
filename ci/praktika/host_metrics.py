@@ -62,9 +62,13 @@ class HostMetricsCollector:
     _PSI_CPU = "/proc/pressure/cpu"
     _PSI_MEM = "/proc/pressure/memory"
     _PSI_IO = "/proc/pressure/io"
+    _VMSTAT = "/proc/vmstat"
 
     # Utilization label thresholds (see classify). Percentages unless noted.
     _UNDER_MEM_PCT = 30.0  # peak RAM below this -> RAM over-provisioned
+    _UNDER_MEM_MIN_GB_PER_CPU = 2.0  # only flag under-utilized RAM on RAM-heavy
+    # VMs (more than this many GB per vCPU, i.e. cpu:mem steeper than 1:2) - a
+    # balanced/CPU-heavy VM can't shed RAM without also shedding cores
     _UNDER_CPU_PCT = 20.0  # average CPU below this -> CPU over-provisioned
     _RAM_PRESSURE_PCT = 95.0  # peak RAM at/above this -> RAM under-provisioned
     _MEM_STALL_RATIO = 0.02  # mem full-stall / duration above this -> RAM pressure
@@ -113,6 +117,16 @@ class HostMetricsCollector:
         self._n_fine = 0
         self._psi_start: Optional[Dict[str, int]] = None
         self._psi_end: Optional[Dict[str, int]] = None
+        # Kernel OOM-kill counter (/proc/vmstat oom_kill) sampled at start/stop;
+        # the delta tells whether the OOM killer fired during this job even
+        # though the freed memory is gone from a post-run /proc snapshot. None
+        # when /proc/vmstat has no oom_kill field (older kernels).
+        self._oom_kill_start: Optional[int] = None
+        self._oom_kill_end: Optional[int] = None
+        # Realtime epoch captured when the counter baseline is taken (job start),
+        # used to scope the kernel-log OOM lookup to THIS job's run so a prior
+        # job's OOM still in the journal isn't mis-attributed. None until start().
+        self._oom_kill_since_ts: Optional[float] = None
         # Monotonic start reference and the true elapsed span, used as the job
         # duration so stall% is normalized by real wall time (not by the last
         # sample timestamp, which lags when the sampler is starved under load).
@@ -150,6 +164,10 @@ class HostMetricsCollector:
             self._disk_available = False
         self._t0 = time.monotonic()
         self._psi_start = self._read_psi()
+        self._oom_kill_start = self._read_oom_kill()
+        # Boundary for the end-of-job kernel-log OOM scan (see runner
+        # _attach_oom_evidence): realtime epoch, matches journald's clock.
+        self._oom_kill_since_ts = time.time()
         self._thread = threading.Thread(target=self._run, name="host-metrics", daemon=True)
         self._thread.start()
         print(
@@ -172,6 +190,7 @@ class HostMetricsCollector:
         if self._psi_end is None:
             self._psi_end = self._read_psi()
             self._elapsed_s = time.monotonic() - self._t0
+        self._oom_kill_end = self._read_oom_kill()
         if not self._samples:
             return None
         return self._compact(self._samples)
@@ -440,6 +459,26 @@ class HostMetricsCollector:
             "io_full_s": secs("io_full"),
         }
 
+    def _read_oom_kill(self) -> Optional[int]:
+        """Cumulative kernel OOM-kill count from ``/proc/vmstat`` (``oom_kill``),
+        or None when the field is absent (older kernels) or unreadable."""
+        try:
+            with open(self._VMSTAT, "r", encoding="utf8") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] == "oom_kill":
+                        return int(parts[1])
+        except (OSError, ValueError):
+            return None
+        return None
+
+    def _oom_kill_delta(self) -> Optional[int]:
+        """OOM kills observed during the run, or None if the counter was
+        unavailable at either endpoint."""
+        if self._oom_kill_start is None or self._oom_kill_end is None:
+            return None
+        return max(0, self._oom_kill_end - self._oom_kill_start)
+
     def _compact(self, samples: List[Dict[str, float]]) -> Dict:
         mem_total_gb = round(self._mem_total_kb / 1024.0 / 1024.0, 2)
         peaks = {
@@ -485,6 +524,17 @@ class HostMetricsCollector:
         psi = self._psi_delta()
         if psi:
             result["psi"] = psi
+        oom_kill = self._oom_kill_delta()
+        if oom_kill:
+            # The kernel OOM killer fired during this job. The freed memory is
+            # already gone from any post-run snapshot, so this counter is the
+            # durable signal; the runner surfaces it (and the kernel evidence) on
+            # the Result.
+            result["oom_kill"] = oom_kill
+            # Job-start boundary so the runner's kernel-log scan only considers
+            # OOM lines from this job's run, not a predecessor's still in the ring.
+            if self._oom_kill_since_ts is not None:
+                result["oom_kill_since_ts"] = self._oom_kill_since_ts
         return result
 
     @staticmethod
@@ -555,6 +605,7 @@ class HostMetricsCollector:
 
         duration = metrics.get("duration") or 0
         mem_gb = metrics.get("mem_total_gb") or 0
+        cpu_count = metrics.get("cpu_count") or 0
         peaks = metrics.get("peaks", {})
         averages = metrics.get("averages", {})
         psi = metrics.get("psi", {})
@@ -578,11 +629,17 @@ class HostMetricsCollector:
                     f"Peak RAM {mem_peak}% of {mem_gb}GB, memory stalled {mem_full_s}s ({round(100 * mem_full_ratio)}% of runtime) - consider more RAM",
                 )
             )
-        elif mem_peak is not None and mem_peak < cls._UNDER_MEM_PCT:
+        elif (
+            mem_peak is not None
+            and mem_peak < cls._UNDER_MEM_PCT
+            and cpu_count
+            and mem_gb / cpu_count > cls._UNDER_MEM_MIN_GB_PER_CPU
+        ):
             labels.append(
                 (
                     "under-utilized RAM",
-                    f"Peak RAM only {mem_peak}% of {mem_gb}GB - consider a smaller runner",
+                    f"Peak RAM only {mem_peak}% of {mem_gb}GB "
+                    f"({round(mem_gb / cpu_count, 1)}GB/vCPU) - consider a smaller runner",
                 )
             )
 

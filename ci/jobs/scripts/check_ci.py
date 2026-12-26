@@ -9,14 +9,14 @@ from urllib.parse import quote
 
 sys.path.append(".")
 
-from ci.praktika.cidb import CIDB
+from ci.praktika.result_export import stats_link_exporter
 from ci.praktika.gh import GH
 from ci.praktika.git import Git
 from ci.praktika.interactive import UserPrompt
 from ci.praktika.issue import Issue, IssueLabels, TestCaseIssueCatalog
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell, Utils
-from ci.settings.settings import CI_DB_READ_URL, CI_DB_READ_USER, TEST_FAILURE_PATTERNS
+from ci.settings.settings import TEST_FAILURE_PATTERNS
 
 
 class CheckStatuses:
@@ -153,12 +153,23 @@ class CreateIssue:
         ci_report_line = (
             f"CI report: [{job_name}]({report_url})\n" if report_url else ""
         )
+        # Build the history link through the configured result exporter so the
+        # query uses that destination's table and column schema (e.g. the legacy
+        # `checks` columns), instead of a raw CIDB call hardcoding the defaults.
+        stats_exporter = stats_link_exporter()
+        history_link = (
+            stats_exporter.stats_link_for_test(
+                result, job_name, [failure_reason], ["master"]
+            )
+            if stats_exporter
+            else ""
+        )
         title = f"Flaky test: {test_name}"
         body = f"""\
 Test name: {test_name}
 Failure reason: {failure_reason}
 {ci_report_line}
-Failing test history: [cidb]({CIDB(url=CI_DB_READ_URL).get_link_to_test_case_statistics(result.name, job_name, [failure_reason], test_output=result.info, user=CI_DB_READ_USER, pr_base_branches=['master'])})
+Failing test history: [cidb]({history_link})
 
 Test output:
 ```

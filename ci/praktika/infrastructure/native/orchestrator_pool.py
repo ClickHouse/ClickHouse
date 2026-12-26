@@ -55,8 +55,16 @@ class OrchestratorPool:
     is required.
 
     `ext["allowed_push_branches"]` controls which GitHub push branch refs the
-    webhook Lambda accepts for this pool. The default is the project's
-    configured default branch, `[Settings.MAIN_BRANCH]`.
+    webhook Lambda accepts for this pool. Unset (the default) means this pool runs
+    no push workflow, so the Lambda rejects every push event for it — a pool that
+    only has PR workflows (e.g. a reserved `-base` pool) then never receives a main
+    push it can't match and can't post a spurious "No workflow matched" check. List
+    the branch(es) explicitly on the pool that runs Main CI.
+    `ext["allowed_pr_base_branches"]` controls which PR target (base) branches the
+    webhook Lambda accepts; entries are exact names or regex patterns, matching
+    the orchestrator's workflow `base_branches`. The default is the project's
+    configured default branch, `[Settings.MAIN_BRANCH]`; set `[]` to reject all
+    PRs.
     `ext["allowed_users"]` optionally restricts pull_request webhook events to
     a fixed set of GitHub logins.
     `ext["allowed_repositories"]` optionally restricts the webhook Lambda to a
@@ -67,15 +75,30 @@ class OrchestratorPool:
     `ext["system_logs"]` (truthy) tags instances so the baked
     praktika-system-logs streamer runs at boot, shipping kernel/OOM/systemd-kill
     evidence to the `/{slug}/praktika-system` CloudWatch log group. Off by
-    default; see docs/logging.md.
+    default; see praktika/docs/logging.md.
+
+    `ext["host_metrics"]` (truthy) tags instances so the baked CloudWatch agent
+    also ships CPU/memory/disk to the `CWAgent` namespace (dimensioned by
+    instance + pool), making a dead runner's resource curve queryable next to
+    its log stream. Off by default: custom metrics are billed per metric and the
+    per-instance dimensions multiply across a churning fleet.
 
     `ext["runtime_source"]` (str) makes the orchestrator install Praktika at
     runtime instead of using the version baked into the AMI. It is surfaced as
     the `praktika_runtime_source` instance tag; on every task the controller
-    reinstalls `<source>` into an overlay of the prebaked base venv, so it always
-    runs the current checkout. The value is a filesystem path: an absolute path
-    on the instance, or a path relative to the cloned repo. Off by default (AMI
-    base venv is used as-is).
+    reinstalls `<source>` into the prebaked base venv (force-reinstall), so it
+    always runs the current checkout. The value is a filesystem path: an absolute
+    path on the instance, or a path relative to the cloned repo. Off by default
+    (AMI base venv is used as-is).
+
+    Warm-clone: an idle reserved orchestrator can pre-fetch the repo's branches
+    while waiting for a task, so the per-task clone only applies the PR delta (no
+    full head fetch, no unshallow; see praktika_controller.common.warm_branches).
+    It is configured entirely in SSM via `ci_config["repo"]` (owner/name) +
+    `ci_config["warm_branches"]` (concrete names or globs like release/2*) — this
+    pool doesn't participate beyond keeping a reserved idle instance around to do
+    the warming, so it only pays off with `capacity_reserve > 0`. See
+    praktika/docs/ci-config.md.
 
     Registered into CloudInfrastructure.Config automatically via its
     orchestrator_pool field.
@@ -112,6 +135,14 @@ class OrchestratorPool:
     security_group_names: List[str] = field(default_factory=list)
     volume_size_gb: int = 30
     capacity_reserve: int = 0
+    # Scale-up pacing for auto-scaled pools (ignored when scaling is Disabled):
+    # the fraction (0, 1] of the outstanding demand gap the autoscaler closes each
+    # iteration. 1.0 (default) covers the whole backlog at once (lowest queue wait,
+    # higher chance of transient over-provisioning); 0.8 closes most of the gap each
+    # iteration; 0.3 is a gentler ramp. The iteration period is the autoscaler
+    # schedule (pool_autoscaler_interval_seconds, default 60s), which is global
+    # across pools.
+    scale_coefficient: float = 1
     # TODO: Consider updating ext["allowed_push_branches"] automatically from MainCI push workflow branches.
     ext: Dict[str, Any] = field(default_factory=dict)
 
@@ -166,9 +197,17 @@ class OrchestratorPool:
         assert (
             self.capacity_reserve >= 0
         ), f"capacity_reserve={self.capacity_reserve} must be >= 0"
-        allowed_push_branches = self.ext.get(
-            "allowed_push_branches", [Settings.MAIN_BRANCH]
+        assert 0.0 < self.scale_coefficient <= 1.0, (
+            f"OrchestratorPool scale_coefficient={self.scale_coefficient!r} is invalid; "
+            f"must be in (0, 1]"
         )
+        # Default: no push workflow. A pool accepts push events only if it
+        # explicitly lists the branches; unset means the Lambda rejects all pushes
+        # for this pool (see the class docstring). This keeps a PR-only pool from
+        # receiving a main push it has no workflow for.
+        allowed_push_branches = self.ext.get("allowed_push_branches")
+        if allowed_push_branches is None:
+            allowed_push_branches = []
         assert isinstance(
             allowed_push_branches, list
         ), "ext['allowed_push_branches'] must be a list of branch names"
@@ -177,6 +216,19 @@ class OrchestratorPool:
             for branch in allowed_push_branches
         ), "ext['allowed_push_branches'] must contain only non-empty strings"
         allowed_push_branches = [branch.strip() for branch in allowed_push_branches]
+        allowed_pr_base_branches = self.ext.get(
+            "allowed_pr_base_branches", [Settings.MAIN_BRANCH]
+        )
+        assert isinstance(
+            allowed_pr_base_branches, list
+        ), "ext['allowed_pr_base_branches'] must be a list of branch names or patterns"
+        assert all(
+            isinstance(branch, str) and branch.strip()
+            for branch in allowed_pr_base_branches
+        ), "ext['allowed_pr_base_branches'] must contain only non-empty strings"
+        allowed_pr_base_branches = [
+            branch.strip() for branch in allowed_pr_base_branches
+        ]
         allowed_repositories = self.ext.get("allowed_repositories", [])
         assert isinstance(
             allowed_repositories, list
@@ -222,6 +274,10 @@ class OrchestratorPool:
         asg_name = self._asg_name()
 
         artifact_bucket = (Settings.S3_ARTIFACT_BUCKET or "").strip()
+        # Bucket (name only) under which the pool autoscaler publishes ASG target
+        # AMIs; the controller reads {bucket}/ami-targets/{asg}.json for its
+        # AMI-drift self-recycle check instead of describing the ASG.
+        ami_target_bucket = artifact_bucket.split("/")[0] or "*"
         # Scope the webhook role by *area prefix*, not per-key: it may Get/Put any
         # control object the lambda writes under runs/ (cancel-request,
         # rerun-request, resume.lock, state.json, …), pr/ (cancel-before) and
@@ -235,12 +291,31 @@ class OrchestratorPool:
             f"arn:aws:s3:::{bucket}/external-pr-approvals/*",
         ]
 
+        # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+        # "cidb"): add the destination's IAM via LogExport, appended through
+        # extra_iam_statements (spliced below).
+        if self.ext.get("log_export"):
+            from .log_export import LogExport, normalize_destinations
+
+            cidb_secret = (
+                getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+            ).strip()
+            s3_bucket = artifact_bucket.split("/")[0] if artifact_bucket else ""
+            for dest in normalize_destinations(self.ext.get("log_export")):
+                extra_iam_statements = list(extra_iam_statements) + LogExport(
+                    destination=dest,
+                    deploy_mode="baked",
+                    component=self.name,
+                    files=["/var/log/praktika-controller.log"],
+                    s3_bucket=s3_bucket,
+                    cidb_secret=cidb_secret,
+                ).iam_statements()
+
         self.ec2_role = IAMRole.Config(
             name=self.ec2_role_name,
             trust_service="ec2.amazonaws.com",
             policy_arns=[
                 "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-                "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
             ],
             inline_policies={
                 "WorkflowOrchestratorAccess": {
@@ -295,14 +370,34 @@ class OrchestratorPool:
                             "Resource": iam_scope.autoscaling_group_arns(),
                         },
                         {
-                            "Sid": "CloudWatchLogs",
+                            # At the idle boundary the controller compares its own
+                            # AMI to the ASG's target AMI and recycles itself when
+                            # the image was rebaked (see common.should_recycle_for_ami).
+                            # The target is read from a tiny S3 object the pool
+                            # autoscaler publishes — the controller NO LONGER
+                            # describes the ASG / launch template itself, which caused
+                            # account-wide DescribeAutoScalingGroups throttling.
+                            "Sid": "AmiDriftTargetRead",
                             "Effect": "Allow",
-                            "Action": [
-                                "logs:CreateLogGroup",
-                                "logs:CreateLogStream",
-                                "logs:PutLogEvents",
-                            ],
-                            "Resource": iam_scope.cloudwatch_log_group_arns(),
+                            "Action": ["s3:GetObject"],
+                            "Resource": (
+                                f"arn:aws:s3:::{ami_target_bucket}/ami-targets/*"
+                            ),
+                        },
+                        # CloudWatch agent: scoped inline logs policy in place of
+                        # the managed CloudWatchAgentServerPolicy (logs:* on "*"),
+                        # so this role can only write its own instance groups — not,
+                        # e.g., the S3 proxy's /term audit trail.
+                        *iam_scope.cloudwatch_agent_statements(),
+                        {
+                            # Read the project's CI config parameter
+                            # ({slug}-ci-config) — out-of-repo, live-editable knobs
+                            # such as force_merge_commit (see
+                            # praktika_controller.common.load_ci_config).
+                            "Sid": "ReadCiConfig",
+                            "Effect": "Allow",
+                            "Action": ["ssm:GetParameter"],
+                            "Resource": iam_scope.ssm_parameter_arns(),
                         },
                         *extra_iam_statements,
                     ],
@@ -321,10 +416,33 @@ class OrchestratorPool:
             "praktika_scaling": self.scaling,
             "praktika_capacity_reserve": str(self.capacity_reserve),
         }
+        if artifact_bucket:
+            # Lets the controller read {bucket}/ami-targets/{asg}.json for the
+            # AMI-drift self-recycle check without a repo clone.
+            runtime_tags["praktika_artifact_bucket"] = artifact_bucket.split("/")[0]
         if self.ext.get("system_logs"):
             # Activates the baked praktika-system-logs streamer at boot so
             # kernel/OOM/systemd-kill evidence is shipped to CloudWatch.
             runtime_tags["praktika_system_logs"] = "1"
+        if self.ext.get("host_metrics"):
+            # Ships CPU/mem/disk to the CWAgent namespace (dimensioned by
+            # instance + pool) so a dead runner's resource curve is queryable
+            # next to its log stream. Opt-in: custom metrics are billed per
+            # metric and the per-instance dimensions multiply across the fleet.
+            runtime_tags["praktika_host_metrics"] = "1"
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot. The tag value is a
+            # comma-separated list of destinations ("s3_parquet", "cidb", or both).
+            from .log_export import normalize_destinations
+
+            dests = normalize_destinations(self.ext.get("log_export"))
+            runtime_tags["praktika_log_export"] = ",".join(dests)
+            if "cidb" in dests:
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the
@@ -356,8 +474,13 @@ class OrchestratorPool:
             self._webhook_secret_name(): "GH_WEBHOOK_SECRET",
         }
         self.lambda_config.environments["SQS_QUEUE_NAME"] = queue_name
-        self.lambda_config.environments["ALLOWED_PUSH_BRANCHES"] = ",".join(
-            allowed_push_branches
+        self.lambda_config.environments["ALLOWED_PUSH_BRANCHES_JSON"] = json.dumps(
+            allowed_push_branches,
+            sort_keys=True,
+        )
+        self.lambda_config.environments["ALLOWED_PR_BASE_BRANCHES_JSON"] = json.dumps(
+            allowed_pr_base_branches,
+            sort_keys=True,
         )
         self.lambda_config.environments["ALLOWED_REPOSITORIES_JSON"] = json.dumps(
             allowed_repositories,

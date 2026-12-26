@@ -9,7 +9,7 @@ the observation into a prompt + tool specs, running the SDK's tool-use loop, and
 filling in ``Usage`` / ``Turn`` from the response — without touching
 ``praktika/orchestrator/__init__.py``.
 
-The contract is **event-typed**: the orchestrator (via the ``OrchestratorAI``) calls a
+The contract is **event-typed**: the orchestrator (via the ``AIAssist``) calls a
 hook named for the lifecycle event that fired — ``on_job_failure`` when a job
 fails, ``on_job_success`` when one passes, ``on_run_start`` / ``on_run_finish``
 around the run. Every hook is a **no-op by default** (returns ``None`` → no
@@ -20,6 +20,7 @@ job never reaches the model.
 For the current skeleton the only registered provider beyond the real ones is
 ``mock`` (see ``mock.py``), which returns a no-op ``Turn`` on failure.
 """
+import fnmatch
 from abc import ABC
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -80,6 +81,10 @@ class Observation:
     # Result digest under `result` ({status, info?, failed[], errors?}).
     changed: List[dict] = field(default_factory=list)
     summary: str = ""  # state.md_status_summary()
+    # True when this observation batches a whole wave of failures (consolidated
+    # drive mode) rather than a single tick's change. A framing hint for the
+    # provider's prompt; not part of the serialized content.
+    consolidated: bool = False
 
     def to_dict(self):
         return {
@@ -105,6 +110,11 @@ class Turn:
     usage: Usage = field(default_factory=Usage)
     raw: Optional[dict] = None  # provider-native response, for debugging
     error: Optional[str] = None
+    # Whether re-running the identical call could plausibly succeed. A transient
+    # API/network failure is retryable; a deterministic outcome of the current
+    # configuration (e.g. the model exhausting its output-token budget before it
+    # writes anything) is not — retrying it only wastes time and model spend.
+    retryable: bool = True
 
     def to_dict(self):
         return {
@@ -112,6 +122,7 @@ class Turn:
             "decision": self.decision,
             "usage": self.usage.to_dict(),
             "error": self.error,
+            "retryable": self.retryable,
         }
 
 
@@ -188,11 +199,74 @@ class AIProvider(ABC):
     def __init__(self, model=""):
         self.model = model or ""
         # History of everything the provider exchanged with the model this run,
-        # and the live "AI Advisor" GitHub check it mirrors to (optional).
+        # and the live "AI Assist" GitHub check it mirrors to (optional).
         self.observations = []  # observations sent, in order
         self.turns = []         # (observation, turn) pairs, as turns come back
         self._check_updater = None  # fn(status, summary_md); status in-progress|neutral
         self._check_open = False    # True between track_observation and track_turn
+        # Project-specific guidance appended to the system prompt, keyed by a
+        # job-name glob (see Workflow.AIAssist.Config.extra_prompt). The "*"
+        # entry applies to every consult; other entries apply only when a job
+        # whose name matches the glob is part of the consult. Empty adds nothing.
+        self._extra_guidance = {}
+
+    def set_extra_guidance(self, guidance):
+        """Store project-specific guidance to append to the system prompt.
+
+        Wired from ``Workflow.AIAssist.Config.extra_prompt`` by the advisor at
+        construction time. ``guidance`` is a ``{job_name_glob: text}`` map — the
+        ``"*"`` key applies to every consult, a glob key only when a job matching
+        it is in the consult. A plain string is accepted too and treated as
+        ``{"*": text}`` (global guidance). A provider folds the applicable
+        entries into its system prompt via ``system_prompt``; providers that
+        don't build a prompt simply ignore it.
+        """
+        if isinstance(guidance, str):
+            guidance = {"*": guidance} if guidance.strip() else {}
+        self._extra_guidance = {
+            str(glob): text.strip()
+            for glob, text in (guidance or {}).items()
+            if isinstance(text, str) and text.strip()
+        }
+
+    def _applicable_guidance(self, observation=None):
+        """Return the guidance texts applicable to ``observation``, in order.
+
+        The ``"*"`` entry always applies; a glob entry applies when it matches
+        any job named in ``observation.changed`` (the jobs that triggered this
+        consult). ``"*"`` comes first, then the remaining matches in insertion
+        order. Without an observation (run_start/finish), only ``"*"`` applies.
+        """
+        names = [
+            c.get("name", "")
+            for c in getattr(observation, "changed", None) or []
+            if c.get("name")
+        ]
+        texts = []
+        for glob, text in self._extra_guidance.items():
+            if glob == "*":
+                continue
+            if any(fnmatch.fnmatch(name, glob) for name in names):
+                texts.append(text)
+        star = self._extra_guidance.get("*")
+        return ([star] if star else []) + texts
+
+    def system_prompt(self, base, observation=None):
+        """Return ``base`` with the applicable extra guidance appended.
+
+        Keeps the base/system prompt a module constant while letting a workflow
+        steer the advisor (when to act, which failures to fix) without a code
+        change. Only guidance whose job-name glob matches the jobs in this
+        consult is appended (plus the always-on ``"*"`` entry). Returns ``base``
+        unchanged when no guidance applies."""
+        texts = self._applicable_guidance(observation)
+        if not texts:
+            return base
+        return (
+            f"{base}\n\n"
+            "Additional project-specific guidance (follow it when it applies):\n"
+            + "\n\n".join(texts)
+        )
 
     def complete(
         self,
@@ -248,7 +322,7 @@ class AIProvider(ABC):
     # override either to change what is tracked or how the check is rendered.
 
     def attach_check_updater(self, updater):
-        """Wire the AI Advisor check updater: ``fn(status, summary_md)`` where
+        """Wire the AI Assist check updater: ``fn(status, summary_md)`` where
         status is ``"in_progress"`` or ``"neutral"``. Best-effort — the updater
         swallows its own errors; passing None disables check reporting."""
         self._check_updater = updater
@@ -261,7 +335,7 @@ class AIProvider(ABC):
         self._push_check("in_progress", active=observation)
 
     def track_turn(self, observation, turn):
-        """Record the turn the model returned and flip the AI Advisor check to
+        """Record the turn the model returned and flip the AI Assist check to
         *neutral*, refreshing the decision table."""
         self.turns.append((observation, turn))
         self._check_open = False
@@ -282,11 +356,11 @@ class AIProvider(ABC):
             print(f"[AI   ] advisor check update failed: {type(e).__name__}: {e}")
 
     def _render_check_table(self, active=None):
-        """Concise markdown for the AI Advisor check: one row per decision with
+        """Concise markdown for the AI Assist check: one row per decision with
         the event that triggered it, plus an in-progress row while investigating."""
         cost = sum((t.usage.cost_usd or 0.0) for _, t in self.turns)
         head = (
-            f"**AI Advisor** — provider `{self.name}`, model "
+            f"**AI Assist** — provider `{self.name}`, model "
             f"`{self.resolved_model()}` · {len(self.turns)} decision(s) · "
             f"${cost:.4f}"
         )
@@ -301,7 +375,7 @@ class AIProvider(ABC):
         """Dispatch a lifecycle ``event`` to its hook, with tracking built in.
 
         This is the entry point the advisor calls (not the hooks directly). It
-        gives **every** provider observation/turn history and the AI Advisor
+        gives **every** provider observation/turn history and the AI Assist
         check for free — the hooks stay pure model logic:
 
         * an unimplemented hook (still the base no-op) returns ``None`` with no
@@ -388,7 +462,7 @@ def resolve_provider(spec, model="") -> "AIProvider":
 
     The instance/subclass paths are how a workflow plugs in a custom provider
     without touching this package — assign the object (or class) to
-    ``Workflow.Config.ai_orchestrator.provider``.
+    ``Workflow.Config.ai_assist.provider``.
     """
     if isinstance(spec, AIProvider):
         return spec

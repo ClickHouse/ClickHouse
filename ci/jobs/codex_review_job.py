@@ -53,9 +53,11 @@ from ci.jobs.scripts.workflow_hooks.review_threads import (
 )
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
-from ci.praktika.gh import GH, status_badge
+from ci.praktika.gh import GH
 from ci.praktika.info import Info
 from ci.praktika.result import Result
+from ci.praktika.settings import Settings
+from ci.settings.settings import GH_STATUS_BADGE_URL
 
 REVIEW_FILE = "./ci/tmp/codex_review.md"
 GH_PREFIX = "env -u GH_CONFIG_DIR"
@@ -130,6 +132,31 @@ def _repo_from_pr_url(pr_url):
 
 def _pr_repository(info):
     return _repo_from_pr_url(info.pr_url) or info.repo_name
+
+
+def status_badge(name, alt):
+    """The `name` status badge of `GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
+    follow an HTML comment on the same line, where Markdown is not parsed.
+
+    Kept here, not in the vendored `ci/praktika/gh.py`: `status_badge` is a ClickHouse-local helper (it
+    renders `ci/assets/badges` via the ClickHouse-only `GH_STATUS_BADGE_URL`), so it lives outside the
+    framework copy that praktika syncs overwrite. `GH_STATUS_BADGE_URL` is read straight from
+    `ci/settings/settings.py` rather than through the praktika `Settings` proxy, which only exposes the
+    framework's own whitelisted settings."""
+    base = GH_STATUS_BADGE_URL
+    if not base:
+        return f"<b>{alt}</b>"
+    if "{ref}" in base:
+        # A PR that changes the badges shows its own: the main branch has them only once it is merged.
+        info = Info()
+        directory = base.split("{ref}/", 1)[1]
+        changed = any(f.startswith(f"{directory}/") for f in info.get_changed_files() or [])
+        base = base.replace("{ref}", info.sha if changed else Settings.MAIN_BRANCH)
+    return (
+        f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
+        f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
+    )
 
 
 def _severity_line(severity):
@@ -347,7 +374,19 @@ def _changed_paths(info):
     return paths
 
 
+def _is_praktika_sync_pr(info):
+    """A PR whose title says it syncs the framework (e.g. the upstream->ci/praktika
+    sync) changes the public surface on purpose, so the framework-protection
+    guidance would only produce expected-interface-change noise. Skip it there.
+    Matches both tokens so "Sync praktika" and "Sync the praktika framework ..."
+    both count."""
+    title = (info.pr_title or "").lower()
+    return "sync" in title and "praktika" in title
+
+
 def _touches_praktika(info):
+    if _is_praktika_sync_pr(info):
+        return False
     return any(path.startswith(_PRAKTIKA_DIR) for path in _changed_paths(info))
 
 
