@@ -880,11 +880,15 @@ private:
             if (this == &rhs)
                 return *this;
 
-            [[maybe_unused]] int err = ::close(fd);
-            chassert(!err || errno == EINTR);
+            if (fd != -1)
+            {
+                [[maybe_unused]] int err = ::close(fd);
+                chassert(!err || errno == EINTR);
+            }
 
             fd = rhs.fd;
             rhs.fd = -1;
+            return *this;
         }
 
         ~FileDescriptor()
