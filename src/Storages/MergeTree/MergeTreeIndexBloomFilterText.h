@@ -7,6 +7,8 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/ITokenizer.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 #include <array>
@@ -73,7 +75,7 @@ public:
         key &= (1ULL << (8 * size)) - 1;
         key |= static_cast<UInt64>(size) << 56;
 
-        UInt64 & slot = slots[(key * 0x9E3779B97F4A7C15ULL) >> (64 - slots_degree)];
+        UInt64 & slot = slots[common::mulIgnoreOverflow(key, 0x9E3779B97F4A7C15ULL) >> (64 - slots_degree)];
         if (slot == key)
             return true;
 
@@ -114,7 +116,7 @@ struct MergeTreeIndexAggregatorBloomFilterText final : IMergeTreeIndexAggregator
     MergeTreeIndexGranuleBloomFilterTextPtr granule;
 
     /// Tokens added to the bloom filters of the current granule, per index column.
-    std::vector<BloomFilterAddedTokens> added_tokens;
+    VectorWithMemoryTracking<BloomFilterAddedTokens> added_tokens;
 
     /// Whether to use `added_tokens`, per index column of the current granule.
     struct RememberState

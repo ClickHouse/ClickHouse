@@ -7,6 +7,8 @@
 
 -- An asynchronous insert would report the profile event in its flush query, not in the INSERT.
 SET async_insert = 0;
+-- Descending keys would put the late words into the first rows of a granule.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_token;
 DROP TABLE IF EXISTS t_ngram;
@@ -74,13 +76,17 @@ SELECT count() FROM t_sparse WHERE s LIKE '%/api/v1/items%' SETTINGS force_data_
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_sparse WHERE s LIKE '%qwpzkxvjbmtr%') WHERE explain ILIKE '%Granules: 1/2%';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_sparse WHERE s LIKE '%pmzvtqkxwrjb%') WHERE explain ILIKE '%Granules: 1/2%';
 
--- s repeats the same words in every row, r rarely repeats a word.
+-- s repeats the same words in every row, r rarely repeats a word. A word of r first appears in s many rows later.
 CREATE TABLE t_two (id UInt64, r String, s String, INDEX idx (r, s) TYPE tokenbf_v1(65536, 3, 0) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 CREATE TABLE t_one (id UInt64, r String, s String, INDEX idx s TYPE tokenbf_v1(65536, 3, 0) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
-INSERT INTO t_two SELECT number, concat(toString(cityHash64(number) % 1000000), ' ', toString(cityHash64(number, 1) % 1000000)), 'GET /api/v1/items status=200 ok' FROM numbers(8192);
-INSERT INTO t_one SELECT number, concat(toString(cityHash64(number) % 1000000), ' ', toString(cityHash64(number, 1) % 1000000)), 'GET /api/v1/items status=200 ok' FROM numbers(8192);
+INSERT INTO t_two SELECT number, concat(toString(cityHash64(number) % 1000000), ' ', toString(cityHash64(number, 1) % 1000000), if(number = 2500, ' wqxjvz', '')), concat('GET /api/v1/items status=200 ok', if(number = 8000, ' wqxjvz', '')) FROM numbers(8192);
+INSERT INTO t_one SELECT number, concat(toString(cityHash64(number) % 1000000), ' ', toString(cityHash64(number, 1) % 1000000), if(number = 2500, ' wqxjvz', '')), concat('GET /api/v1/items status=200 ok', if(number = 8000, ' wqxjvz', '')) FROM numbers(8192);
+
+SELECT count() FROM t_two WHERE hasToken(s, 'wqxjvz') SETTINGS force_data_skipping_indices = 'idx';
+OPTIMIZE TABLE t_two FINAL;
+SELECT count() FROM t_two WHERE hasToken(s, 'wqxjvz') SETTINGS force_data_skipping_indices = 'idx';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT sum(ProfileEvents['BloomFilterTextIndexRepeatedTokens']) > 0 FROM system.query_log
