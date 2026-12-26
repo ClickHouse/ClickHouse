@@ -1,3 +1,4 @@
+#include <Poco/Util/AbstractConfiguration.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
@@ -24,7 +25,7 @@ using TableLoadingDependenciesVisitor = DDLLoadingDependencyVisitor::Visitor;
 
 TableNamesSet getLoadingDependenciesFromCreateQuery(ContextPtr global_context, const QualifiedTableName & table, const ASTPtr & ast, bool can_throw)
 {
-    assert(global_context == global_context->getGlobalContext());
+    chassert(global_context == global_context->getGlobalContext());
     TableLoadingDependenciesVisitor::Data data;
     data.default_database = global_context->getCurrentDatabase();
     data.create_query = ast;
@@ -85,7 +86,8 @@ ssize_t DDLMatcherBase::getPositionOfTableNameArgumentToVisit(const ASTFunction 
         if (!args || args->children.size() != 2)
             return -1;
 
-        if (args->children[1]->as<ASTFunction>())
+        /// A literal, as in x IN ('db.table'), is a set of values, not a table name.
+        if (args->children[1]->as<ASTFunction>() || args->children[1]->as<ASTLiteral>())
             return -1;
 
         return 1;
@@ -173,6 +175,8 @@ void DDLLoadingDependencyVisitor::extractTableNameFromArgument(const ASTFunction
     {
         if (!functionIsJoinGet(function_arg->name) && !functionIsDictGet(function_arg->name))
             return;
+        if (!function_arg->arguments || function_arg->arguments->children.empty())
+            return;
 
         /// Get the dictionary name from `dict*` function or the table name from 'joinGet' function.
         const auto * literal_arg = function_arg->arguments->as<ASTExpressionList>()->children[0].get();
@@ -222,7 +226,7 @@ void DDLLoadingDependencyVisitor::extractTableNameFromArgument(const ASTFunction
     }
     else
     {
-        assert(false);
+        /// Just return if the argument has unexpected type.
         return;
     }
 

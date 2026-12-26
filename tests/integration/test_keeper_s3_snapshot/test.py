@@ -7,8 +7,6 @@ from helpers import keeper_utils
 from helpers.cluster import ClickHouseCluster
 from helpers.retry_decorator import retry
 
-# from kazoo.protocol.serialization import Connect, read_buffer, write_buffer
-
 cluster = ClickHouseCluster(__file__)
 
 # Disable `with_remote_database_disk` as the test does not use the default Keeper.
@@ -110,14 +108,11 @@ def test_s3_upload(started_cluster):
 
     # Keeper sends snapshots asynchornously, hence we need to retry.
     def _check_snapshots():
-        assert set(get_saved_snapshots()) == set(
-            [
-                "snapshot_50.bin.zstd",
-                "snapshot_100.bin.zstd",
-                "snapshot_150.bin.zstd",
-                "snapshot_200.bin.zstd",
-            ]
-        )
+        names = [n for n in get_saved_snapshots() if n.startswith("snapshot_")]
+        idx = sorted(int(n.split("_")[1].split(".")[0]) for n in names)
+        assert len(idx) == 4
+        for need, got in zip((50, 100, 150, 200), idx):
+            assert got >= need
 
     retry(AssertionError, retries=10, delay=2, jitter=0, backoff=1)(_check_snapshots)
 

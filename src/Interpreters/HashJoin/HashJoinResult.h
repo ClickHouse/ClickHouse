@@ -14,15 +14,23 @@ public:
         const Block & required_right_keys;
         const std::vector<String> & required_right_keys_sources;
 
-        size_t max_joined_block_rows;
-        size_t max_joined_block_bytes;
+        size_t max_joined_block_rows = 0;
+        size_t max_joined_block_bytes = 0;
 
-        size_t avg_joined_bytes_per_row;
+        size_t avg_joined_bytes_per_row = 0;
+        /// The dictionary values of `LowCardinality` right columns, not in `avg_joined_bytes_per_row`: a chunk copies at
+        /// most `joined_dictionary_bytes` of them, and at most `joined_dictionary_bytes_per_row` per row.
+        size_t joined_dictionary_bytes = 0;
+        size_t joined_dictionary_bytes_per_row = 0;
+        size_t avg_left_bytes_per_row = 0;
 
-        bool need_filter;
-        bool is_join_get;
+        bool need_filter = false;
+        bool is_join_get = false;
 
         bool joined_block_split_single_row = false;
+
+        bool enable_lazy_columns_replication = false;
+        bool enable_lazy_columns_indexing = false;
     };
 
     HashJoinResult(
@@ -31,10 +39,17 @@ public:
         IColumn::Offsets offsets_,
         IColumn::Filter filter_,
         IColumn::Offsets && matched_rows_,
+        std::optional<size_t> matched_right_rows_,
         ScatteredBlock && block_,
         Properties properties_);
 
     JoinResultBlock next() override;
+
+    void setNextBlock(ScatteredBlock && block);
+
+    static size_t getAvgBytesPerRow(const Block & block);
+
+    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 
     ~HashJoinResult() override;
 private:
@@ -42,6 +57,8 @@ private:
     const Properties properties;
 
     std::optional<ScatteredBlock> scattered_block;
+    /// Next unprocessed block
+    std::optional<ScatteredBlock> next_scattered_block;
 
     MutableColumns columns;
     IColumn::Offsets offsets;
@@ -49,9 +66,10 @@ private:
     IColumn::Offsets matched_rows;
 
     size_t next_row = 0;
-    size_t next_matched_rows_it = 0;
     size_t next_row_ref = 0;
     size_t num_joined_rows = 0;
+    size_t copied_right_keys_bytes_per_row = 0;
+    std::optional<size_t> matched_right_rows;
 
     struct GenerateCurrentRowState
     {
@@ -64,12 +82,13 @@ private:
         IColumn::Offsets offsets;
         IColumn::Filter filter;
 
-        std::span<UInt64> matched_rows;
-
         bool is_last;
 
         /// If non-zero, limits the number of rows outputted from the block.
         size_t state_row_limit;
+        /// If non-zero, limits the number of bytes outputted from the block.
+        /// Works only when state_row_limit is also non-zero.
+        size_t state_bytes_limit;
 
         /// Rows already outputted from the block, which are skipped on next call to generateBlock.
         size_t state_row_offset = 0;

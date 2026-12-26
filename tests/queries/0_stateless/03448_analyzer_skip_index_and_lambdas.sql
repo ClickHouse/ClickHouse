@@ -1,7 +1,5 @@
 -- Tags: no-random-merge-tree-settings, no-random-settings, no-parallel-replicas
-
--- Force using skip indexes in planning to proper test with EXPLAIN indexes = 1.
-SET use_skip_indexes_on_data_read = 0;
+SET explain_query_plan_default = 'legacy';
 
 DROP TABLE IF EXISTS index_test;
 CREATE TABLE index_test
@@ -23,33 +21,27 @@ insert into index_test select number, arrayMap(x -> 'A_' || toString(x) , range(
 EXPLAIN indexes = 1, description=0
 SELECT arr
 FROM index_test
-WHERE has(arrayMap(x -> lower(x), arr), lower('a_12'))
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap(x -> lower(x), arr), lower('a_12'));
 
 SELECT arr
 FROM index_test
-WHERE has(arrayMap(x -> lower(x), arr), lower('a_12'))
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap(x -> lower(x), arr), lower('a_12'));
 
 
 EXPLAIN indexes = 1, description=0
 SELECT arr
 FROM index_test
-WHERE has(arrayMap((x, y) -> concat(lower(x), y), arr, arr), 'a_12A_12')
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap((x, y) -> concat(lower(x), y), arr, arr), 'a_12A_12');
 
 SELECT arr
 FROM index_test
-WHERE has(arrayMap((x, y) -> concat(lower(x), y), arr, arr), 'a_12A_12')
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap((x, y) -> concat(lower(x), y), arr, arr), 'a_12A_12');
 
 EXPLAIN indexes = 1, description=0
 SELECT arr
 FROM index_test
-WHERE has(arrayMap((x, y) -> concat(lower(x), y, '_', toString(id)), arr, arr), 'a_12A_12_13')
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap((x, y) -> concat(lower(x), y, '_', toString(id)), arr, arr), 'a_12A_12_13');
 
 SELECT arr
 FROM index_test
-WHERE has(arrayMap((x, y) -> concat(lower(x), y, '_', toString(id)), arr, arr), 'a_12A_12_13')
-SETTINGS enable_analyzer = 1;
+WHERE has(arrayMap((x, y) -> concat(lower(x), y, '_', toString(id)), arr, arr), 'a_12A_12_13');

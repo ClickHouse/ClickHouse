@@ -7,18 +7,43 @@
 namespace DB
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `GreatestBaseImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+static NO_INLINE llvm::Value * compileGreatest(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+{
+    if (!left->getType()->isIntegerTy())
+    {
+        /// Same as `apply`.
+        auto * left_wins = b.CreateOr(b.CreateFCmpOGT(left, right), b.CreateFCmpUNO(right, right));
+        return b.CreateSelect(left_wins, left, right);
+    }
+
+    auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
+    return b.CreateSelect(compare_value, left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct GreatestBaseImpl
 {
     using ResultType = NumberTraits::ResultOfGreatest<A, B>;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
     {
-        return static_cast<Result>(a) > static_cast<Result>(b) ?
-               static_cast<Result>(a) : static_cast<Result>(b);
+        const auto x = static_cast<Result>(a);
+        const auto y = static_cast<Result>(b);
+        /// Unlike the variadic form, a tie returns the right operand.
+        return candidateReplacesBest<LeastGreatest::Greatest>(y, x) ? x : y;
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -26,14 +51,7 @@ struct GreatestBaseImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (!left->getType()->isIntegerTy())
-        {
-            /// Follows the IEEE-754 semantics for maxNum except for the handling of signaling NaNs. This matches the behavior of libc fmax.
-            return b.CreateMaxNum(left, right);
-        }
-
-        auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
-        return b.CreateSelect(compare_value, left, right);
+        return compileGreatest(b, left, right, is_signed);
     }
 #endif
 };
@@ -44,6 +62,9 @@ struct GreatestSpecialImpl
     using ResultType = make_unsigned_t<A>;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
@@ -72,10 +93,10 @@ Returns the greatest value among the arguments.
 - For arrays, returns the lexicographically greatest array.
 - For `DateTime` types, the result type is promoted to the largest type (e.g., `DateTime64` if mixed with `DateTime32`).
 
-:::note Use setting `least_greatest_legacy_null_behavior` to change `NULL` behavior
-Version [24.12](/whats-new/changelog/2024#a-id2412a-clickhouse-release-2412-2024-12-19) introduced a backwards-incompatible change such that `NULL` values are ignored, while previously it returned `NULL` if one of the arguments was `NULL`.
+<Note title="Use setting `least_greatest_legacy_null_behavior` to change `NULL` behavior">
+Version [24.12](/resources/changelogs/oss/2024#a-id2412a-clickhouse-release-2412-2024-12-19) introduced a backwards-incompatible change such that `NULL` values are ignored, while previously it returned `NULL` if one of the arguments was `NULL`.
 To retain the previous behavior, set setting `least_greatest_legacy_null_behavior` (default: `false`) to `true`.
-:::
+</Note>
     )";
     FunctionDocumentation::Syntax syntax = "greatest(x1[, x2, ...])";
     FunctionDocumentation::Arguments arguments = {
@@ -86,8 +107,8 @@ To retain the previous behavior, set setting `least_greatest_legacy_null_behavio
     {
         "Numeric types",
         R"(
-SELECT greatest(1, 2, toUInt8(3), 3.) AS result, toTypeName(result) AS type;
 -- The type returned is a Float64 as the UInt8 must be promoted to 64 bit for the comparison.
+SELECT greatest(1, 2, toUInt8(3), 3.) AS result, toTypeName(result) AS type;
         )",
         R"(
 ┌─result─┬─type────┐
@@ -109,19 +130,19 @@ SELECT greatest(['hello'], ['there'], ['world']);
     {
         "DateTime types",
         R"(
-SELECT greatest(toDateTime32(now() + toIntervalDay(1)), toDateTime64(now(), 3));
 -- The type returned is a DateTime64 as the DateTime32 must be promoted to 64 bit for the comparison.
+SELECT greatest(toDateTime32('2025-01-02 12:00:00'), toDateTime64('2025-01-01 12:00:00.000', 3));
         )",
         R"(
-┌─greatest(toD⋯(now(), 3))─┐
-│  2025-05-28 15:50:53.000 │
-└──────────────────────────┘
+┌─greatest(toDateTime32('2025-01-02 12:00:00'), toDateTime64('2025-01-01 12:00:00.000', 3))─┐
+│                                                                   2025-01-02 12:00:00.000 │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Conditional;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<LeastGreatestOverloadResolver<LeastGreatest::Greatest, FunctionGreatest>>(documentation, FunctionFactory::Case::Insensitive);
 }

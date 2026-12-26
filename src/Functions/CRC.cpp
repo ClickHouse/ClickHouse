@@ -1,4 +1,6 @@
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/LZMA/Check.h>
+#include <base/unaligned.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringOrArrayToT.h>
@@ -10,7 +12,7 @@ namespace
 template <class T>
 struct CRCBase
 {
-    T tab[256];
+    T tab[8][256];
     explicit CRCBase(T polynomial)
     {
         for (size_t i = 0; i < 256; ++i)
@@ -18,8 +20,11 @@ struct CRCBase
             T c = static_cast<T>(i);
             for (size_t j = 0; j < 8; ++j)
                 c = c & 1 ? polynomial ^ (c >> 1) : c >> 1;
-            tab[i] = c;
+            tab[0][i] = c;
         }
+        for (size_t k = 1; k < 8; ++k)
+            for (size_t i = 0; i < 256; ++i)
+                tab[k][i] = (tab[k - 1][i] >> 8) ^ tab[0][tab[k - 1][i] & 0xff];
     }
 };
 
@@ -28,13 +33,29 @@ struct CRCImpl
 {
     using ReturnType = T;
 
-    static T makeCRC(const unsigned char *buf, size_t size)
+    static T makeCRC(const unsigned char *buf, size_t size, T crc = 0)
     {
         static CRCBase<ReturnType> base(polynomial);
 
-        T crc = 0;
-        for (size_t i = 0; i < size; ++i)
-            crc = base.tab[(crc ^ buf[i]) & 0xff] ^ (crc >> 8);
+        while (size >= 8)
+        {
+            /// Low byte of n is the next input byte. A native load is big-endian on s390x.
+            UInt64 n = static_cast<UInt64>(crc) ^ unalignedLoadLittleEndian<UInt64>(buf);
+            crc = base.tab[7][n & 0xff]
+                ^ base.tab[6][(n >> 8) & 0xff]
+                ^ base.tab[5][(n >> 16) & 0xff]
+                ^ base.tab[4][(n >> 24) & 0xff]
+                ^ base.tab[3][(n >> 32) & 0xff]
+                ^ base.tab[2][(n >> 40) & 0xff]
+                ^ base.tab[1][(n >> 48) & 0xff]
+                ^ base.tab[0][(n >> 56) & 0xff];
+            buf += sizeof(UInt64);
+            size -= sizeof(UInt64);
+        }
+
+        for (; size > 0; --size)
+            crc = base.tab[0][(crc ^ *(buf++)) & 0xff] ^ (crc >> 8);
+
         return crc;
     }
 };
@@ -43,12 +64,27 @@ constexpr UInt64 CRC64_ECMA = 0xc96c5795d7870f42ULL;
 struct CRC64ECMAImpl : public CRCImpl<UInt64, CRC64_ECMA>
 {
     static constexpr auto name = "CRC64";
+
+    static UInt64 makeCRC(const unsigned char * buf, size_t size)
+    {
+        /// The implementation for the `.xz` format uses carry-less multiplication on x86-64 and AArch64,
+        /// and the same slicing-by-8 table as here for short strings and on other platforms.
+        /// It starts from and finally inverts `~0`.
+        return ~DB::LZMA::crc64(reinterpret_cast<const UInt8 *>(buf), size, ~0ULL);
+    }
 };
 
 constexpr UInt32 CRC32_IEEE = 0xedb88320;
+
 struct CRC32IEEEImpl : public CRCImpl<UInt32, CRC32_IEEE>
 {
     static constexpr auto name = "CRC32IEEE";
+
+    static UInt32 makeCRC(const unsigned char * buf, size_t size)
+    {
+        /// `DB::Deflate::crc32` inverts the value at the beginning and at the end, and this function does not.
+        return ~DB::Deflate::crc32(0xFFFFFFFF, buf, size);
+    }
 };
 
 struct CRC32ZLibImpl
@@ -58,7 +94,7 @@ struct CRC32ZLibImpl
 
     static UInt32 makeCRC(const unsigned char *buf, size_t size)
     {
-        return static_cast<UInt32>(crc32_z(0L, buf, size));
+        return DB::Deflate::crc32(0, buf, size);
     }
 };
 
@@ -78,10 +114,11 @@ namespace
 template <class Impl>
 struct CRCFunctionWrapper
 {
-    static constexpr auto is_fixed_to_constant = true;
+    /// If the function will return constant value for FixedString data type.
+    static constexpr auto is_fixed_to_constant = false;
     using ReturnType = typename Impl::ReturnType;
 
-    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -91,39 +128,39 @@ struct CRCFunctionWrapper
         }
     }
 
-    static void vectorFixedToConstant(const ColumnString::Chars & data, size_t n, ReturnType & res, size_t)
+    static void vectorFixedToConstant(ColumnString::CharsView data, size_t n, ReturnType & res, size_t)
     {
         res = doCRC(data, 0, n);
     }
 
-    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
             res[i] = doCRC(data, i * n, n);
     }
 
-    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to Array argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to UUID argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv6 argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv4 argument", std::string(Impl::name));
     }
 
 private:
-    static ReturnType doCRC(const ColumnString::Chars & buf, size_t offset, size_t size)
+    static ReturnType doCRC(ColumnString::CharsView buf, size_t offset, size_t size)
     {
         const unsigned char * p = reinterpret_cast<const unsigned char *>(buf.data()) + offset;
         return Impl::makeCRC(p, size);
@@ -168,7 +205,7 @@ Calculates the CRC32 checksum of a string using the CRC-32-IEEE 802.3 polynomial
     };
     FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::String;
-    FunctionDocumentation documentation_crc32 = {description_crc32, syntax_crc32, arguments_crc32, returned_value_crc32, examples_crc32, introduced_in, category};
+    FunctionDocumentation documentation_crc32 = {description_crc32, syntax_crc32, arguments_crc32, {}, returned_value_crc32, examples_crc32, introduced_in, category};
 
     FunctionDocumentation::Description description_crc32ieee = R"(
 Calculates the CRC32 checksum of a string using the CRC-32-IEEE 802.3 polynomial.
@@ -189,7 +226,7 @@ Calculates the CRC32 checksum of a string using the CRC-32-IEEE 802.3 polynomial
         )"
     }
     };
-    FunctionDocumentation documentation_crc32ieee = {description_crc32ieee, syntax_crc32ieee, arguments_crc32ieee, returned_value_crc32ieee, examples_crc32ieee, introduced_in, category};
+    FunctionDocumentation documentation_crc32ieee = {description_crc32ieee, syntax_crc32ieee, arguments_crc32ieee, {}, returned_value_crc32ieee, examples_crc32ieee, introduced_in, category};
 
     FunctionDocumentation::Description description_crc64 = R"(
 Calculates the CRC64 checksum of a string using the CRC-64-ECMA polynomial.
@@ -210,7 +247,7 @@ Calculates the CRC64 checksum of a string using the CRC-64-ECMA polynomial.
     )"
     }
     };
-    FunctionDocumentation documentation_crc64 = {description_crc64, syntax_crc64, arguments_crc64, returned_value_crc64, examples_crc64, introduced_in, category};
+    FunctionDocumentation documentation_crc64 = {description_crc64, syntax_crc64, arguments_crc64, {}, returned_value_crc64, examples_crc64, introduced_in, category};
 
     factory.registerFunction<FunctionCRC32ZLib>(documentation_crc32, FunctionFactory::Case::Insensitive);
     factory.registerFunction<FunctionCRC32IEEE>(documentation_crc32ieee, FunctionFactory::Case::Insensitive);

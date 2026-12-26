@@ -1,8 +1,11 @@
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_mt_params;
 
 CREATE TABLE t_mt_params (s String, n UInt64)
 ENGINE = MergeTree ORDER BY s PARTITION BY n % 2
-SETTINGS index_granularity = 3, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, serialization_info_version = 'default';
+SETTINGS index_granularity = 3, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, serialization_info_version = 'basic';
 
 INSERT INTO t_mt_params VALUES ('a', 1), ('b', 2), ('c', 3), ('d', 4), ('e', 5);
 

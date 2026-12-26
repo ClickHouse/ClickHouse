@@ -1,42 +1,30 @@
+#include <Storages/ColumnsDescription.h>
 #include <Storages/StorageArrowFlight.h>
+#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/VirtualColumnUtils.h>
 
 #if USE_ARROWFLIGHT
-#include <sstream>
-#include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
-#include <Analyzer/FunctionNode.h>
-#include <Analyzer/IdentifierNode.h>
-#include <Analyzer/JoinNode.h>
-#include <Analyzer/QueryNode.h>
-#include <Analyzer/SortNode.h>
-#include <Analyzer/TableNode.h>
-#include <Analyzer/Utils.h>
-#include <Core/Names.h>
-#include <DataTypes/DataTypeString.h>
-#include <Formats/FormatFactory.h>
+#include <Common/Logger.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/RemoteHostFilter.h>
+#include <Common/parseAddress.h>
 #include <Interpreters/Context.h>
+#include <Core/Settings.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
-#include <Processors/Formats/Impl/CHColumnToArrowColumn.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowIPCMessages.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Sources/ArrowFlightSource.h>
 #include <QueryPipeline/Pipe.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/ArrowFlight/ArrowFlightConnection.h>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <arrow/array.h>
-#include <arrow/buffer.h>
-#include <arrow/builder.h>
-#include <arrow/flight/client.h>
-#include <arrow/record_batch.h>
-#include <arrow/type.h>
-#include <Common/logger_useful.h>
-#include <Common/parseAddress.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Storages/StorageFactory.h>
+#include <Storages/VirtualColumnsDescription.h>
+#include <Storages/checkAndGetLiteralArgument.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
+
 
 const int ARROWFLIGHT_DEFAULT_PORT = 8815;
 
@@ -51,10 +39,22 @@ namespace ErrorCodes
     extern const int ARROWFLIGHT_WRITE_ERROR;
 }
 
-StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_)
+namespace Setting
+{
+    extern const SettingsArrowFlightDescriptorType arrow_flight_request_descriptor_type;
+    extern const SettingsUInt64 arrow_flight_request_timeout_sec;
+}
+
+SecretArgumentsSpec arrowFlightSecretArguments()
+{
+    /// ArrowFlight('host:port', 'dataset', 'username', 'password')
+    return {.positional_secret_slots = {3}, .secret_keys = {"password"}, .destination_keys = {"host", "port"}};
+}
+
+StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_, const StorageID * table_id)
 {
     StorageArrowFlight::Configuration configuration;
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, arrowFlightSecretArguments(), true, nullptr, table_id))
     {
         configuration = StorageArrowFlight::processNamedCollectionResult(*named_collection);
     }
@@ -80,6 +80,11 @@ StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & ar
             configuration.password = checkAndGetLiteralArgument<String>(args[3], "password");
         }
     }
+
+    /// Enforce <remote_url_allow_hosts> before any connection is established.
+    context_->getGlobalContext()->getRemoteHostFilter().checkHostAndPort(
+        configuration.host, std::to_string(configuration.port));
+
     return configuration;
 }
 
@@ -96,6 +101,7 @@ StorageArrowFlight::Configuration StorageArrowFlight::processNamedCollectionResu
 
     configuration.host = named_collection.getAnyOrDefault<String>({"host", "hostname"}, "");
     configuration.port = static_cast<UInt16>(named_collection.get<UInt64>("port"));
+    configuration.dataset_name = named_collection.getOrDefault<String>("dataset", "");
 
     configuration.use_basic_authentication = named_collection.getOrDefault<bool>("use_basic_authentication", true);
     bool is_username_set = named_collection.has("username") || named_collection.has("user");
@@ -127,7 +133,7 @@ StorageArrowFlight::StorageArrowFlight(
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
     ContextPtr context_)
-    : IStorage(table_id_)
+    : StorageWithCommonVirtualColumns(table_id_)
     , WithContext(context_->getGlobalContext())
     , connection(connection_)
     , dataset_name(dataset_name_)
@@ -136,92 +142,121 @@ StorageArrowFlight::StorageArrowFlight(
     StorageInMemoryMetadata storage_metadata;
 
     if (columns_.empty())
-        storage_metadata.setColumns(getTableStructureFromData(connection_, dataset_name_));
+        storage_metadata.setColumns(getTableStructureFromData(connection_, dataset_name_, context_));
     else
         storage_metadata.setColumns(columns_);
 
     storage_metadata.setConstraints(constraints_);
+    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
 
-std::string buildArrowFlightQueryString(const std::vector<std::string> & column_names, const std::string & dataset_name)
+VirtualColumnsDescription StorageArrowFlight::createVirtuals()
 {
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss << "{";
-    oss << R"("dataset": ")" << dataset_name << R"(", )";
-    oss << "\"columns\": [";
+    VirtualColumnsDescription desc;
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    return desc;
+}
 
-    for (size_t i = 0; i < column_names.size(); ++i)
+namespace
+{
+
+/// The descriptor of a dataset: its path, or a query reading it with `arrow_flight_request_descriptor_type = 'command'`.
+arrow::flight::protocol::FlightDescriptor makeDescriptor(const String & dataset_name, const ContextPtr & context)
+{
+    arrow::flight::protocol::FlightDescriptor descriptor;
+    if (context && context->getSettingsRef()[Setting::arrow_flight_request_descriptor_type] == ArrowFlightDescriptorType::Command)
     {
-        oss << "\"" << column_names[i] << "\"";
-        if (i + 1 != column_names.size())
-            oss << ", ";
+        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::CMD);
+        descriptor.set_cmd("SELECT * FROM " + dataset_name);
     }
+    else
+    {
+        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::PATH);
+        descriptor.add_path(dataset_name);
+    }
+    return descriptor;
+}
 
-    oss << "]";
-    oss << "}";
-
-    return oss.str();
 }
 
 ColumnsDescription StorageArrowFlight::getTableStructureFromData(
     std::shared_ptr<ArrowFlightConnection> connection_,
-    const String & dataset_name_)
+    const String & dataset_name_,
+    ContextPtr context_)
 {
-    auto client = connection_->getClient();
-    auto options = connection_->getOptions();
+    UInt64 timeout_sec = context_->getSettingsRef()[Setting::arrow_flight_request_timeout_sec];
+    auto stub = connection_->getStub(timeout_sec);
 
-    arrow::flight::FlightDescriptor descriptor = arrow::flight::FlightDescriptor::Path({dataset_name_});
-    auto status = client->GetSchema(*options, descriptor);
-    if (!status.ok())
+    arrow::flight::protocol::SchemaResult schema_result;
     {
-        throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: {}", status.status().ToString());
+        /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        auto descriptor = makeDescriptor(dataset_name_, context_);
+        grpc::ClientContext call;
+        connection_->prepareCall(call, timeout_sec);
+        auto status = stub->GetSchema(&call, descriptor, &schema_result);
+        if (!status.ok())
+            throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: {}", ArrowFlightConnection::formatError(status, call));
     }
-    arrow::ipc::DictionaryMemo dict;
-    auto schema_result = status.ValueOrDie()->GetSchema(&dict);
-    if (!schema_result.ok())
-    {
-        throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: {}", schema_result.status().ToString());
-    }
-    auto schema = std::move(schema_result).ValueOrDie();
 
-    auto header = ArrowColumnToCHColumn::arrowSchemaToCHHeader(*schema, nullptr, "Arrow", /* format_settings= */ {});
-    return ColumnsDescription::fromNamesAndTypes(header.getNamesAndTypes());
+    /// The schema is a serialized `Schema` message; it is read as a stream of that message only.
+    auto schema_message = ArrowIPC::splitStream(schema_result.schema());
+    if (schema_message.empty())
+        throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: the server returned an empty schema");
+    ArrowIPC::IPCMessagesReadBuffer buffer([&schema_message, done = false](ArrowIPC::IPCMessage & message) mutable
+    {
+        if (done)
+            return false;
+        message = schema_message.front();
+        done = true;
+        return true;
+    });
+    auto format_settings = getFormatSettings(context_);
+    /// The `geo` metadata of a schema is not interpreted: a binary column stays binary, as `ArrowFlightSource` reads it.
+    format_settings.parquet.allow_geoparquet_parser = false;
+    ArrowIPCSchemaReader schema_reader(buffer, /* stream_ */ true, format_settings);
+    return ColumnsDescription(schema_reader.readSchema());
 }
 
 Pipe StorageArrowFlight::read(
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & /*query_info*/,
-    ContextPtr /*context*/,
+    ContextPtr context_,
     QueryProcessingStage::Enum,
-    size_t max_block_size,
+    size_t /*max_block_size*/,
     size_t /*num_streams*/)
 {
     storage_snapshot->check(column_names);
 
-    Block sample_block;
-    for (const String & column_name : column_names)
-    {
-        auto column_data = storage_snapshot->metadata->getColumns().getPhysical(column_name);
-        sample_block.insert({column_data.type, column_data.name});
-    }
+    auto [physical_columns, virtual_columns] = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(column_names, storage_snapshot);
+    Block sample_block = storage_snapshot->getSampleBlockForColumns(physical_columns);
+    Block virtual_header = storage_snapshot->getSampleBlockForColumns(virtual_columns);
 
     return Pipe(std::make_shared<ArrowFlightSource>(
-        connection, buildArrowFlightQueryString(column_names, dataset_name), sample_block, column_names, max_block_size));
+        connection,
+        dataset_name,
+        sample_block,
+        virtual_header,
+        context_));
 }
 
-class ArrowFlightSink : public SinkToStorage
+class ArrowFlightSink final : public SinkToStorage
 {
 public:
     explicit ArrowFlightSink(
         const StorageMetadataPtr & metadata_snapshot_,
         std::shared_ptr<ArrowFlightConnection> connection_,
-        const String & dataset_name_)
+        const String & dataset_name_,
+        ContextPtr context_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , metadata_snapshot(metadata_snapshot_)
         , connection(connection_)
         , dataset_name(dataset_name_)
+        , context(context_)
+        , request_timeout_sec(context_ ? context_->getSettingsRef()[Setting::arrow_flight_request_timeout_sec] : 0)
     {
     }
 
@@ -229,79 +264,65 @@ public:
 
     void consume(Chunk & chunk) override
     {
-        auto client = connection->getClient();
-        auto options = connection->getOptions();
+        if (chunk.getNumRows() == 0)
+            return;
 
-        auto block = getHeader().cloneWithColumns(chunk.getColumns());
+        auto stub = connection->getStub(request_timeout_sec);
 
-        arrow::flight::FlightDescriptor descriptor = arrow::flight::FlightDescriptor::Path({dataset_name});
+        /// Mirrors `ArrowFlight::flightFormatSettings`, including which schema settings it does not read from the
+        /// context; see the note there.
+        FormatSettings format_settings;
+        /// Without a context there are no settings to read: reject a type with no Arrow mapping rather than
+        /// silently push it to the remote server as opaque bytes.
+        auto unsupported_types = FormatSettings::ArrowUnsupportedTypes::THROW;
+        if (context)
+        {
+            format_settings = getFormatSettings(context);
+            unsupported_types = format_settings.arrow.output_unsupported_types;
+        }
+        format_settings.arrow = FormatSettings{}.arrow;
+        format_settings.arrow.output_string_as_string = true;
+        format_settings.arrow.output_unsupported_types = unsupported_types;
 
-        CHColumnToArrowColumn::Settings arrow_settings;
-        arrow_settings.output_string_as_string = true;
-
-        CHColumnToArrowColumn converter(getHeader(), "Arrow", arrow_settings);
-        std::shared_ptr<arrow::Table> table;
-        std::vector<Chunk> chunks;
+        Chunks chunks;
         chunks.emplace_back(std::move(chunk));
-        converter.chChunkToArrowTable(table, chunks, getHeader().columns());
+        auto encoded = ArrowIPC::encodeStream(getHeader(), chunks, format_settings);
 
-        auto maybe_combined_table = table->CombineChunks();
-        if (!maybe_combined_table.ok())
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        auto descriptor = makeDescriptor(dataset_name, context);
+        grpc::ClientContext call;
+        connection->prepareCall(call, request_timeout_sec);
+        auto stream = stub->DoPut(&call);
+
+        auto write = [&](const ArrowIPC::IPCMessage & message, bool with_descriptor)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot combine chunks: {}", maybe_combined_table.status().ToString());
+            arrow::flight::protocol::FlightData data;
+            if (with_descriptor)
+                *data.mutable_flight_descriptor() = descriptor;
+            data.set_data_header(message.header);
+            data.set_data_body(message.body);
+            return stream->Write(data);
+        };
+
+        /// A failed write means that the call has ended: its status says why.
+        bool written = write(encoded.schema, /* with_descriptor */ true);
+        for (size_t i = 0; written && i < encoded.batches.size(); ++i)
+            written = write(encoded.batches[i], /* with_descriptor */ false);
+        if (written)
+            stream->WritesDone();
+
+        arrow::flight::protocol::PutResult result;
+        while (stream->Read(&result))
+        {
         }
-
-        auto combined_table = std::move(maybe_combined_table).ValueOrDie();
-        arrow::TableBatchReader reader(combined_table);
-
-        std::shared_ptr<arrow::RecordBatch> batch;
-        bool first_batch = true;
-        std::unique_ptr<arrow::flight::FlightStreamWriter> writer;
-
-        while (true)
-        {
-            auto status = reader.ReadNext(&batch);
-            if (!status.ok())
-            {
-                throw Exception(ErrorCodes::ARROWFLIGHT_WRITE_ERROR, "Failed to read record batch: {}", status.ToString());
-            }
-
-            if (!batch)
-                break;
-
-            if (first_batch)
-            {
-                auto write_result = client->DoPut(*options, descriptor, batch->schema());
-                if (!write_result.ok())
-                {
-                    throw Exception(ErrorCodes::ARROWFLIGHT_WRITE_ERROR, "DoPut failed: {}", write_result.status().ToString());
-                }
-
-                auto stream = std::move(write_result).ValueOrDie();
-                writer = std::move(stream.writer);
-                if (!writer)
-                {
-                    throw Exception(ErrorCodes::ARROWFLIGHT_WRITE_ERROR, "No data was written: writer was never initialized.");
-                }
-                first_batch = false;
-            }
-
-            auto write_result = writer->WriteRecordBatch(*batch);
-            if (!write_result.ok())
-            {
-                throw Exception(
-                    ErrorCodes::ARROWFLIGHT_WRITE_ERROR,
-                    "Failed to write record batch to Arrow Flight server: {}",
-                    write_result.ToString());
-            }
-        }
-
-        auto close_result = writer->Close();
-        if (!close_result.ok())
-        {
+        auto status = stream->Finish();
+        if (!status.ok())
             throw Exception(
-                ErrorCodes::ARROWFLIGHT_WRITE_ERROR, "Failed to close writer after sending record batches: {}", close_result.ToString());
-        }
+                ErrorCodes::ARROWFLIGHT_WRITE_ERROR,
+                "Failed to write record batch to Arrow Flight server: {}",
+                ArrowFlightConnection::formatError(status, call));
+        if (!written)
+            throw Exception(ErrorCodes::ARROWFLIGHT_WRITE_ERROR, "Failed to write record batch to Arrow Flight server: the stream was closed");
     }
 
 
@@ -309,12 +330,14 @@ private:
     StorageMetadataPtr metadata_snapshot;
     std::shared_ptr<ArrowFlightConnection> connection;
     String dataset_name;
+    ContextPtr context;
+    UInt64 request_timeout_sec;
 };
 
 SinkToStoragePtr
-StorageArrowFlight::write(const ASTPtr & /* query */, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool /*async_write*/)
+StorageArrowFlight::write(const ASTPtr & /* query */, const StorageMetadataPtr & metadata_snapshot, ContextPtr context_, bool /*async_write*/)
 {
-    return std::make_shared<ArrowFlightSink>(metadata_snapshot, connection, dataset_name);
+    return std::make_shared<ArrowFlightSink>(metadata_snapshot, connection, dataset_name, context_);
 }
 
 void registerStorageArrowFlight(StorageFactory & factory)
@@ -324,7 +347,7 @@ void registerStorageArrowFlight(StorageFactory & factory)
         [](const StorageFactory::Arguments & args) -> StoragePtr
         {
             ASTs & engine_args = args.engine_args;
-            auto config = StorageArrowFlight::getConfiguration(engine_args, args.getLocalContext());
+            auto config = StorageArrowFlight::getConfiguration(engine_args, args.getLocalContext(), &args.table_id);
             auto connection = std::make_shared<ArrowFlightConnection>(config);
 
             return std::make_shared<StorageArrowFlight>(
@@ -333,11 +356,109 @@ void registerStorageArrowFlight(StorageFactory & factory)
                 config.dataset_name,
                 args.columns,
                 args.constraints,
-                args.getContext());
+                args.getLocalContext());
         },
+        arrowFlightSecretArguments(),
         {
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::ARROW_FLIGHT,
+            .named_collection_argument = true,
+        },
+        Documentation{
+            .description = R"DOCS_MD(
+The ArrowFlight table engine enables ClickHouse to read from and write to remote datasets via the [Apache Arrow Flight](https://arrow.apache.org/docs/format/Flight.html) protocol.
+This integration allows ClickHouse to interact with external Flight-enabled servers in a columnar Arrow format with high performance.
+
+## Creating a Table {#creating-a-table}
+
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name (name1 [type1], name2 [type2], ...)
+    ENGINE = ArrowFlight('host:port', 'dataset_name' [, 'username', 'password']);
+```
+
+**Engine Parameters**
+
+- `host:port` — Address of the remote Arrow Flight server. If the port is omitted, the default port `8815` is used. [String](/reference/data-types/string).
+- `dataset_name` — Identifier of the dataset on the Flight server (used as a PATH descriptor or in a `SELECT *` query depending on the `arrow_flight_request_descriptor_type` setting). [String](/reference/data-types/string).
+- `username` — Username for basic HTTP authentication. [String](/reference/data-types/string).
+- `password` — Password for basic HTTP authentication. [String](/reference/data-types/string).
+
+If `username` and `password` are omitted, authentication is not used (this works only if the Arrow Flight server allows unauthenticated access).
+
+The column list is optional — if omitted, the schema is inferred from the remote Arrow Flight server via `GetSchema`.
+
+## Named Collections {#named-collections}
+
+The engine supports [named collections](/concepts/features/configuration/server-config/named-collections) for storing connection parameters:
+
+```sql
+CREATE TABLE remote_flight_data
+    ENGINE = ArrowFlight(named_collection_name);
+```
+
+Named collection parameters:
+
+| Parameter | Required | Default | Description |
+|---|---|---|---|
+| `host` or `hostname` | No | `""` | Server hostname. |
+| `port` | Yes | — | Server port. |
+| `dataset` | No | `""` | Dataset name or descriptor. |
+| `use_basic_authentication` | No | `true` | Enable basic authentication. |
+| `user` or `username` | If auth enabled | — | Username for authentication. |
+| `password` | No | `""` | Password for authentication. |
+| `enable_ssl` | No | `false` | Enable TLS encryption. |
+| `ssl_ca` | No | `""` | Path to the CA certificate file for TLS verification. |
+| `ssl_override_hostname` | No | `""` | Override the hostname checked during TLS verification. |
+
+## Settings {#settings}
+
+- `arrow_flight_request_descriptor_type` — Controls how the dataset name is sent to the Flight server. Possible values: `path` (default, sends as a PATH descriptor) or `command` (sends as a CMD descriptor with `SELECT * FROM <dataset>`). Use `command` for Flight servers that expect SQL commands (e.g., Dremio).
+- `arrow_flight_request_timeout_sec` — Timeout in seconds for a single Arrow Flight request, default `300`. It bounds the whole request: for a `SELECT` that is the entire result stream, not just the wait for the first record batch. `0` means no timeout, in which case a Flight server that accepts a request and never answers blocks the query until the connection is closed.
+
+## Usage Example {#usage-example}
+
+Reading data from a remote Arrow Flight server:
+
+```sql
+CREATE TABLE remote_flight_data
+(
+    id UInt32,
+    name String,
+    value Float64
+) ENGINE = ArrowFlight('127.0.0.1:9005', 'sample_dataset');
+
+SELECT * FROM remote_flight_data ORDER BY id;
+```
+
+```text
+┌─id─┬─name────┬─value─┐
+│  1 │ foo     │ 42.1  │
+│  2 │ bar     │ 13.3  │
+│  3 │ baz     │ 77.0  │
+└────┴─────────┴───────┘
+```
+
+Inserting data into a remote Arrow Flight server:
+
+```sql
+INSERT INTO remote_flight_data VALUES (4, 'qux', 99.9);
+```
+
+## Notes {#notes}
+
+- If columns are specified in the `CREATE TABLE` statement, they must match the schema returned by the Flight server.
+- If columns are omitted, the schema is inferred automatically from the remote server.
+- Both reading (`SELECT`) and writing (`INSERT`) are supported.
+- The `arrow_flight_request_descriptor_type` setting controls whether the dataset name is sent as a PATH descriptor or as a CMD descriptor wrapping a `SELECT *` query.
+
+## See Also {#see-also}
+
+- [arrowFlight table function](/reference/functions/table-functions/arrowflight)
+- [Arrow Flight Interface](/concepts/features/interfaces/arrowflight)
+- [Apache Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html)
+- [Arrow format integration in ClickHouse](/reference/formats/Arrow/Arrow)
+)DOCS_MD",
+            .syntax = "ENGINE = ArrowFlight('host:port', 'dataset_name' [, 'username', 'password'])",
         });
 }
 

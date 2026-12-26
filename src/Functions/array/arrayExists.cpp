@@ -22,7 +22,7 @@ ColumnPtr ArrayExistsImpl::execute(const ColumnArray & array, ColumnPtr mapped)
 
         if (column_filter_const->getValue<UInt8>())
         {
-            const IColumn::Offsets & offsets = array.getOffsets();
+            IColumn::OffsetsView offsets = array.getOffsets();
             auto out_column = ColumnUInt8::create(offsets.size());
             ColumnUInt8::Container & out_exists = out_column->getData();
 
@@ -38,8 +38,8 @@ ColumnPtr ArrayExistsImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         return DataTypeUInt8().createColumnConst(array.size(), 0u);
     }
 
-    const IColumn::Filter & filter = column_filter->getData();
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::FilterView filter = column_filter->getData();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto out_column = ColumnUInt8::create(offsets.size());
     ColumnUInt8::Container & out_exists = out_column->getData();
 
@@ -77,7 +77,7 @@ Returns `1` if there is at least one element in a source array for which `func(x
     FunctionDocumentation::Examples examples = {{"Usage example", "SELECT arrayExists(x, y -> x=y, [1, 2, 3], [0, 0, 0])", "0"}};
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionArrayExists>(documentation);
 }

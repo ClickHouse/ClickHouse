@@ -2,6 +2,7 @@
 
 #include <base/sort.h>
 #include <Common/HashTable/HashMap.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBuffer.h>
@@ -89,10 +90,8 @@ void NameAndTypePair::setDelimiterAndTypeInStorage(const String & name_in_storag
 
 void NamesAndTypesList::readText(ReadBuffer & buf, bool check_eof)
 {
-    const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
-
     assertString("columns format version: 1\n", buf);
-    size_t count;
+    size_t count = 0;
     DB::readText(count, buf);
     assertString(" columns:\n", buf);
 
@@ -105,11 +104,33 @@ void NamesAndTypesList::readText(ReadBuffer & buf, bool check_eof)
         readString(type_name, buf);
         assertChar('\n', buf);
 
-        emplace_back(column_name, data_type_factory.get(type_name));
+        emplace_back(column_name, getStoredDataType(type_name));
     }
 
     if (check_eof)
         assertEOF(buf);
+}
+
+bool NamesAndTypesList::hasRewrittenStoredDataTypes(ReadBuffer & buf)
+{
+    assertString("columns format version: 1\n", buf);
+    size_t count = 0;
+    DB::readText(count, buf);
+    assertString(" columns:\n", buf);
+
+    String column_name;
+    String type_name;
+    for (size_t i = 0; i < count; ++i)
+    {
+        readBackQuotedStringWithSQLStyle(column_name, buf);
+        assertChar(' ', buf);
+        readString(type_name, buf);
+        assertChar('\n', buf);
+
+        if (isRewrittenStoredDataType(type_name))
+            return true;
+    }
+    return false;
 }
 
 void NamesAndTypesList::writeText(WriteBuffer & buf) const
@@ -189,9 +210,9 @@ NameSet NamesAndTypesList::getNameSet() const
     return res;
 }
 
-std::unordered_map<std::string, DataTypePtr> NamesAndTypesList::getNameToTypeMap() const
+UnorderedMapWithMemoryTracking<std::string, DataTypePtr> NamesAndTypesList::getNameToTypeMap() const
 {
-    std::unordered_map<std::string, DataTypePtr> res;
+    UnorderedMapWithMemoryTracking<std::string, DataTypePtr> res;
     res.reserve(size());
     for (const NameAndTypePair & column : *this)
         res.emplace(column.name, column.type);
@@ -250,7 +271,7 @@ NamesAndTypesList NamesAndTypesList::eraseNames(const NameSet & names) const
 NamesAndTypesList NamesAndTypesList::addTypes(const Names & names) const
 {
     /// NOTE: It's better to make a map in `IStorage` than to create it here every time again.
-    HashMapWithSavedHash<StringRef, const DataTypePtr *, StringRefHash> types;
+    HashMapWithSavedHash<std::string_view, const DataTypePtr *, StringViewHash> types;
 
     for (const auto & column : *this)
         types[column.name] = &column.type;
@@ -330,7 +351,7 @@ void NamesAndTypesList::readTextWithNamesInStorage(ReadBuffer & buf)
     const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
 
     assertString("columns format version: 1\n", buf);
-    size_t count;
+    size_t count = 0;
     DB::readText(count, buf);
     assertString(" columns:\n", buf);
 

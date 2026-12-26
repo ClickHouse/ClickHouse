@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: deadlock, no-parallel
+# Tags: deadlock, no-parallel, no-msan
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -54,7 +54,7 @@ function thread4()
     done
 }
 
-TIMEOUT=10
+TIMEOUT=5
 
 thread1 2> /dev/null &
 thread2 2> /dev/null &

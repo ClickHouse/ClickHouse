@@ -4,10 +4,12 @@
 #include <Functions/FunctionsStringSimilarity.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 
 #include <Core/Defines.h>
 
+#include <base/crc32c.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -16,18 +18,6 @@
 #include <limits>
 #include <memory>
 #include <utility>
-
-#ifdef __SSE4_2__
-#    include <nmmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-#    include <arm_acle.h>
-#endif
-
-#if (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#include <vec_crc32.h>
-#endif
 
 namespace DB
 {
@@ -71,23 +61,10 @@ struct NgramDistanceImpl
     static ALWAYS_INLINE UInt16 calculateUTF8Hash(const CodePoint * code_points)
     {
         UInt64 combined = (static_cast<UInt64>(code_points[0]) << 32) | code_points[1];
-#ifdef __SSE4_2__
-        return _mm_crc32_u64(code_points[2], combined) & 0xFFFFu;
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cd(code_points[2], combined) & 0xFFFFu;
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(code_points[2], reinterpret_cast<const unsigned char *>(&combined), sizeof(combined)) & 0xFFFFu;
-#elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-        return s390x_crc32c(code_points[2], combined) & 0xFFFFu;
-#else
-        return (intHashCRC32(combined) ^ intHashCRC32(code_points[2])) & 0xFFFFu;
-#endif
-    }
-
-    template <size_t Offset, class Container, size_t... I>
-    static ALWAYS_INLINE inline void unrollLowering(Container & cont, const std::index_sequence<I...> &)
-    {
-        ((cont[Offset + I] = std::tolower(cont[Offset + I])), ...);
+        if constexpr (CRC32C_HASH)
+            return crc32cStep(code_points[2], combined) & 0xFFFFu;
+        else
+            return (intHashCRC32(combined) ^ intHashCRC32(code_points[2])) & 0xFFFFu;
     }
 
     static size_t readASCIICodePoints(CodePoint * code_points, const char *& pos, const char * end)
@@ -110,9 +87,10 @@ struct NgramDistanceImpl
         if constexpr (case_insensitive)
         {
             /// Due to PODArray padding accessing more elements should be OK
-            __msan_unpoison(code_points + (N - 1), padding_offset * sizeof(CodePoint));
-            /// We really need template lambdas with C++20 to do it inline
-            unrollLowering<N - 1>(code_points, std::make_index_sequence<padding_offset>());
+            __msan_unpoison(code_points + (N - 1), default_padding * sizeof(CodePoint));
+            /// All copied code points are lowered so that this is one vector operation; only the first `padding_offset` of them are hashed.
+            for (size_t i = N - 1; i < N - 1 + default_padding; ++i)
+                code_points[i] = static_cast<CodePoint>(toLowerASCII(static_cast<char>(code_points[i])));
         }
         pos += padding_offset;
         if (pos > end)
@@ -130,7 +108,7 @@ struct NgramDistanceImpl
         {
             size_t length = UTF8::seqLength(*pos);
 
-            if (pos + length > end)
+            if (static_cast<size_t>(end - pos) < length)
                 length = end - pos;
 
             CodePoint res;
@@ -180,7 +158,7 @@ struct NgramDistanceImpl
                         res &= ~(1u << (5 + 2 * CHAR_BIT));
                         [[fallthrough]];
                     case 2:
-                        res &= ~(1u);
+                        res &= ~1u;
                         res &= ~(1u << (5 + CHAR_BIT));
                         [[fallthrough]];
                     default:
@@ -222,7 +200,10 @@ struct NgramDistanceImpl
                 ++ngram_stats[hash];
             }
             i = 0;
-        } while (start < end && (found = read_code_points(cp, start, end)));
+            if (start >= end)
+                break;
+            found = read_code_points(cp, start, end);
+        } while (found);
 
         return len;
     }
@@ -263,7 +244,10 @@ struct NgramDistanceImpl
                 --ngram_stats[hash];
             }
             iter = 0;
-        } while (start < end && (found = read_code_points(cp, start, end)));
+            if (start >= end)
+                break;
+            found = read_code_points(cp, start, end);
+        } while (found);
 
         /// Return the state of hash map to its initial.
         if constexpr (reuse_stats)
@@ -300,9 +284,9 @@ struct NgramDistanceImpl
             size_t first_size = dispatchSearcher(calculateHaystackStatsAndMetric<false>, data.data(), data_size, common_stats.get(), distance, nullptr);
             /// For !symmetric version we should not use first_size.
             if constexpr (symmetric)
-                res = distance * 1.f / std::max(first_size + second_size, 1uz);
+                res = static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(first_size + second_size, 1uz));
             else
-                res = 1.f - distance * 1.f / std::max(second_size, 1uz);
+                res = 1.f - static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(second_size, 1uz));
         }
         else
         {
@@ -314,10 +298,10 @@ struct NgramDistanceImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -368,9 +352,9 @@ struct NgramDistanceImpl
 
                 /// For !symmetric version we should not use haystack_stats_size.
                 if constexpr (symmetric)
-                    res[i] = distance * 1.f / std::max(haystack_stats_size + needle_stats_size, 1uz);
+                    res[i] = static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(haystack_stats_size + needle_stats_size, 1uz));
                 else
-                    res[i] = 1.f - distance * 1.f / std::max(needle_stats_size, 1uz);
+                    res[i] = 1.f - static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(needle_stats_size, 1uz));
             }
             else
             {
@@ -389,8 +373,8 @@ struct NgramDistanceImpl
 
     static void constantVector(
         std::string haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -439,7 +423,7 @@ struct NgramDistanceImpl
                     for (size_t j = 0; j < needle_stats_size; ++j)
                         --common_stats[needle_ngram_storage[j]];
 
-                    res[i] = 1.f - distance * 1.f / std::max(needle_stats_size, 1uz);
+                    res[i] = 1.f - static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(needle_stats_size, 1uz));
                 }
                 else
                 {
@@ -453,8 +437,8 @@ struct NgramDistanceImpl
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         std::string needle,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
@@ -487,9 +471,9 @@ struct NgramDistanceImpl
                     ngram_storage.get());
                 /// For !symmetric version we should not use haystack_stats_size.
                 if constexpr (symmetric)
-                    res[i] = distance * 1.f / std::max(haystack_stats_size + needle_stats_size, 1uz);
+                    res[i] = static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(haystack_stats_size + needle_stats_size, 1uz));
                 else
-                    res[i] = 1.f - distance * 1.f / std::max(needle_stats_size, 1uz);
+                    res[i] = 1.f - static_cast<Float32>(distance) * 1.f / static_cast<Float32>(std::max(needle_stats_size, 1uz));
             }
             else
             {
@@ -575,17 +559,19 @@ For case-insensitive search or/and in UTF8 format use functions [`ngramDistanceC
         "SELECT ngramDistance('ClickHouse', 'ClickHouses')",
         R"(
 ┌─ngramDistance('ClickHouse', 'ClickHouses')─┐
-│                                        0.1 │
+│                                 0.06666667 │
 └────────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_distance = {20, 1};
     FunctionDocumentation::Category category_ngram_distance = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_distance = {description_ngram_distance, syntax_ngram_distance, arguments_ngram_distance, returned_value_ngram_distance, examples_ngram_distance, introduced_in_ngram_distance, category_ngram_distance};
+    FunctionDocumentation documentation_ngram_distance = {description_ngram_distance, syntax_ngram_distance, arguments_ngram_distance, {}, returned_value_ngram_distance, examples_ngram_distance, introduced_in_ngram_distance, category_ngram_distance};
 
     FunctionDocumentation::Description description_ngram_search = R"(
-Checks if the 4-gram distance between two strings is less than or equal to a given threshold.
+Like [`ngramDistance`](#ngramDistance), but calculates the non-symmetric difference between a `needle` string and a `haystack` string: the result is the share of the 4-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
+This function is useful for fuzzy string search.
 
 For case-insensitive search or/and in UTF8 format use functions `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
     )";
@@ -594,7 +580,7 @@ For case-insensitive search or/and in UTF8 format use functions `ngramSearchCase
         {"haystack", "String for comparison.", {"String"}},
         {"needle", "String for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search = {"Returns `1` if the 4-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise.", {"UInt8"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search = {
     {
         "Search using 4-grams",
@@ -608,7 +594,7 @@ For case-insensitive search or/and in UTF8 format use functions `ngramSearchCase
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_search = {20, 1};
     FunctionDocumentation::Category category_ngram_search = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_search = {description_ngram_search, syntax_ngram_search, arguments_ngram_search, returned_value_ngram_search, examples_ngram_search, introduced_in_ngram_search, category_ngram_search};
+    FunctionDocumentation documentation_ngram_search = {description_ngram_search, syntax_ngram_search, arguments_ngram_search, {}, returned_value_ngram_search, examples_ngram_search, introduced_in_ngram_search, category_ngram_search};
 
     FunctionDocumentation::Description description_ngram_distance_case_insensitive = R"(
 Provides a case-insensitive variant of [`ngramDistance`](#ngramDistance).
@@ -626,15 +612,15 @@ The smaller the returned value, the more similar the strings are.
         "Case-insensitive 4-gram distance",
         "SELECT ngramDistanceCaseInsensitive('ClickHouse','clickhouse')",
         R"(
-┌─ngramDistanceCaseInsensitive('ClickHouse','clickhouse')─┐
-│                                                       0 │
-└─────────────────────────────────────────────────────────┘
+┌─ngramDistanceCaseInsensitive('ClickHouse', 'clickhouse')─┐
+│                                                        0 │
+└──────────────────────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_distance_case_insensitive = {20, 1};
     FunctionDocumentation::Category category_ngram_distance_case_insensitive = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_distance_case_insensitive = {description_ngram_distance_case_insensitive, syntax_ngram_distance_case_insensitive, arguments_ngram_distance_case_insensitive, returned_value_ngram_distance_case_insensitive, examples_ngram_distance_case_insensitive, introduced_in_ngram_distance_case_insensitive, category_ngram_distance_case_insensitive};
+    FunctionDocumentation documentation_ngram_distance_case_insensitive = {description_ngram_distance_case_insensitive, syntax_ngram_distance_case_insensitive, arguments_ngram_distance_case_insensitive, {}, returned_value_ngram_distance_case_insensitive, examples_ngram_distance_case_insensitive, introduced_in_ngram_distance_case_insensitive, category_ngram_distance_case_insensitive};
 
     FunctionDocumentation::Description description_ngram_distance_utf8 = R"(
 Provides a UTF-8 variant of [`ngramDistance`](#ngramDistance).
@@ -653,7 +639,7 @@ The smaller the returned value, the more similar the strings are.
         "UTF-8 3-gram distance",
         "SELECT ngramDistanceUTF8('abcde','cde')",
         R"(
-┌─ngramDistanceUTF8('abcde','cde')─┐
+┌─ngramDistanceUTF8('abcde', 'cde')─┐
 │                               0.5 │
 └───────────────────────────────────┘
         )"
@@ -661,7 +647,7 @@ The smaller the returned value, the more similar the strings are.
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_distance_utf8 = {20, 1};
     FunctionDocumentation::Category category_ngram_distance_utf8 = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_distance_utf8 = {description_ngram_distance_utf8, syntax_ngram_distance_utf8, arguments_ngram_distance_utf8, returned_value_ngram_distance_utf8, examples_ngram_distance_utf8, introduced_in_ngram_distance_utf8, category_ngram_distance_utf8};
+    FunctionDocumentation documentation_ngram_distance_utf8 = {description_ngram_distance_utf8, syntax_ngram_distance_utf8, arguments_ngram_distance_utf8, {}, returned_value_ngram_distance_utf8, examples_ngram_distance_utf8, introduced_in_ngram_distance_utf8, category_ngram_distance_utf8};
 
     FunctionDocumentation::Description description_ngram_distance_case_insensitive_utf8 = R"(
 Provides a case-insensitive UTF-8 variant of [`ngramDistance`](#ngramDistance).
@@ -680,33 +666,33 @@ The smaller the returned value, the more similar the strings are.
         "Case-insensitive UTF-8 3-gram distance",
         "SELECT ngramDistanceCaseInsensitiveUTF8('abcde','CDE')",
         R"(
-┌─ngramDistanceCaseInsensitiveUTF8('abcde','CDE')─┐
-│                                             0.5 │
-└─────────────────────────────────────────────────┘
+┌─ngramDistanceCaseInsensitiveUTF8('abcde', 'CDE')─┐
+│                                              0.5 │
+└──────────────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_distance_case_insensitive_utf8 = {20, 1};
     FunctionDocumentation::Category category_ngram_distance_case_insensitive_utf8 = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_distance_case_insensitive_utf8 = {description_ngram_distance_case_insensitive_utf8, syntax_ngram_distance_case_insensitive_utf8, arguments_ngram_distance_case_insensitive_utf8, returned_value_ngram_distance_case_insensitive_utf8, examples_ngram_distance_case_insensitive_utf8, introduced_in_ngram_distance_case_insensitive_utf8, category_ngram_distance_case_insensitive_utf8};
+    FunctionDocumentation documentation_ngram_distance_case_insensitive_utf8 = {description_ngram_distance_case_insensitive_utf8, syntax_ngram_distance_case_insensitive_utf8, arguments_ngram_distance_case_insensitive_utf8, {}, returned_value_ngram_distance_case_insensitive_utf8, examples_ngram_distance_case_insensitive_utf8, introduced_in_ngram_distance_case_insensitive_utf8, category_ngram_distance_case_insensitive_utf8};
 
     FunctionDocumentation::Description description_ngram_search_case_insensitive = R"(
 Provides a case-insensitive variant of [`ngramSearch`](#ngramSearch).
-Calculates the non-symmetric difference between a needle string and a haystack string, i.e. the number of n-grams from the needle minus the common number of n-grams normalized by the number of needle n-grams.
-Checks if the 4-gram distance between two strings is less than or equal to a given threshold, ignoring case.
+Calculates the non-symmetric difference between a needle string and a haystack string, ignoring case: the result is the share of the 4-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search_case_insensitive = "ngramSearchCaseInsensitive(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search_case_insensitive = {
         {"haystack", "String for comparison.", {"String"}},
         {"needle", "String for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive = {"Returns `1` if the 4-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise.", {"UInt8"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_case_insensitive = {
     {
         "Case-insensitive search using 4-grams",
         "SELECT ngramSearchCaseInsensitive('Hello World','hello')",
         R"(
-┌─ngramSearchCaseInsensitive('Hello World','hello')─┐
+┌─ngramSearchCaseInsensitive('Hello World', 'hello')─┐
 │                                                  1 │
 └────────────────────────────────────────────────────┘
         )"
@@ -714,51 +700,55 @@ Checks if the 4-gram distance between two strings is less than or equal to a giv
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_search_case_insensitive = {20, 1};
     FunctionDocumentation::Category category_ngram_search_case_insensitive = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_search_case_insensitive = {description_ngram_search_case_insensitive, syntax_ngram_search_case_insensitive, arguments_ngram_search_case_insensitive, returned_value_ngram_search_case_insensitive, examples_ngram_search_case_insensitive, introduced_in_ngram_search_case_insensitive, category_ngram_search_case_insensitive};
+    FunctionDocumentation documentation_ngram_search_case_insensitive = {description_ngram_search_case_insensitive, syntax_ngram_search_case_insensitive, arguments_ngram_search_case_insensitive, {}, returned_value_ngram_search_case_insensitive, examples_ngram_search_case_insensitive, introduced_in_ngram_search_case_insensitive, category_ngram_search_case_insensitive};
 
     FunctionDocumentation::Description description_ngram_search_utf8 = R"(
 Provides a UTF-8 variant of `ngramSearch`.
 Assumes `haystack` and `needle` to be UTF-8 strings.
-Checks if the 3-gram distance between two UTF-8 strings is less than or equal to a given threshold.
+Calculates the share of the 3-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search_utf8 = "ngramSearchUTF8(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search_utf8 = {
         {"haystack", "UTF-8 string for comparison.", {"String"}},
         {"needle", "UTF-8 string for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_utf8 = {"Returns `1` if the 3-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise.", {"UInt8"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_utf8 = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_utf8 = {
     {
         "UTF-8 search using 3-grams",
         "SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')",
         R"(
 ┌─ngramSearchUTF8('абвгдеёжз', 'гдеёзд')─┐
-│                                      1 │
+│                                    0.5 │
 └────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_search_utf8 = {20, 1};
     FunctionDocumentation::Category category_ngram_search_utf8 = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_search_utf8 = {description_ngram_search_utf8, syntax_ngram_search_utf8, arguments_ngram_search_utf8, returned_value_ngram_search_utf8, examples_ngram_search_utf8, introduced_in_ngram_search_utf8, category_ngram_search_utf8};
+    FunctionDocumentation documentation_ngram_search_utf8 = {description_ngram_search_utf8, syntax_ngram_search_utf8, arguments_ngram_search_utf8, {}, returned_value_ngram_search_utf8, examples_ngram_search_utf8, introduced_in_ngram_search_utf8, category_ngram_search_utf8};
 
     FunctionDocumentation::Description description_ngram_search_case_insensitive_utf8 = R"(
 Provides a case-insensitive UTF-8 variant of [`ngramSearch`](#ngramSearch).
 Assumes `haystack` and `needle` to be UTF-8 strings and ignores case.
-Checks if the 3-gram distance between two UTF-8 strings is less than or equal to a given threshold, ignoring case.
+Calculates the share of the 3-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
+
+The case folding of non-ASCII characters is approximate: it works for most Cyrillic letters, but, for example, `ё` and `Ё` are treated as different letters.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search_case_insensitive_utf8 = "ngramSearchCaseInsensitiveUTF8(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search_case_insensitive_utf8 = {
         {"haystack", "UTF-8 string for comparison.", {"String"}},
         {"needle", "UTF-8 string for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive_utf8 = {"Returns `1` if the 3-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise.", {"UInt8"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive_utf8 = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_case_insensitive_utf8 = {
     {
         "Case-insensitive UTF-8 search using 3-grams",
-        "SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')",
+        "SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')",
         R"(
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
 │                                                        1 │
 └──────────────────────────────────────────────────────────┘
         )"
@@ -766,7 +756,7 @@ Checks if the 3-gram distance between two UTF-8 strings is less than or equal to
     };
     FunctionDocumentation::IntroducedIn introduced_in_ngram_search_case_insensitive_utf8 = {20, 1};
     FunctionDocumentation::Category category_ngram_search_case_insensitive_utf8 = FunctionDocumentation::Category::StringSearch;
-    FunctionDocumentation documentation_ngram_search_case_insensitive_utf8 = {description_ngram_search_case_insensitive_utf8, syntax_ngram_search_case_insensitive_utf8, arguments_ngram_search_case_insensitive_utf8, returned_value_ngram_search_case_insensitive_utf8, examples_ngram_search_case_insensitive_utf8, introduced_in_ngram_search_case_insensitive_utf8, category_ngram_search_case_insensitive_utf8};
+    FunctionDocumentation documentation_ngram_search_case_insensitive_utf8 = {description_ngram_search_case_insensitive_utf8, syntax_ngram_search_case_insensitive_utf8, arguments_ngram_search_case_insensitive_utf8, {}, returned_value_ngram_search_case_insensitive_utf8, examples_ngram_search_case_insensitive_utf8, introduced_in_ngram_search_case_insensitive_utf8, category_ngram_search_case_insensitive_utf8};
 
     factory.registerFunction<FunctionNgramDistance>(documentation_ngram_distance);
     factory.registerFunction<FunctionNgramDistanceCaseInsensitive>(documentation_ngram_distance_case_insensitive);

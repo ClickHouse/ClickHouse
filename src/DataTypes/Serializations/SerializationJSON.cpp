@@ -1,3 +1,5 @@
+#include <Common/SipHash.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -16,16 +18,20 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 template <typename Parser>
 SerializationJSON<Parser>::SerializationJSON(
-    std::unordered_map<String, SerializationPtr> typed_paths_serializations_,
+    const DataTypeObject::TypedPathsMap & typed_paths_types_,
+    const std::unordered_map<String, SerializationPtr> & typed_paths_serializations_,
+    const std::unordered_set<String> & shared_typed_paths_,
     const std::unordered_set<String> & paths_to_skip_,
     const std::vector<String> & path_regexps_to_skip_,
     const DataTypePtr & dynamic_type_,
+    const SerializationPtr & dynamic_serialization_,
     std::unique_ptr<JSONExtractTreeNode<Parser>> json_extract_tree_)
-    : SerializationObject(std::move(typed_paths_serializations_), paths_to_skip_, path_regexps_to_skip_, dynamic_type_)
+    : SerializationObject(typed_paths_types_, typed_paths_serializations_, shared_typed_paths_, paths_to_skip_, path_regexps_to_skip_, dynamic_type_, dynamic_serialization_)
     , json_extract_tree(std::move(json_extract_tree_))
 {
 }
@@ -37,7 +43,7 @@ namespace
 /// "a.b.c" -> ["a", "b", "c"]
 struct PathElements
 {
-    explicit PathElements(const String & path)
+    explicit PathElements(std::string_view path)
     {
         const char * start = path.data();
         const char * end = start + path.size();
@@ -55,7 +61,7 @@ struct PathElements
         elements.emplace_back(last_dot_pos + 1, size_t(pos - last_dot_pos - 1));
     }
 
-    size_t size() const { return elements.size(); }
+    [[nodiscard]] size_t size() const { return elements.size(); }
 
     std::vector<std::string_view> elements;
 };
@@ -75,7 +81,7 @@ struct Prefix
     }
 
     /// Check is_first flag in current object.
-    bool isFirstInCurrentObject() const
+    [[nodiscard]] bool isFirstInCurrentObject() const
     {
         if (elements.empty())
             return root_is_first_flag;
@@ -91,7 +97,7 @@ struct Prefix
             elements.back().second = false;
     }
 
-    size_t size() const { return elements.size(); }
+    [[nodiscard]] size_t size() const { return elements.size(); }
 
     /// Elements of the prefix: (path element, is_first flag in this prefix).
     /// is_first flag indicates if we already serialized some key in the object with such prefix.
@@ -113,47 +119,31 @@ template <typename Parser>
 void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty, size_t indent) const
 {
     const auto & column_object = assert_cast<const ColumnObject &>(column);
-    const auto & typed_paths = column_object.getTypedPaths();
-    const auto & dynamic_paths = column_object.getDynamicPaths();
-    const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-    const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
-    size_t shared_data_offset = shared_data_offsets[static_cast<ssize_t>(row_num) - 1];
-    size_t shared_data_end = shared_data_offsets[static_cast<ssize_t>(row_num)];
 
     /// We need to convert the set of paths in this row to a JSON object.
-    /// To do it, we first collect all the paths from current row, then we sort them
-    /// and construct the resulting JSON object by iterating over sorted list of paths.
+    /// To do it, we construct the resulting JSON object by iterating over sorted list of paths in current row.
     /// For example:
     /// b.c, a.b, a.a, b.e, g, h.u.t -> a.a, a.b, b.c, b.e, g, h.u.t -> {"a" : {"a" : ..., "b" : ...}, "b" : {"c" : ..., "e" : ...}, "g" : ..., "h" : {"u" : {"t" : ...}}}.
-    std::vector<String> sorted_paths;
-    sorted_paths.reserve(typed_paths.size() + dynamic_paths.size() + (shared_data_end - shared_data_offset));
-    for (const auto & [path, _] : typed_paths)
-        sorted_paths.emplace_back(path);
-    for (const auto & [path, dynamic_column] : dynamic_paths)
-    {
-        /// We consider null value and absence of the path in a row as equivalent cases, because we cannot actually distinguish them.
-        /// So, we don't output null values at all.
-        if (!dynamic_column->isNullAt(row_num))
-            sorted_paths.emplace_back(path);
-    }
-    for (size_t i = shared_data_offset; i != shared_data_end; ++i)
-    {
-        auto path = shared_data_paths->getDataAt(i).toString();
-        sorted_paths.emplace_back(path);
-    }
-
-    std::sort(sorted_paths.begin(), sorted_paths.end());
 
     if (pretty)
         writeCString("{\n", ostr);
     else
         writeChar('{', ostr);
-    size_t index_in_shared_data_values = shared_data_offset;
+
     /// current_prefix represents the path of the object we are currently serializing keys in.
     Prefix current_prefix;
-    for (const auto & path : sorted_paths)
+    for (auto it = ColumnObject::SortedPathsIterator(column_object, row_num); !it.end(); it.next())
     {
-        PathElements path_elements(path);
+        auto path_info = it.getCurrentPathInfo(/*materialize_shared_data_value=*/ false);
+
+        /// When type_json_skip_null_typed_paths is enabled, treat NULL in typed paths
+        /// as absence of the path, matching the behavior of dynamic paths.
+        if (settings.json.type_json_skip_null_typed_paths
+            && path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED
+            && path_info.column->isNullAt(path_info.row))
+            continue;
+
+        PathElements path_elements(path_info.path);
         /// Change prefix to common prefix between current prefix and current path.
         /// If prefix changed (it can only decrease), close all finished objects.
         /// For example:
@@ -251,31 +241,23 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
         }
 
         /// Serialize value of current path.
-        if (auto typed_it = typed_paths.find(path); typed_it != typed_paths.end())
+        if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
         {
             if (pretty)
-                typed_path_serializations.at(path)->serializeTextJSONPretty(*typed_it->second, row_num, ostr, settings, indent + current_prefix.size() + 1);
+                typed_paths_serializations.at(String(path_info.path))->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
             else
-                typed_path_serializations.at(path)->serializeTextJSON(*typed_it->second, row_num, ostr, settings);
+                typed_paths_serializations.at(String(path_info.path))->serializeTextJSON(*path_info.column, path_info.row, ostr, settings);
         }
-        else if (auto dynamic_it = dynamic_paths.find(path); dynamic_it != dynamic_paths.end())
+        else if (path_info.type == ColumnObject::SortedPathsIterator::PathType::SHARED_DATA)
         {
-            if (pretty)
-                dynamic_serialization->serializeTextJSONPretty(*dynamic_it->second, row_num, ostr, settings, indent + current_prefix.size() + 1);
-            else
-                dynamic_serialization->serializeTextJSON(*dynamic_it->second, row_num, ostr, settings);
+            SerializationDynamic::serializeBinaryEncodedValueTextJSON(it.getCurrentSharedDataValue(), ostr, settings, pretty, indent + current_prefix.size() + 1);
         }
         else
         {
-            /// To serialize value stored in shared data we should first deserialize it from binary format.
-            auto tmp_dynamic_column = ColumnDynamic::create();
-            tmp_dynamic_column->reserve(1);
-            ColumnObject::deserializeValueFromSharedData(shared_data_values, index_in_shared_data_values++, *tmp_dynamic_column);
-
             if (pretty)
-                dynamic_serialization->serializeTextJSONPretty(*tmp_dynamic_column, 0, ostr, settings, indent + current_prefix.size() + 1);
+                dynamic_serialization->serializeTextJSONPretty(*path_info.column, path_info.row, ostr, settings, indent + current_prefix.size() + 1);
             else
-                dynamic_serialization->serializeTextJSON(*tmp_dynamic_column, 0, ostr, settings);
+                dynamic_serialization->serializeTextJSON(*path_info.column, path_info.row, ostr, settings);
         }
     }
 
@@ -310,6 +292,8 @@ void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_
     String error;
     JSONExtractInsertSettings insert_settings;
     insert_settings.escape_dots_in_json_keys = settings.json.json_type_escape_dots_in_keys;
+    insert_settings.skip_invalid_typed_paths = settings.json.type_json_skip_invalid_typed_paths;
+    insert_settings.use_partial_match_to_skip_paths_by_regexp = settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
     if (!json_extract_tree->insertResultToColumn(column, document, insert_settings, settings, error))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot insert data into JSON column: {}", error);
 }
@@ -349,14 +333,22 @@ void SerializationJSON<Parser>::serializeTextQuoted(const IColumn & column, size
 {
     WriteBufferFromOwnString buf;
     serializeTextImpl(column, row_num, buf, settings);
-    writeQuotedString(buf.str(), ostr);
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(buf.str(), ostr);
+    else if (settings.values.escape_quote_with_quote)
+        writeQuotedStringPostgreSQL(buf.str(), ostr);
+    else
+        writeQuotedString(buf.str(), ostr);
 }
 
 template <typename Parser>
 void SerializationJSON<Parser>::deserializeTextQuoted(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     String object;
-    readQuotedString(object, istr);
+    /// Use SQL-style quoted reader so we accept both `\'` and the SQL-standard `''` apostrophe escapes.
+    /// `serializeTextQuoted` above can emit either form depending on `output_format_values_escape_quote_with_quote`,
+    /// and a JSON column written by us via `Values` must be parseable back by the same path.
+    readQuotedStringWithSQLStyle(object, istr);
     deserializeObject(column, object, settings);
 }
 
@@ -400,8 +392,19 @@ template <typename Parser>
 void SerializationJSON<Parser>::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     String object_buffer;
-    auto object_view = readJSONObjectAsViewPossiblyInvalid(istr, object_buffer);
+    auto object_view = readJSONObjectAsViewPossiblyInvalid(istr, object_buffer, settings.json.max_row_size_for_json_each_row);
     deserializeObject(column, object_view, settings);
+}
+
+template <typename Parser>
+UInt128 SerializationJSON<Parser>::getHash(
+    const DataTypeObject::TypedPathsMap &,
+    const std::unordered_set<String> &,
+    const std::vector<String> &,
+    const DataTypePtr &)
+{
+    /// Check the comment in the ::create method.
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Method getHash is not implemented for SerializationJSON");
 }
 
 #if USE_SIMDJSON

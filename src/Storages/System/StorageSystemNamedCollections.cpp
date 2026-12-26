@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemNamedCollections.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <base/EnumReflection.h>
 #include <Columns/ColumnArray.h>
@@ -7,10 +8,13 @@
 #include <DataTypes/DataTypeMap.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnMap.h>
+#include <Common/HiddenSecret.h>
+#include <Common/NamedCollections/NamedCollectionsBackup.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 
 
@@ -21,10 +25,10 @@ ColumnsDescription StorageSystemNamedCollections::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the collection."},
-        {"collection", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Collection internals."},
-        {"source", std::make_shared<DataTypeString>(), "Named collection source."},
-        {"create_query", std::make_shared<DataTypeString>(), "Named collection create query."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the collection."},
+        {"collection", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Collection internals."},
+        {"source", make_intrusive<DataTypeString>(), "Named collection source."},
+        {"create_query", make_intrusive<DataTypeString>(), "Named collection create query."},
     };
 }
 
@@ -37,14 +41,9 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
 {
     const auto & access = context->getAccess();
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collections = NamedCollectionFactory::instance().getAll();
+    auto collections = NamedCollectionFactory::instance().getAllVisible(context);
     for (const auto & [name, collection] : collections)
     {
-        if (!access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS, name))
-            continue;
-
         res_columns[0]->insert(name);
 
         auto * column_map = typeid_cast<ColumnMap *>(res_columns[1].get());
@@ -53,7 +52,8 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
         auto & tuple_column = column_map->getNestedData();
         auto & key_column = tuple_column.getColumn(0);
         auto & value_column = tuple_column.getColumn(1);
-        bool access_secrets = access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS);
+        const bool access_secrets
+            = access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS) && canDisplaySecrets(context);
 
         size_t size = 0;
         for (const auto & key : collection->getKeys())
@@ -62,7 +62,7 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
             if (access_secrets)
                 value_column.insert(collection->get<String>(key));
             else
-                value_column.insert("[HIDDEN]");
+                value_column.insert(String(HIDDEN_SECRET));
             size++;
         }
 
@@ -73,4 +73,22 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
     }
 }
 
+void StorageSystemNamedCollections::backupData(
+    BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    backupNamedCollections(backup_entries_collector, data_path_in_backup);
 }
+
+void StorageSystemNamedCollections::restoreDataFromBackup(
+    RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    /// Normally RESTORE does not come here: the named collections are restored before any database
+    /// or table is created (see RestorerFromBackup::restoreNamedCollections), because database and
+    /// table engines resolve them inside CREATE.
+    restoreNamedCollections(restorer, data_path_in_backup);
+}
+
+}
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemNamedCollections) }

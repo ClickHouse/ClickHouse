@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/pathToString.h>
 #include <config.h>
 
 #include <optional>
@@ -37,7 +38,7 @@ namespace ErrorCodes
 class ICommand
 {
 public:
-    explicit ICommand(String logger_name) : log(getLogger(logger_name)) { }
+    explicit ICommand(const String & logger_name) : log(getLogger(logger_name)) { }
 
     virtual ~ICommand() = default;
 
@@ -64,7 +65,7 @@ protected:
     template <typename T>
     static T getValueFromCommandLineOptionsThrow(const CommandLineOptions & options, const String & name)
     {
-        if (options.count(name))
+        if (options.contains(name))
             return getValueFromCommandLineOptions<T>(options, name);
 
         throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "Mandatory argument '{}' is missing", name);
@@ -73,7 +74,7 @@ protected:
     template <typename T>
     static T getValueFromCommandLineOptionsWithDefault(const CommandLineOptions & options, const String & name, const T & default_value)
     {
-        if (options.count(name))
+        if (options.contains(name))
             return getValueFromCommandLineOptions<T>(options, name);
 
         return default_value;
@@ -82,7 +83,7 @@ protected:
     template <typename T>
     static std::optional<T> getValueFromCommandLineOptionsWithOptional(const CommandLineOptions & options, const String & name)
     {
-        if (options.count(name))
+        if (options.contains(name))
             return std::optional{getValueFromCommandLineOptions<T>(options, name)};
 
         return std::nullopt;
@@ -101,9 +102,9 @@ protected:
         {
             copied_path_from.pop_back();
         }
-        String plain_filename = fs::path(copied_path_from).filename();
+        String plain_filename = pathToGenericString(pathFromString(copied_path_from).filename());
 
-        return fs::path{path_to} / plain_filename;
+        return pathToGenericString(pathFromString(path_to) / pathFromString(plain_filename));
     }
 
 
@@ -124,14 +125,17 @@ DB::CommandPtr makeCommandChangeDirectory();
 DB::CommandPtr makeCommandLink();
 DB::CommandPtr makeCommandMove();
 DB::CommandPtr makeCommandRead();
+DB::CommandPtr makeCommandReadBitmap();
 DB::CommandPtr makeCommandRemove();
 DB::CommandPtr makeCommandWrite();
+DB::CommandPtr makeCommandSed();
 DB::CommandPtr makeCommandMkDir();
 DB::CommandPtr makeCommandSwitchDisk();
 DB::CommandPtr makeCommandGetCurrentDiskAndPath();
 DB::CommandPtr makeCommandHelp(const DisksApp & disks_app);
 DB::CommandPtr makeCommandTouch();
-#if CLICKHOUSE_CLOUD
+DB::CommandPtr makeCommandDiskUsage();
+DB::CommandPtr makeCommandWordCount();
+DB::CommandPtr makeCommandReadChecksums();
 DB::CommandPtr makeCommandPackedIO();
-#endif
 }

@@ -5,7 +5,9 @@
 
 #include <mysqlxx/Pool.h>
 
+#include <Common/SecretString.h>
 #include <Common/ThreadPool.h>
+#include <Core/LogsLevel.h>
 #include <Storages/ColumnsDescription.h>
 #include <Databases/DatabasesCommon.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -19,6 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
+
 namespace DB
 {
 
@@ -27,11 +30,16 @@ struct AlterCommand;
 struct MySQLSettings;
 enum class MySQLDataTypesSupport : uint8_t;
 
+/// Log level for an exception that `DatabaseMySQL` tolerates: Warning for a connection failure to
+/// the (unreachable) remote, Error for anything else. Must be called from within a catch block.
+/// Exposed so that `gtest_mysql_tolerated_connection_failure` can pin the classification.
+LogsLevel mysqlToleratedConnectionFailureLogLevel();
+
 /** Real-time access to table list and table structure from remote MySQL
  *  It doesn't make any manipulations with filesystem.
  *  All tables are created by calling code after real-time pull-out structure from remote MySQL
  */
-class DatabaseMySQL final : public IDatabase, WithContext
+class DatabaseMySQL final : public DatabaseWithAltersOnDiskBase, WithContext
 {
 public:
     ~DatabaseMySQL() override;
@@ -45,18 +53,19 @@ public:
         std::unique_ptr<MySQLSettings> settings_,
         mysqlxx::PoolWithFailover && pool,
         bool attach,
+        bool is_metadata_replay,
         UUID uuid);
 
     String getEngineName() const override { return "MySQL"; }
     UUID getUUID() const override { return db_uuid; }
+
+    bool isRemoteDatabase() const override { return true; }
 
     bool shouldBeEmptyOnDetach() const override { return false; }
 
     bool empty() const override;
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_nam, bool skip_not_loaded) const override;
-
-    ASTPtr getCreateDatabaseQuery() const override;
 
     bool isTableExist(const String & name, ContextPtr context) const override;
 
@@ -77,21 +86,22 @@ public:
     StoragePtr detachTable(ContextPtr context, const String & table_name) override;
 
     void detachTablePermanently(ContextPtr context, const String & table_name) override;
+    DatabaseDetachedTablesSnapshotIteratorPtr getDetachedTablesIterator(
+        ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
     void dropTable(ContextPtr context, const String & table_name, bool sync) override;
 
     void attachTable(ContextPtr context, const String & table_name, const StoragePtr & storage, const String & relative_table_path) override;
 
-    void alterDatabaseComment(const AlterCommand & command) override;
-
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override { return {}; }
 
 protected:
+    ASTPtr getCreateDatabaseQueryImpl() const override TSA_REQUIRES(mutex);
     ASTPtr getCreateTableQueryImpl(const String & name, ContextPtr context, bool throw_on_error) const override;
 
 private:
     String metadata_path;
-    ASTPtr database_engine_define;
+    SecretString database_engine_define;
     String database_name_in_mysql;
     std::unique_ptr<MySQLSettings> mysql_settings;
 
@@ -105,11 +115,12 @@ private:
     mutable std::vector<StoragePtr> outdated_tables;
     mutable std::map<String, ModifyTimeAndStorage> local_tables_cache;
 
-    std::unordered_set<String> remove_or_detach_tables;
+    mutable std::unordered_set<String> remove_or_detach_tables;
 
     void cleanOutdatedTables();
 
-    void fetchTablesIntoLocalCache(ContextPtr context) const TSA_REQUIRES(mutex);
+    /// The cache is shared by all queries, so it is filled with the global context, not the query's.
+    void fetchTablesIntoLocalCache() const TSA_REQUIRES(mutex);
 
     std::map<String, UInt64> fetchTablesWithModificationTime(ContextPtr local_context) const;
 
@@ -118,6 +129,8 @@ private:
     void destroyLocalCacheExtraTables(const std::map<String, UInt64> & tables_with_modification_time) const TSA_REQUIRES(mutex);
 
     void fetchLatestTablesStructureIntoCache(const std::map<String, UInt64> & tables_modification_time, ContextPtr context) const TSA_REQUIRES(mutex);
+
+    StoragePtr createStorage(const String & table_name, const ColumnsDescription & columns) const TSA_REQUIRES(mutex);
 
     ThreadFromGlobalPool thread;
 

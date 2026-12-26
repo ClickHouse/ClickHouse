@@ -1,24 +1,36 @@
+#include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/LiteralTokenInfo.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/ObjectUtils.h>
-
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <IO/ReadBufferFromString.h>
 
 namespace DB
 {
@@ -35,7 +47,9 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int DECIMAL_OVERFLOW;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 
@@ -44,7 +58,7 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
     SharedHeader header_,
     const RowInputFormatParams & params_,
     const FormatSettings & format_settings_)
-    : ValuesBlockInputFormat(std::make_unique<PeekableReadBuffer>(in_), header_, params_, format_settings_)
+    : ValuesBlockInputFormat(std::make_unique<PeekableReadBuffer>(in_), std::move(header_), params_, format_settings_)
 {
 }
 
@@ -57,9 +71,13 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         params(params_), format_settings(format_settings_), num_columns(header_->columns()),
         parser_type_for_column(num_columns, ParserType::Streaming),
         attempts_to_deduce_template(num_columns), attempts_to_deduce_template_cached(num_columns),
-        rows_parsed_using_template(num_columns), templates(num_columns), types(header_->getDataTypes()), serializations(header_->getSerializations())
+        rows_parsed_using_template(num_columns), keep_template_for_next_input(num_columns), templates(num_columns),
+        types(header_->getDataTypes()), serializations(header_->getSerializations())
     , block_missing_values(getPort().getHeader().columns())
 {
+    null_as_default_for_column.resize(num_columns);
+    for (size_t i = 0; i < num_columns; ++i)
+        null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
 /// Can be used in fileSegmentationEngine for parallel parsing of Values
@@ -117,11 +135,16 @@ Chunk ValuesBlockInputFormat::read()
     size_t chunk_start = getDataOffsetMaybeCompressed(*buf);
 
     size_t rows_in_block = 0;
-    for (; rows_in_block < params.max_block_size; ++rows_in_block)
+    for (; rows_in_block < params.max_block_size_rows; ++rows_in_block)
     {
+        /// A loop of its own, so it needs its own checkpoint; see `CANCELLATION_CHECK_PERIOD_ROWS`
+        /// and the equivalent one in `IRowInputFormat::read`.
+        if (rows_in_block != 0 && rows_in_block % CANCELLATION_CHECK_PERIOD_ROWS == 0)
+            CurrentThread::checkIfNotCancelled();
+
         try
         {
-            skipWhitespaceIfAny(*buf);
+            skipWhitespaceAndSQLComments(*buf);
             if (buf->eof() || *buf->position() == ';')
                 break;
             if (need_only_count)
@@ -259,10 +282,30 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     readUntilTheEndOfRowAndReTokenize(column_idx);
     IParser::Pos start = *token_iterator;
 
+    /// In the first row of an input the template can only be one that `resetParser` kept from the previous input.
+    const bool kept_from_previous_input = total_rows == 0;
+
     /// Try to parse expression using template if one was successfully deduced while parsing the first row
     const auto & settings = context->getSettingsRef();
-    if (templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings))
+    bool parsed = false;
+    if (!kept_from_previous_input || templates_cache.contains(*templates[column_idx]))
     {
+        try
+        {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
+            parsed = templates[column_idx]->parseExpression(
+                *buf, *token_iterator, format_settings, settings, /*match_fresh_deduction=*/ kept_from_previous_input);
+        }
+        catch (Exception & e)
+        {
+            e.recordToSystemErrors();
+            throw;
+        }
+    }
+    if (parsed)
+    {
+        if (kept_from_previous_input)
+            ++attempts_to_deduce_template_cached[column_idx];
         ++rows_parsed_using_template[column_idx];
         return true;
     }
@@ -284,6 +327,12 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     buf->rollbackToCheckpoint();
     token_iterator = start;
 
+    if (kept_from_previous_input)
+    {
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return tryReadValue(*column, column_idx);
+    }
+
     /// It will deduce new template or fallback to slow SQL parser
     return parseExpression(*column, column_idx);
 }
@@ -293,47 +342,469 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     bool rollback_on_exception = false;
     try
     {
+        Exception::SuppressErrorCodesScope suppress_error_codes;
         bool read = true;
-        if (bool default_value = checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf); default_value)
+        const auto & type = types[column_idx];
+        if (checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf))
         {
-            column.insertDefault();
+            if (type->isDefaultInsertTrivial())
+                column.insertDefault();
+            else
+                type->insertDefaultInto(column);
             read = false;
         }
         else
         {
-            const auto & type = types[column_idx];
             const auto & serialization = serializations[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
-                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization);
+            if (null_as_default_for_column[column_idx])
+                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
         }
 
         rollback_on_exception = true;
 
-        skipWhitespaceIfAny(*buf);
         assertDelimiterAfterValue(column_idx);
         return read;
     }
-    catch (const Exception & e)
+    catch (Exception & e)
     {
-        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal
-        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
-        if (!isParseError(e.code()) || decimal_overflow)
+        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal.
+        /// The same goes for a `DateTime64` that is out of range (`DECIMAL_OVERFLOW`): as an expression,
+        /// an out-of-range number would be stored saturated instead of being rejected.
+        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
+        /// A throwing read cancels its buffer for good, and the recovery below reads it again.
+        if (!isParseError(e.code()) || decimal_overflow || buf->isCanceled())
+        {
+            e.recordToSystemErrors();
             throw;
+        }
         if (rollback_on_exception)
             column.popBack(1);
 
+        buf->rollbackToCheckpoint();
+
+        /// We might hit something like ('{\'key1\':1, \'key2\':10}') which is valid, but escaped text
+        /// for Map/Array/Tuple. Try reading it here rather than falling back to the more expensive
+        /// expression parser.
+        if (!buf->eof() && *buf->position() == '\'')
+        {
+            WhichDataType which(removeNullable(removeLowCardinality(types[column_idx])));
+            if (which.isMap() || which.isArray() || which.isTuple())
+            {
+                String string_value;
+                const bool parsed_string = tryReadQuotedStringWithSQLStyle(string_value, *buf)
+                    && checkDelimiterAfterValue(column_idx);
+
+                if (parsed_string)
+                {
+                    ReadBufferFromString in_buffer(string_value);
+                    if (serializations[column_idx]->tryDeserializeWholeText(column, in_buffer, format_settings))
+                        return true;
+                }
+
+                /// Deserialization failed or delimiter not found after the string
+                /// Rollback and let the SQL parser handle it.
+                buf->rollbackToCheckpoint();
+            }
+        }
+
         /// Switch to SQL parser and don't try to use streaming parser for complex expressions
         /// Note: Throwing exceptions for each expression may be very slow because of stacktraces
-        buf->rollbackToCheckpoint();
         return parseExpression(column, column_idx);
     }
 }
 
 namespace
 {
-    void tryToReplaceNullFieldsInComplexTypesWithDefaultValues(Field & value, const IDataType & data_type)
+    const IDataType * unwrapNullableAndLowCardinality(const IDataType * type)
+    {
+        while (type)
+        {
+            if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type))
+                type = nullable_type->getNestedType().get();
+            else if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type))
+                type = low_cardinality_type->getDictionaryType().get();
+            else
+                break;
+        }
+        return type;
+    }
+
+    DataTypePtr mergeElementHintsImpl(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target);
+
+    /// Merges the types of two elements of an `Array` or a `Map` after the replacement of NULL elements: equal parts
+    /// are kept, the elements of tuples, arrays and maps are merged recursively, and a part that differs (a replaced
+    /// element has the target type, the others have the source type) becomes the target type.
+    /// The `Nullable` and `LowCardinality` wrappers are looked through: a replaced element has the bare target type,
+    /// while the others can have a `Nullable(Tuple(...))` source type, and their common parts must still be kept.
+    /// The merged type is `Nullable` when one of the sides is, because such an element can still be NULL.
+    /// Returns nullptr when a differing part has a target type with a dynamic structure (`Dynamic`, `JSON`): converting
+    /// the elements to it would lose their source types (a `DateTime64` stored into `Dynamic` would become a `Decimal`),
+    /// so the caller must keep the source type of the composite instead.
+    DataTypePtr mergeElementHints(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
+    {
+        if (!lhs || !rhs)
+            return nullptr;
+        if (lhs == rhs || lhs->equals(*rhs))
+            return lhs;
+
+        const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+        DataTypePtr merged = mergeElementHintsImpl(remove_wrappers(lhs), remove_wrappers(rhs), remove_wrappers(target));
+        if (!merged)
+            return nullptr;
+        /// A `SimpleAggregateFunction` cannot be inside `Nullable`, and the NULL elements of its target were replaced with defaults.
+        if ((isNullableOrLowCardinalityNullable(lhs) || isNullableOrLowCardinalityNullable(rhs) || isNullableOrLowCardinalityNullable(target))
+            && !typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(merged->getCustomName()))
+            merged = makeNullableSafe(merged);
+        return merged;
+    }
+
+    DataTypePtr mergeElementHintsImpl(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
+    {
+        if (lhs == rhs || lhs->equals(*rhs))
+            return lhs;
+
+        if (const auto * target_tuple = typeid_cast<const DataTypeTuple *>(target.get()))
+        {
+            const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs.get());
+            const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs.get());
+            const auto & target_elements = target_tuple->getElements();
+            if (lhs_tuple && rhs_tuple && lhs_tuple->getElements().size() == target_elements.size()
+                && rhs_tuple->getElements().size() == target_elements.size())
+            {
+                DataTypes merged;
+                merged.reserve(target_elements.size());
+                for (size_t i = 0; i < target_elements.size(); ++i)
+                {
+                    merged.push_back(mergeElementHints(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i], target_elements[i]));
+                    if (!merged.back())
+                        return nullptr;
+                }
+                return lhs_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(merged, lhs_tuple->getElementNames())
+                                                     : make_intrusive<DataTypeTuple>(merged);
+            }
+        }
+        else if (const auto * target_array = typeid_cast<const DataTypeArray *>(target.get()))
+        {
+            const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get());
+            const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
+            if (lhs_array && rhs_array)
+            {
+                auto nested = mergeElementHints(lhs_array->getNestedType(), rhs_array->getNestedType(), target_array->getNestedType());
+                return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
+            }
+        }
+        else if (const auto * target_map = typeid_cast<const DataTypeMap *>(target.get()))
+        {
+            const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get());
+            const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
+            if (lhs_map && rhs_map)
+            {
+                auto key = mergeElementHints(lhs_map->getKeyType(), rhs_map->getKeyType(), target_map->getKeyType());
+                auto mapped = mergeElementHints(lhs_map->getValueType(), rhs_map->getValueType(), target_map->getValueType());
+                return key && mapped ? make_intrusive<DataTypeMap>(key, mapped) : nullptr;
+            }
+        }
+
+        if (target->hasDynamicStructure())
+            return nullptr;
+        return target;
+    }
+
+    /// Replaces a NULL element with the default value of its target type `target`, laid out like its source type
+    /// `source`, and returns the type to use as the hint for it. The parts of the default that are NULL themselves
+    /// (`Dynamic`, `Variant`, `Nullable`) and the empty arrays and maps are values of any type, so they get their
+    /// source type as the hint: otherwise merging the hints with the other elements of an `Array` or a `Map` would
+    /// make the other elements lose their source type, and a `DateTime64` stored into `Dynamic` would become a
+    /// `Decimal`. The elements of a tuple are matched by position, like `convertFieldToType` does afterwards.
+    /// Only the other non-NULL scalars of the default get the target type: the `Time` default is not a value of
+    /// the source `DateTime('Asia/Tokyo')`.
+    DataTypePtr replaceNullWithDefaultInSourceLayout(Field & value, const DataTypePtr & target, const DataTypePtr & source)
+    {
+        checkStackSize();
+
+        value = target->getDefault();
+        if (!source)
+            return target;
+        if (value.isNull())
+            return canContainNull(*source) ? source : makeNullableSafe(source);
+
+        const IDataType * bare_source = unwrapNullableAndLowCardinality(source.get());
+        const IDataType * bare_target = unwrapNullableAndLowCardinality(target.get());
+
+        if (const auto * target_tuple = typeid_cast<const DataTypeTuple *>(bare_target))
+        {
+            const auto * source_tuple = typeid_cast<const DataTypeTuple *>(bare_source);
+            const auto & target_elements = target_tuple->getElements();
+            if (!source_tuple || source_tuple->getElements().size() != target_elements.size()
+                || value.getType() != Field::Types::Tuple)
+                return target;
+
+            const size_t size = target_elements.size();
+            const auto & source_elements = source_tuple->getElements();
+
+            /// The elements are matched by position, not by name, like in `convertFieldToType`, which converts the
+            /// value afterwards.
+            Tuple result(size);
+            DataTypes hints(size);
+            for (size_t i = 0; i < size; ++i)
+                hints[i] = replaceNullWithDefaultInSourceLayout(result[i], target_elements[i], source_elements[i]);
+            value = std::move(result);
+            return source_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(hints, source_tuple->getElementNames())
+                                                    : make_intrusive<DataTypeTuple>(hints);
+        }
+
+        /// The default of an `Array` or a `Map` is empty.
+        if ((typeid_cast<const DataTypeArray *>(bare_target) && typeid_cast<const DataTypeArray *>(bare_source))
+            || (typeid_cast<const DataTypeMap *>(bare_target) && typeid_cast<const DataTypeMap *>(bare_source)))
+            return source;
+
+        return target;
+    }
+
+    /// Whether `value` is a string that the text of a `Nullable` or `Variant` type reads as NULL, such as 'NULL'.
+    bool isNullText(const Field & value)
+    {
+        if (value.getType() != Field::Types::String)
+            return false;
+        ReadBufferFromString buf(value.safeGet<String>());
+        return SerializationNullable::tryDeserializeNullText(buf) && buf.eof();
+    }
+
+    /// Whether the conversion of `source` gave NULL at any depth where `source` is not NULL: the element there does not fit its type.
+    /// An element of a `Nullable` type that does not fit becomes NULL inside a value that stays non-NULL. A string read as NULL, such
+    /// as 'NULL' for a `Variant` element, is a NULL of the source.
+    bool hasNullFromFailedConversion(const Field & source, const Field & converted)
+    {
+        checkStackSize();
+
+        if (converted.isNull())
+            return !source.isNull() && !isNullText(source);
+
+        auto any_element = [](const auto & source_elements, const auto & converted_elements)
+        {
+            for (size_t i = 0; i < std::min(source_elements.size(), converted_elements.size()); ++i)
+                if (hasNullFromFailedConversion(source_elements[i], converted_elements[i]))
+                    return true;
+            return false;
+        };
+
+        if (source.getType() == Field::Types::Array && converted.getType() == Field::Types::Array)
+            return any_element(source.safeGet<Array>(), converted.safeGet<Array>());
+        if (source.getType() == Field::Types::Tuple && converted.getType() == Field::Types::Tuple)
+            return any_element(source.safeGet<Tuple>(), converted.safeGet<Tuple>());
+        if (source.getType() == Field::Types::Map && converted.getType() == Field::Types::Map)
+            return any_element(source.safeGet<Map>(), converted.safeGet<Map>());
+        return false;
+    }
+
+    /// One element of a composite value: the element itself, its target type, and its source type.
+    struct CompositeElement
+    {
+        Field & value;
+        const DataTypePtr & type;
+        DataTypePtr source_type;
+    };
+
+    DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings, bool & merge_failed);
+
+    /// Replaces the NULL elements whose target type is not Nullable with its default value, and recurses into the
+    /// others. Returns the type of the value afterwards, which `convertFieldToType` gets as the source hint: when the
+    /// source type of the composite is known (`has_source`), its elements are converted with their source element
+    /// type as the hint. A replaced element is a value of the target type, not of the source type, so that hint would
+    /// misread it: the `Time` default would be read as a `DateTime('Asia/Tokyo')` and get the time zone offset, and
+    /// the `Date` default would be read as a `Decimal64` of a `DateTime64`. So when an element was replaced (also
+    /// inside a nested composite):
+    /// - for a `Tuple` (`per_element_types`), the returned type is a `Tuple` of the types of its elements afterwards:
+    ///   the type from `replaceNullWithDefaultInSourceLayout` for a replaced element, and the source type for the
+    ///   others;
+    /// - for an `Array` or a `Map`, whose elements share one type, the types of the elements afterwards are merged
+    ///   into one (see `mergeElementHints`), every element is converted here from its own type to the merged one, and
+    ///   the composite of the merged type is returned. Converting the elements to the target type instead would lose
+    ///   the source types of the values stored into `Dynamic`: a `DateTime64` would become a `Decimal`.
+    /// Otherwise, `source_type` is returned unchanged.
+    /// When the types of the elements of an `Array` or a `Map` cannot be merged, `merge_failed` is set: the elements
+    /// nested deeper may already have been converted to their merged types, so the value no longer matches any single
+    /// type, and the caller must restore the original value and use `replaceNullFieldsWithDefaultValuesKeepingTypes`.
+    DataTypePtr replaceNullElementsWithDefaultValues(
+        Field & value,
+        VectorWithMemoryTracking<CompositeElement> & elements,
+        bool has_source,
+        bool per_element_types,
+        const DataTypePtr & data_type,
+        const DataTypePtr & source_type,
+        const FormatSettings & format_settings,
+        bool & merge_failed)
+    {
+        bool hints_changed = false;
+        DataTypes hints;
+        hints.reserve(elements.size());
+        for (auto & element : elements)
+        {
+            if (element.value.isNull() && !element.type->isNullable())
+            {
+                hints.push_back(replaceNullWithDefaultInSourceLayout(element.value, element.type, element.source_type));
+                hints_changed |= hints.back() != element.source_type
+                    && (!element.source_type || !hints.back()->equals(*element.source_type));
+            }
+            else
+            {
+                hints.push_back(replaceNullFieldsInComplexTypesWithDefaultValues(element.value, element.type, element.source_type, format_settings, merge_failed));
+                if (merge_failed)
+                    return source_type;
+                hints_changed |= hints.back() != element.source_type;
+            }
+        }
+
+        if (!has_source || !hints_changed)
+            return source_type;
+
+        if (per_element_types)
+        {
+            const auto & source_tuple = assert_cast<const DataTypeTuple &>(*unwrapNullableAndLowCardinality(source_type.get()));
+            return source_tuple.hasExplicitNames() ? make_intrusive<DataTypeTuple>(hints, source_tuple.getElementNames())
+                                                   : make_intrusive<DataTypeTuple>(hints);
+        }
+
+        /// The elements of an `Array` share one type, the keys and the values of a `Map` alternate.
+        const size_t num_slots = typeid_cast<const DataTypeMap *>(data_type.get()) ? 2 : 1;
+        chassert(elements.size() >= num_slots && elements.size() % num_slots == 0);
+        DataTypes merged(hints.begin(), hints.begin() + num_slots);
+        for (size_t i = num_slots; i < elements.size(); ++i)
+            merged[i % num_slots] = mergeElementHints(merged[i % num_slots], hints[i], elements[i].type);
+
+        /// The elements cannot be converted to a common type without losing their source types (see
+        /// `mergeElementHints`). Returning the source type of the composite is not enough: the elements nested deeper
+        /// may have been converted already, and the source type would misread them. Let the caller start over.
+        for (const auto & merged_type : merged)
+        {
+            if (!merged_type)
+            {
+                merge_failed = true;
+                return source_type;
+            }
+        }
+
+        bool have_unconvertible_element = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            auto & element = elements[i];
+            const auto & merged_type = merged[i % num_slots];
+            if (hints[i] != merged_type && !hints[i]->equals(*merged_type))
+            {
+                Field converted = convertFieldToType(
+                    element.value, *merged_type, hints[i].get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+                /// An element that does not fit gets NULL, e.g. -1 for the `Nullable(UInt64)` that `map('a', NULL, 'b', -1)`
+                /// merges to for `Map(String, UInt64)`. The NULLs of the source are already replaced or kept where the type
+                /// holds them, so the check after the final conversion would take this NULL for one of them, and the value
+                /// would be lost. Reject it here.
+                if (hasNullFromFailedConversion(element.value, converted))
+                    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Cannot convert value '{}' from {}: it cannot be represented as {}",
+                                    fieldToString(element.value), hints[i]->getName(), element.type->getName());
+                element.value = std::move(converted);
+            }
+            /// Like `convertFieldToType` for a composite: an element that is not convertible makes the whole value NULL.
+            if (element.value.isNull() && !canContainNull(*merged_type))
+                have_unconvertible_element = true;
+        }
+
+        if (have_unconvertible_element)
+            value = Null();
+        if (num_slots == 2)
+            return make_intrusive<DataTypeMap>(merged[0], merged[1]);
+        return make_intrusive<DataTypeArray>(merged[0]);
+    }
+
+    /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
+    /// for `input_format_null_as_default`. Returns the type of the value afterwards, see
+    /// `replaceNullElementsWithDefaultValues`.
+    DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings, bool & merge_failed)
+    {
+        checkStackSize();
+
+        WhichDataType type(*data_type);
+        const IDataType * source = unwrapNullableAndLowCardinality(source_type.get());
+
+        if (type.isTuple() && value.getType() == Field::Types::Tuple)
+        {
+            const DataTypeTuple & type_tuple = static_cast<const DataTypeTuple &>(*data_type);
+            const auto & element_types = type_tuple.getElements();
+
+            Tuple & tuple_value = value.safeGet<Tuple>();
+
+            size_t src_tuple_size = tuple_value.size();
+            size_t dst_tuple_size = element_types.size();
+
+            /// Do not leave it to `convertFieldToType`: an element that is not convertible can make the whole value NULL before that.
+            if (src_tuple_size != dst_tuple_size)
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
+
+            const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source);
+            if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
+                source_tuple = nullptr;
+
+            VectorWithMemoryTracking<CompositeElement> elements;
+            elements.reserve(src_tuple_size);
+            for (size_t i = 0; i < src_tuple_size; ++i)
+                elements.push_back({tuple_value[i], element_types[i], source_tuple ? source_tuple->getElements()[i] : nullptr});
+
+            return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings, merge_failed);
+        }
+        else if (type.isArray() && value.getType() == Field::Types::Array)
+        {
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(*data_type);
+            const auto & element_type = type_array.getNestedType();
+
+            if (element_type->isNullable())
+                return source_type;
+
+            const auto * source_array = typeid_cast<const DataTypeArray *>(source);
+            DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
+
+            Array & array_value = value.safeGet<Array>();
+            VectorWithMemoryTracking<CompositeElement> elements;
+            elements.reserve(array_value.size());
+            for (auto & element : array_value)
+                elements.push_back({element, element_type, element_source_type});
+
+            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
+        }
+        else if (type.isMap() && value.getType() == Field::Types::Map)
+        {
+            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(*data_type);
+
+            const auto & key_type = type_map.getKeyType();
+            const auto & value_type = type_map.getValueType();
+
+            const auto * source_map = typeid_cast<const DataTypeMap *>(source);
+            DataTypePtr key_source_type = source_map ? source_map->getKeyType() : nullptr;
+            DataTypePtr value_source_type = source_map ? source_map->getValueType() : nullptr;
+
+            auto & map = value.safeGet<Map>();
+            VectorWithMemoryTracking<CompositeElement> elements;
+            elements.reserve(map.size() * 2);
+            for (auto & entry : map)
+            {
+                auto & map_entry = entry.safeGet<Tuple>();
+                elements.push_back({map_entry[0], key_type, key_source_type});
+                elements.push_back({map_entry[1], value_type, value_source_type});
+            }
+
+            return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
+        }
+
+        return source_type;
+    }
+
+    /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
+    /// without tracking the types of the elements: the source type of the value stays its hint. This is the fallback
+    /// for the values whose element types cannot be merged (see `replaceNullElementsWithDefaultValues`).
+    void replaceNullFieldsWithDefaultValuesKeepingTypes(Field & value, const IDataType & data_type)
     {
         checkStackSize();
 
@@ -349,8 +820,9 @@ namespace
             size_t dst_tuple_size = type_tuple.getElements().size();
 
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
 
             for (size_t i = 0; i < src_tuple_size; ++i)
             {
@@ -359,26 +831,23 @@ namespace
                 if (tuple_value[i].isNull() && !element_type.isNullable())
                     tuple_value[i] = element_type.getDefault();
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(tuple_value[i], element_type);
+                replaceNullFieldsWithDefaultValuesKeepingTypes(tuple_value[i], element_type);
             }
         }
         else if (type.isArray() && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_aray = static_cast<const DataTypeArray &>(data_type);
-            const auto & element_type = *(type_aray.getNestedType());
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(data_type);
+            const auto & element_type = *(type_array.getNestedType());
 
             if (element_type.isNullable())
                 return;
 
-            Array & array_value = value.safeGet<Array>();
-            size_t array_value_size = array_value.size();
-
-            for (size_t i = 0; i < array_value_size; ++i)
+            for (auto & element : value.safeGet<Array>())
             {
-                if (array_value[i].isNull())
-                    array_value[i] = element_type.getDefault();
+                if (element.isNull())
+                    element = element_type.getDefault();
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(array_value[i], element_type);
+                replaceNullFieldsWithDefaultValuesKeepingTypes(element, element_type);
             }
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
@@ -388,12 +857,9 @@ namespace
             const auto & key_type = *type_map.getKeyType();
             const auto & value_type = *type_map.getValueType();
 
-            auto & map = value.safeGet<Map>();
-            size_t map_size = map.size();
-
-            for (size_t i = 0; i < map_size; ++i)
+            for (auto & entry : value.safeGet<Map>())
             {
-                auto & map_entry = map[i].safeGet<Tuple>();
+                auto & map_entry = entry.safeGet<Tuple>();
 
                 auto & entry_key = map_entry[0];
                 auto & entry_value = map_entry[1];
@@ -401,14 +867,53 @@ namespace
                 if (entry_key.isNull() && !key_type.isNullable())
                     entry_key = key_type.getDefault();
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_key, key_type);
+                replaceNullFieldsWithDefaultValuesKeepingTypes(entry_key, key_type);
 
                 if (entry_value.isNull() && !value_type.isNullable())
                     entry_value = value_type.getDefault();
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_value, value_type);
+                replaceNullFieldsWithDefaultValuesKeepingTypes(entry_value, value_type);
             }
         }
+    }
+
+    /// Whether a value has a NULL at any depth in a place where its type cannot hold one.
+    bool hasNullThatTypeCannotHold(const Field & value, const IDataType & data_type)
+    {
+        checkStackSize();
+
+        if (value.isNull())
+            return !canContainNull(data_type);
+
+        const auto type = removeNullable(removeLowCardinality(data_type.getPtr()));
+
+        if (const auto * type_array = typeid_cast<const DataTypeArray *>(type.get()); type_array && value.getType() == Field::Types::Array)
+        {
+            const auto & element_type = *type_array->getNestedType();
+            return std::ranges::any_of(value.safeGet<Array>(), [&](const Field & element) { return hasNullThatTypeCannotHold(element, element_type); });
+        }
+
+        if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()); type_tuple && value.getType() == Field::Types::Tuple)
+        {
+            const auto & tuple = value.safeGet<Tuple>();
+            const auto & element_types = type_tuple->getElements();
+            for (size_t i = 0; i < std::min(tuple.size(), element_types.size()); ++i)
+                if (hasNullThatTypeCannotHold(tuple[i], *element_types[i]))
+                    return true;
+            return false;
+        }
+
+        if (const auto * type_map = typeid_cast<const DataTypeMap *>(type.get()); type_map && value.getType() == Field::Types::Map)
+        {
+            return std::ranges::any_of(value.safeGet<Map>(), [&](const Field & entry)
+            {
+                const auto & key_and_value = entry.safeGet<Tuple>();
+                return hasNullThatTypeCannotHold(key_and_value[0], *type_map->getKeyType())
+                    || hasNullThatTypeCannotHold(key_and_value[1], *type_map->getValueType());
+            });
+        }
+
+        return false;
     }
 }
 
@@ -421,64 +926,160 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Advance the token iterator until the start of the column expression
     readUntilTheEndOfRowAndReTokenize(column_idx);
 
-    bool parsed = false;
+    bool expression_parsed = false;
+    bool delimiter_found = false;
+    bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
+    LiteralTokenMap literal_token_map;
+
+    /// The value of the last column is followed by ')', the others by ','.
+    const bool is_last_column = column_idx + 1 == num_columns;
 
     if (!(*token_iterator)->isError() && !(*token_iterator)->isEnd())
     {
         Expected expected;
+        expected.literal_token_map = &literal_token_map;
         /// Keep a copy to the start of the column tokens to use if later if necessary
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        parsed = parser.parse(*token_iterator, ast, expected);
-
-        /// Consider delimiter after value (',' or ')') as part of expression
-        if (column_idx + 1 != num_columns)
-            parsed &= (*token_iterator)->type == TokenType::Comma;
+        IParser::Pos after_default = *token_iterator;
+        if (ParserKeyword{Keyword::DEFAULT}.ignore(after_default, expected)
+            && (after_default->type == TokenType::Comma || after_default->type == TokenType::ClosingRoundBracket))
+        {
+            *token_iterator = after_default;
+            expression_parsed = true;
+            is_default = true;
+        }
         else
-            parsed &= (*token_iterator)->type == TokenType::ClosingRoundBracket;
+            expression_parsed = parser.parse(*token_iterator, ast, expected);
+
+        /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
+        if (is_last_column)
+        {
+            /** The value of the last column may be followed by an optional trailing comma before ')' -
+              * `checkDelimiterAfterValue` accepts that on the streaming path and
+              * `03153_trailing_comma_in_values_list_in_insert` documents it. This path used to accept only
+              * ')', so `(1, 2, 3,)` worked while `(1, 2, toDate('2020-01-02') + 1,)` did not, purely
+              * because the last value needs the expression parser.
+              */
+            if ((*token_iterator)->type == TokenType::Comma)
+            {
+                auto after_comma = *token_iterator;
+                ++after_comma;
+                if (after_comma->type == TokenType::ClosingRoundBracket)
+                {
+                    ++(*token_iterator);
+                    delimiter_found = true;
+                }
+            }
+            else
+                delimiter_found = (*token_iterator)->type == TokenType::ClosingRoundBracket;
+        }
+        else
+            delimiter_found = (*token_iterator)->type == TokenType::Comma;
     }
 
-    if (!parsed)
+    const auto text_here = [&]
+    {
+        return std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position()));
+    };
+
+    if (!expression_parsed)
         throw Exception(
             ErrorCodes::SYNTAX_ERROR,
             "Cannot parse expression of type {} here: {}",
             type.getName(),
-            std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+            text_here());
+
+    /** The value itself is fine and only the delimiter after it is missing, which is a different mistake and
+      * used to be reported as if the value were at fault: a row with fewer values than the table has columns,
+      * `INSERT INTO t (a, b, c) VALUES (1, 2)`, blamed the perfectly valid `2` for not being parseable as the
+      * type of `b`. Name the delimiter that is missing and the column it should follow instead.
+      */
+    if (!delimiter_found)
+        throw Exception(
+            ErrorCodes::SYNTAX_ERROR,
+            "Expected {} after the value of column {} of type {} here: {}",
+            is_last_column ? "')'" : "','",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            text_here());
+
     ++(*token_iterator);
+
+    if (is_default)
+    {
+        buf->position() = const_cast<char *>((*token_iterator)->begin);
+        type.insertDefaultInto(column);
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return false;
+    }
+
+    /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
+      * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
+      * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
+      * to the type of the column without running anything. The check stands before both ways an expression gets
+      * evaluated below (a template and a single evaluation), and neither `input_format_values_interpret_expressions`
+      * nor `input_format_values_deduce_templates_of_expressions` lifts it.
+      * The error code is one of `isParseError`: the value is broken data, and the engines skip it or report it
+      * the way they do with any other record that cannot be parsed.
+      */
+    if (!context->areExpressionsInInputDataAllowed() && !ast->as<ASTLiteral>())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
+            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            text_here());
 
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
-        /// It's possible that streaming parsing has failed on some row (e.g. because of '+' sign before integer),
-        /// but it still can parse the following rows
+        /// It's possible that streaming parsing has failed on some row (e.g. because of an exponent
+        /// such as `1e3` in an integer column), but it still can parse the following rows
         /// Check if we can use fast streaming parser instead if using templates
         bool rollback_on_exception = false;
         bool ok = false;
+        bool read = true;
         try
         {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
             const auto & serialization = serializations[column_idx];
-            serialization->deserializeTextQuoted(column, *buf, format_settings);
+            const auto & column_type = types[column_idx];
+            if (null_as_default_for_column[column_idx])
+                read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, column_type.get());
+            else
+                serialization->deserializeTextQuoted(column, *buf, format_settings);
             rollback_on_exception = true;
             skipWhitespaceIfAny(*buf);
             if (checkDelimiterAfterValue(column_idx))
                 ok = true;
         }
-        catch (const Exception & e)
+        catch (Exception & e)
         {
-            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
+            /// See `tryReadValue`.
+            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
             if (!isParseError(e.code()) || decimal_overflow)
+            {
+                e.recordToSystemErrors();
                 throw;
+            }
         }
         if (ok)
         {
             parser_type_for_column[column_idx] = ParserType::Streaming;
-            return true;
+            return read;
         }
         if (rollback_on_exception)
             column.popBack(1);
     }
+
+    normalizeDivision(*ast, context);
 
     parser_type_for_column[column_idx] = ParserType::SingleExpressionEvaluation;
 
@@ -491,15 +1092,17 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         std::exception_ptr exception;
         try
         {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
             bool found_in_cache = false;
             const auto & result_type = header.getByPosition(column_idx).type;
             const char * delimiter = (column_idx + 1 == num_columns) ? ")" : ",";
             auto structure = templates_cache.getFromCacheOrConstruct(
                 result_type,
-                !result_type->isNullable() && format_settings.null_as_default,
+                format_settings.null_as_default,
                 *ti_start,
                 *token_iterator,
                 ast,
+                literal_token_map,
                 context,
                 &found_in_cache,
                 delimiter);
@@ -508,6 +1111,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                      column_idx, structure->dumpTemplate());
 
             templates[column_idx].emplace(structure);
+            /// Kept only if a fresh input would deduce the same template: not for a lone literal or inaccurate literal types.
+            keep_template_for_next_input[column_idx] = !ast->as<ASTLiteral>() && format_settings.values.accurate_types_of_literals;
             if (found_in_cache)
                 ++attempts_to_deduce_template_cached[column_idx];
             else
@@ -528,7 +1133,17 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         if (!format_settings.values.interpret_expressions)
         {
             if (exception)
-                std::rethrow_exception(exception);
+            {
+                try
+                {
+                    std::rethrow_exception(exception);
+                }
+                catch (Exception & e)
+                {
+                    e.recordToSystemErrors();
+                    throw;
+                }
+            }
             else
             {
                 buf->rollbackToCheckpoint();
@@ -550,13 +1165,50 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
+    /// The type of `expression_value`: the replacement of nested NULL elements with the defaults of the target types
+    /// can change it.
+    DataTypePtr source_type = value_raw.second;
     if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+    {
+        const bool is_composite = expression_value.getType() == Field::Types::Tuple
+            || expression_value.getType() == Field::Types::Array || expression_value.getType() == Field::Types::Map;
+        if (is_composite)
+        {
+            Field original_value = expression_value;
+            bool merge_failed = false;
+            source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
+                expression_value, header.getByPosition(column_idx).type, source_type, format_settings, merge_failed);
+            if (merge_failed)
+            {
+                /// Some elements may have been converted before the merge failed: start over from the original value.
+                expression_value = std::move(original_value);
+                source_type = value_raw.second;
+                replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
+            }
+        }
+    }
 
-    Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings);
+    /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
+    /// to the nearest representable floating-point value like CAST, consistent with the streaming
+    /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
+    /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
+    Field value = convertFieldToType(expression_value, type, source_type.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+
+    /// A value of a composite type with an element that does not fit, e.g. a `Map` with a negative value for `UInt64`, is converted to NULL,
+    /// or, for an element of a `Nullable` type, gets NULL in place of that element, e.g. `map('a', tuple(-1, 'kept'))` for
+    /// `Map(String, Nullable(Tuple(UInt64, String)))`. It is not a NULL value: inserting NULL or the default instead would silently lose the
+    /// value, so it is rejected. A NULL element that the type cannot hold is reported as a NULL below (with `input_format_null_as_default` it
+    /// is replaced above), but a NULL in a `Nullable` element of the source is valid and stays. A `Variant` converts the value to one of its
+    /// types, so an element of a composite one can get NULL the same way; when no type fits, the whole value is NULL, as for a scalar.
+    const auto nested_type = removeNullable(removeLowCardinality(type.getPtr()));
+    const bool is_composite = isArray(nested_type) || isMap(nested_type) || isTuple(nested_type);
+    if ((is_composite || (isVariant(nested_type) && !value.isNull())) && !expression_value.isNull()
+        && !hasNullThatTypeCannotHold(expression_value, type) && hasNullFromFailedConversion(expression_value, value))
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Cannot convert value '{}' from {}: it cannot be represented as {}",
+                        fieldToString(expression_value), value_raw.second->getName(), type.getName());
 
     /// Check that we are indeed allowed to insert a NULL.
-    if (value.isNull() && !type.isNullable() && !type.isLowCardinalityNullable())
+    if (value.isNull() && !canContainNull(type))
     {
         if (format_settings.null_as_default)
         {
@@ -569,7 +1221,19 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                         std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
     }
 
-    column.insert(value);
+    /// Insert value into the column.
+    /// For Dynamic type we cannot just insert Field as we lose information about the data type.
+    /// Instead try to create a column with single element and cast it to the destination type.
+    if (type.hasDynamicStructure())
+    {
+        ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
+        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr(), nullptr);
+        column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
+    }
+    else
+    {
+        column.insert(value);
+    }
     return true;
 }
 
@@ -603,13 +1267,13 @@ bool ValuesBlockInputFormat::shouldDeduceNewTemplate(size_t column_idx)
 
     /// Using template from cache is approx 2x faster, than evaluating single expression
     /// Construction of new template is approx 1.5x slower, than evaluating single expression
-    double attempts_weighted = 1.5 * attempts_to_deduce_template[column_idx] +  0.5 * attempts_to_deduce_template_cached[column_idx];
+    double attempts_weighted = 1.5 * static_cast<double>(attempts_to_deduce_template[column_idx]) +  0.5 * static_cast<double>(attempts_to_deduce_template_cached[column_idx]);
 
     constexpr size_t max_attempts = 100;
     if (attempts_weighted < max_attempts)
         return true;
 
-    if (rows_parsed_using_template[column_idx] / attempts_weighted > 1)
+    if (static_cast<double>(rows_parsed_using_template[column_idx]) / attempts_weighted > 1)
     {
         /// Try again
         attempts_to_deduce_template[column_idx] = 0;
@@ -643,20 +1307,20 @@ void ValuesBlockInputFormat::readSuffix()
 
 void ValuesBlockInputFormat::resetParser()
 {
-    if (got_exception)
+    for (size_t i = 0; i < num_columns; ++i)
     {
-        /// In case of exception always reset the templates and parser type,
-        /// because they may be in the invalid state.
-        for (size_t i = 0; i < num_columns; ++i)
+        /// An exception may have left rows in the template that were never evaluated.
+        if (got_exception || parser_type_for_column[i] != ParserType::BatchTemplate || !keep_template_for_next_input[i])
         {
             templates[i].reset();
             parser_type_for_column[i] = ParserType::Streaming;
         }
+        attempts_to_deduce_template[i] = 0;
+        attempts_to_deduce_template_cached[i] = 0;
+        rows_parsed_using_template[i] = 0;
     }
 
     IInputFormat::resetParser();
-    // I'm not resetting parser modes here.
-    // There is a good chance that all messages have the same format.
     total_rows = 0;
 }
 
@@ -685,6 +1349,13 @@ void ValuesBlockInputFormat::setQueryParameters(const NameToNameMap & parameters
     auto context_copy = Context::createCopy(context);
     context_copy->setQueryParameters(parameters);
     context = std::move(context_copy);
+
+    // Reset templates when parameters change
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        templates[i].reset();
+        parser_type_for_column[i] = ParserType::Streaming;
+    }
 }
 
 ValuesSchemaReader::ValuesSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -700,7 +1371,7 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
         first_row = false;
     }
 
-    skipWhitespaceIfAny(buf);
+    skipWhitespaceAndSQLComments(buf);
     if (buf.eof() || end_of_data)
         return {};
 
@@ -742,6 +1413,7 @@ void ValuesSchemaReader::transformTypesIfNeeded(DB::DataTypePtr & type, DB::Data
     transformInferredTypesIfNeeded(type, new_type, format_settings);
 }
 
+void registerInputFormatValues(FormatFactory & factory);
 void registerInputFormatValues(FormatFactory & factory)
 {
     factory.registerInputFormat("Values", [](
@@ -751,9 +1423,134 @@ void registerInputFormatValues(FormatFactory & factory)
         const FormatSettings & settings)
     {
         return std::make_shared<ValuesBlockInputFormat>(buf, std::make_unique<const Block>(header), params, settings);
-    });
+    }, /*supports_reset_parser=*/ true);
+
+    factory.setDocumentation("Values", Documentation{
+        .description = R"DOCS_MD(
+| Input | Output | Alias |
+|-------|--------|-------|
+| ✔     | ✔      |       |
+
+## Description {#description}
+
+The `Values` format prints every row in brackets. 
+
+- Rows are separated by commas without a comma after the last row. 
+- The values inside the brackets are also comma-separated. 
+- Numbers are output in a decimal format without quotes. 
+- Arrays are output in `[]`.
+- Strings, dates, and dates with times are output in quotes. 
+- Escaping rules and parsing are similar to the [TabSeparated](/reference/formats/TabSeparated/TabSeparated) format.
+
+During formatting, extra spaces aren't inserted, but during parsing, they are allowed and skipped (except for spaces inside array values, which are not allowed). 
+[`NULL`](/reference/syntax) is represented as `NULL`.
+
+The minimum set of characters that you need to escape when passing data in the `Values` format: 
+- single quotes
+- backslashes
+
+This is the format that is used in `INSERT INTO t VALUES ...`, but you can also use it for formatting query results.
+
+## Example usage {#example-usage}
+
+### Inserting data {#inserting-data}
+
+The `Values` format is what `INSERT` uses, so any `INSERT ... VALUES` statement
+is already using it. The `FORMAT Values` clause can be stated explicitly, and the
+rows can be supplied from a stream or a file. Each row is a bracketed,
+comma-separated tuple, with the tuples themselves separated by commas:
+
+```sql title="Query"
+CREATE TABLE t (id UInt32, name String, values Array(UInt32)) ENGINE = Memory;
+
+INSERT INTO t FORMAT Values (1, 'a', [10, 20]), (2, 'b', [30]);
+
+SELECT * FROM t ORDER BY id;
+```
+
+```response title="Response"
+┌─id─┬─name─┬─values──┐
+│  1 │ a    │ [10,20] │
+│  2 │ b    │ [30]    │
+└────┴──────┴─────────┘
+```
+
+### Using expressions on input {#using-expressions}
+
+Unlike most input formats, `Values` can evaluate SQL expressions in each field
+rather than only accepting literals. This is controlled by
+[`input_format_values_interpret_expressions`](#format-settings) (enabled by
+default): when a field cannot be read by the fast streaming parser, ClickHouse
+falls back to the SQL parser and interprets the field as an expression.
+
+```sql title="Query"
+CREATE TABLE prices (item String, total UInt32) ENGINE = Memory;
+
+INSERT INTO prices FORMAT Values ('apple', 3 * 4), ('pear', length('hello') + 10);
+
+SELECT * FROM prices ORDER BY total;
+```
+
+```response title="Response"
+┌─item──┬─total─┐
+│ apple │    12 │
+│ pear  │    15 │
+└───────┴───────┘
+```
+
+An expression is evaluated with the access rights of the user who runs the query,
+the same way as if it were written in the query itself. For example, a subquery in
+the data can read only the tables which that user can read.
+
+When the server reads the data, it interprets the expressions only where the access
+rights of a user apply to them. Where none apply, only literals are accepted, regardless
+of the settings. A value that is not a literal is then a parsing error.
+
+No user's access rights apply, for example, to the data read by:
+
+- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
+  feeds materialized views;
+- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
+  response of an HTTP server, the output of a command);
+- a mutation;
+- a distributed DDL query that does not run as its initiator (see the server setting
+  `distributed_ddl_use_initial_user_and_roles`);
+- a startup script without a user;
+- a view or another object with `SQL SECURITY NONE`.
+
+`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
+parse themselves, e.g. in an inline `INSERT ... VALUES`.
+
+### Selecting data {#selecting-data}
+
+The `Values` format can also be used to format query results. Numbers are
+written without quotes, arrays in `[]`, and strings and dates in single quotes;
+single quotes and backslashes inside strings are escaped with a backslash, and
+[`NULL`](/reference/syntax) is written as `NULL`:
+
+```sql title="Query"
+SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
+```
+
+```response title="Response"
+(1,'O\'Reilly',NULL)
+```
+
+## Format settings {#format-settings}
+
+| Setting                                                                                                                                                     | Description                                                                                                                                                                                   | Default |
+|-------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| [`input_format_values_interpret_expressions`](/reference/settings/formats/input-format#input_format_values_interpret_expressions)                     | if the field could not be parsed by streaming parser, run SQL parser and try to interpret it as SQL expression.                                                                               | `true`  |
+| [`input_format_values_deduce_templates_of_expressions`](/reference/settings/formats/input-format#input_format_values_deduce_templates_of_expressions) | if the field could not be parsed by streaming parser, run SQL parser, deduce template of the SQL expression, try to parse all rows using template and then interpret expression for all rows. | `true`  |
+| [`input_format_values_accurate_types_of_literals`](/reference/settings/formats/input-format#input_format_values_accurate_types_of_literals)           | when parsing and interpreting expressions using template, check actual type of literal to avoid possible overflow and precision issues.                                                       | `true`  |
+)DOCS_MD"});
 }
 
+void registerValuesSchemaReader(FormatFactory & factory);
 void registerValuesSchemaReader(FormatFactory & factory)
 {
     factory.registerSchemaReader("Values", [](ReadBuffer & buf, const FormatSettings & settings)

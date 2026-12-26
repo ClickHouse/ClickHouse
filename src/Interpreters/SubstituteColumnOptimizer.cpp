@@ -7,7 +7,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Poco/Logger.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Storages/IStorage.h>
 
 
@@ -56,7 +56,7 @@ public:
             data.old_name[name] = ast->getAliasOrColumnName();
             data.component[name] = *id;
             data.components.insert(*id);
-            ast = std::make_shared<ASTIdentifier>(name);
+            ast = make_intrusive<ASTIdentifier>(name);
         }
     }
 

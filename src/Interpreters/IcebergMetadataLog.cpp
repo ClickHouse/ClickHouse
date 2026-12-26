@@ -3,28 +3,20 @@
 #include <Core/SettingsTierType.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IcebergMetadataLog.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Processors/LimitTransform.h>
-#include <Processors/Port.h>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/SelectQueryInfo.h>
-#include <base/Decimal.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/typeid_cast.h>
+#include <Common/ErrnoException.h>
+#include <base/getFQDNOrHostName.h>
+#include <Common/config_version.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 
 namespace DB
 {
@@ -43,9 +35,9 @@ extern const int BAD_ARGUMENTS;
 namespace
 {
 
-const DataTypePtr rowType = makeNullable(std::make_shared<DataTypeUInt64>());
+const DataTypePtr rowType = makeNullable(make_intrusive<DataTypeUInt64>());
 
-auto iceberg_pruning_status_datatype = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+auto iceberg_pruning_status_datatype = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
     {"NotPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::NOT_PRUNED)},
     {"PartitionPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::PARTITION_PRUNED)},
     {"MinMaxIndexPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::MIN_MAX_INDEX_PRUNED)}});
@@ -55,7 +47,7 @@ const DataTypePtr iceberg_pruning_status_datatype_nullable = makeNullable(iceber
 
 ColumnsDescription IcebergMetadataLogElement::getColumnsDescription()
 {
-    auto iceberg_metadata_log_entry_datatype = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto iceberg_metadata_log_entry_datatype = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
         {"None", static_cast<Int8>(IcebergMetadataLogLevel::None)},
         {"Metadata", static_cast<Int8>(IcebergMetadataLogLevel::Metadata)},
         {"ManifestListMetadata", static_cast<Int8>(IcebergMetadataLogLevel::ManifestListMetadata)},
@@ -64,13 +56,16 @@ ColumnsDescription IcebergMetadataLogElement::getColumnsDescription()
         {"ManifestFileEntry", static_cast<Int8>(IcebergMetadataLogLevel::ManifestFileEntry)}});
 
     return ColumnsDescription{
-        {"event_date", std::make_shared<DataTypeDate>(), "Date of the entry."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time."},
-        {"query_id", std::make_shared<DataTypeString>(), "Query id."},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Date of the entry."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time."},
+        {"query_id", make_intrusive<DataTypeString>(), "Query id."},
         {"content_type", std::move(iceberg_metadata_log_entry_datatype), "Content type."},
-        {"table_path", std::make_shared<DataTypeString>(), "Table path."},
-        {"file_path", std::make_shared<DataTypeString>(), "File path."},
-        {"content", std::make_shared<DataTypeString>(), "Content in a JSON format (json file content, avro metadata or avro entry)."},
+        {"table_path", make_intrusive<DataTypeString>(), "Table path."},
+        {"file_path", make_intrusive<DataTypeString>(), "File path."},
+        {"content", make_intrusive<DataTypeString>(), "Content in a JSON format (json file content, avro metadata or avro entry)."},
         {"row_in_file", rowType, "Row in file."},
         {"pruning_status", iceberg_pruning_status_datatype_nullable, "Status of partition pruning or min-max index pruning for the file."}};
 }
@@ -78,6 +73,9 @@ ColumnsDescription IcebergMetadataLogElement::getColumnsDescription()
 void IcebergMetadataLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_index = 0;
+    columns[column_index++]->insert(getFQDNOrHostName());
+    columns[column_index++]->insert(VERSION_STRING);
+    columns[column_index++]->insert(SYSTEM_PROCESSOR);
     columns[column_index++]->insert(DateLUT::instance().toDayNum(current_time).toUnderType());
     columns[column_index++]->insert(current_time);
     columns[column_index++]->insert(query_id);
@@ -89,18 +87,20 @@ void IcebergMetadataLogElement::appendToBlock(MutableColumns & columns) const
     columns[column_index++]->insert(pruning_status ? *pruning_status : iceberg_pruning_status_datatype_nullable->getDefault());
 }
 
-void insertRowToLogTable(
+IcebergMetadataLogLevel getIcebergMetadataLogLevel(const ContextPtr & local_context)
+{
+    return local_context->getSettingsRef()[Setting::iceberg_metadata_log_level].value;
+}
+
+void insertRowToLogTableImpl(
     const ContextPtr & local_context,
     String row,
     IcebergMetadataLogLevel row_log_level,
     const String & table_path,
-    const String & file_path,
+    const Iceberg::IcebergPathFromMetadata & file_path,
     std::optional<UInt64> row_in_file,
     std::optional<Iceberg::PruningReturnStatus> pruning_status)
 {
-    IcebergMetadataLogLevel set_log_level = local_context->getSettingsRef()[Setting::iceberg_metadata_log_level].value;
-    if (set_log_level < row_log_level)
-        return;
     timespec spec{};
     if (clock_gettime(CLOCK_REALTIME, &spec))
         throw ErrnoException(ErrorCodes::CANNOT_CLOCK_GETTIME, "Cannot clock_gettime");
@@ -112,15 +112,17 @@ void insertRowToLogTable(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg metadata log table is not configured");
     }
 
-    iceberg_metadata_log->add(
-        DB::IcebergMetadataLogElement{
+    iceberg_metadata_log->add([&](DB::IcebergMetadataLogElement & element)
+    {
+        element = DB::IcebergMetadataLogElement{
             .current_time = spec.tv_sec,
             .query_id = local_context->getCurrentQueryId(),
             .content_type = row_log_level,
             .table_path = table_path,
-            .file_path = file_path,
+            .file_path = file_path.serialize(),
             .metadata_content = row,
             .row_in_file = row_in_file,
-            .pruning_status = pruning_status});
+            .pruning_status = pruning_status};
+    });
 }
 }

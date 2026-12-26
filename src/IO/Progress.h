@@ -24,10 +24,16 @@ struct ProgressValues
     UInt64 written_rows = 0;
     UInt64 written_bytes = 0;
 
+    /// Async INSERT buffer metrics (summary-only, not in native protocol).
+    UInt64 async_accepted_rows = 0;
+    UInt64 async_accepted_bytes = 0;
+
     UInt64 result_rows = 0;
     UInt64 result_bytes = 0;
 
     UInt64 elapsed_ns = 0;
+
+    Int64 memory_usage = 0;
 
     void read(ReadBuffer & in, UInt64 server_revision);
     void write(WriteBuffer & out, UInt64 client_revision) const;
@@ -58,9 +64,10 @@ struct ResultProgress
 {
     UInt64 result_rows = 0;
     UInt64 result_bytes = 0;
+    Int64 memory_usage = 0;
 
-    ResultProgress(UInt64 result_rows_, UInt64 result_bytes_)
-        : result_rows(result_rows_), result_bytes(result_bytes_) {}
+    ResultProgress(UInt64 result_rows_, UInt64 result_bytes_, Int64 memory_usage_)
+        : result_rows(result_rows_), result_bytes(result_bytes_), memory_usage(memory_usage_) {}
 };
 
 struct FileProgress
@@ -91,10 +98,16 @@ struct Progress
     std::atomic<UInt64> written_rows {0};
     std::atomic<UInt64> written_bytes {0};
 
+    /// See ProgressValues::async_accepted_rows.
+    std::atomic<UInt64> async_accepted_rows {0};
+    std::atomic<UInt64> async_accepted_bytes {0};
+
     std::atomic<UInt64> result_rows {0};
     std::atomic<UInt64> result_bytes {0};
 
     std::atomic<UInt64> elapsed_ns {0};
+
+    std::atomic<Int64> memory_usage {0};
 
     Progress() = default;
 
@@ -108,7 +121,7 @@ struct Progress
         : written_rows(write_progress.written_rows), written_bytes(write_progress.written_bytes) {}
 
     explicit Progress(ResultProgress result_progress)
-        : result_rows(result_progress.result_rows), result_bytes(result_progress.result_bytes) {}
+        : result_rows(result_progress.result_rows), result_bytes(result_progress.result_bytes), memory_usage(result_progress.memory_usage) {}
 
     explicit Progress(FileProgress file_progress)
         : read_bytes(file_progress.read_bytes), total_bytes_to_read(file_progress.total_bytes_to_read) {}

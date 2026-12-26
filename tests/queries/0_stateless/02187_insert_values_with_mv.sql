@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: tests materialized views with INSERT, output depends on key direction
+SET force_primary_key_reverse_order = 0;
+
 --Tags: no-async-insert
 -- no-async-insert because initial_query_id in system.query_views_log have query_id
 --  of "secondary" flush query with query_kind: AsyncInsertFlush
@@ -19,7 +22,7 @@ SELECT 'VALUES', query_duration_ms >= 250
 FROM system.query_log
 WHERE
       current_database = currentDatabase()
-  AND event_date >= yesterday()
+  AND event_date >= yesterday() AND event_time >= now() - 600
   AND query LIKE '-- INSERT USING VALUES%'
   AND type = 'QueryFinish'
 LIMIT 1;
@@ -28,7 +31,7 @@ SELECT 'TABLE', query_duration_ms >= 250
 FROM system.query_log
 WHERE
         current_database = currentDatabase()
-  AND event_date >= yesterday()
+  AND event_date >= yesterday() AND event_time >= now() - 600
   AND query LIKE '-- INSERT USING VALUES%'
   AND type = 'QueryFinish'
 LIMIT 1;
@@ -39,7 +42,7 @@ WITH
         FROM system.query_log
         WHERE
                 current_database = currentDatabase()
-          AND event_date >= yesterday()
+          AND event_date >= yesterday() AND event_time >= now() - 600
           AND query LIKE '-- INSERT USING VALUES%'
         LIMIT 1
     ) AS q_id
@@ -53,10 +56,10 @@ WITH
     FROM system.query_log
     WHERE
             current_database = currentDatabase()
-      AND event_date >= yesterday()
+      AND event_date >= yesterday() AND event_time >= now() - 600
       AND query LIKE '-- INSERT USING TABLE%'
     LIMIT 1
 ) AS q_id
 SELECT 'TABLE', view_duration_ms >= 50
 FROM system.query_views_log
-WHERE initial_query_id = q_id;
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND initial_query_id = q_id;

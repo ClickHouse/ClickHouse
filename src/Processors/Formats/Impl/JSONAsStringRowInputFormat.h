@@ -4,7 +4,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeObjectDeprecated.h>
 #include <DataTypes/DataTypeObject.h>
 
 namespace DB
@@ -58,23 +57,23 @@ private:
     void readJSONObject(IColumn & column) override;
 };
 
-class JSONAsStringExternalSchemaReader : public IExternalSchemaReader
+class JSONAsStringExternalSchemaReader final : public IExternalSchemaReader
 {
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"json", std::make_shared<DataTypeString>()}};
+        return {{"json", make_intrusive<DataTypeString>()}};
     }
 };
 
-class JSONAsObjectExternalSchemaReader : public IExternalSchemaReader
+class JSONAsObjectExternalSchemaReader final : public IExternalSchemaReader
 {
 public:
     explicit JSONAsObjectExternalSchemaReader(const FormatSettings & settings_);
 
     NamesAndTypesList readSchema() override
     {
-        return {{"json", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
+        return {{"json", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
     }
 
 private:

@@ -1,59 +1,82 @@
 #include <Analyzer/FunctionNode.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
+#include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
+#include <Core/NamesAndTypes.h>
+#include <Core/Range.h>
 #include <Core/Settings.h>
+#include <Core/TypeId.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Databases/DataLake/Common.h>
-#include <Disks/ObjectStorages/IObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Formats/FormatFactory.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/identity.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
+#include <Interpreters/sortBlock.h>
 #include <Processors/Formats/Impl/AvroRowInputFormat.h>
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Processors/Transforms/SortingTransform.h>
+#include <Storages/MergeTree/MergeTreeDataWriter.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
+#include <Processors/Formats/Impl/ORC/Writer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/DataManifestsRewriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
-#include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <base/Decimal.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
+#include <base/sleep.h>
 #include <base/types.h>
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
+#include <sys/stat.h>
+#include <Poco/Dynamic/Var.h>
+#include <Poco/JSON/Array.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Columns/IColumn.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <sys/stat.h>
-#include <Poco/JSON/Array.h>
-#include <Poco/Dynamic/Var.h>
-#include <Common/FailPoint.h>
-#include <Disks/ObjectStorages/StoredObject.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <Functions/CastOverloadResolver.h>
-#include <IO/WriteHelpers.h>
-#include <base/Decimal.h>
-#include <Core/Range.h>
-#include <Core/NamesAndTypes.h>
-#include <Core/TypeId.h>
-
+#include <Common/thread_local_rng.h>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <sstream>
+#include <random>
 
 #if USE_AVRO
 
@@ -62,8 +85,10 @@
 #include <Encoder.hh>
 #include <Generic.hh>
 #include <GenericDatum.hh>
+#include <Schema.hh>
 #include <Specific.hh>
 #include <Stream.hh>
+#include <Types.hh>
 #include <ValidSchema.hh>
 
 #include <Poco/JSON/Object.h>
@@ -81,7 +106,17 @@ namespace Setting
     extern const SettingsUInt64 output_format_compression_zstd_window_log;
     extern const SettingsBool write_full_path_in_iceberg_metadata;
     extern const SettingsUInt64 iceberg_insert_max_rows_in_data_file;
+    extern const SettingsBool iceberg_insert_single_manifest_for_all_partitions;
     extern const SettingsUInt64 iceberg_insert_max_bytes_in_data_file;
+    extern const SettingsBool iceberg_insert_merge_manifests;
+    extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
+    extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
+    extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
+    extern const SettingsUInt64 iceberg_insert_max_sort_buffer_bytes;
+    extern const SettingsFloat iceberg_insert_snapshot_interval_minutes;
+    extern const SettingsNonZeroUInt64 max_block_size;
+    extern const SettingsUInt64 iceberg_insert_commit_retry_initial_backoff_ms;
+    extern const SettingsUInt64 iceberg_insert_commit_retry_max_backoff_ms;
 }
 
 namespace DataLakeStorageSetting
@@ -94,1297 +129,450 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int DATALAKE_DATABASE_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
 
 namespace FailPoints
 {
     extern const char iceberg_writes_cleanup[];
+    extern const char iceberg_writes_pause_before_commit[];
+    extern const char iceberg_writes_lose_metadata_commit_response[];
+    extern const char iceberg_writes_lose_metadata_commit_request[];
 }
 
 static constexpr auto MAX_TRANSACTION_RETRIES = 100;
 
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
-// We work a lot with avro library. Clang analyzer is about GenericDatum structure. It thinks that value in generic datum can be uninitialized.
-// No idea why
-namespace
-{
-
-bool canDumpIcebergStats(const Field & field, DataTypePtr type)
-{
-    switch (type->getTypeId())
-    {
-        case TypeIndex::Nullable:
-        {
-            if (field.isNull())
-                return false;
-            return canDumpIcebergStats(field, assert_cast<const DataTypeNullable *>(type.get())->getNestedType());
-        }
-        case TypeIndex::Int32:
-        case TypeIndex::Date:
-        case TypeIndex::Date32:
-        case TypeIndex::Int64:
-        case TypeIndex::DateTime64:
-        case TypeIndex::String:
-            return true;
-        default:
-            return false;
-    }
-}
-
-template <typename T>
-std::vector<uint8_t> dumpValue(T value)
-{
-    std::vector<uint8_t> bytes(sizeof(T));
-    std::memcpy(bytes.data(), &value, sizeof(T));
-    return bytes;
-}
-
-std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type)
-{
-    switch (type->getTypeId())
-    {
-        case TypeIndex::Nullable:
-            return dumpFieldToBytes(field, assert_cast<const DataTypeNullable *>(type.get())->getNestedType());
-        case TypeIndex::Int32:
-        case TypeIndex::Date:
-        case TypeIndex::Date32:
-            return dumpValue(field.safeGet<Int32>());
-        case TypeIndex::Int64:
-            return dumpValue(field.safeGet<Int64>());
-        case TypeIndex::DateTime64:
-            return dumpValue(field.safeGet<Decimal64>().getValue().value);
-        case TypeIndex::String:
-        {
-            auto value = field.safeGet<String>();
-            std::vector<uint8_t> bytes;
-            for (auto elem : value)
-                bytes.push_back(elem);
-            return bytes;
-        }
-        case TypeIndex::Float64:
-            return dumpValue(field.safeGet<Float64>());
-        case TypeIndex::Float32:
-            return dumpValue(field.safeGet<Float32>());
-        default:
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can not dump such stats");
-        }
-    }
-}
-
-bool canWriteStatistics(
-    const std::vector<std::pair<size_t, Field>> & statistics,
-    const std::unordered_map<size_t, size_t> & field_id_to_column_index,
-    SharedHeader sample_block)
-{
-    if (statistics.empty())
-        return false;
-
-    for (const auto & [field_id, stat] : statistics)
-    {
-        auto type = sample_block->getDataTypes()[field_id_to_column_index.at(field_id)];
-        if (!canDumpIcebergStats(stat, type))
-            return false;
-    }
-    return true;
-}
-
-Poco::JSON::Object::Ptr deepCopy(Poco::JSON::Object::Ptr obj)
-{
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    obj->stringify(oss);
-
-    Poco::JSON::Parser parser;
-    auto result = parser.parse(oss.str());
-    return result.extract<Poco::JSON::Object::Ptr>();
-}
-
-bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var new_type)
-{
-    if (old_type.isString() && new_type.isString() && old_type.extract<String>() == new_type.extract<String>())
-        return true;
-
-    if (new_type.isString() && new_type.extract<String>() == "long" &&
-        old_type.isString() && (old_type.extract<String>() == "long" ||  old_type.extract<String>() == "int"))
-    {
-        return true;
-    }
-
-    if (new_type.isString() && new_type.extract<String>() == "double" &&
-        old_type.isString() && (old_type.extract<String>() == "float" ||  old_type.extract<String>() == "double"))
-    {
-        return true;
-    }
-
-    {
-        auto old_complex_type = old_type.extract<Poco::JSON::Object::Ptr>();
-        auto new_complex_type = new_type.extract<Poco::JSON::Object::Ptr>();
-
-        if (old_complex_type && new_complex_type && old_complex_type->has("precision") && new_complex_type->has("precision") &&
-            (old_complex_type->getValue<Int32>("precision") <= new_complex_type->getValue<Int32>("precision") &&
-             old_complex_type->getValue<Int32>("scale") <= new_complex_type->getValue<Int32>("scale")))
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-}
-
-FileNamesGenerator::FileNamesGenerator(
-    const String & table_dir_,
-    const String & storage_dir_,
-    bool use_uuid_in_metadata_,
-    CompressionMethod compression_method_,
-    const String & format_name_)
-    : table_dir(table_dir_)
-    , storage_dir(storage_dir_)
-    , data_dir(table_dir + "data/")
-    , metadata_dir(table_dir + "metadata/")
-    , storage_data_dir(storage_dir + "data/")
-    , storage_metadata_dir(storage_dir + "metadata/")
-    , use_uuid_in_metadata(use_uuid_in_metadata_)
-    , compression_method(compression_method_)
-    , format_name(boost::to_lower_copy(format_name_))
-{
-}
-
-FileNamesGenerator::FileNamesGenerator(const FileNamesGenerator & other)
-{
-    data_dir = other.data_dir;
-    metadata_dir = other.metadata_dir;
-    storage_data_dir = other.storage_data_dir;
-    storage_metadata_dir = other.storage_metadata_dir;
-    initial_version = other.initial_version;
-
-    table_dir = other.table_dir;
-    storage_dir = other.storage_dir;
-    use_uuid_in_metadata = other.use_uuid_in_metadata;
-    compression_method = other.compression_method;
-    format_name = other.format_name;
-}
-
-FileNamesGenerator & FileNamesGenerator::operator=(const FileNamesGenerator & other)
-{
-    if (this == &other)
-        return *this;
-
-    data_dir = other.data_dir;
-    metadata_dir = other.metadata_dir;
-    storage_data_dir = other.storage_data_dir;
-    storage_metadata_dir = other.storage_metadata_dir;
-    initial_version = other.initial_version;
-
-    table_dir = other.table_dir;
-    storage_dir = other.storage_dir;
-    use_uuid_in_metadata = other.use_uuid_in_metadata;
-    compression_method = other.compression_method;
-    format_name = other.format_name;
-
-    return *this;
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generateDataFileName()
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-
-    return Result{
-        .path_in_metadata = fmt::format("{}data-{}.{}", data_dir, uuid_str, format_name),
-        .path_in_storage = fmt::format("{}data-{}.{}", storage_data_dir, uuid_str, format_name)
-    };
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generateManifestEntryName()
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-
-    return Result{
-        .path_in_metadata = fmt::format("{}{}.avro", metadata_dir, uuid_str),
-        .path_in_storage = fmt::format("{}{}.avro", storage_metadata_dir, uuid_str),
-    };
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generateManifestListName(Int64 snapshot_id, Int32 format_version)
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-
-    return Result{
-        .path_in_metadata = fmt::format("{}snap-{}-{}-{}.avro", metadata_dir, snapshot_id, format_version, uuid_str),
-        .path_in_storage = fmt::format("{}snap-{}-{}-{}.avro", storage_metadata_dir, snapshot_id, format_version, uuid_str),
-    };
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generateMetadataName()
-{
-    auto compression_suffix = toContentEncodingName(compression_method);
-    if (!compression_suffix.empty())
-        compression_suffix = "." + compression_suffix;
-    if (!use_uuid_in_metadata)
-    {
-        auto res = Result{
-            .path_in_metadata = fmt::format("{}v{}{}.metadata.json", metadata_dir, initial_version, compression_suffix),
-            .path_in_storage = fmt::format("{}v{}{}.metadata.json", storage_metadata_dir, initial_version, compression_suffix),
-        };
-        initial_version++;
-        return res;
-    }
-    else
-    {
-        auto uuid_str = uuid_generator.createRandom().toString();
-        auto res = Result{
-            .path_in_metadata = fmt::format("{}v{}-{}{}.metadata.json", metadata_dir, initial_version, uuid_str, compression_suffix),
-            .path_in_storage = fmt::format("{}v{}-{}{}.metadata.json", storage_metadata_dir, initial_version, uuid_str, compression_suffix),
-        };
-        initial_version++;
-        return res;
-    }
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generateVersionHint()
-{
-    return Result{
-        .path_in_metadata = fmt::format("{}version-hint.text", metadata_dir),
-        .path_in_storage = fmt::format("{}version-hint.text", storage_metadata_dir),
-    };
-}
-
-FileNamesGenerator::Result FileNamesGenerator::generatePositionDeleteFile()
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-
-    return Result{
-        .path_in_metadata = fmt::format("{}{}-deletes.{}", data_dir, uuid_str, format_name),
-        .path_in_storage = fmt::format("{}{}-deletes.{}", storage_data_dir, uuid_str, format_name)
-    };
-}
-
-String FileNamesGenerator::convertMetadataPathToStoragePath(const String & metadata_path) const
-{
-    if (!metadata_path.starts_with(table_dir))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Paths in Iceberg must use a consistent format — either /your/path or s3://your/path. Use the write_full_path_in_iceberg_metadata setting to control this behavior {} {}", metadata_path, table_dir);
-    return storage_dir + metadata_path.substr(table_dir.size());
-}
+// Clang analyzer wrongly thinks the avro GenericDatum value can be uninitialized.
 
 String removeEscapedSlashes(const String & json_str)
 {
-    auto result = json_str;
-    size_t pos = 0;
-    while ((pos = result.find("\\/", pos)) != std::string::npos)
+    size_t pos = json_str.find("\\/");
+    if (pos == String::npos)
+        return json_str;
+
+    String result;
+    result.reserve(json_str.size());
+
+    size_t start = 0;
+    while (pos != String::npos)
     {
-        result.replace(pos, 2, "/");
-        ++pos;
+        result.append(json_str, start, pos - start);
+        result.push_back('/');
+
+        start = pos + 2;
+        pos = json_str.find("\\/", start);
     }
+    result.append(json_str, start, String::npos);
+
     return result;
 }
 
-void extendSchemaForPartitions(
-    String & schema,
-    const std::vector<String> & partition_columns,
-    const std::vector<DataTypePtr> & partition_types)
+String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent)
 {
-    Poco::JSON::Array::Ptr partition_fields = new Poco::JSON::Array;
-    for (size_t i = 0; i < partition_columns.size(); ++i)
-    {
-        Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-        field->set(Iceberg::f_field_id, 1000 + i);
-        field->set(Iceberg::f_name, partition_columns[i]);
-        field->set(Iceberg::f_type, getAvroType(partition_types[i]));
-        partition_fields->add(field);
-    }
-
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(partition_fields, oss);
-
-    std::string json_representation = removeEscapedSlashes(oss.str());
-
-    std::string from = "#";
-    size_t start_pos = schema.find(from);
-    if (start_pos != std::string::npos)
-    {
-        schema.replace(start_pos, from.size(), json_representation);
-    }
+    return removeEscapedSlashes(Poco::JSON::Stringifier::stringify(json, indent));
 }
 
-void generateManifestFile(
-    Poco::JSON::Object::Ptr metadata,
-    const std::vector<String> & partition_columns,
-    const std::vector<Field> & partition_values,
-    const std::vector<DataTypePtr> & partition_types,
-    const std::vector<String> & data_file_names,
-    const std::optional<DataFileStatistics> & data_file_statistics,
-    SharedHeader sample_block,
-    Poco::JSON::Object::Ptr new_snapshot,
-    const String & format,
-    Poco::JSON::Object::Ptr partition_spec,
-    Int64 partition_spec_id,
-    WriteBuffer & buf,
-    Iceberg::FileContentType content_type)
+/// The schema with id `schema_id` among the schemas of `metadata`; null if there is none.
+static Poco::JSON::Object::Ptr getSchemaById(const Poco::JSON::Object::Ptr & metadata, Int64 schema_id)
 {
-    Int32 version = metadata->getValue<Int32>(Iceberg::f_format_version);
-    String schema_representation;
-    if (version == 1)
-        schema_representation = manifest_entry_v1_schema;
-    else if (version == 2)
-        schema_representation = manifest_entry_v2_schema;
-    else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown iceberg version {}", version);
-
-    extendSchemaForPartitions(schema_representation, partition_columns, partition_types);
-    auto schema = avro::compileJsonSchemaFromString(schema_representation);
-
-    const avro::NodePtr & root_schema = schema.root(); // NOLINT
-
-    if (root_schema->type() != avro::AVRO_RECORD)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg manifest file schema must be record");
-
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    int current_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
-    Poco::JSON::Stringifier::stringify(metadata->getArray(Iceberg::f_schemas)->getObject(current_schema_id), oss, 4);
-
-    std::string json_representation = removeEscapedSlashes(oss.str());
-
-    auto adapter = std::make_unique<OutputStreamWriteBufferAdapter>(buf);
-    avro::DataFileWriter<avro::GenericDatum> writer(std::move(adapter), schema);
-    writer.setMetadata(Iceberg::f_schema, json_representation);
-
-    std::ostringstream oss_partition_spec; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(partition_spec->getArray(Iceberg::f_fields), oss_partition_spec, 4);
-    writer.setMetadata(Iceberg::f_partition_spec, oss_partition_spec.str());
-    writer.setMetadata(Iceberg::f_partition_spec_id, std::to_string(partition_spec_id));
-    for (const auto & data_file_name : data_file_names)
+    auto schemas = metadata->getArray(Iceberg::f_schemas);
+    for (size_t i = 0; i < schemas->size(); ++i)
     {
-        avro::GenericDatum manifest_datum(root_schema);
-        avro::GenericRecord & manifest = manifest_datum.value<avro::GenericRecord>();
-
-        manifest.field(Iceberg::f_status) = avro::GenericDatum(1);
-        Int64 snapshot_id = new_snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
-
-        auto set_versioned_field = [&](const auto & value, const String & field_name)
-        {
-            if (version > 1)
-            {
-                size_t field_index;
-                if (!schema.root()->nameIndex(field_name, field_index))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found field {} in schema", field_name);
-
-                const avro::NodePtr & union_schema = schema.root()->leafAt(static_cast<UInt32>(field_index));
-
-                avro::GenericUnion field(union_schema);
-                field.selectBranch(1);
-                field.datum() = avro::GenericDatum(value);
-                manifest.field(field_name) = avro::GenericDatum(union_schema, field);
-            }
-            else
-            {
-                manifest.field(field_name) = avro::GenericDatum(value);
-            }
-        };
-        set_versioned_field(snapshot_id, Iceberg::f_snapshot_id);
-
-        if (version > 1)
-        {
-            Int64 sequence_number = new_snapshot->getValue<Int64>(Iceberg::f_metadata_sequence_number);
-
-            set_versioned_field(sequence_number, Iceberg::f_sequence_number);
-            set_versioned_field(sequence_number, Iceberg::f_file_sequence_number);
-        }
-        avro::GenericRecord & data_file = manifest.field(Iceberg::f_data_file).value<avro::GenericRecord>();
-        if (version > 1)
-            data_file.field(Iceberg::f_content) = avro::GenericDatum(static_cast<Int32>(content_type));
-        data_file.field(Iceberg::f_file_path) = avro::GenericDatum(data_file_name);
-        data_file.field(Iceberg::f_file_format) = avro::GenericDatum(format);
-
-        if (data_file_statistics)
-        {
-            auto set_fields = [&]<typename T, typename U>(
-                                  const std::vector<std::pair<size_t, T>> & statistics, const std::string & field_name, U && dump_function)
-            {
-                auto & data_file_record = data_file.field(field_name);
-                data_file_record.selectBranch(1);
-                auto & record_values = data_file_record.value<avro::GenericArray>();
-                auto schema_element = record_values.schema()->leafAt(0);
-                for (const auto & [field_id, value] : statistics)
-                {
-                    avro::GenericDatum record_datum(schema_element);
-                    auto & record = record_datum.value<avro::GenericRecord>();
-                    record.field(Iceberg::f_key) = static_cast<Int32>(field_id);
-                    record.field(Iceberg::f_value) = dump_function(field_id, value);
-                    record_values.value().push_back(record_datum);
-                }
-            };
-
-            auto statistics = data_file_statistics->getColumnSizes();
-            set_fields(statistics, Iceberg::f_column_sizes, [](size_t, size_t value) { return static_cast<Int32>(value); });
-
-            statistics = data_file_statistics->getNullCounts();
-            set_fields(statistics, Iceberg::f_null_value_counts, [](size_t, size_t value) { return static_cast<Int32>(value); });
-
-            std::unordered_map<size_t, size_t> field_id_to_column_index;
-            auto field_ids = data_file_statistics->getFieldIds();
-            for (size_t i = 0; i < field_ids.size(); ++i)
-                field_id_to_column_index[field_ids[i]] = i;
-
-            auto dump_fields = [&](size_t field_id, Field value)
-            { return dumpFieldToBytes(value, sample_block->getDataTypes()[field_id_to_column_index.at(field_id)]); };
-
-            auto lower_statistics = data_file_statistics->getLowerBounds();
-            if (canWriteStatistics(lower_statistics, field_id_to_column_index, sample_block))
-                set_fields(lower_statistics, Iceberg::f_lower_bounds, dump_fields);
-            auto upper_statistics = data_file_statistics->getUpperBounds();
-            if (canWriteStatistics(upper_statistics, field_id_to_column_index, sample_block))
-                set_fields(upper_statistics, Iceberg::f_upper_bounds, dump_fields);
-        }
-        auto summary = new_snapshot->getObject(Iceberg::f_summary);
-        if (summary->has(Iceberg::f_added_records))
-        {
-            Int64 added_records = summary->getValue<Int64>(Iceberg::f_added_records);
-            Int64 added_files_size = summary->getValue<Int64>(Iceberg::f_added_files_size);
-
-            data_file.field(Iceberg::f_record_count) = avro::GenericDatum(added_records);
-            data_file.field(Iceberg::f_file_size_in_bytes) = avro::GenericDatum(added_files_size);
-        }
-        else
-        {
-            Int64 added_records = summary->getValue<Int64>(Iceberg::f_added_position_deletes);
-            Int64 added_files_size = summary->getValue<Int64>(Iceberg::f_added_files_size);
-
-            data_file.field(Iceberg::f_record_count) = avro::GenericDatum(added_records);
-            data_file.field(Iceberg::f_file_size_in_bytes) = avro::GenericDatum(added_files_size);
-        }
-        avro::GenericRecord & partition_record = data_file.field("partition").value<avro::GenericRecord>();
-        for (size_t i = 0; i < partition_columns.size(); ++i)
-        {
-            switch (partition_values[i].getType())
-            {
-                case Field::Types::Int64:
-                case Field::Types::UInt64:
-                    partition_record.field(partition_columns[i]) =
-                        avro::GenericDatum(partition_values[i].safeGet<Int64>());
-                    break;
-
-                case Field::Types::String:
-                    partition_record.field(partition_columns[i]) =
-                        avro::GenericDatum(partition_values[i].safeGet<String>());
-                    break;
-
-                case Field::Types::Float64:
-                    partition_record.field(partition_columns[i]) =
-                        avro::GenericDatum(partition_values[i].safeGet<Float64>());
-                    break;
-
-                case Field::Types::Decimal32:
-                    partition_record.field(partition_columns[i]) =
-                        avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
-                    break;
-
-                case Field::Types::Decimal64:
-                    partition_record.field(partition_columns[i]) =
-                        avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
-                    break;
-
-                case Field::Types::Null:
-                    break;
-
-                default:
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Unsupported type to write into avro file {}",
-                        partition_values[i].getType()
-                    );
-            }
-        }
-
-        writer.write(manifest_datum);
-    }
-    writer.close();
-}
-
-void generateManifestList(
-    const FileNamesGenerator & filename_generator,
-    Poco::JSON::Object::Ptr metadata,
-    ObjectStoragePtr object_storage,
-    ContextPtr context,
-    const Strings & manifest_entry_names,
-    Poco::JSON::Object::Ptr new_snapshot,
-    Int32 manifest_length,
-    WriteBuffer & buf,
-    Iceberg::FileContentType content_type,
-    bool use_previous_snapshots)
-{
-    Int32 version = metadata->getValue<Int32>(Iceberg::f_format_version);
-    String schema_representation;
-    if (version == 1)
-        schema_representation = manifest_list_v1_schema;
-    else if (version == 2)
-        schema_representation = manifest_list_v2_schema;
-    else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown iceberg version {}", version);
-
-    auto schema = avro::compileJsonSchemaFromString(schema_representation); // NOLINT
-
-    auto adapter = std::make_unique<OutputStreamWriteBufferAdapter>(buf);
-    avro::DataFileWriter<avro::GenericDatum> writer(std::move(adapter), schema);
-
-    for (const auto & manifest_entry_name : manifest_entry_names)
-    {
-        avro::GenericDatum entry_datum(schema.root());
-        avro::GenericRecord & entry = entry_datum.value<avro::GenericRecord>();
-
-        entry.field(Iceberg::f_manifest_path) = manifest_entry_name;
-        entry.field(Iceberg::f_manifest_length) = manifest_length;
-        entry.field(Iceberg::f_partition_spec_id) = metadata->getValue<Int32>(Iceberg::f_default_spec_id);
-        if (version > 1)
-        {
-            entry.field(Iceberg::f_content) = static_cast<Int32>(content_type);
-            entry.field(Iceberg::f_sequence_number) = new_snapshot->getValue<Int32>(Iceberg::f_metadata_sequence_number);
-            entry.field(Iceberg::f_min_sequence_number) = new_snapshot->getValue<Int32>(Iceberg::f_metadata_sequence_number);
-        }
-
-        auto set_versioned_field = [&](const auto & value, const String & field_name)
-        {
-            if (version == 1)
-            {
-                size_t field_index;
-                if (!schema.root()->nameIndex(field_name, field_index))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found field {} in schema", field_name);
-
-                const avro::NodePtr & union_schema = schema.root()->leafAt(static_cast<UInt32>(field_index));
-
-                avro::GenericUnion field(union_schema);
-                field.selectBranch(1);
-                field.datum() = avro::GenericDatum(value);
-                entry.field(field_name) = avro::GenericDatum(union_schema, field);
-            }
-            else
-            {
-                entry.field(field_name) = value;
-            }
-        };
-        set_versioned_field(new_snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id), Iceberg::f_added_snapshot_id);
-        auto summary = new_snapshot->getObject(Iceberg::f_summary);
-        if (version == 1)
-        {
-            set_versioned_field(1, Iceberg::f_added_data_files_count);
-            set_versioned_field(std::stoi(summary->getValue<String>(Iceberg::f_total_data_files)), Iceberg::f_existing_data_files_count);
-            set_versioned_field(0, Iceberg::f_deleted_data_files_count);
-            if (summary->has(Iceberg::f_added_position_deletes))
-                set_versioned_field(summary->getValue<Int32>(Iceberg::f_added_position_deletes), Iceberg::f_deleted_rows_count);
-        }
-        else
-        {
-            entry.field(Iceberg::f_added_files_count) = 1;
-            entry.field(Iceberg::f_existing_files_count)
-                = summary->getValue<Int32>(Iceberg::f_total_data_files);
-            entry.field(Iceberg::f_deleted_files_count) = 0;
-
-            if (summary->has(Iceberg::f_added_position_deletes))
-                entry.field(Iceberg::f_deleted_rows_count) = summary->getValue<Int32>(Iceberg::f_added_position_deletes);
-        }
-
-        if (summary->has(Iceberg::f_added_records))
-        {
-            set_versioned_field(
-                summary->getValue<Int32>(Iceberg::f_added_records),
-                Iceberg::f_added_rows_count);
-        }
-        else
-        {
-            set_versioned_field(summary->getValue<Int32>(Iceberg::f_added_position_deletes), Iceberg::f_added_rows_count);
-        }
-        set_versioned_field(
-            0,
-            Iceberg::f_existing_rows_count);
-        set_versioned_field(0, Iceberg::f_deleted_rows_count);
-
-        writer.write(entry_datum);
-    }
-
-    if (use_previous_snapshots)
-    {
-        auto parent_snapshot_id = new_snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id);
-        auto snapshots = metadata->getArray(Iceberg::f_snapshots);
-        for (size_t i = 0; i < snapshots->size(); ++i)
-        {
-            if (snapshots->getObject(static_cast<UInt32>(i))->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == parent_snapshot_id)
-            {
-                auto manifest_list = snapshots->getObject(static_cast<UInt32>(i))->getValue<String>(Iceberg::f_manifest_list);
-
-                StorageObjectStorage::ObjectInfo object_info(filename_generator.convertMetadataPathToStoragePath(manifest_list));
-                auto manifest_list_buf = createReadBuffer(object_info, object_storage, context, getLogger("IcebergWrites"));
-
-                auto input_stream = std::make_unique<AvroInputStreamReadBufferAdapter>(*manifest_list_buf);
-                avro::DataFileReader<avro::GenericDatum> reader(std::move(input_stream));
-
-                const avro::ValidSchema & prev_schema = reader.readerSchema();
-
-                avro::GenericDatum datum(prev_schema);
-
-                while (reader.read(datum))
-                {
-                    writer.write(datum);
-                }
-                break;
-            }
-        }
-    }
-
-    writer.close();
-}
-
-MetadataGenerator::MetadataGenerator(Poco::JSON::Object::Ptr metadata_object_)
-    : metadata_object(metadata_object_)
-    , gen(randomSeed())
-    , dis(0, INT32_MAX)
-{
-}
-
-Int64 MetadataGenerator::getMaxSequenceNumber()
-{
-    auto snapshots = metadata_object->get(Iceberg::f_snapshots).extract<Poco::JSON::Array::Ptr>();
-    Int64 max_seq_number = 0;
-
-    for (size_t i = 0; i < snapshots->size(); ++i)
-    {
-        const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        auto seq_number = snapshot->getValue<Int64>(Iceberg::f_metadata_sequence_number);
-        max_seq_number = std::max(max_seq_number, seq_number);
-    }
-    return max_seq_number;
-}
-
-Poco::JSON::Object::Ptr MetadataGenerator::getParentSnapshot(Int64 parent_snapshot_id)
-{
-    auto snapshots = metadata_object->get(Iceberg::f_snapshots).extract<Poco::JSON::Array::Ptr>();
-    for (size_t i = 0; i < snapshots->size(); ++i)
-    {
-        const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        auto snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
-        if (snapshot_id == parent_snapshot_id)
-            return snapshot;
+        auto schema = schemas->getObject(static_cast<UInt32>(i));
+        if (schema->getValue<Int64>(Iceberg::f_schema_id) == schema_id)
+            return schema;
     }
     return nullptr;
 }
 
-MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
-    FileNamesGenerator & generator,
-    const String & metadata_filename,
-    Int64 parent_snapshot_id,
-    Int32 added_files,
-    Int32 added_records,
-    Int32 added_files_size,
-    Int32 num_partitions,
-    Int32 added_delete_files,
-    Int32 num_deleted_rows,
-    std::optional<Int64> user_defined_snapshot_id,
-    std::optional<Int64> user_defined_timestamp)
+/// Throws if the column `path` of type `type`, or one of its nested fields, denotes another field in `current_field_ids` than in
+/// `planned_field_ids`, as a name does after a column is renamed and another one is added under its name. A name absent from the
+/// current schema is left to `validateIcebergFieldIds`, which rejects it when the data file is written. The paths are the ones
+/// `validateIcebergFieldIds` checks.
+static void checkFieldIdsKept(
+    const DataTypePtr & type, const String & path, const ColumnNameToFieldId & planned_field_ids, const ColumnNameToFieldId & current_field_ids)
 {
-    int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
-    Poco::JSON::Object::Ptr new_snapshot = new Poco::JSON::Object;
-    if (format_version > 1)
+    switch (type->getTypeId())
     {
-        auto sequence_number = getMaxSequenceNumber() + 1;
-        new_snapshot->set(Iceberg::f_metadata_sequence_number, getMaxSequenceNumber() + 1);
-        metadata_object->set(Iceberg::f_last_sequence_number, sequence_number);
-    }
-    Int64 snapshot_id = user_defined_snapshot_id.value_or(static_cast<Int64>(dis(gen)));
-
-    auto [manifest_list_name, storage_manifest_list_name] = generator.generateManifestListName(snapshot_id, format_version);
-    new_snapshot->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-    new_snapshot->set(Iceberg::f_parent_snapshot_id, parent_snapshot_id);
-
-    auto now = std::chrono::system_clock::now();
-    auto ms = duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
-    Int64 timestamp = user_defined_timestamp.value_or(ms.count());
-    new_snapshot->set(Iceberg::f_timestamp_ms, timestamp);
-    metadata_object->set(Iceberg::f_last_updated_ms, timestamp);
-
-    auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
-    Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
-    if (num_deleted_rows == 0)
-    {
-        summary->set(Iceberg::f_operation, Iceberg::f_append);
-        summary->set(Iceberg::f_added_data_files, std::to_string(added_files));
-        summary->set(Iceberg::f_added_records, std::to_string(added_records));
-        summary->set(Iceberg::f_added_files_size, std::to_string(added_files_size));
-        summary->set(Iceberg::f_changed_partition_count, std::to_string(num_partitions));
-    }
-    else
-    {
-        summary->set(Iceberg::f_operation, Iceberg::f_overwrite);
-        summary->set(Iceberg::f_added_delete_files, std::to_string(added_delete_files));
-        summary->set(Iceberg::f_added_position_delete_files, std::to_string(added_delete_files));
-        summary->set(Iceberg::f_added_files_size, std::to_string(added_files_size));
-        summary->set(Iceberg::f_added_position_deletes, std::to_string(num_deleted_rows));
-        summary->set(Iceberg::f_changed_partition_count, std::to_string(num_partitions));
+        case TypeIndex::Nullable:
+            checkFieldIdsKept(assert_cast<const DataTypeNullable &>(*type).getNestedType(), path, planned_field_ids, current_field_ids);
+            return;
+        case TypeIndex::LowCardinality:
+            checkFieldIdsKept(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType(), path, planned_field_ids, current_field_ids);
+            return;
+        default:
+            break;
     }
 
-    auto sum_with_parent_snapshot = [&](const char * field_name, Int32 snapshot_value)
+    const auto current = current_field_ids.find(path);
+    if (current == current_field_ids.end())
+        return;
+    const auto planned = planned_field_ids.find(path);
+    if (planned == planned_field_ids.end() || planned->second != current->second)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Metadata changed during write operation, try again: column '{}' of the insert denotes another field of the table "
+            "than when the insert was planned",
+            path);
+
+    switch (type->getTypeId())
     {
-        Int32 prev_value = parent_snapshot ? std::stoi(parent_snapshot->getObject(Iceberg::f_summary)->getValue<String>(field_name)) : 0;
-        summary->set(field_name, std::to_string(prev_value + snapshot_value));
-    };
-
-    sum_with_parent_snapshot(Iceberg::f_total_records, added_records);
-    sum_with_parent_snapshot(Iceberg::f_total_files_size, added_files_size);
-    sum_with_parent_snapshot(Iceberg::f_total_data_files, added_files);
-    sum_with_parent_snapshot(Iceberg::f_total_delete_files, added_delete_files);
-    sum_with_parent_snapshot(Iceberg::f_total_position_deletes, num_deleted_rows);
-    sum_with_parent_snapshot(Iceberg::f_total_equality_deletes, 0);
-    new_snapshot->set(Iceberg::f_summary, summary);
-
-    new_snapshot->set(Iceberg::f_schema_id, metadata_object->getValue<Int32>(Iceberg::f_current_schema_id));
-    new_snapshot->set(Iceberg::f_manifest_list, manifest_list_name);
-
-    metadata_object->getArray(Iceberg::f_snapshots)->add(new_snapshot);
-    metadata_object->set(Iceberg::f_current_snapshot_id, snapshot_id);
-
-    if (!metadata_object->has(Iceberg::f_refs))
-        metadata_object->set(Iceberg::f_refs, new Poco::JSON::Object);
-
-    if (!metadata_object->getObject(Iceberg::f_refs)->has(Iceberg::f_main))
-    {
-        Poco::JSON::Object::Ptr branch = new Poco::JSON::Object;
-        branch->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-        branch->set(Iceberg::f_type, Iceberg::f_branch);
-
-        metadata_object->getObject(Iceberg::f_refs)->set(Iceberg::f_main, branch);
-    }
-    else
-        metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-
-    {
-        Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
-        new_metadata_item->set(Iceberg::f_metadata_file, metadata_filename);
-        new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
-        metadata_object->getArray(Iceberg::f_metadata_log)->add(new_metadata_item);
-    }
-    {
-        Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
-        new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-        new_snapshot_item->set(Iceberg::f_timestamp_ms, timestamp);
-        metadata_object->getArray(Iceberg::f_snapshot_log)->add(new_snapshot_item);
-    }
-
-    if (added_delete_files > 0)
-    {
-        if (!metadata_object->has(Iceberg::f_properties))
+        case TypeIndex::Tuple:
         {
-            Poco::JSON::Object::Ptr properties = new Poco::JSON::Object;
-            metadata_object->set(Iceberg::f_properties, properties);
-        }
-        auto properties = metadata_object->getObject(Iceberg::f_properties);
-        properties->set("owner", "root");
-        properties->set("write.delete.mode", "merge-on-read");
-        properties->set("write.merge.mode", "merge-on-read");
-        properties->set("write.update.mode", "merge-on-read");
-    }
-    return {new_snapshot, manifest_list_name, storage_manifest_list_name};
-}
-
-void MetadataGenerator::generateDropColumnMetadata(const String & column_name)
-{
-    auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
-
-    Poco::JSON::Object::Ptr current_schema;
-    auto schemas = metadata_object->getArray(Iceberg::f_schemas);
-    for (UInt32 i = 0; i < schemas->size(); ++i)
-    {
-        if (schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(i);
+            const auto & tuple = assert_cast<const DataTypeTuple &>(*type);
+            for (size_t i = 0; i < tuple.getElements().size(); ++i)
+                checkFieldIdsKept(tuple.getElement(i), path + "." + tuple.getNameByPosition(i + 1), planned_field_ids, current_field_ids);
             break;
         }
-    }
-
-    if (!current_schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found schema with id {}", current_schema_id);
-    current_schema = deepCopy(current_schema);
-
-    auto fields = current_schema->getArray(Iceberg::f_fields);
-    UInt32 index_to_drop = static_cast<UInt32>(fields->size());
-    for (UInt32 i = 0; i < fields->size(); ++i)
-    {
-        if (fields->getObject(i)->getValue<String>(Iceberg::f_name) == column_name)
+        case TypeIndex::Array:
+            checkFieldIdsKept(assert_cast<const DataTypeArray &>(*type).getNestedType(), path + ".element", planned_field_ids, current_field_ids);
+            break;
+        case TypeIndex::Map:
         {
-            index_to_drop = i;
+            const auto & map = assert_cast<const DataTypeMap &>(*type);
+            checkFieldIdsKept(map.getKeyType(), path + ".key", planned_field_ids, current_field_ids);
+            checkFieldIdsKept(map.getValueType(), path + ".value", planned_field_ids, current_field_ids);
             break;
         }
-    }
-    if (index_to_drop == fields->size())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
-    current_schema->getArray(Iceberg::f_fields)->remove(index_to_drop);
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
-}
-
-void MetadataGenerator::generateAddColumnMetadata(const String & column_name, DataTypePtr type)
-{
-    if (!type->isNullable())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow to add non-nullable columns");
-    auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
-
-    Poco::JSON::Object::Ptr current_schema;
-    auto schemas = metadata_object->getArray(Iceberg::f_schemas);
-    for (UInt32 i = 0; i < schemas->size(); ++i)
-    {
-        if (schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(i);
+        default:
             break;
-        }
-    }
-
-    if (!current_schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found schema with id {}", current_schema_id);
-    current_schema = deepCopy(current_schema);
-    auto last_column_id = metadata_object->getValue<Int32>(Iceberg::f_last_column_id);
-    metadata_object->set(Iceberg::f_last_column_id, last_column_id + 1);
-
-    auto new_type = getIcebergType(type, last_column_id);
-    Poco::JSON::Object::Ptr new_field = new Poco::JSON::Object;
-    new_field->set(Iceberg::f_id, last_column_id + 1);
-    new_field->set(Iceberg::f_name, column_name);
-    new_field->set(Iceberg::f_required, new_type.second);
-    new_field->set(Iceberg::f_type, new_type.first);
-
-    current_schema->getArray(Iceberg::f_fields)->add(new_field);
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
-}
-
-void MetadataGenerator::generateModifyColumnMetadata(const String & column_name, DataTypePtr type)
-{
-    auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
-
-    Poco::JSON::Object::Ptr current_schema;
-    auto schemas = metadata_object->getArray(Iceberg::f_schemas);
-    for (UInt32 i = 0; i < schemas->size(); ++i)
-    {
-        if (schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(i);
-            break;
-        }
-    }
-
-    if (!current_schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found schema with id {}", current_schema_id);
-    current_schema = deepCopy(current_schema);
-    auto last_column_id = metadata_object->getValue<Int32>(Iceberg::f_last_column_id);
-
-    auto new_type = getIcebergType(type, last_column_id);
-    auto schema_fields = current_schema->getArray(Iceberg::f_fields);
-
-    for (UInt32 i = 0; i < schema_fields->size(); ++i)
-    {
-        auto current_field = schema_fields->getObject(i);
-        if (current_field->getValue<String>(Iceberg::f_name) == column_name)
-        {
-            if (!checkValidSchemaEvolution(current_field->get(Iceberg::f_type), new_type.first))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow schema evolution to type {}", type->getPrettyName());
-
-            auto old_type = deepCopy(current_field);
-            current_field->set(Iceberg::f_type, new_type.first);
-            if (!current_field->getValue<bool>(Iceberg::f_required) && !type->isNullable())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow change type from nullable to non-nullable {}", type->getPrettyName());
-
-            current_field->set(Iceberg::f_required, new_type.second);
-            break;
-        }
-    }
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
-}
-
-ChunkPartitioner::ChunkPartitioner(
-    Poco::JSON::Array::Ptr partition_specification, Poco::JSON::Object::Ptr schema, ContextPtr context, SharedHeader sample_block_)
-    : sample_block(sample_block_)
-{
-    std::unordered_map<Int32, String> id_to_column;
-    {
-        auto schema_fields = schema->getArray(Iceberg::f_fields);
-        for (size_t i = 0; i < schema_fields->size(); ++i)
-        {
-            auto field = schema_fields->getObject(static_cast<UInt32>(i));
-            id_to_column[field->getValue<Int32>(Iceberg::f_id)] = field->getValue<String>(Iceberg::f_name);
-        }
-    }
-    for (size_t i = 0; i != partition_specification->size(); ++i)
-    {
-        auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
-
-        auto transform_name = partition_specification_field->getValue<String>("transform");
-        transform_name = Poco::toLower(transform_name);
-
-        FunctionOverloadResolverPtr transform;
-
-        auto source_id = partition_specification_field->getValue<Int32>(Iceberg::f_source_id);
-        auto column_name = id_to_column[source_id];
-
-        auto & factory = FunctionFactory::instance();
-
-        auto transform_and_argument = Iceberg::parseTransformAndArgument(transform_name);
-        if (!transform_and_argument)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform {}", transform_name);
-
-        auto function = factory.get(transform_and_argument->transform_name, context);
-
-        ColumnsWithTypeAndName columns_for_function;
-        if (transform_and_argument->argument)
-            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUInt64>(), ""));
-        columns_for_function.push_back(sample_block_->getByName(column_name));
-
-        result_data_types.push_back(function->getReturnType(columns_for_function));
-        functions.push_back(function);
-        function_params.push_back(transform_and_argument->argument);
-        columns_to_apply.push_back(column_name);
     }
 }
 
-size_t ChunkPartitioner::PartitionKeyHasher::operator()(const PartitionKey & key) const
+Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata)
 {
-    size_t result = 0;
-    for (const auto & part_key : key)
-        result ^= hasher(part_key.dump());
-    return result;
-}
-
-std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>
-ChunkPartitioner::partitionChunk(const Chunk & chunk)
-{
-    std::unordered_map<String, ColumnWithTypeAndName> name_to_column;
-    for (size_t i = 0; i < sample_block->columns(); ++i)
+    Int32 current_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
+    auto schemas = metadata->getArray(Iceberg::f_schemas);
+    for (size_t i = 0; i < schemas->size(); ++i)
     {
-        auto column_ptr = chunk.getColumns()[i];
-        auto column_name = sample_block->getNames()[i];
-        name_to_column[column_name] = ColumnWithTypeAndName(column_ptr, sample_block->getDataTypes()[i], column_name);
+        auto schema = schemas->getObject(static_cast<UInt32>(i));
+        if (schema->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
+            return schema;
     }
-
-    std::vector<ChunkPartitioner::PartitionKey> transform_results(chunk.getNumRows());
-    for (size_t transform_ind = 0; transform_ind < functions.size(); ++transform_ind)
-    {
-        ColumnsWithTypeAndName arguments;
-        if (function_params[transform_ind].has_value())
-        {
-            auto type = std::make_shared<DataTypeUInt64>();
-            auto column_value = ColumnUInt64::create();
-            column_value->insert(*function_params[transform_ind]);
-            auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
-            arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
-        }
-        arguments.push_back(name_to_column[columns_to_apply[transform_ind]]);
-        auto result
-            = functions[transform_ind]->build(arguments)->execute(arguments, std::make_shared<DataTypeString>(), chunk.getNumRows(), false);
-        for (size_t i = 0; i < chunk.getNumRows(); ++i)
-        {
-            Field field;
-            result->get(i, field);
-            transform_results[i].push_back(field);
-        }
-    }
-
-    auto get_partition = [&](size_t row_num)
-    {
-        return transform_results[row_num];
-    };
-
-    PODArray<size_t> partition_num_to_first_row;
-    IColumn::Selector selector;
-    ColumnRawPtrs raw_columns;
-    for (const auto & column : chunk.getColumns())
-        raw_columns.push_back(column.get());
-
-    buildScatterSelector(raw_columns, partition_num_to_first_row, selector, 0, Context::getGlobalContextInstance());
-
-
-    size_t partitions_count = partition_num_to_first_row.size();
-    chassert(partitions_count > 0);
-    std::vector<std::pair<ChunkPartitioner::PartitionKey, MutableColumns>> result_columns;
-    result_columns.reserve(partitions_count);
-
-    for (size_t i = 0; i < partitions_count; ++i)
-        result_columns.push_back({get_partition(partition_num_to_first_row[i]), chunk.cloneEmptyColumns()});
-
-    for (size_t col = 0; col < chunk.getNumColumns(); ++col)
-    {
-        if (partitions_count > 1)
-        {
-            MutableColumns scattered = chunk.getColumns()[col]->scatter(partitions_count, selector);
-            for (size_t i = 0; i < partitions_count; ++i)
-                result_columns[i].second[col] = std::move(scattered[i]);
-        }
-        else
-        {
-            result_columns[0].second[col] = chunk.getColumns()[col]->cloneFinalized();
-        }
-    }
-
-    std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>> result;
-    result.reserve(result_columns.size());
-    for (auto && [key, partition_columns] : result_columns)
-    {
-        size_t column_size = partition_columns[0]->size();
-        result.push_back({key, Chunk(std::move(partition_columns), column_size)});
-    }
-    return result;
+    throw Exception(
+        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "Not found schema with current-schema-id {} in the schemas list",
+        current_schema_id);
 }
 
-DataFileStatistics::DataFileStatistics(Poco::JSON::Array::Ptr schema_)
+/// Adds the entries of the data files that `writer` has written into the partition `partition_value`.
+static void addInsertedFileEntries(
+    Iceberg::Manifest & manifest, const Row & partition_value, const MultipleFileWriter & writer, std::optional<Int32> sort_order_id)
 {
-    field_ids.resize(schema_->size());
-    for (UInt32 i = 0; i < schema_->size(); ++i)
-    {
-        auto field = schema_->getObject(i);
-        size_t field_id = field->getValue<size_t>(Iceberg::f_id);
-        field_ids[i] =  field_id;
-    }
+    const auto & files = writer.getDataFiles();
+    const auto & row_counts = writer.getDataFileRowCounts();
+    const auto & byte_counts = writer.getDataFileByteCounts();
+    const auto & statistics = writer.getPerFileStatistics();
+    if (row_counts.size() != files.size() || byte_counts.size() != files.size() || statistics.size() != files.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Iceberg writer reports {} data files but {} row counts, {} byte counts and {} statistics",
+            files.size(),
+            row_counts.size(),
+            byte_counts.size(),
+            statistics.size());
+
+    for (size_t i = 0; i < files.size(); ++i)
+        manifest.addEntry(Iceberg::ManifestEntry{
+            .path = files[i],
+            .record_count = row_counts[i],
+            .file_size_in_bytes = byte_counts[i],
+            .partition_value = partition_value,
+            .sort_order_id = sort_order_id,
+            .statistics = statistics[i].get()});
 }
 
-Range getExtremeRangeFromColumn(const ColumnPtr & column)
+/// Drops the key columns `sortBlockByKeyDescription` appended after the first `num_columns`.
+static Columns withoutSortColumns(Columns columns, size_t num_columns)
 {
-    Field min_val;
-    Field max_val;
-    column->getExtremes(min_val, max_val);
-    return Range(min_val, true, max_val, true);
+    columns.resize(num_columns);
+    return columns;
 }
 
-void DataFileStatistics::update(const Chunk & chunk)
-{
-    size_t num_columns = chunk.getNumColumns();
-    if (column_sizes.empty())
-    {
-        column_sizes.resize(num_columns, 0);
-        null_counts.resize(num_columns, 0);
-        for (size_t i = 0; i < num_columns; ++i)
-        {
-            ranges.push_back(getExtremeRangeFromColumn(chunk.getColumns()[i]));
-        }
-    }
-
-    chassert(ranges.size() == num_columns);
-
-    for (size_t i = 0; i < num_columns; ++i)
-    {
-        column_sizes[i] += chunk.getColumns()[i]->byteSize();
-        for (size_t j = 0; j < chunk.getNumRows(); ++j)
-            null_counts[i] += (chunk.getColumns()[i]->isNullAt(j));
-        ranges[i] = uniteRanges(ranges[i], getExtremeRangeFromColumn(chunk.getColumns()[i]));
-    }
-}
-
-Range DataFileStatistics::uniteRanges(const Range & left, const Range & right)
-{
-    return Range(
-        Range::less(left.left, right.left) ? left.left : right.left,
-        true,
-        Range::less(right.right, left.right) ? left.right : right.right,
-        true);
-}
-
-std::vector<std::pair<size_t, size_t>> DataFileStatistics::getColumnSizes() const
-{
-    std::vector<std::pair<size_t, size_t>> result;
-    for (size_t i = 0; i < column_sizes.size(); ++i)
-    {
-        result.push_back({field_ids[i], column_sizes[i]});
-    }
-    return result;
-}
-
-std::vector<std::pair<size_t, size_t>> DataFileStatistics::getNullCounts() const
-{
-    std::vector<std::pair<size_t, size_t>> result;
-    for (size_t i = 0; i < null_counts.size(); ++i)
-    {
-        result.push_back({field_ids[i], null_counts[i]});
-    }
-    return result;
-}
-
-
-std::vector<std::pair<size_t, Field>> DataFileStatistics::getLowerBounds() const
-{
-    std::vector<std::pair<size_t, Field>> result;
-    for (size_t i = 0; i < ranges.size(); ++i)
-    {
-        result.push_back({field_ids[i], ranges[i].left});
-    }
-    return result;
-}
-
-std::vector<std::pair<size_t, Field>> DataFileStatistics::getUpperBounds() const
-{
-    std::vector<std::pair<size_t, Field>> result;
-    for (size_t i = 0; i < ranges.size(); ++i)
-    {
-        result.push_back({field_ids[i], ranges[i].right});
-    }
-    return result;
-}
-
-MultipleFileWriter::MultipleFileWriter(
-    UInt64 max_data_file_num_rows_,
-    UInt64 max_data_file_num_bytes_,
-    Poco::JSON::Array::Ptr schema,
-    FileNamesGenerator & filename_generator_,
-    ObjectStoragePtr object_storage_,
-    ContextPtr context_,
-    const std::optional<FormatSettings> & format_settings_,
-    StorageObjectStorageConfigurationPtr configuration_,
-    SharedHeader sample_block_)
-    : max_data_file_num_rows(max_data_file_num_rows_)
-    , max_data_file_num_bytes(max_data_file_num_bytes_)
-    , stats(schema)
-    , filename_generator(filename_generator_)
-    , object_storage(object_storage_)
-    , context(context_)
-    , format_settings(format_settings_)
-    , configuration(configuration_)
-    , sample_block(sample_block_)
-{
-}
-
-void MultipleFileWriter::consume(const Chunk & chunk)
-{
-    if (!current_file_num_rows || *current_file_num_rows >= max_data_file_num_rows || *current_file_num_bytes >= max_data_file_num_bytes)
-    {
-        if (buffer)
-            finalize();
-
-        current_file_num_rows = 0;
-        current_file_num_bytes = 0;
-        auto filename = filename_generator.generateDataFileName();
-
-        data_file_names.push_back(filename.path_in_storage);
-        buffer = object_storage->writeObject(
-            StoredObject(filename.path_in_storage), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
-
-        if (format_settings)
-        {
-            format_settings->parquet.write_page_index = true;
-            format_settings->parquet.bloom_filter_push_down = true;
-            format_settings->parquet.filter_push_down = true;
-        }
-        output_format = FormatFactory::instance().getOutputFormatParallelIfPossible(
-            configuration->format, *buffer, *sample_block, context, format_settings);
-    }
-    output_format->write(sample_block->cloneWithColumns(chunk.getColumns()));
-    output_format->flush();
-    *current_file_num_rows += chunk.getNumRows();
-    *current_file_num_bytes += chunk.bytes();
-    stats.update(chunk);
-}
-
-void MultipleFileWriter::finalize()
-{
-    output_format->flush();
-    output_format->finalize();
-    buffer->finalize();
-    total_bytes += buffer->count();
-}
-
-void MultipleFileWriter::release()
-{
-    output_format.reset();
-    buffer.reset();
-}
-
-void MultipleFileWriter::cancel()
-{
-    output_format->cancel();
-    buffer->cancel();
-}
-
-void MultipleFileWriter::clearAllDataFiles() const
-{
-    for (const auto & data_filename : data_file_names)
-        object_storage->removeObjectIfExists(StoredObject(data_filename));
-}
-
-UInt64 MultipleFileWriter::getResultBytes() const
-{
-    return total_bytes;
-}
-
-IcebergStorageSink::IcebergStorageSink(
+IcebergWriteSession::IcebergWriteSession(
     ObjectStoragePtr object_storage_,
     StorageObjectStorageConfigurationPtr configuration_,
     const std::optional<FormatSettings> & format_settings_,
     SharedHeader sample_block_,
     ContextPtr context_,
     std::shared_ptr<DataLake::ICatalog> catalog_,
-    const StorageID & table_id_)
-    : SinkToStorage(sample_block_)
-    , sample_block(sample_block_)
+    const Iceberg::PersistentTableComponents & persistent_table_components_,
+    const StorageID & table_id_,
+    std::optional<Int32> planned_schema_id_)
+    : sample_block(sample_block_)
     , object_storage(object_storage_)
-    , context(context_)
-    , configuration(configuration_)
     , format_settings(format_settings_)
+    , planned_schema_id(planned_schema_id_)
+    , context(context_)
     , catalog(catalog_)
     , table_id(table_id_)
+    , persistent_table_components(persistent_table_components_)
+    , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
+    , data_lake_settings(configuration_->getDataLakeSettings())
+    , write_format(configuration_->format)
 {
-    configuration->update(object_storage, context, /* if_not_updated_before */ true);
-    auto [last_version, metadata_path, compression_method]
-        = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration_, nullptr, context_, log.get());
+    /// Once per insert, whatever the number of its sinks is.
+    readLatestMetadata();
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)path_resolver->resolve(filename_generator.generateVersionHint());
+}
 
-    metadata = getMetadataJSONObject(metadata_path, object_storage, configuration, nullptr, context, log, compression_method);
+void IcebergWriteSession::readLatestMetadata()
+{
+    /// The first read, when the session begins, sets up how the data files are written. A later one, after a commit lost
+    /// to a concurrent commit, makes the newly committed metadata the base of the next attempt.
+    const bool is_retry = !metadata.isNull();
+
+    /// Resolve the latest version, not through the pointer: a pointer can name a version behind the newest committed
+    /// one, and with no pointer a mixed-scheme listing must fail closed rather than let a commit build on a file the
+    /// table never committed. The same holds for a table created with `iceberg_metadata_file_path` (e.g. for time-travel
+    /// reads): a commit advances past the newest committed version, not past the specified one, otherwise the retries
+    /// would keep regenerating the same target version and fail.
+    auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+        object_storage,
+        catalog,
+        table_id.getTableName(),
+        persistent_table_components.table_path,
+        *data_lake_settings,
+        persistent_table_components.metadata_cache,
+        context,
+        log.get(),
+        persistent_table_components.table_uuid,
+        persistent_table_components.metadata_compression_method,
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { path_resolver->checkAccess(path); });
+    base_catalog_metadata_location = std::move(catalog_metadata_location);
+
+    if (is_retry)
+        LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
+
+    path_resolver->checkAccess(metadata_path);
+    metadata = deepCopy(getMetadataJSONObject(
+        metadata_path,
+        object_storage,
+        persistent_table_components.metadata_cache,
+        context,
+        log,
+        compression_method,
+        persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
-    auto config_path = configuration_->getPathForWrite().path;
-    if (config_path.empty() || config_path.back() != '/')
-        config_path += "/";
-    if (!config_path.starts_with('/'))
-        config_path = '/' + config_path;
 
-    if (!context_->getSettingsRef()[Setting::write_full_path_in_iceberg_metadata])
-    {
-        filename_generator = FileNamesGenerator(config_path, config_path, (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, configuration_->format);
-    }
+    if (is_retry)
+        filename_generator.setCompressionMethod(compression_method);
     else
-    {
-        auto bucket = metadata->getValue<String>(Iceberg::f_location);
-        if (bucket.empty() || bucket.back() != '/')
-            bucket += "/";
-        filename_generator = FileNamesGenerator(bucket, config_path, (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, configuration_->format);
-    }
-
+        filename_generator = FileNamesGenerator(
+            persistent_table_components.path_resolver.getTableLocation(),
+            /* use_uuid_in_metadata */ catalog != nullptr, metadata_compression_method, write_format);
     filename_generator.setVersion(last_version + 1);
 
-    partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
-    auto partitions_specs = metadata->getArray(Iceberg::f_partition_specs);
+    /// A change of the schema between the attempts conflicts with this insert.
+    const auto schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
+    if (is_retry)
+    {
+        if (schema_id != current_schema_id)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Metadata changed during write operation, try again");
+        /// The schema, the partition spec and the sort order stay as on the first read. The data files and the manifests are already written with them.
+        return;
+    }
+    current_schema_id = schema_id;
+    current_schema = getCurrentSchema(metadata);
 
-    current_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
-    auto schemas = metadata->getArray(Iceberg::f_schemas);
-    for (size_t i = 0; i < schemas->size(); ++i)
+    /// The data files are written with the current schema, which the committed snapshot records: a reader takes
+    /// the names of the columns in a file from the schema of its snapshot. The columns of the insert were matched
+    /// by name in the schema it was planned with, so each name must still denote the same field. Otherwise the data
+    /// of a column renamed while another one was added under its name would be written to the new field.
+    if (planned_schema_id && *planned_schema_id != current_schema_id)
     {
-        if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(static_cast<UInt32>(i));
-        }
+        const auto planned_schema = getSchemaById(metadata, *planned_schema_id);
+        if (!planned_schema)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Metadata changed during write operation, try again: the table metadata has no schema with id {} any more, "
+                "which the insert was planned with",
+                *planned_schema_id);
+
+        const auto planned_mapper = Iceberg::createColumnMapperFromFields(planned_schema->getArray(Iceberg::f_fields));
+        const auto current_mapper = Iceberg::createColumnMapperFromFields(current_schema->getArray(Iceberg::f_fields));
+        for (const auto & column : *sample_block)
+            checkFieldIdsKept(
+                column.type, column.name, planned_mapper->getStorageColumnEncoding(), current_mapper->getStorageColumnEncoding());
     }
-    for (size_t i = 0; i < partitions_specs->size(); ++i)
+
+    if (metadata->has(Iceberg::f_properties))
     {
-        auto current_partition_spec = partitions_specs->getObject(static_cast<UInt32>(i));
-        if (current_partition_spec->getValue<Int64>(Iceberg::f_spec_id) == partition_spec_id)
-        {
-            partititon_spec = current_partition_spec;
-            if (current_partition_spec->getArray(Iceberg::f_fields)->size() > 0)
-                partitioner = ChunkPartitioner(current_partition_spec->getArray(Iceberg::f_fields), current_schema, context_, sample_block_);
-            break;
-        }
+        auto properties = metadata->getObject(Iceberg::f_properties);
+        if (properties && properties->has("write.data.path"))
+            filename_generator.setDataLocation(properties->getValue<String>("write.data.path"));
     }
+
+    partititon_spec = Iceberg::getDefaultPartitionSpec(metadata);
+    partition_spec_id = partititon_spec->getValue<Int64>(Iceberg::f_spec_id);
+
+    sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(metadata, sample_block->getNamesAndTypesList(), context, &sort_order_description);
+    /// Files sorted by a key ClickHouse orders differently from Iceberg are sorted but not tagged.
+    if (!sort_description.column_names.empty() && Iceberg::isDefaultSortOrderOrderedAsInIceberg(metadata, current_schema))
+        data_file_sort_order_id = metadata->getValue<Int32>(Iceberg::f_default_sort_order_id);
+
+    Block extended_block_for_sorting = *sample_block;
+    if (!sort_description.column_names.empty())
+        sortBlockByKeyDescription(extended_block_for_sorting, sort_description, sort_order_description, context);
+    header_with_sort_columns = std::make_shared<const Block>(std::move(extended_block_for_sorting));
+
+    if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
+        partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
+
+    write_column_sketches
+        = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
+}
+
+IcebergWriteSession::~IcebergWriteSession()
+{
+    /// Covers every way an insert can stop without committing, including cancellation.
+    /// Not the files of a committed snapshot, nor of the snapshot which may be published.
+    for (auto & partition_writer : partition_writers)
+    {
+        if (!partition_writer.committed && !(partition_writer.in_commit && commit_outcome_unknown))
+            removeDataFiles(partition_writer);
+    }
+    if (!commit_outcome_unknown)
+        removeManifests();
+}
+
+SinkToStoragePtr IcebergWriteSession::createSink()
+{
+    return std::make_shared<IcebergStorageSink>(
+        shared_from_this(),
+        sample_block,
+        header_with_sort_columns,
+        context,
+        sort_description,
+        sort_order_description,
+        partitioner,
+        object_storage->supportParallelWrite() ? context->getSettingsRef()[Setting::iceberg_insert_max_data_files_in_upload].value : 0);
+}
+
+std::unique_ptr<IcebergColumnSketches> IcebergWriteSession::createColumnSketches() const
+{
+    if (!write_column_sketches)
+        return nullptr;
+    return std::make_unique<IcebergColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields));
+}
+
+IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(IcebergColumnSketches & sketches) const
+{
+    /// A failure must not fail the write, so it only stops the statistics from being written.
+    try
+    {
+        return sketches.finish();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot finish the column sketches, no statistics will be written");
+        return {};
+    }
+}
+
+void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
+{
+    auto finished = finishColumnSketches(sketches);
+    std::lock_guard lock(sinks_mutex);
+    column_sketches.push_back(std::move(finished));
+}
+
+IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads)
+{
+    MultipleFileWriter writer(
+        context->getSettingsRef()[Setting::iceberg_insert_max_rows_in_data_file],
+        context->getSettingsRef()[Setting::iceberg_insert_max_bytes_in_data_file],
+        current_schema->getArray(Iceberg::f_fields),
+        filename_generator,
+        data_file_uploads,
+        path_resolver,
+        object_storage,
+        context,
+        format_settings,
+        write_format,
+        sample_block);
+
+    std::lock_guard lock(sinks_mutex);
+    return partition_writers.emplace_back(partition_key, std::move(writer));
+}
+
+namespace
+{
+
+UInt64 snapshotIntervalNanoseconds(Float64 minutes)
+{
+    const Float64 nanoseconds = minutes * 60e9;
+    if (!std::isfinite(nanoseconds) || nanoseconds < 0 || nanoseconds >= static_cast<Float64>(std::numeric_limits<UInt64>::max()))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The setting `iceberg_insert_snapshot_interval_minutes` must be a non-negative number of minutes, got {}",
+            minutes);
+    return static_cast<UInt64>(nanoseconds);
+}
+
+}
+
+IcebergStorageSink::IcebergStorageSink(
+    std::shared_ptr<IcebergWriteSession> session_,
+    SharedHeader sample_block_,
+    SharedHeader header_with_sort_columns_,
+    ContextPtr context_,
+    const KeyDescription & sort_description_,
+    const SortDescription & sort_order_description_,
+    std::optional<ChunkPartitioner> partitioner_,
+    size_t max_data_files_in_upload)
+    : SinkToStorage(sample_block_)
+    , session(std::move(session_))
+    , sample_block(sample_block_)
+    , header_with_sort_columns(std::move(header_with_sort_columns_))
+    , context(std::move(context_))
+    , sort_description(sort_description_)
+    , sort_order_description(sort_order_description_)
+    , partitioner(std::move(partitioner_))
+    , data_file_uploads(max_data_files_in_upload)
+    , column_sketches(session->createColumnSketches())
+    , snapshot_interval_ns(snapshotIntervalNanoseconds(static_cast<Float64>(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_minutes])))
+{
+}
+
+IcebergStorageSink::~IcebergStorageSink()
+{
+    /// The session removes the data files of the cancelled writers.
+    cancelBuffers();
 }
 
 void IcebergStorageSink::consume(Chunk & chunk)
 {
-    if (isCancelled())
+    if (isCancelled() || !chunk.hasRows())
         return;
-    total_rows += chunk.getNumRows();
+
+    /// The partitions, the bounds and the sketches must describe the stored values.
+    if (Poco::toUpper(session->getWriteFormat()) == "ORC")
+        ORC::replaceTimestampsStoredAsEpoch(chunk);
+
+    if (column_sketches)
+        column_sketches->update(chunk.getColumns());
+
+    size_t start_columns_size = chunk.getNumColumns();
+    if (!sort_description.column_names.empty())
+    {
+        ColumnsWithTypeAndName columns;
+        for (size_t i = 0; i < chunk.getNumColumns(); ++i)
+        {
+            columns.push_back(ColumnWithTypeAndName(chunk.getColumns()[i], sample_block->getDataTypes()[i], sample_block->getNames()[i]));
+        }
+        auto block = Block(columns);
+        sortBlockByKeyDescription(block, sort_description, sort_order_description, context);
+
+        auto new_chunk = Chunk(block.getColumns(), block.rows());
+        new_chunk.setChunkInfos(chunk.getChunkInfos());
+        chunk = std::move(new_chunk);
+    }
 
     std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>> partition_result;
     if (partitioner)
@@ -1392,237 +580,794 @@ void IcebergStorageSink::consume(Chunk & chunk)
     else
         partition_result.push_back({{}, chunk.clone()});
 
-    for (const auto & [partition_key, part_chunk] : partition_result)
+    const UInt64 max_rows_in_data_file = context->getSettingsRef()[Setting::iceberg_insert_max_rows_in_data_file];
+    const UInt64 max_sort_buffer_bytes = context->getSettingsRef()[Setting::iceberg_insert_max_sort_buffer_bytes];
+    for (auto & [partition_key, part_chunk] : partition_result)
     {
-        if (!writer_per_partition_key.contains(partition_key))
+        if (!sort_order_description.empty())
         {
-            auto writer = MultipleFileWriter(
-                context->getSettingsRef()[Setting::iceberg_insert_max_rows_in_data_file],
-                context->getSettingsRef()[Setting::iceberg_insert_max_bytes_in_data_file],
-                current_schema->getArray(Iceberg::f_fields),
-                filename_generator,
-                object_storage,
-                context,
-                format_settings,
-                configuration,
-                sample_block);
-            writer_per_partition_key.emplace(partition_key, std::move(writer));
+            if (!part_chunk.hasRows())
+                continue;
+            auto & pending_file = sorted_pending_file_per_partition_key[partition_key];
+            /// Uncompressed, sort-key columns included: bounds memory only.
+            const size_t chunk_bytes = part_chunk.bytes();
+            if (pending_file.rows && pending_file.rows + part_chunk.getNumRows() > max_rows_in_data_file)
+                writePendingFile(partition_key, pending_file);
+            /// Over the cap: write the largest pending file of any partition, which frees the most memory per file.
+            while (max_sort_buffer_bytes && pending_bytes && pending_bytes + chunk_bytes > max_sort_buffer_bytes)
+            {
+                auto largest = std::max_element(
+                    sorted_pending_file_per_partition_key.begin(), sorted_pending_file_per_partition_key.end(),
+                    [](const auto & lhs, const auto & rhs) { return lhs.second.bytes < rhs.second.bytes; });
+                writePendingFile(largest->first, largest->second);
+            }
+            pending_file.rows += part_chunk.getNumRows();
+            pending_file.bytes += chunk_bytes;
+            pending_bytes += chunk_bytes;
+            pending_file.sorted_chunks.push_back(std::move(part_chunk));
+            continue;
         }
 
-        writer_per_partition_key.at(partition_key).consume(part_chunk);
+        getWriter(partition_key).consume(part_chunk);
     }
+
+    auto new_chunk = Chunk(withoutSortColumns(chunk.getColumns(), start_columns_size), chunk.getNumRows());
+    new_chunk.setChunkInfos(chunk.getChunkInfos());
+    chunk = std::move(new_chunk);
+
+    commitEarlyIfDue();
+}
+
+void IcebergStorageSink::commitEarlyIfDue()
+{
+    if (snapshot_interval_ns == 0 || snapshot_watch.elapsedNanoseconds() < snapshot_interval_ns)
+        return;
+
+    for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
+        if (pending_file.rows)
+            writePendingFile(partition_key, pending_file);
+    sorted_pending_file_per_partition_key.clear();
+
+    std::vector<IcebergWriteSession::PartitionWriter *> writers;
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+    {
+        partition_writer->writer.finalize();
+        writers.push_back(partition_writer);
+    }
+    data_file_uploads.finalize();
+    releaseBuffers();
+    writer_per_partition_key.clear();
+
+    auto sketches = std::exchange(column_sketches, session->createColumnSketches());
+    snapshot_watch.restart();
+    session->commitEarly(std::move(writers), sketches.get());
+}
+
+MultipleFileWriter & IcebergStorageSink::getWriter(const ChunkPartitioner::PartitionKey & partition_key)
+{
+    auto it = writer_per_partition_key.find(partition_key);
+    if (it == writer_per_partition_key.end())
+        it = writer_per_partition_key.emplace(partition_key, &session->addWriter(partition_key, data_file_uploads)).first;
+    return it->second->writer;
+}
+
+void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file)
+{
+    /// A pending file becomes one data file; only the byte limit splits it, into sorted pieces.
+    auto & writer = getWriter(partition_key);
+    writer.startNewFile();
+    auto write = [&](Chunk sorted)
+    {
+        const size_t num_rows = sorted.getNumRows();
+        writer.consume(Chunk(withoutSortColumns(sorted.detachColumns(), sample_block->columns()), num_rows));
+    };
+    /// A single chunk is already sorted; merging would re-split it at `max_block_size` and the writer would cut the pieces at the row limit.
+    if (pending_file.sorted_chunks.size() == 1)
+        write(std::move(pending_file.sorted_chunks.front()));
+    else
+    {
+        MergeSorter merger(
+            header_with_sort_columns, std::move(pending_file.sorted_chunks), sort_order_description, context->getSettingsRef()[Setting::max_block_size], /*limit_=*/0);
+        while (Chunk merged = merger.read())
+            write(std::move(merged));
+    }
+    pending_bytes -= pending_file.bytes;
+    pending_file = {};
 }
 
 void IcebergStorageSink::onFinish()
 {
     if (isCancelled())
+    {
+        cancelBuffers();
         return;
+    }
 
+    for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
+        if (pending_file.rows)
+            writePendingFile(partition_key, pending_file);
     finalizeBuffers();
-    releaseBuffers();
+}
+
+void IcebergStorageSink::onException(std::exception_ptr /* exception */)
+{
+    cancelBuffers();
 }
 
 void IcebergStorageSink::finalizeBuffers()
 {
-    for (auto & [partition_key, writer] : writer_per_partition_key)
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.finalize();
+    /// The session commits only uploaded files.
+    data_file_uploads.finalize();
+    /// A sink which got an error does not get here: neither its files nor its sketches are committed.
+    if (column_sketches)
+        session->addColumnSketches(*column_sketches);
+    releaseBuffers();
+    /// The writers are finished, and stay in the session to be committed.
+    writer_per_partition_key.clear();
+}
+
+void IcebergWriteSession::commit(const QuerySnapshotPtr & snapshot)
+{
+    std::optional<String> refresh_cursor;
+    if (snapshot)
+        refresh_cursor = refreshCursorToStorage(getStreamCursor(*snapshot));
+
+    std::vector<PartitionWriter *> writers;
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
     {
-        writer.finalize();
-        total_chunks_size += writer.getResultBytes();
+        std::lock_guard lock(sinks_mutex);
+        /// A sink which got an error has cancelled its writers.
+        for (auto & partition_writer : partition_writers)
+        {
+            if (!partition_writer.writer.isCancelled() && !partition_writer.committed)
+                writers.push_back(&partition_writer);
+        }
+        sketches = std::move(column_sketches);
     }
 
-    if (writer_per_partition_key.empty())
+    std::lock_guard lock(commit_mutex);
+    commitWriters(std::move(writers), sketches, refresh_cursor);
+}
+
+void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
+{
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> finished_sketches;
+    if (sketches)
+        finished_sketches.push_back(finishColumnSketches(*sketches));
+
+    std::lock_guard lock(commit_mutex);
+    commitWriters(std::move(writers), finished_sketches, /*refresh_cursor=*/ std::nullopt);
+}
+
+void IcebergWriteSession::commitWriters(
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
+{
+    if (writers.empty())
         return;
 
-    size_t i = 0;
-    while (i < MAX_TRANSACTION_RETRIES)
+    /// The files of the failed snapshot may still be published, and a later commit would reset the state that keeps them.
+    if (commit_failed)
+        throw Exception(
+            ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot commit a snapshot of the insert into the Iceberg table {}: the commit of an earlier one failed",
+            table_id.getNameForLogs());
+
+    try
     {
-        if (initializeMetadata())
-            break;
-        ++i;
+        /// The previous snapshot of this insert advanced the table: base the next one on it, and on the catalog pointer to it.
+        if (committed_any_snapshot)
+            readLatestMetadata();
+
+        writers_to_commit = std::move(writers);
+        commit_outcome_unknown = false;
+        total_rows = 0;
+        total_chunks_size = 0;
+        committed = false;
+        manifest_entries_in_storage.clear();
+        statistics_file_path.reset();
+        written_manifests.clear();
+
+        for (auto * partition_writer : writers_to_commit)
+        {
+            partition_writer->in_commit = true;
+            for (UInt64 rows : partition_writer->writer.getDataFileRowCounts())
+                total_rows += static_cast<Int64>(rows);
+            total_chunks_size += static_cast<Int64>(partition_writer->writer.getResultBytes());
+        }
+
+        snapshot_id = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateSnapshotId();
+
+        const auto & settings = context->getSettingsRef();
+        const UInt64 max_backoff_ms = settings[Setting::iceberg_insert_commit_retry_max_backoff_ms];
+        UInt64 backoff_ms = std::min<UInt64>(settings[Setting::iceberg_insert_commit_retry_initial_backoff_ms], max_backoff_ms);
+
+        for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
+        {
+            if (attempt > 0)
+            {
+                /// The writers that lost the same race would otherwise look up the new base and commit at the same moment
+                /// again, and only one of them would win again. The delay is taken before the lookup, so that the base
+                /// the next attempt commits on is as recent as possible.
+                UInt64 delay_ms = 0;
+                if (backoff_ms > 0)
+                {
+                    delay_ms = std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng);
+                    backoff_ms = backoff_ms > max_backoff_ms / 2 ? max_backoff_ms : backoff_ms * 2;
+                }
+                waitBeforeCommitRetry(delay_ms);
+
+                readLatestMetadata();
+            }
+
+            if (initializeMetadata(sketches, refresh_cursor))
+            {
+                for (auto * partition_writer : writers_to_commit)
+                {
+                    partition_writer->in_commit = false;
+                    partition_writer->committed = true;
+                }
+                writers_to_commit.clear();
+                manifest_entries_in_storage.clear();
+                statistics_file_path.reset();
+                committed_any_snapshot = true;
+                return;
+            }
+        }
+
+        /// The last conflict kept the files for a retry that will not happen.
+        removeDataFilesAndManifests();
+        throw Exception(ErrorCodes::DATALAKE_DATABASE_ERROR, "Write into iceberg was not successful");
+    }
+    catch (...)
+    {
+        commit_failed = true;
+        throw;
+    }
+}
+
+void IcebergWriteSession::waitBeforeCommitRetry(UInt64 delay_ms)
+{
+    /// The delay is waited in slices, so that `KILL QUERY` and `max_execution_time` interrupt a long one.
+    static constexpr UInt64 max_slice_ms = 100;
+    auto process_list_element = context->getProcessListElement();
+    while (true)
+    {
+        if (process_list_element)
+            process_list_element->checkTimeLimit();
+
+        if (delay_ms == 0)
+            return;
+
+        const UInt64 slice_ms = std::min(delay_ms, max_slice_ms);
+        sleepForMilliseconds(slice_ms);
+        delay_ms -= slice_ms;
     }
 }
 
 void IcebergStorageSink::releaseBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-    {
-        writer.release();
-    }
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.release();
 }
 
 void IcebergStorageSink::cancelBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-    {
-        writer.cancel();
-    }
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.cancel();
+    data_file_uploads.cancel();
 }
 
-bool IcebergStorageSink::initializeMetadata()
+void IcebergWriteSession::removeDataFiles(PartitionWriter & partition_writer)
 {
-    auto [metadata_name, storage_metadata_name] = filename_generator.generateMetadataName();
-
-    Int64 parent_snapshot = -1;
-    if (metadata->has(Iceberg::f_current_snapshot_id))
-        parent_snapshot = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
-
-    Int32 total_data_files = 0;
-    for (const auto & [_, writer] : writer_per_partition_key)
-        total_data_files += writer.getDataFiles().size();
-    auto [new_snapshot, manifest_list_name, storage_manifest_list_name] = MetadataGenerator(metadata).generateNextMetadata(
-        filename_generator, metadata_name, parent_snapshot, total_data_files, total_rows, total_chunks_size, total_data_files, /* added_delete_files */0, /* num_deleted_rows */0);
-
-
-    Strings manifest_entries_in_storage;
-    Strings manifest_entries;
-    Int32 manifest_lengths = 0;
-
-    auto cleanup = [&] (bool retry_because_of_metadata_conflict)
-    {
-        if (!retry_because_of_metadata_conflict)
-        {
-            for (const auto & [_, writer] : writer_per_partition_key)
-                writer.clearAllDataFiles();
-        }
-
-        for (const auto & manifest_filename_in_storage : manifest_entries_in_storage)
-            object_storage->removeObjectIfExists(StoredObject(manifest_filename_in_storage));
-
-        object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
-
-        if (retry_because_of_metadata_conflict)
-        {
-            auto [last_version, metadata_path, compression_method]
-                = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration, nullptr, context, getLogger("IcebergWrites").get());
-
-            LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
-
-            metadata_compression_method = compression_method;
-            filename_generator.setVersion(last_version + 1);
-
-            metadata = getMetadataJSONObject(metadata_path, object_storage, configuration, nullptr, context, getLogger("IcebergWrites"), compression_method);
-            partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
-            auto partitions_specs = metadata->getArray(Iceberg::f_partition_specs);
-
-            auto new_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
-            if (new_schema_id != current_schema_id)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Metadata changed during write operation, try again");
-
-            auto schemas = metadata->getArray(Iceberg::f_schemas);
-            for (size_t i = 0; i < schemas->size(); ++i)
-            {
-                if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-                {
-                    current_schema = schemas->getObject(static_cast<UInt32>(i));
-                }
-            }
-            for (size_t i = 0; i < partitions_specs->size(); ++i)
-            {
-                auto current_partition_spec = partitions_specs->getObject(static_cast<UInt32>(i));
-                if (current_partition_spec->getValue<Int64>(Iceberg::f_spec_id) == partition_spec_id)
-                {
-                    partititon_spec = current_partition_spec;
-                    if (current_partition_spec->getArray(Iceberg::f_fields)->size() > 0)
-                        partitioner = ChunkPartitioner(current_partition_spec->getArray(Iceberg::f_fields), current_schema, context, sample_block);
-                    break;
-                }
-            }
-        }
-    };
+    if (std::exchange(partition_writer.data_files_removed, true))
+        return;
 
     try
     {
-        for (const auto & [partition_key, writer] : writer_per_partition_key)
-        {
-            auto [manifest_entry_name, storage_manifest_entry_name] = filename_generator.generateManifestEntryName();
-            manifest_entries_in_storage.push_back(storage_manifest_entry_name);
-            manifest_entries.push_back(manifest_entry_name);
+        partition_writer.writer.clearAllDataFiles();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Best-effort cleanup of data files failed");
+    }
+}
 
-            auto buffer_manifest_entry = object_storage->writeObject(
-                StoredObject(storage_manifest_entry_name), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
+void IcebergWriteSession::removeDataFilesAndManifests()
+{
+    for (auto * partition_writer : writers_to_commit)
+        removeDataFiles(*partition_writer);
+    removeManifests();
+}
+
+void IcebergWriteSession::removeManifests()
+{
+    for (const auto & manifest_filename_in_storage : manifest_entries_in_storage)
+    {
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(manifest_filename_in_storage));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", manifest_filename_in_storage));
+        }
+    }
+
+    if (statistics_file_path)
+    {
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", *statistics_file_path));
+        }
+    }
+}
+
+Iceberg::Manifest IcebergWriteSession::createManifest()
+{
+    return Iceberg::Manifest(
+        filename_generator.generateManifestEntryName(),
+        Iceberg::FileContentType::DATA,
+        Iceberg::ManifestPartitioning{
+            .spec_id = partition_spec_id,
+            .spec = partititon_spec,
+            .columns = partitioner ? partitioner->getPartitionFieldNames() : std::vector<String>{},
+            .types = partitioner ? partitioner->getResultTypes() : DataTypes{}},
+        write_format,
+        sample_block,
+        /*with_partition_summary=*/ partitioner.has_value());
+}
+
+void IcebergWriteSession::writeManifest(Iceberg::Manifest manifest, const Poco::JSON::Object::Ptr & snapshot)
+{
+    const auto & resolver = persistent_table_components.path_resolver;
+    manifest_entries_in_storage.push_back(resolver.resolve(manifest.getPath()));
+    manifest.writeToObjectStorage(object_storage, resolver, metadata, snapshot, context->getWriteSettings());
+    written_manifests.emplace_back(manifest);
+}
+
+void IcebergWriteSession::removeWrittenManifests()
+{
+    for (const auto & manifest : written_manifests)
+    {
+        const auto storage_path = persistent_table_components.path_resolver.resolve(manifest.path);
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(storage_path));
+            std::erase(manifest_entries_in_storage, storage_path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", storage_path));
+        }
+    }
+    written_manifests.clear();
+}
+
+namespace
+{
+
+/// The default of the Iceberg table property `commit.manifest.target-size-bytes`.
+constexpr UInt64 DEFAULT_MANIFEST_TARGET_SIZE_BYTES = 8 << 20;
+
+/// Like the reference implementation's `MergeAppend`, an append merges the small data manifests of the parent snapshot
+/// into fewer ones, so the number of manifests a query has to read at startup does not grow with the number of inserts.
+/// The merged manifests list the same data files as EXISTING entries, so it is invisible to readers and needs no data reads.
+///
+/// This complements `Iceberg::mergeManifests`, which makes the new manifest of a partition take over the manifests of
+/// the same partition: that one keeps the number of manifests of a partition bounded, and this one bounds the number of
+/// small manifests of the table, whatever partitions, partition specs and schemas they have, e.g. when every insert writes
+/// to another partition. The manifests in `manifests_taken_over` are already merged that way and are left out.
+/// The `iceberg_insert_merge_manifests` setting disables both.
+///
+/// The merge happens when the new manifest list would have more small data manifests than the table property
+/// `commit.manifest.min-count-to-merge`, or the `iceberg_manifest_min_count_to_compact` setting when the property is not set.
+/// A data manifest is small when it holds less than half of the entries that fit in `commit.manifest.target-size-bytes`.
+/// Larger ones are carried forward as they are, so the output of earlier merges is rewritten again only until it grows
+/// large, and the cost of a merge stays bounded. The table property `commit.manifest-merge.enabled` = `false` disables the merge.
+///
+/// The merge is an optimization, so the append must not fail because of a manifest that cannot be rewritten (with an
+/// encrypted data file, or with a partition value that cannot be written). Such a manifest is carried forward as it is
+/// too, and the other small manifests are merged: otherwise one of them would keep all the small manifests of the table
+/// from being merged, and every append would read them again.
+///
+/// Returns false if the manifests of the parent snapshot are to be carried forward as they are. Otherwise, the merged
+/// manifests are written to `merged`, and `carried_forward_manifest_paths` holds the parent's manifests to keep.
+/// The paths in `merged` are filled before the objects are created, so the caller can remove them after an exception.
+bool mergeManifestsOnAppend(
+    Poco::JSON::Object::Ptr metadata,
+    const PersistentTableComponents & persistent_table_components,
+    ObjectStoragePtr object_storage,
+    ContextPtr context,
+    SharedHeader sample_block,
+    const String & write_format,
+    FileNamesGenerator & filename_generator,
+    Poco::JSON::Object::Ptr new_snapshot,
+    Int64 parent_snapshot_id,
+    size_t added_manifests_count,
+    /// The manifest list of the parent snapshot if the caller has read it, otherwise it is read here.
+    const ManifestFileCacheKeys * known_parent_manifests,
+    const std::unordered_set<String> & manifests_taken_over,
+    LoggerPtr log,
+    DataManifestsRewriter::Result & merged,
+    std::unordered_set<String> & carried_forward_manifest_paths)
+{
+    /// Format version 1 has no sequence numbers to preserve, and for format version 3 the row-lineage `first_row_id`
+    /// of a rewritten manifest is not round-tripped yet.
+    if (metadata->getValue<Int32>(Iceberg::f_format_version) != 2 || parent_snapshot_id < 0)
+        return false;
+    if (!context->getSettingsRef()[Setting::iceberg_insert_merge_manifests])
+        return false;
+
+    UInt64 min_count_to_merge = context->getSettingsRef()[Setting::iceberg_manifest_min_count_to_compact];
+    UInt64 target_size_bytes = DEFAULT_MANIFEST_TARGET_SIZE_BYTES;
+    if (metadata->has(Iceberg::f_properties))
+    {
+        auto properties = metadata->getObject(Iceberg::f_properties);
+        if (properties && properties->has(Iceberg::f_manifest_merge_enabled)
+            && !boost::iequals(properties->getValue<String>(Iceberg::f_manifest_merge_enabled), "true"))
+            return false;
+        if (properties && properties->has(Iceberg::f_manifest_min_count_to_merge))
+            min_count_to_merge = parseFromString<UInt64>(properties->getValue<String>(Iceberg::f_manifest_min_count_to_merge));
+        if (properties && properties->has(Iceberg::f_manifest_target_size_bytes))
+            target_size_bytes = parseFromString<UInt64>(properties->getValue<String>(Iceberg::f_manifest_target_size_bytes));
+    }
+
+    ManifestFileCacheKeys read_parent_manifests;
+    if (!known_parent_manifests)
+        read_parent_manifests = getManifestList(
+            object_storage, persistent_table_components, context, getManifestListPath(metadata, parent_snapshot_id), log);
+    const ManifestFileCacheKeys & parent_manifests = known_parent_manifests ? *known_parent_manifests : read_parent_manifests;
+
+    /// The number of entries that fit in a manifest of the target size, estimated from the existing data manifests.
+    UInt64 data_manifests_bytes = 0;
+    UInt64 data_manifests_entries = 0;
+    for (const auto & manifest : parent_manifests)
+    {
+        if (manifest.content_type == ManifestFileContentType::DATA && manifest.live_files_count > 0
+            && !manifests_taken_over.contains(manifest.manifest_file_path.serialize()))
+        {
+            data_manifests_bytes += manifest.manifest_file_byte_size;
+            data_manifests_entries += static_cast<UInt64>(manifest.live_files_count);
+        }
+    }
+    const UInt64 bytes_per_entry = data_manifests_entries ? std::max<UInt64>(1, data_manifests_bytes / data_manifests_entries) : 1;
+    const size_t max_entries_per_manifest = std::max<UInt64>(1, target_size_bytes / bytes_per_entry);
+
+    ManifestFileCacheKeys small_data_manifests;
+    for (const auto & manifest : parent_manifests)
+    {
+        /// Its files are listed by a manifest of the insert now.
+        if (manifests_taken_over.contains(manifest.manifest_file_path.serialize()))
+            continue;
+
+        /// Delete manifests are carried forward unchanged, so the deleted rows do not reappear.
+        if (manifest.content_type == ManifestFileContentType::DATA
+            && static_cast<UInt64>(std::max<Int64>(0, manifest.live_files_count)) * 2 < max_entries_per_manifest)
+            small_data_manifests.push_back(manifest);
+        else
+            carried_forward_manifest_paths.insert(manifest.manifest_file_path.serialize());
+    }
+
+    if (small_data_manifests.size() + added_manifests_count <= min_count_to_merge || small_data_manifests.size() < 2)
+        return false;
+
+    DataManifestsRewriter rewriter(
+        metadata,
+        persistent_table_components,
+        object_storage,
+        context,
+        sample_block,
+        write_format,
+        DataManifestsRewriter::Grouping::SpanPartitions,
+        DataManifestsRewriter::UnrewritableManifests::Keep);
+    rewriter.collect(small_data_manifests);
+
+    const auto & kept_manifest_paths = rewriter.getKeptManifestPaths();
+    const size_t output_manifests_count = rewriter.getOutputManifestsCount(max_entries_per_manifest);
+    if (output_manifests_count >= small_data_manifests.size() - kept_manifest_paths.size())
+        return false;
+    carried_forward_manifest_paths.insert(kept_manifest_paths.begin(), kept_manifest_paths.end());
+
+    rewriter.write(filename_generator, new_snapshot, max_entries_per_manifest, merged);
+
+    LOG_DEBUG(
+        log,
+        "Merged {} data manifests with {} data files into {}, carried forward {} manifests, {} of them because they cannot be rewritten",
+        small_data_manifests.size() - kept_manifest_paths.size(),
+        rewriter.getDataFilesCount(),
+        merged.paths.size(),
+        carried_forward_manifest_paths.size(),
+        kept_manifest_paths.size());
+    return true;
+}
+
+}
+
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
+{
+    const auto & resolver = persistent_table_components.path_resolver;
+    auto metadata_info = filename_generator.generateMetadataPathWithInfo();
+    auto hint_path = filename_generator.generateVersionHint();
+
+    Int64 parent_snapshot = -1;
+    if (metadata->has(Iceberg::f_current_snapshot_id) && !metadata->isNull(Iceberg::f_current_snapshot_id))
+        parent_snapshot = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
+
+    Int64 total_data_files = 0;
+    std::unordered_set<ChunkPartitioner::PartitionKey, ChunkPartitioner::PartitionKeyHasher> partition_keys;
+    for (const auto * partition_writer : writers_to_commit)
+    {
+        total_data_files += static_cast<Int64>(partition_writer->writer.getDataFiles().size());
+        partition_keys.insert(partition_writer->partition_key);
+    }
+
+    auto [new_snapshot, manifest_list_path] = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
+        filename_generator,
+        metadata_info.path,
+        parent_snapshot,
+        total_data_files,
+        total_rows,
+        total_chunks_size,
+        /* num_partitions */ static_cast<Int64>(partition_keys.size()),
+        /* added_delete_files */ 0,
+        /* num_deleted_rows */ 0,
+        snapshot_id,
+        /* user_defined_timestamp */ std::nullopt,
+        MetadataGenerator::SnapshotOperation::Append,
+        refresh_cursor);
+    auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
+    bool manifests_merged_from_parent = false;
+
+    /// The manifests this attempt has rewritten the small data manifests of the parent snapshot into. They are built from
+    /// the parent snapshot, so they are written anew on every attempt.
+    DataManifestsRewriter::Result rewritten_parent_manifests;
+
+    auto prepareRetryAfterMetadataConflict = [&]
+    {
+        auto best_effort_remove = [&](const String & path)
+        {
             try
             {
-                generateManifestFile(
+                object_storage->removeObjectIfExists(StoredObject(path));
+                std::erase(manifest_entries_in_storage, path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", path));
+            }
+        };
+
+        /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list, statistics
+        /// and the manifests it has rewritten the small manifests of the parent snapshot into.
+        /// Manifests merged with manifests of the parent snapshot are removed too: the next attempt merges on top of another parent.
+        /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
+        best_effort_remove(storage_manifest_list_name);
+        for (const auto & rewritten_manifest_path : rewritten_parent_manifests.paths)
+            best_effort_remove(resolver.resolve(rewritten_manifest_path));
+        if (statistics_file_path)
+            best_effort_remove(*statistics_file_path);
+        if (manifests_merged_from_parent)
+            removeWrittenManifests();
+    };
+
+    IcebergStatisticsNdvPendingWrite pending_statistics_write;
+    try
+    {
+        if (write_column_sketches)
+            statistics_file_path = writeIcebergTableStatisticsNdv(
+                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
+                context, &pending_statistics_write);
+
+        ManifestFileCacheKeys parent_manifests;
+        std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
+        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
+            merge_settings && parent_snapshot != -1 && written_manifests.empty())
+        {
+            parent_manifests = Iceberg::getManifestList(
+                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
+            compaction_searcher.emplace(
+                *merge_settings, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
+            for (const auto & manifest : parent_manifests)
+                compaction_searcher->addManifest(manifest);
+        }
+        /// The manifests of the parent snapshot that the manifests of the insert have taken over.
+        std::unordered_set<String> merged_manifests;
+        if (written_manifests.empty())
+        {
+            /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
+            std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
+                writers_per_partition;
+            for (const auto * partition_writer : writers_to_commit)
+                writers_per_partition[partition_writer->partition_key].push_back(&partition_writer->writer);
+
+            /// Either one manifest for every partition the insert touched, or one manifest per partition.
+            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions])
+            {
+                auto manifest = createManifest();
+                for (const auto & [partition_key, writers] : writers_per_partition)
+                    for (const auto * writer : writers)
+                        addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
+                writeManifest(std::move(manifest), new_snapshot);
+            }
+            else
+            {
+                for (const auto & [partition_key, writers] : writers_per_partition)
+                {
+                    auto manifest = createManifest();
+                    for (const auto * writer : writers)
+                        addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
+                    if (compaction_searcher)
+                    {
+                        const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
+                        const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
+                            partition_key,
+                            [&](const ManifestFileCacheKey & candidate)
+                            {
+                                return Iceberg::readManifestIfMergeable(
+                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
+                                    object_storage, context);
+                            });
+                        Iceberg::mergeManifests(manifest, manifests_to_merge);
+                        for (const auto & merged_manifest : manifests_to_merge)
+                            merged_manifests.insert(merged_manifest.manifest.manifest_file_path.serialize());
+                        manifests_merged_from_parent |= !manifests_to_merge.empty();
+                    }
+                    writeManifest(std::move(manifest), new_snapshot);
+                }
+            }
+        }
+        {
+            /// The rewritten manifests are removed with the other files of the insert if it fails, and before a retry.
+            auto track_rewritten_manifests = [&]
+            {
+                for (const auto & rewritten_manifest_path : rewritten_parent_manifests.paths)
+                    manifest_entries_in_storage.push_back(resolver.resolve(rewritten_manifest_path));
+            };
+            std::unordered_set<String> carried_forward_manifest_paths;
+            bool merge = false;
+            try
+            {
+                merge = mergeManifestsOnAppend(
                     metadata,
-                    partitioner ? partitioner->getColumns() : std::vector<String>{},
-                    partition_key,
-                    partitioner ? partitioner->getResultTypes() : std::vector<DataTypePtr>{},
-                    writer.getDataFiles(),
-                    writer.getResultStatistics(),
+                    persistent_table_components,
+                    object_storage,
+                    context,
                     sample_block,
+                    write_format,
+                    filename_generator,
                     new_snapshot,
-                    configuration->format,
-                    partititon_spec,
-                    partition_spec_id,
-                    *buffer_manifest_entry,
-                    Iceberg::FileContentType::DATA);
-                buffer_manifest_entry->finalize();
-                manifest_lengths += buffer_manifest_entry->count();
+                    parent_snapshot,
+                    written_manifests.size(),
+                    /// On a retry that reuses the manifests of the insert, the list of the new parent has not been read.
+                    compaction_searcher ? &parent_manifests : nullptr,
+                    merged_manifests,
+                    log,
+                    rewritten_parent_manifests,
+                    carried_forward_manifest_paths);
             }
             catch (...)
             {
-                cleanup(false);
+                track_rewritten_manifests();
                 throw;
             }
-        }
-        {
-            auto buffer_manifest_list = object_storage->writeObject(
-                StoredObject(storage_manifest_list_name), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
+            track_rewritten_manifests();
 
-            try
+            /// Each manifest keeps its partition spec, because after a conflict the default spec may differ from the one the
+            /// manifests were written with.
+            Iceberg::Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
+            if (merge)
             {
-                generateManifestList(
-                    filename_generator, metadata, object_storage, context, manifest_entries, new_snapshot, manifest_lengths, *buffer_manifest_list, Iceberg::FileContentType::DATA);
-                buffer_manifest_list->finalize();
+                /// The manifest list consists of the kept manifests of the parent, the rewritten ones, which list
+                /// existing files, and the manifests of the insert, which list its data files and the files of the
+                /// manifests of the parent they have taken over.
+                auto manifests = rewritten_parent_manifests.manifests;
+                manifests.insert(manifests.end(), written_manifests.begin(), written_manifests.end());
+
+                /// Keep the `partitions` field null, as for any other manifest list of an unpartitioned table.
+                const bool has_partition_fields = std::ranges::any_of(
+                    manifests,
+                    [](const auto & manifest) { return manifest.partition_summary && !manifest.partition_summary->getFields().empty(); });
+                for (auto & manifest : manifests)
+                {
+                    if (!has_partition_fields)
+                        manifest.partition_summary.reset();
+                    else if (!manifest.partition_summary)
+                        manifest.partition_summary.emplace(DataTypes{});
+                    snapshot.addManifest(std::move(manifest));
+                }
+                snapshot.carryOverParentManifests(std::move(carried_forward_manifest_paths));
             }
-            catch (...)
+            else
             {
-                cleanup(false);
-                throw;
+                for (const auto & manifest : written_manifests)
+                    snapshot.addManifest(manifest);
+                if (compaction_searcher)
+                {
+                    std::unordered_set<String> carried_over;
+                    for (const auto & manifest : parent_manifests)
+                        if (!merged_manifests.contains(manifest.manifest_file_path.serialize()))
+                            carried_over.insert(manifest.manifest_file_path.serialize());
+                    snapshot.carryOverParentManifests(std::move(carried_over));
+                }
+                else
+                    snapshot.carryOverParentManifests();
             }
+            manifest_entries_in_storage.push_back(storage_manifest_list_name);
+            snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }
 
-        {
-            std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            Poco::JSON::Stringifier::stringify(metadata, oss, 4);
-            std::string json_representation = removeEscapedSlashes(oss.str());
+        pending_statistics_write.wait();
 
+        {
             fiu_do_on(FailPoints::iceberg_writes_cleanup,
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failpoint for cleanup enabled");
             });
+            FailPointInjection::pauseFailPoint(FailPoints::iceberg_writes_pause_before_commit);
 
-            LOG_DEBUG(log, "Writing new metadata file {}", storage_metadata_name);
-            auto hint = filename_generator.generateVersionHint();
-            if (!writeMetadataFileAndVersionHint(storage_metadata_name, json_representation, hint.path_in_storage, storage_metadata_name, object_storage, context, metadata_compression_method, configuration->getDataLakeSettings()[DataLakeStorageSetting::iceberg_use_version_hint]))
+            const auto read_latest_metadata = [&]
             {
-                LOG_DEBUG(log, "Failed to write metadata {}, retrying", storage_metadata_name);
-                cleanup(true);
+                const auto latest = getLatestMetadataFileAndVersionWithCatalog(
+                    object_storage,
+                    catalog,
+                    table_id.getTableName(),
+                    persistent_table_components.table_path,
+                    *data_lake_settings,
+                    persistent_table_components.metadata_cache,
+                    context,
+                    log.get(),
+                    persistent_table_components.table_uuid,
+                    persistent_table_components.metadata_compression_method,
+                    /* ignore_metadata_pointer_overrides */ true,
+                    [this](const String & path) { path_resolver->checkAccess(path); });
+                path_resolver->checkAccess(latest.path);
+                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+            };
+
+            if (!commitMetadataFile(
+                    resolver,
+                    metadata_info,
+                    hint_path,
+                    metadata,
+                    new_snapshot,
+                    base_catalog_metadata_location,
+                    catalog,
+                    table_id,
+                    /* create_version_hint */ (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint],
+                    read_latest_metadata,
+                    {.lose_request = FailPoints::iceberg_writes_lose_metadata_commit_request,
+                     .lose_response = FailPoints::iceberg_writes_lose_metadata_commit_response},
+                    "insert",
+                    commit_outcome_unknown,
+                    object_storage,
+                    context,
+                    log))
+            {
+                prepareRetryAfterMetadataConflict();
                 return false;
             }
-            else
-            {
-                LOG_DEBUG(log, "Metadata file {} written", storage_metadata_name);
-            }
-
-            if (catalog)
-            {
-                String catalog_filename = metadata_name;
-                if (!catalog_filename.starts_with(configuration->getTypeName()))
-                    catalog_filename = configuration->getTypeName() + "://" + configuration->getNamespace() + "/" + metadata_name;
-
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, new_snapshot))
-                {
-                    cleanup(true);
-                    return false;
-                }
-            }
+            committed = true;
         }
+
+        /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
+        persistent_table_components.invalidateMetadataCache();
     }
     catch (...)
     {
-        cleanup(false);
+        pending_statistics_write.wait();
+        /// The snapshot that references the files is published, or may be.
+        if (!committed && !commit_outcome_unknown)
+            removeDataFilesAndManifests();
+        /// The catalog may have published the new snapshot: do not serve the metadata cached before the commit.
+        if (commit_outcome_unknown)
+            persistent_table_components.invalidateMetadataCache();
         throw;
     }
     return true;

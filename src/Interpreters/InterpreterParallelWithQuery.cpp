@@ -2,8 +2,10 @@
 
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 
@@ -26,6 +28,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsMaxThreads max_threads;
 }
 
@@ -52,8 +55,12 @@ BlockIO InterpreterParallelWithQuery::execute()
                                                    CurrentMetrics::ParallelWithQueryActiveThreads,
                                                    CurrentMetrics::ParallelWithQueryScheduledThreads,
                                                    max_threads);
-        runner = std::make_unique<ThreadPoolCallbackRunnerLocal<void>>(*thread_pool, "ParallelWithQry");
+        runner = std::make_unique<ThreadPoolCallbackRunnerLocal<void>>(*thread_pool, ThreadName::PARALLEL_WITH_QUERY);
     }
+
+    /// Signalled before executeSubqueries. Waiting for all of them would block a background query
+    /// on the subqueries which do their work inside IInterpreter::execute(), like DDL.
+    getContext()->onQueryExecutionStarted();
 
     /// Call the interpreters of all the subqueries - it may produce some pipelines which we combine together into
     /// one combined pipeline.
@@ -105,7 +112,7 @@ void InterpreterParallelWithQuery::executeSubqueries(const ASTs & subqueries)
             };
 
             if (runner)
-                (*runner)(callback);
+                runner->enqueueAndKeepTrack(callback);
             else
                 callback();
         }
@@ -120,7 +127,17 @@ void InterpreterParallelWithQuery::executeSubqueries(const ASTs & subqueries)
 
 void InterpreterParallelWithQuery::executeSubquery(ASTPtr subquery, ContextMutablePtr subquery_context)
 {
-    auto query_io = executeQuery(subquery->formatWithSecretsOneLine(), subquery_context, QueryFlags{ .internal = true }).second;
+    /// The subqueries are nested, hence `internal`, but their text comes from the user, hence `user_initiated`:
+    /// without it the access checks of `CREATE` subqueries would be skipped.
+    auto query_io = executeQuery(
+        subquery->formatWithSecretsOneLine(),
+        subquery_context,
+        QueryFlags{
+            .internal = true,
+            .user_initiated = true,
+            .parse_server_owned_query_without_limits = subquery_context->shouldParseServerOwnedQueryWithoutLimits(),
+        }).second;
+
     auto & pipeline = query_io.pipeline;
 
     if (!pipeline.initialized())
@@ -151,7 +168,9 @@ void InterpreterParallelWithQuery::executeSubquery(ASTPtr subquery, ContextMutab
 
     chassert(pipeline.completed());
     std::lock_guard lock{mutex};
-    combined_pipeline.addCompletedPipeline(std::move(pipeline));
+    combined_pipeline.addCompletedPipeline(pipeline);
+
+    io_holders.push_back(std::move(query_io));
 
     /// TODO: Special processing for ON CLUSTER queries and also for queries related to a replicated database is required.
 }
@@ -163,11 +182,37 @@ void InterpreterParallelWithQuery::executeCombinedPipeline()
     if (!combined_pipeline.initialized())
         return; /// `combined_pipeline` is empty, skipping
 
-    CompletedPipelineExecutor executor(combined_pipeline);
-    executor.execute();
+    try
+    {
+        CompletedPipelineExecutor executor(combined_pipeline);
+        bool cancelled = false;
+        if (auto cancel_callback = getContext()->getInteractiveCancelCallback())
+            executor.setCancelCallback(
+                [&cancelled, callback = std::move(cancel_callback)] { return cancelled = callback() || cancelled; },
+                std::max(UInt64(100), getContext()->getSettingsRef()[Setting::interactive_delay] / 1000));
+        executor.execute();
+
+        /// Only the callback can stop this pipeline (it has no process list element), and a stopped one has not done all its work.
+        if (auto query_status = getContext()->getProcessListElementSafe(); cancelled && query_status)
+            query_status->throwIfKilled();
+    }
+    catch (...)
+    {
+        for (auto & io : io_holders)
+        {
+            io.onException();
+        }
+        throw;
+    }
+
+    for (auto & io : io_holders)
+    {
+        io.onFinish();
+    }
 }
 
 
+void registerInterpreterParallelWithQuery(InterpreterFactory & factory);
 void registerInterpreterParallelWithQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)

@@ -1,5 +1,7 @@
 #include <Parsers/Access/ASTShowCreateAccessEntityQuery.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
+#include <Parsers/Access/parseAccessEntityName.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 
@@ -8,14 +10,27 @@ namespace DB
 {
 namespace
 {
-    void formatNames(const Strings & names, WriteBuffer & ostr)
+    /// `ParserShowCreateAccessEntityQuery` reads these bare words as the current user or quota, so such a name must stay quoted.
+    bool isCurrentEntityKeyword(AccessEntityType type, std::string_view name)
+    {
+        if (type == AccessEntityType::USER)
+            return equalsCaseInsensitive(name, "CURRENT_USER") || equalsCaseInsensitive(name, "CURRENTUSER");
+        if (type == AccessEntityType::QUOTA)
+            return equalsCaseInsensitive(name, "CURRENT");
+        return false;
+    }
+
+    void formatNames(const Strings & names, AccessEntityType type, WriteBuffer & ostr)
     {
         bool need_comma = false;
         for (const auto & name : names)
         {
             if (std::exchange(need_comma, true))
                 ostr << ',';
-            ostr << ' ' << backQuoteIfNeed(name);
+            if (isCurrentEntityKeyword(type, name))
+                ostr << ' ' << backQuote(name);
+            else
+                ostr << ' ' << backQuoteAccessEntityNameIfNeed(name);
         }
     }
 }
@@ -38,11 +53,13 @@ String ASTShowCreateAccessEntityQuery::getID(char) const
 
 ASTPtr ASTShowCreateAccessEntityQuery::clone() const
 {
-    auto res = std::make_shared<ASTShowCreateAccessEntityQuery>(*this);
+    auto res = make_intrusive<ASTShowCreateAccessEntityQuery>(*this);
+    res->children.clear();
 
     if (row_policy_names)
-        res->row_policy_names = std::static_pointer_cast<ASTRowPolicyNames>(row_policy_names->clone());
+        res->row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(row_policy_names->clone());
 
+    cloneOutputOptions(*res);
     return res;
 }
 
@@ -52,7 +69,7 @@ void ASTShowCreateAccessEntityQuery::formatQueryImpl(WriteBuffer & ostr, const F
     ostr << "SHOW CREATE " << getKeyword();
 
     if (!names.empty())
-        formatNames(names, ostr);
+        formatNames(names, type, ostr);
 
     if (row_policy_names)
     {
@@ -61,7 +78,7 @@ void ASTShowCreateAccessEntityQuery::formatQueryImpl(WriteBuffer & ostr, const F
     }
 
     if (!short_name.empty())
-        ostr << " " << backQuoteIfNeed(short_name);
+        ostr << " " << backQuoteAccessEntityNameIfNeed(short_name);
 
     if (database_and_table_name)
     {

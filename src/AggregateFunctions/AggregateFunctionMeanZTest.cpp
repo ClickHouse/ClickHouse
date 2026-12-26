@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <cmath>
+#include <Common/NaNUtils.h>
 
 
 namespace ErrorCodes
@@ -40,9 +41,9 @@ public:
     AggregateFunctionMeanZTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>({arguments}, params, createResultType())
     {
-        pop_var_x = params.at(0).safeGet<Float64>();
-        pop_var_y = params.at(1).safeGet<Float64>();
-        confidence_level = params.at(2).safeGet<Float64>();
+        pop_var_x = getStatisticalTestParameter(params, 0, Data::name, "population_variance_x");
+        pop_var_y = getStatisticalTestParameter(params, 1, Data::name, "population_variance_y");
+        confidence_level = getStatisticalTestParameter(params, 2, Data::name, "confidence_level");
 
         if (!std::isfinite(pop_var_x) || !std::isfinite(pop_var_y) || !std::isfinite(confidence_level))
         {
@@ -62,7 +63,7 @@ public:
         }
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return Data::name;
     }
@@ -71,10 +72,10 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -85,18 +86,18 @@ public:
             "confidence_interval_high"
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        UInt8 is_second = columns[1]->getUInt(row_num);
+        bool is_second = columns[1]->getUInt(row_num);
 
         if (is_second)
             this->data(place).addY(value);
@@ -104,7 +105,7 @@ public:
             this->data(place).addX(value);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).merge(this->data(rhs));
     }
@@ -124,8 +125,9 @@ public:
         auto [z_stat, p_value] = this->data(place).getResult(pop_var_x, pop_var_y);
         auto [ci_low, ci_high] = this->data(place).getConfidenceIntervals(pop_var_x, pop_var_y, confidence_level);
 
-        /// Because p-value is a probability.
-        p_value = std::min(1.0, std::max(0.0, p_value));
+        /// Because p-value is a probability. A NaN p-value is kept, as `std::max` would turn it into zero.
+        if (!isNaN(p_value))
+            p_value = std::min(1.0, std::max(0.0, p_value));
 
         auto & column_tuple = assert_cast<ColumnTuple &>(to);
         auto & column_stat = assert_cast<ColumnVector<Float64> &>(column_tuple.getColumn(0));
@@ -145,7 +147,7 @@ struct MeanZTestData : public ZTestMoments<Float64>
 {
     static constexpr auto name = "meanZTest";
 
-    std::pair<Float64, Float64> getResult(Float64 pop_var_x, Float64 pop_var_y) const
+    [[nodiscard]] std::pair<Float64, Float64> getResult(Float64 pop_var_x, Float64 pop_var_y) const
     {
         Float64 mean_x = getMeanX();
         Float64 mean_y = getMeanY();
@@ -178,9 +180,54 @@ AggregateFunctionPtr createAggregateFunctionMeanZTest(
 
 }
 
+void registerAggregateFunctionMeanZTest(AggregateFunctionFactory & factory);
 void registerAggregateFunctionMeanZTest(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("meanZTest", createAggregateFunctionMeanZTest);
+    FunctionDocumentation::Description description = R"(
+Applies mean z-test to samples from two populations.
+
+Values of both samples are in the `sample_data` column.
+If `sample_index` equals to 0 then the value in that row belongs to the sample from the first population.
+Otherwise it belongs to the sample from the second population.
+The null hypothesis is that means of populations are equal.
+A normal distribution is assumed.
+Populations may have unequal variance and the variances are known.
+    )";
+    FunctionDocumentation::Syntax syntax = R"(
+meanZTest(population_variance_x, population_variance_y, confidence_level)(sample_data, sample_index)
+    )";
+    FunctionDocumentation::Arguments arguments = {
+        {"sample_data", "Sample data.", {"(U)Int*", "Float*", "Decimal"}},
+        {"sample_index", "Sample index.", {"(U)Int*"}}
+    };
+    FunctionDocumentation::Parameters parameters = {
+        {"population_variance_x", "Variance for population x.", {"Float*"}},
+        {"population_variance_y", "Variance for population y.", {"Float*"}},
+        {"confidence_level", "Confidence level in order to calculate confidence intervals.", {"Float*"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns a tuple with four elements: calculated z-statistic, calculated p-value, calculated confidence-interval-low, calculated confidence-interval-high.", {"Tuple(Float64, Float64, Float64, Float64)"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "Mean Z-test example",
+        R"(
+CREATE TABLE mean_ztest (sample_data Float64, sample_index UInt8) ENGINE = Memory;
+INSERT INTO mean_ztest VALUES (20.3, 0), (21.9, 0), (22.1, 0), (18.9, 1), (19, 1), (20.3, 1);
+
+SELECT meanZTest(0.7, 0.45, 0.95)(sample_data, sample_index) FROM mean_ztest;
+        )",
+        R"(
+┌─meanZTest(0.7, 0.45, 0.95)(sample_data, sample_index)───────────────────────────────────────────┐
+├────────z_statistic─┬───────────────p_value─┬─confidence_interval_low─┬─confidence_interval_high─┤
+│ 3.2841296025548123 │ 0.0010229786769086016 │      0.8198428246768337 │        3.246823841989836 │
+└────────────────────┴───────────────────────┴─────────────────────────┴──────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {22, 2};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
+    FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction("meanZTest", {createAggregateFunctionMeanZTest, documentation});
 }
 
 }

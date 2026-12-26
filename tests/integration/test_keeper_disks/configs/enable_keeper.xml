@@ -24,6 +24,17 @@
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
             </snapshot_s3_plain>
+            <!-- One part in flight, so that a failed part upload stops the snapshot serialization. -->
+            <snapshot_broken_s3>
+                <type>s3_plain</type>
+                <endpoint>http://resolver:8083/root/snapshots_broken_s3/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <skip_access_check>1</skip_access_check>
+                <s3_max_single_part_upload_size>5242880</s3_max_single_part_upload_size>
+                <s3_min_upload_part_size>5242880</s3_min_upload_part_size>
+                <s3_max_inflight_parts_for_one_file>1</s3_max_inflight_parts_for_one_file>
+            </snapshot_broken_s3>
         </disks>
     </storage_configuration>
 
@@ -37,13 +48,14 @@
             <operation_timeout_ms>5000</operation_timeout_ms>
             <session_timeout_ms>10000</session_timeout_ms>
             <raft_logs_level>trace</raft_logs_level>
-            <snapshot_distance>10</snapshot_distance>
+            <snapshot_distance>100000</snapshot_distance>
             <stale_log_gap>10</stale_log_gap>
             <reserved_log_items>1</reserved_log_items>
             <rotate_log_storage_interval>3</rotate_log_storage_interval>
         </coordination_settings>
 
         <!-- DISK DEFINITION PLACEHOLDER -->
+        <data_storage_path>/var/lib/clickhouse/coordination/data</data_storage_path>
 
         <raft_configuration>
             <server>

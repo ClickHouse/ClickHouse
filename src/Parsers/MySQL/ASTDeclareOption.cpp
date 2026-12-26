@@ -5,6 +5,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionElementParsers.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -15,8 +16,8 @@ namespace MySQLParser
 template <bool recursive>
 bool ParserDeclareOptionImpl<recursive>::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::unordered_map<String, ASTPtr> changes;
-    std::unordered_map<String, std::shared_ptr<IParser>> usage_parsers_cached;
+    UnorderedMapWithMemoryTracking<String, ASTPtr> changes;
+    UnorderedMapWithMemoryTracking<String, std::shared_ptr<IParser>> usage_parsers_cached;
     usage_parsers_cached.reserve(options_collection.size());
 
     const auto & get_parser_from_cache = [&](const char * usage_name)
@@ -62,7 +63,7 @@ bool ParserDeclareOptionImpl<recursive>::parseImpl(Pos & pos, ASTPtr & node, Exp
 
     if (!changes.empty())
     {
-        auto options_declare = std::make_shared<ASTDeclareOptions>();
+        auto options_declare = make_intrusive<ASTDeclareOptions>();
         options_declare->changes = changes;
 
         node = options_declare;
@@ -73,7 +74,7 @@ bool ParserDeclareOptionImpl<recursive>::parseImpl(Pos & pos, ASTPtr & node, Exp
 
 ASTPtr ASTDeclareOptions::clone() const
 {
-    auto res = std::make_shared<ASTDeclareOptions>(*this);
+    auto res = make_intrusive<ASTDeclareOptions>(*this);
     res->children.clear();
     res->changes.clear();
 
@@ -85,13 +86,13 @@ ASTPtr ASTDeclareOptions::clone() const
 
 bool ParserAlwaysTrue::parseImpl(IParser::Pos & /*pos*/, ASTPtr & node, Expected & /*expected*/)
 {
-    node = std::make_shared<ASTLiteral>(Field(static_cast<UInt64>(1)));
+    node = make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(1)));
     return true;
 }
 
 bool ParserAlwaysFalse::parseImpl(IParser::Pos & /*pos*/, ASTPtr & node, Expected & /*expected*/)
 {
-    node = std::make_shared<ASTLiteral>(Field(static_cast<UInt64>(0)));
+    node = make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(0)));
     return true;
 }
 
@@ -106,7 +107,7 @@ bool ParserCharsetOrCollateName::parseImpl(IParser::Pos & pos, ASTPtr & node, Ex
     if (p_string_literal.parse(pos, node, expected))
     {
         const auto & string_value = node->as<ASTLiteral>()->value.safeGet<String>();
-        node = std::make_shared<ASTIdentifier>(string_value);
+        node = make_intrusive<ASTIdentifier>(string_value);
         return true;
     }
 

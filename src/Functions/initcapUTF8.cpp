@@ -18,19 +18,19 @@ namespace
 struct InitcapUTF8Impl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t /*input_rows_count*/)
     {
         res_data.resize(data.size());
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
 
         array(data.data(), data.data() + data.size(), offsets, res_data.data());
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function initcapUTF8 cannot work with FixedString argument");
     }
@@ -59,7 +59,7 @@ struct InitcapUTF8Impl
             if (dst_code_point > 0)
             {
                 size_t dst_sequence_length = UTF8::convertCodePointToUTF8(dst_code_point, reinterpret_cast<char *>(dst), src_end - src);
-                assert(dst_sequence_length <= 4);
+                chassert(dst_sequence_length <= 4);
 
                 if (dst_sequence_length == src_sequence_length)
                 {
@@ -77,7 +77,7 @@ struct InitcapUTF8Impl
     }
 
 private:
-    static void array(const UInt8 * src, const UInt8 * src_end, const ColumnString::Offsets & offsets, UInt8 * dst)
+    static void array(const UInt8 * src, const UInt8 * src_end, ColumnString::OffsetsView offsets, UInt8 * dst)
     {
         const auto * offset_it = offsets.begin();
         const UInt8 * begin = src;
@@ -111,10 +111,10 @@ Like [`initcap`](#initcap), `initcapUTF8` converts the first letter of each word
 Assumes that the string contains valid UTF-8 encoded text.
 If this assumption is violated, no exception is thrown and the result is undefined.
 
-:::note
+<Note>
 This function does not detect the language, e.g. for Turkish the result might not be exactly correct (i/İ vs. i/I).
 If the length of the UTF-8 byte sequence is different for upper and lower case of a code point, the result may be incorrect for this code point.
-:::
+</Note>
 )";
     FunctionDocumentation::Syntax syntax = "initcapUTF8(s)";
     FunctionDocumentation::Arguments arguments = {
@@ -134,7 +134,7 @@ If the length of the UTF-8 byte sequence is different for upper and lower case o
     };
     FunctionDocumentation::IntroducedIn introduced_in = {23, 7};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::String;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionInitcapUTF8>(documentation);
 }

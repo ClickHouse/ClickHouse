@@ -1,6 +1,7 @@
 -- Tags: no-parallel, no-fasttest
 
 SET prefer_localhost_replica=1;
+SET allow_nondeterministic_engine_arguments = 1;
 
 DROP TABLE IF EXISTS file;
 DROP TABLE IF EXISTS url;
@@ -86,7 +87,7 @@ SELECT sum(n) from rich_syntax settings enable_parallel_replicas=0;
 SELECT sum(n) from rich_syntax settings serialize_query_plan=0;
 
 -- Clear cache to avoid future errors in the logs
-SYSTEM DROP DNS CACHE;
+SYSTEM CLEAR DNS CACHE;
 
 DROP TABLE file;
 DROP DICTIONARY dict;

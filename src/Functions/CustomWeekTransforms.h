@@ -72,7 +72,7 @@ struct CustomWeekTransformImpl
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+            const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
             const auto * sources = checkAndGetColumn<DataTypeString::ColumnType>(source_col.get());
 
             auto col_to = ToDataType::ColumnType::create();
@@ -81,7 +81,7 @@ struct CustomWeekTransformImpl
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 DateTime64 dt64;
-                ReadBufferFromString buf(sources->getDataAt(i).toView());
+                ReadBufferFromString buf(sources->getDataAt(i));
                 parseDateTime64BestEffort(dt64, 0, buf, time_zone, utc_time_zone);
                 col_to->getData()[i] = static_cast<ToDataType::FieldType>(transform.execute(dt64, week_mode, time_zone));
             }

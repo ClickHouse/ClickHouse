@@ -1,10 +1,12 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST.h>
 #include <IO/ReadBuffer.h>
 
 class SipHash;
+
+namespace Poco::JSON { class Object; }
 
 namespace DB
 {
@@ -27,6 +29,8 @@ public:
     ASTPtr settings_ast;
 
     ASTPtr select;
+    /// INSERT ... RETURNING (SELECT ...): a query to run on top of the inserted blocks.
+    ASTPtr returning;
     ASTPtr infile;
     ASTPtr compression;
 
@@ -49,13 +53,17 @@ public:
 
     /// Try to find table function input() in SELECT part
     void tryFindInputFunction(ASTPtr & input_function) const;
+    static void tryFindInputFunction(const ASTPtr & ast, ASTPtr & input_function);
 
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "InsertQuery" + (delim + table_id.database_name) + delim + table_id.table_name; }
 
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
+
     ASTPtr clone() const override
     {
-        auto res = std::make_shared<ASTInsertQuery>(*this);
+        auto res = make_intrusive<ASTInsertQuery>(*this);
         res->children.clear();
 
         if (database) { res->database = database->clone(); res->children.push_back(res->database); }
@@ -65,6 +73,7 @@ public:
         if (partition_by) { res->partition_by = partition_by->clone(); res->children.push_back(res->partition_by); }
         if (settings_ast) { res->settings_ast = settings_ast->clone(); res->children.push_back(res->settings_ast); }
         if (select) { res->select = select->clone(); res->children.push_back(res->select); }
+        if (returning) { res->returning = returning->clone(); res->children.push_back(res->returning); }
         if (infile) { res->infile = infile->clone(); res->children.push_back(res->infile); }
         if (compression) { res->compression = compression->clone(); res->children.push_back(res->compression); }
 
@@ -74,6 +83,20 @@ public:
     QueryKind getQueryKind() const override { return async_insert_flush ? QueryKind::AsyncInsertFlush : QueryKind::Insert; }
 
 protected:
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        f(nullptr, &columns);
+        f(nullptr, &table_function);
+        f(nullptr, &partition_by);
+        f(nullptr, &settings_ast);
+        f(nullptr, &select);
+        f(nullptr, &returning);
+        f(nullptr, &infile);
+        f(nullptr, &compression);
+    }
+
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 };

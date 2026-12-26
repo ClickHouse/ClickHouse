@@ -1,14 +1,22 @@
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 
 #include <Processors/Port.h>
+#include <Common/FailPoint.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
 
 namespace DB
 {
+    namespace FailPoints
+    {
+        extern const char output_format_pause_before_epilogue[];
+    }
+
     void ParallelFormattingOutputFormat::finalizeImpl()
     {
+        FailPointInjection::pauseFailPoint(FailPoints::output_format_pause_before_epilogue);
+
         /// Don't throw any background_exception here, because we want to finalize the execution.
         /// Exception will be checked after main thread is finished.
         addChunk(Chunk{}, ProcessingUnitType::FINALIZE, /*can_throw_exception*/ false);
@@ -76,7 +84,7 @@ namespace DB
         if (emergency_stop)
             return;
 
-        assert(unit.status == READY_TO_INSERT);
+        chassert(unit.status == READY_TO_INSERT);
         unit.chunk = std::move(chunk);
         /// Resize memory without deallocation.
         unit.segment.resize(0);
@@ -95,7 +103,18 @@ namespace DB
             unit.rows_num = unit.chunk.getNumRows();
         }
 
-        scheduleFormatterThreadForUnitWithNumber(current_unit_number, first_row_num);
+        try
+        {
+            scheduleFormatterThreadForUnitWithNumber(current_unit_number, first_row_num);
+        }
+        catch (...)
+        {
+            /// Properly terminate in case of exception during scheduling, i.e. CANNOT_SCHEDULE_TASK
+            onBackgroundException();
+            if (can_throw_exception)
+                throw;
+            return;
+        }
         ++writer_unit_number;
     }
 
@@ -127,10 +146,8 @@ namespace DB
     }
 
 
-    void ParallelFormattingOutputFormat::collectorThreadFunction(const ThreadGroupPtr & thread_group)
+    void ParallelFormattingOutputFormat::collectorThreadFunction()
     {
-        ThreadGroupSwitcher switcher(thread_group, "Collector");
-
         try
         {
             while (!emergency_stop)
@@ -147,7 +164,7 @@ namespace DB
                 if (emergency_stop)
                     break;
 
-                assert(unit.status == READY_TO_READ);
+                chassert(unit.status == READY_TO_READ);
 
                 /// Use this copy to after notification to stop the execution.
                 auto copy_of_unit_type = unit.type;
@@ -192,14 +209,12 @@ namespace DB
         }
     }
 
-    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num, const ThreadGroupPtr & thread_group)
+    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num)
     {
-        ThreadGroupSwitcher switcher(thread_group, "Formatter");
-
         try
         {
             auto & unit = processing_units[current_unit_number];
-            assert(unit.status == READY_TO_FORMAT);
+            chassert(unit.status == READY_TO_FORMAT);
 
             /// We want to preallocate memory buffer (increase capacity)
             /// and put the pointer at the beginning of the buffer

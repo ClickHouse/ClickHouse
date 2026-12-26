@@ -1,8 +1,10 @@
 #include <Processors/Formats/Impl/MsgPackRowOutputFormat.h>
+#include <Processors/Port.h>
 
 #if USE_MSGPACK
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/UUID.h>
 
@@ -28,7 +30,6 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/MsgPackExtensionTypes.h>
 
-#include <Processors/Port.h>
 
 namespace DB
 {
@@ -39,7 +40,7 @@ namespace ErrorCodes
 }
 
 MsgPackRowOutputFormat::MsgPackRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IRowOutputFormat(header_, out_), packer(out_), format_settings(format_settings_) {}
+    : IRowOutputFormat(std::move(header_), out_), packer(out_), format_settings(format_settings_) {}
 
 void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr data_type, size_t row_num)
 {
@@ -98,25 +99,37 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         case TypeIndex::Int128:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(Int128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(Int128));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::UInt128:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(UInt128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(UInt128));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::Int256:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(Int256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(Int256));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
+        case TypeIndex::Int512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(Int512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::UInt256:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(UInt256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(UInt256));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
+        case TypeIndex::UInt512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(UInt512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::Float32:
@@ -147,43 +160,50 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         case TypeIndex::Decimal128:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(Decimal128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(Decimal128));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::Decimal256:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(Decimal256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data, sizeof(Decimal256));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
+        case TypeIndex::Decimal512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(Decimal512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::String:
         {
-            const std::string_view & string = assert_cast<const ColumnString &>(column).getDataAt(row_num).toView();
+            const std::string_view & string = assert_cast<const ColumnString &>(column).getDataAt(row_num);
             packer.pack_bin(static_cast<unsigned>(string.size()));
             packer.pack_bin_body(string.data(), static_cast<unsigned>(string.size()));
             return;
         }
         case TypeIndex::FixedString:
         {
-            const std::string_view & string = assert_cast<const ColumnFixedString &>(column).getDataAt(row_num).toView();
+            const std::string_view & string = assert_cast<const ColumnFixedString &>(column).getDataAt(row_num);
             packer.pack_bin(static_cast<unsigned>(string.size()));
             packer.pack_bin_body(string.data(), static_cast<unsigned>(string.size()));
             return;
         }
         case TypeIndex::IPv6:
         {
-            const std::string_view & data = assert_cast<const ColumnIPv6 &>(column).getDataAt(row_num).toView();
+            const std::string_view & data = assert_cast<const ColumnIPv6 &>(column).getDataAt(row_num);
             packer.pack_bin(static_cast<unsigned>(data.size()));
             packer.pack_bin_body(data.data(), static_cast<unsigned>(data.size()));
             return;
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             auto nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
-            const ColumnArray::Offsets & offsets = column_array.getOffsets();
-            size_t offset = offsets[row_num - 1];
+            ColumnArray::OffsetsView offsets = column_array.getOffsets();
+            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t size = offsets[row_num] - offset;
             packer.pack_array(static_cast<unsigned>(size));
             for (size_t i = 0; i < size; ++i)
@@ -194,6 +214,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             const auto & tuple_type = assert_cast<const DataTypeTuple &>(*data_type);
             const auto & nested_types = tuple_type.getElements();
             const ColumnTuple & column_tuple = assert_cast<const ColumnTuple &>(column);
@@ -220,6 +241,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             const auto & map_column = assert_cast<const ColumnMap &>(column);
             const auto & nested_column = map_column.getNestedColumn();
             const auto & key_value_columns = map_column.getNestedData().getColumns();
@@ -228,7 +250,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
             const auto & offsets = nested_column.getOffsets();
-            size_t offset = offsets[row_num - 1];
+            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t size = offsets[row_num] - offset;
             packer.pack_map(static_cast<unsigned>(size));
             for (size_t i = 0; i < size; ++i)
@@ -299,6 +321,7 @@ void MsgPackRowOutputFormat::write(const Columns & columns, size_t row_num)
 }
 
 
+void registerOutputFormatMsgPack(FormatFactory & factory);
 void registerOutputFormatMsgPack(FormatFactory & factory)
 {
     factory.registerOutputFormat("MsgPack", [](
@@ -321,6 +344,7 @@ void registerOutputFormatMsgPack(FormatFactory & factory)
 namespace DB
 {
 class FormatFactory;
+void registerOutputFormatMsgPack(FormatFactory &);
 void registerOutputFormatMsgPack(FormatFactory &)
 {
 }

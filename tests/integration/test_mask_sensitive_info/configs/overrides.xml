@@ -1,6 +1,10 @@
 <clickhouse>
     <display_secrets_in_show_and_select>1</display_secrets_in_show_and_select>
 
+    <backups>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+    </backups>
+
     <remote_servers>
         <test_shard_localhost>
             <shard>
@@ -27,4 +31,12 @@
         </named_collection_5>
         <named_collection_6/>
     </named_collections>
+
+    <query_masking_rules>
+        <rule>
+            <name>Query masking rule</name>
+            <regexp>sensetive_data</regexp>
+            <replace>replaced_data</replace>
+        </rule>
+    </query_masking_rules>
 </clickhouse>

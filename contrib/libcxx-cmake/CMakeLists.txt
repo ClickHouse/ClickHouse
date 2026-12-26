@@ -1,6 +1,7 @@
 set(LIBCXX_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/libcxx")
 set(LIBCXX_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/llvm-project/libcxx")
 set(LIBCXX_GENERATED_INCLUDE_DIR "${LIBCXX_BINARY_DIR}/include/c++/v1")
+set(LIBC_DIR "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/libc")
 
 set(SRCS
 "${LIBCXX_SOURCE_DIR}/src/algorithm.cpp"
@@ -31,7 +32,6 @@ set(SRCS
 "${LIBCXX_SOURCE_DIR}/src/ios.cpp"
 "${LIBCXX_SOURCE_DIR}/src/ios.instantiations.cpp"
 "${LIBCXX_SOURCE_DIR}/src/iostream.cpp"
-"${LIBCXX_SOURCE_DIR}/src/legacy_pointer_safety.cpp"
 "${LIBCXX_SOURCE_DIR}/src/locale.cpp"
 "${LIBCXX_SOURCE_DIR}/src/memory.cpp"
 "${LIBCXX_SOURCE_DIR}/src/memory_resource.cpp"
@@ -54,6 +54,7 @@ set(SRCS
 "${LIBCXX_SOURCE_DIR}/src/string.cpp"
 "${LIBCXX_SOURCE_DIR}/src/strstream.cpp"
 "${LIBCXX_SOURCE_DIR}/src/system_error.cpp"
+"${LIBCXX_SOURCE_DIR}/src/text_encoding.cpp"
 "${LIBCXX_SOURCE_DIR}/src/thread.cpp"
 "${LIBCXX_SOURCE_DIR}/src/typeinfo.cpp"
 "${LIBCXX_SOURCE_DIR}/src/valarray.cpp"
@@ -61,6 +62,10 @@ set(SRCS
 "${LIBCXX_SOURCE_DIR}/src/vector.cpp"
 "${LIBCXX_SOURCE_DIR}/src/verbose_abort.cpp"
 )
+
+# std::text_encoding is a C++26 feature; upstream builds libcxx sources with a newer standard
+# than the project-wide one, so this file needs the standard raised explicitly.
+set_source_files_properties("${LIBCXX_SOURCE_DIR}/src/text_encoding.cpp" PROPERTIES COMPILE_OPTIONS "-std=c++26")
 
 configure_file("${LIBCXX_SOURCE_DIR}/include/__assertion_handler" "${LIBCXX_GENERATED_INCLUDE_DIR}/__assertion_handler" COPYONLY)
 configure_file("${LIBCXX_SOURCE_DIR}/include/__config_site" "${LIBCXX_GENERATED_INCLUDE_DIR}/__config_site" COPYONLY)
@@ -71,20 +76,68 @@ add_custom_target(generate-cxx-headers ALL DEPENDS ${_all_includes})
 
 add_library(cxx-headers INTERFACE)
 add_dependencies(cxx-headers generate-cxx-headers)
-target_include_directories(cxx-headers INTERFACE ${LIBCXX_GENERATED_INCLUDE_DIR})
+target_include_directories(cxx-headers INTERFACE ${LIBCXX_GENERATED_INCLUDE_DIR} ${LIBC_DIR})
+
+if (OS_WINDOWS)
+    # Windows-only pieces of libc++. `locale_win32.cpp` provides the `*_l` locale-aware CRT
+    # functions (`strtoll_l`, `snprintf_l`, ...) that the Windows CRT does not have, and
+    # `support.cpp` the `asprintf`/`vasprintf` used by `std::locale`'s number formatting.
+    # `thread_win32.cpp` is deliberately absent - see the threading backend selected below.
+    list (APPEND SRCS
+        "${LIBCXX_SOURCE_DIR}/src/support/win32/locale_win32.cpp"
+        "${LIBCXX_SOURCE_DIR}/src/support/win32/support.cpp"
+    )
+    # Like `text_encoding.cpp` above: it tests a `std::from_chars_result` as a `bool`, which is C++26.
+    set_source_files_properties("${LIBCXX_SOURCE_DIR}/src/support/win32/locale_win32.cpp" PROPERTIES COMPILE_OPTIONS "-std=c++26")
+endif ()
 
 add_library(cxx ${SRCS})
+
+# Keep `std::__call_once` out of line: inlined into `std::use_facet`, it makes `use_facet` too big to inline into its
+# callers, and `use_facet` is called per character, e.g. by `boost::to_lower`. CFI builds keep LTO, because `__call_once`
+# makes an indirect call that CFI checks.
+if (NOT ENABLE_CFI)
+    clickhouse_add_no_lto_sources(cxx "${LIBCXX_SOURCE_DIR}/src/call_once.cpp")
+endif ()
+
 set_target_properties(cxx PROPERTIES FOLDER "contrib/libcxx-cmake")
+
+# `std::filesystem::temp_directory_path`: `TMPDIR` (and `TMP`, `TEMP`, `TEMPDIR`), which our code relies on,
+# for example, for the temporary directory of `clickhouse-local`. It is the only place of this file that reads the environment.
+clickhouse_allow_getenv("${LIBCXX_SOURCE_DIR}/src/filesystem/operations.cpp")
+
+set(LIBC_NAMESPACE "__llvm_libc")
 
 target_include_directories(cxx SYSTEM BEFORE PRIVATE $<BUILD_INTERFACE:${LIBCXX_SOURCE_DIR}/src>)
 target_include_directories(cxx SYSTEM BEFORE PUBLIC  $<$<COMPILE_LANGUAGE:CXX>:$<BUILD_INTERFACE:${LIBCXX_SOURCE_DIR}/include>>)
-target_compile_definitions(cxx PRIVATE -D_LIBCPP_BUILDING_LIBRARY -DLIBCXX_BUILDING_LIBCXXABI)
+target_compile_definitions(cxx PRIVATE -D_LIBCPP_BUILDING_LIBRARY -DLIBCXX_BUILDING_LIBCXXABI -DLIBC_NAMESPACE=${LIBC_NAMESPACE})
+target_compile_definitions(cxx PUBLIC -D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES=1)
+
+if (OS_WINDOWS)
+    # On Windows libc++ would otherwise default to its Win32 threading backend. Select the
+    # pthread one instead, implemented by mingw-w64's winpthreads: ClickHouse calls pthread
+    # interfaces directly in a number of places (thread naming, stack sizes,
+    # `pthread_getattr_np`, ...), and with this backend `std::thread::native_handle()` is a
+    # `pthread_t`, so those calls and the standard library agree on what a thread is. It also
+    # keeps `src/support/win32/thread_win32.cpp` out of the build.
+    #
+    # PUBLIC, and not a line in `__config_site`, because every translation unit that includes a
+    # libc++ header has to agree on the backend - it changes the layout of `std::thread` - and
+    # `__config_site` lives in the `llvm-project` submodule, which we keep at upstream.
+    target_compile_definitions(cxx PUBLIC -D_LIBCPP_HAS_THREAD_API_PTHREAD=1)
+endif ()
 
 # Enable capturing stack traces for all exceptions.
 target_compile_definitions(cxx PUBLIC -DSTD_EXCEPTION_HAS_STACK_TRACE=1)
 
 if (USE_MUSL)
     target_compile_definitions(cxx PUBLIC -D_LIBCPP_HAS_MUSL_LIBC=1)
+    add_dependencies(cxx musl-headers)
+    # The arch dirs are not in the toolchain flags to avoid include order issues in musl's own build.
+    target_include_directories(cxx SYSTEM BEFORE PRIVATE
+        "${ClickHouse_SOURCE_DIR}/contrib/musl/arch/${MUSL_ARCH}"
+        "${ClickHouse_SOURCE_DIR}/contrib/musl/arch/generic"
+    )
 endif ()
 
 target_compile_options(cxx PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>)

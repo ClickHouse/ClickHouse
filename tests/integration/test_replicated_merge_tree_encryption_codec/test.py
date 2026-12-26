@@ -3,7 +3,7 @@ import os
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import TSV, assert_eq_with_retry
+from helpers.test_tools import TSV
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 cluster = ClickHouseCluster(__file__)
@@ -68,8 +68,8 @@ def check_table():
     node1.query("SYSTEM SYNC REPLICA ON CLUSTER 'cluster' tbl")
     assert node1.query("SELECT * FROM tbl ORDER BY id") == TSV(expected)
     assert node2.query("SELECT * FROM tbl ORDER BY id") == TSV(expected)
-    assert node1.query("CHECK TABLE tbl") == "1\n"
-    assert node2.query("CHECK TABLE tbl") == "1\n"
+    assert node1.query("CHECK TABLE tbl SETTINGS check_query_single_value_result = 1") == "1\n"
+    assert node2.query("CHECK TABLE tbl SETTINGS check_query_single_value_result = 1") == "1\n"
 
 
 # Actual tests:
@@ -102,10 +102,6 @@ def test_different_keys():
     # So the command "SELECT * from tbl" must fail on both nodes because each node has only one encryption key.
     assert "OPENSSL_ERROR" in node1.query_and_get_error("SELECT * FROM tbl")
     assert "OPENSSL_ERROR" in node2.query_and_get_error("SELECT * FROM tbl")
-
-    # Hang?
-    # optimize_table()
-    # check_table()
 
 
 def test_different_current_key_ids():

@@ -12,7 +12,7 @@ struct ExtractBool
 
     static UInt8 extract(const UInt8 * begin, const UInt8 * end)
     {
-        return begin + 4 <= end && 0 == strncmp(reinterpret_cast<const char *>(begin), "true", 4);
+        return end - begin >= 4 && 0 == strncmp(reinterpret_cast<const char *>(begin), "true", 4);
     }
 };
 
@@ -65,7 +65,7 @@ SELECT simpleJSONExtractBool(json, 'foo') FROM jsons ORDER BY json;
     };
     FunctionDocumentation::IntroducedIn introduced_in = {21, 4};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, example, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
     factory.registerFunction<FunctionSimpleJSONExtractBool>(documentation);
     factory.registerAlias("visitParamExtractBool", "simpleJSONExtractBool");

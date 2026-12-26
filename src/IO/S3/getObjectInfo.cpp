@@ -1,22 +1,15 @@
 #include <optional>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/Expect404ResponseScope.h>
+#include <Common/StringUtils.h>
 
 #if USE_AWS_S3
 
-namespace ErrorCodes
-{
-    extern const int S3_ERROR;
-}
-
-
 namespace ProfileEvents
 {
-    extern const Event S3GetObject;
-    extern const Event S3GetObjectAttributes;
+    extern const Event S3GetObjectTagging;
     extern const Event S3HeadObject;
-    extern const Event DiskS3GetObject;
-    extern const Event DiskS3GetObjectAttributes;
+    extern const Event DiskS3GetObjectTagging;
     extern const Event DiskS3HeadObject;
 }
 
@@ -27,7 +20,10 @@ namespace DB::S3
 namespace
 {
     Aws::S3::Model::HeadObjectOutcome headObject(
-        const S3::Client & client, const String & bucket, const String & key, const String & version_id)
+        const S3::Client & client,
+        const String & bucket,
+        const String & key,
+        const String & version_id)
     {
         ProfileEvents::increment(ProfileEvents::S3HeadObject);
         if (client.isClientForDisk())
@@ -43,10 +39,33 @@ namespace
         return client.HeadObject(req);
     }
 
+    Aws::S3::Model::GetObjectTaggingOutcome getObjectTagging(
+        const S3::Client & client,
+        std::string_view bucket,
+        std::string_view key,
+        const String & version_id)
+    {
+        ProfileEvents::increment(ProfileEvents::S3GetObjectTagging);
+        if (client.isClientForDisk())
+            ProfileEvents::increment(ProfileEvents::DiskS3GetObjectTagging);
+
+        S3::GetObjectTaggingRequest req;
+        req.SetBucket(bucket);
+        req.SetKey(key);
+        if (!version_id.empty())
+            req.SetVersionId(version_id);
+
+        return client.GetObjectTagging(req);
+    }
+
     /// Performs a request to get the size and last modification time of an object.
     std::pair<std::optional<ObjectInfo>, Aws::S3::S3Error> tryGetObjectInfo(
-        const S3::Client & client, const String & bucket, const String & key, const String & version_id,
-        bool with_metadata)
+        const S3::Client & client,
+        const String & bucket,
+        const String & key,
+        const String & version_id,
+        bool with_metadata,
+        bool with_tags)
     {
         auto outcome = headObject(client, bucket, key, version_id);
         if (!outcome.IsSuccess())
@@ -55,16 +74,28 @@ namespace
         const auto & result = outcome.GetResult();
         ObjectInfo object_info;
         object_info.size = static_cast<size_t>(result.GetContentLength());
+        object_info.is_size_known = result.ContentLengthHasBeenSet();
+        /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`. `PocoHTTPClient` detects it
+        /// from the response headers and marks the response in its user-defined metadata (dropping the same key
+        /// if it comes from the server). A transcoded response never has `Content-Length`.
+        const Aws::String transcoding_key(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
+        object_info.is_server_side_decompressed = !object_info.is_size_known && result.GetMetadata().contains(transcoding_key);
         object_info.last_modification_time = result.GetLastModified().Seconds();
         object_info.etag = result.GetETag();
 
         if (with_metadata)
-            object_info.metadata = result.GetMetadata();
+        {
+            object_info.metadata = objectAttributesFromAwsMap(result.GetMetadata());
+            /// The marker is not a part of the metadata of the object.
+            object_info.metadata.erase(String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY));
+        }
+
+        if (with_tags && result.GetTagCount() > 0)
+            object_info.tags = getObjectTags(client, bucket, key, version_id);
 
         return {object_info, {}};
     }
 }
-
 
 bool isNotFoundError(Aws::S3::S3Errors error)
 {
@@ -72,16 +103,70 @@ bool isNotFoundError(Aws::S3::S3Errors error)
         || error == Aws::S3::S3Errors::NO_SUCH_BUCKET;
 }
 
+bool isAuthenticationError(Aws::S3::S3Errors error)
+{
+    return error == Aws::S3::S3Errors::ACCESS_DENIED
+        || error == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID
+        || error == Aws::S3::S3Errors::INVALID_SIGNATURE;
+}
+
+static std::string_view getMessageWithoutTrailingPeriod(const Aws::S3::S3Error & error)
+{
+    std::string_view message = error.GetMessage();
+    trimRight(message, '.');
+    return message;
+}
+
+static String getAuthenticationErrorHint(const Aws::S3::S3Error & error)
+{
+    if (!isAuthenticationError(error.GetErrorType()))
+        return "";
+    /// The SDK leaves the exception name empty when it guessed the error from the status code alone (no response body).
+    if (error.GetExceptionName().empty())
+        return " S3 did not say why. The credentials or permissions may be wrong, or, for a requester-pays bucket,"
+               " the `x-amz-request-payer: requester` header may be missing.";
+    return " Please check your AWS credentials and permissions.";
+}
+
+ObjectAttributes getObjectTags(
+    const S3::Client & client,
+    std::string_view bucket,
+    std::string_view key,
+    const String & version_id)
+{
+    ObjectAttributes tags;
+    auto tag_outcome = getObjectTagging(client, bucket, key, version_id);
+    if (!tag_outcome.IsSuccess())
+    {
+        const auto & error = tag_outcome.GetError();
+        throw S3Exception(
+            error.GetErrorType(),
+            "Failed to get object tags of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+            key,
+            bucket,
+            getMessageWithoutTrailingPeriod(error),
+            error.GetResponseCode(),
+            error.GetErrorType(),
+            getAuthenticationErrorHint(error));
+    }
+
+    for (const auto & tag : tag_outcome.GetResult().GetTagSet())
+        tags[String(tag.GetKey())] = tag.GetValue();
+
+    return tags;
+}
+
 ObjectInfo getObjectInfoIfExists(
     const S3::Client & client,
     const String & bucket,
     const String & key,
     const String & version_id,
-    bool with_metadata)
+    bool with_metadata,
+    bool with_tags)
 {
     Expect404ResponseScope scope; // 404 is not an error
 
-    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, with_metadata);
+    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, with_metadata, with_tags);
     if (object_info)
         return *object_info;
 
@@ -90,9 +175,13 @@ ObjectInfo getObjectInfoIfExists(
 
     throw S3Exception(
         error.GetErrorType(),
-        "Failed to get object info: {}. HTTP response code: {}",
-        error.GetMessage(),
-        static_cast<size_t>(error.GetResponseCode()));
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        error.GetResponseCode(),
+        error.GetErrorType(),
+        getAuthenticationErrorHint(error));
 }
 
 ObjectInfo getObjectInfo(
@@ -100,19 +189,25 @@ ObjectInfo getObjectInfo(
     const String & bucket,
     const String & key,
     const String & version_id,
-    bool with_metadata)
+    bool with_metadata,
+    bool with_tags)
 {
     Expect404ResponseScope scope; // 404 is not an error
 
-    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, with_metadata);
+    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, with_metadata, with_tags);
+
     if (object_info)
         return *object_info;
 
     throw S3Exception(
         error.GetErrorType(),
-        "Failed to get object info: {}. HTTP response code: {}",
-        error.GetMessage(),
-        static_cast<size_t>(error.GetResponseCode()));
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        error.GetResponseCode(),
+        error.GetErrorType(),
+        getAuthenticationErrorHint(error));
 }
 
 size_t getObjectSize(
@@ -121,7 +216,7 @@ size_t getObjectSize(
     const String & key,
     const String & version_id)
 {
-    return getObjectInfo(client, bucket, key, version_id, /*with_metadata=*/ false).size;
+    return getObjectInfo(client, bucket, key, version_id, /*with_metadata=*/ false, /*with_tags=*/ false).size;
 }
 
 bool objectExists(
@@ -132,7 +227,8 @@ bool objectExists(
 {
     Expect404ResponseScope scope; // 404 is not an error
 
-    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, {});
+    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, {}, {});
+
     if (object_info)
         return true;
 
@@ -140,8 +236,9 @@ bool objectExists(
         return false;
 
     throw S3Exception(error.GetErrorType(),
-        "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}",
-        key, bucket, error.GetMessage(), static_cast<size_t>(error.GetResponseCode()), error.GetErrorType());
+        "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key, bucket, getMessageWithoutTrailingPeriod(error), error.GetResponseCode(),
+        error.GetErrorType(), getAuthenticationErrorHint(error));
 }
 
 void checkObjectExists(
@@ -151,7 +248,7 @@ void checkObjectExists(
     const String & version_id,
     std::string_view description)
 {
-    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, {});
+    auto [object_info, error] = tryGetObjectInfo(client, bucket, key, version_id, {}, {});
     if (object_info)
         return;
     throw S3Exception(error.GetErrorType(), "{}Object {} in bucket {} suddenly disappeared: {}",

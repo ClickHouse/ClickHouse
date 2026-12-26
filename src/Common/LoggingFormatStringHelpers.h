@@ -1,24 +1,25 @@
 #pragma once
 
-#include <base/defines.h>
-#include <base/types.h>
-#include <fmt/base.h>
-#include <mutex>
-#include <optional>
-#include <type_traits>
-#include <unordered_map>
-#include <Poco/Logger.h>
-#include <Poco/Message.h>
 #include <base/EnumReflection.h>
-#include <Common/Logger.h>
+#include <base/defines.h>
+#include <fmt/base.h>
+
+#include <type_traits>
+#include <vector>
 
 struct PreformattedMessage;
 consteval void formatStringCheckArgsNumImpl(std::string_view str, size_t nargs);
 template <typename T> constexpr std::string_view tryGetStaticFormatString(T && x);
 
-[[maybe_unused]] inline void tryGetFormattedArgs(std::vector<std::string>&) {};
-template <typename T, typename... Ts> [[maybe_unused]] inline void tryGetFormattedArgs(std::vector<std::string>&, T &&, Ts && ...);
-template <typename... Args> inline std::string tryGetArgsAndFormat(std::vector<std::string>&, fmt::format_string<Args...>, Args && ...);
+/// Formats every argument separately into `out_format_string_args`, and then the message, which is returned.
+/// It is not a template: the arguments are passed type-erased, as `fmt::format` itself passes them to `fmt::vformat`.
+/// So this code exists once, and not at every place that writes to the log or creates an exception.
+std::string formatMessageAndArgs(std::vector<std::string> & out_format_string_args, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
+
+/// The arguments are formatted twice (see `formatMessageAndArgs`). For a view, such as the result of `fmt::join`,
+/// it works only if the view can be copied: otherwise the first formatting leaves nothing for the second.
+template <typename T>
+constexpr bool can_be_formatted_twice = !std::is_base_of_v<fmt::detail::view, std::decay_t<T>> || std::is_copy_constructible_v<std::decay_t<T>>;
 
 /// Extract format string from a string literal and constructs consteval fmt::format_string
 template <typename... Args>
@@ -34,7 +35,7 @@ struct FormatStringHelperImpl
     template<typename T>
     FormatStringHelperImpl(fmt::runtime_format_string<T> && str) : fmt_str(std::forward<fmt::runtime_format_string<T>>(str)) {} /// NOLINT
 
-    PreformattedMessage format(Args && ...args) const;
+    [[nodiscard]] PreformattedMessage format(Args && ...args) const;
 };
 
 template <typename... Args>
@@ -54,6 +55,9 @@ struct PreformattedMessage
     operator std::string () && { return std::move(text); } /// NOLINT
     operator fmt::format_string<> () const { UNREACHABLE(); } /// NOLINT
 
+    /// The implementation of `create` and of `FormatStringHelperImpl::format`, see `formatMessageAndArgs`.
+    static PreformattedMessage format(std::string_view message_format_string, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
+
     void apply(std::string & out_text, std::string_view & out_format_string, std::vector<std::string> & out_format_string_args) const &
     {
         out_text = text;
@@ -71,9 +75,8 @@ struct PreformattedMessage
 template <typename... Args>
 PreformattedMessage FormatStringHelperImpl<Args...>::format(Args && ...args) const
 {
-    std::vector<std::string> out_format_string_args;
-    std::string msg_text = tryGetArgsAndFormat(out_format_string_args, fmt_str, std::forward<Args>(args)...);
-    return PreformattedMessage{.text = msg_text, .format_string = message_format_string, .format_string_args = out_format_string_args};
+    static_assert((can_be_formatted_twice<Args> && ...));
+    return PreformattedMessage::format(message_format_string, fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args));
 }
 
 template <typename... Args>
@@ -124,23 +127,13 @@ template <typename T> constexpr std::string_view tryGetStaticFormatString(T && x
     }
 }
 
-template <typename T, typename... Ts> void tryGetFormattedArgs(std::vector<std::string>& out, T && x, Ts && ...rest)
-{
-    if constexpr (std::is_base_of_v<fmt::detail::view, std::decay_t<T>>)
-        out.push_back(fmt::format("{}", std::remove_reference_t<T>(x)));
-    else
-        out.push_back(fmt::format("{}", std::forward<T>(x)));
-
-    tryGetFormattedArgs(out, std::forward<Ts>(rest)...);
-}
-
 /// Constexpr ifs are not like ifdefs, and compiler still checks that unneeded code can be compiled
 /// This template is useful to avoid compilation failures when condition of some "constexpr if" is false
 template<bool enable> struct ConstexprIfsAreNotIfdefs
 {
     template <typename T> constexpr static std::string_view getStaticFormatString(T &&) { return {}; }
     template <typename T> static PreformattedMessage getPreformatted(T &&) { return {}; }
-    template <typename... Args> static std::string getArgsAndFormat(std::vector<std::string> &, fmt::format_string<Args...>, Args &&...) { return {}; }
+    template <typename Writer, typename... Args> static void formatLogMessage(Writer &, Args &&...) {}
 };
 
 template<> struct ConstexprIfsAreNotIfdefs<true>
@@ -156,23 +149,19 @@ template<> struct ConstexprIfsAreNotIfdefs<true>
 
     template <typename T> static T && getPreformatted(T && x) { return std::forward<T>(x); }
 
-    template <typename... Args> static std::string getArgsAndFormat(std::vector<std::string> & out, fmt::format_string<Args...> fmt_str, Args && ...args)
+    /// Only packs the arguments: `writer` (`impl::LogMessageWriter`) formats them in a method that is not a template.
+    template <typename Writer, typename... Args> static void formatLogMessage(Writer & writer, fmt::format_string<Args...> fmt_str, Args && ...args)
     {
-        return tryGetArgsAndFormat(out, std::move(fmt_str), std::forward<Args>(args)...);
+        static_assert((can_be_formatted_twice<Args> && ...));
+        writer.format(fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args));
     }
 };
-
-template <typename... Args> inline std::string tryGetArgsAndFormat(std::vector<std::string> & out, fmt::format_string<Args...> fmt_str, Args && ...args)
-{
-    tryGetFormattedArgs(out, args...);
-    return fmt::format(fmt_str, std::forward<Args>(args)...);
-}
 
 template <typename... Ts> constexpr size_t numArgs(Ts &&...) { return sizeof...(Ts); }
 template <typename T, typename... Ts> constexpr auto firstArg(T && x, Ts &&...) { return std::forward<T>(x); }
 /// For implicit conversion of fmt::basic_runtime<> to char* for std::string ctor
-template <typename T, typename... Ts> constexpr auto firstArg(fmt::runtime_format_string<T> && data, Ts &&...) { return data.str.data(); }
-template <typename T, typename... Ts> constexpr auto firstArg(const fmt::runtime_format_string<T> & data, Ts &&...) { return data.str.data(); }
+template <typename T, typename... Ts> constexpr auto firstArg(fmt::runtime_format_string<T> && data, Ts &&...) { return std::string(data.str.data(), data.str.size()); }
+template <typename T, typename... Ts> constexpr auto firstArg(const fmt::runtime_format_string<T> & data, Ts &&...) { return std::string(data.str.data(), data.str.size()); }
 
 consteval ssize_t formatStringCountArgsNum(const char * const str, size_t len)
 {
@@ -225,95 +214,3 @@ template<> inline void formatStringCheckArgsNum(PreformattedMessage &&, size_t) 
 template<typename T> struct FormatStringTypeInfo{ static constexpr bool is_static = true; static constexpr bool has_format = true; };
 template<typename T> struct FormatStringTypeInfo<fmt::runtime_format_string<T>> { static constexpr bool is_static = false; static constexpr bool has_format = false; };
 template<> struct FormatStringTypeInfo<PreformattedMessage> { static constexpr bool is_static = false; static constexpr bool has_format = true; };
-
-/// This wrapper helps to avoid too frequent and noisy log messages.
-/// For each pair (logger_name, format_string) it remembers when such a message was logged the last time.
-/// The message will not be logged again if less than min_interval_s seconds passed since the previously logged message.
-class LogFrequencyLimiterImpl
-{
-    /// Hash(logger_name, format_string) -> (last_logged_time_s, skipped_messages_count)
-    static std::unordered_map<UInt64, std::pair<time_t, size_t>> logged_messages;
-    static time_t last_cleanup;
-    static std::mutex mutex;
-
-    LoggerPtr logger;
-    time_t min_interval_s;
-public:
-    LogFrequencyLimiterImpl(LoggerPtr logger_, time_t min_interval_s_) : logger(std::move(logger_)), min_interval_s(min_interval_s_) {}
-
-    LogFrequencyLimiterImpl * operator->() { return this; }
-    bool is(Poco::Message::Priority priority) { return logger->is(priority); }
-    LogFrequencyLimiterImpl * getChannel() {return this; }
-    const String & name() const { return logger->name(); }
-
-    void log(Poco::Message && msg);
-
-    /// Clears messages that were logged last time more than too_old_threshold_s seconds ago
-    static void cleanup(time_t too_old_threshold_s = 600);
-
-    LoggerPtr getLogger() { return logger; }
-};
-
-/// This wrapper helps to avoid too noisy log messages from similar objects.
-/// Once an instance of LogSeriesLimiter type is created the decision is done
-/// All followed messages which use this instance are either printed or muted altogether.
-/// LogSeriesLimiter differs from LogFrequencyLimiterImpl in a way that
-/// LogSeriesLimiter is useful for accept or mute series of logs when LogFrequencyLimiterImpl works for each line independently.
-class LogSeriesLimiter
-{
-    static std::mutex mutex;
-    static time_t last_cleanup;
-
-    /// Hash(logger_name) -> (last_logged_time_s, accepted, muted)
-    using SeriesRecords = std::unordered_map<UInt64, std::tuple<time_t, size_t, size_t>>;
-
-    static SeriesRecords & getSeriesRecords() TSA_REQUIRES(mutex)
-    {
-        static SeriesRecords records;
-        return records;
-    }
-
-    LoggerPtr logger = nullptr;
-    bool accepted = false;
-    String debug_message;
-public:
-    LogSeriesLimiter(LoggerPtr logger_, size_t allowed_count_, time_t interval_s_);
-
-    LogSeriesLimiter * operator->() { return this; }
-    bool is(Poco::Message::Priority priority) { return logger->is(priority); }
-    const String & name() const { return logger->name(); }
-
-    LogSeriesLimiter * getChannel();
-    void log(Poco::Message && message);
-
-    LoggerPtr getLogger() { return logger; }
-};
-
-/// This wrapper is useful to save formatted message into a String before sending it to a logger
-class LogToStrImpl
-{
-    String & out_str;
-    LoggerPtr logger;
-    std::optional<LogFrequencyLimiterImpl> maybe_nested;
-    bool propagate_to_actual_log = true;
-public:
-    LogToStrImpl(String & out_str_, LoggerPtr logger_) : out_str(out_str_), logger(std::move(logger_)) {}
-    LogToStrImpl(String & out_str_, LogFrequencyLimiterImpl && maybe_nested_)
-        : out_str(out_str_), logger(maybe_nested_->getLogger()), maybe_nested(std::move(maybe_nested_)) {}
-
-    LogToStrImpl * operator->() { return this; }
-    bool is(Poco::Message::Priority priority) { propagate_to_actual_log &= logger->is(priority); return true; }
-    LogToStrImpl * getChannel() {return this; }
-    const String & name() const { return logger->name(); }
-
-    void log(Poco::Message && message)
-    {
-        out_str = message.getText();
-        if (!propagate_to_actual_log)
-            return;
-        if (maybe_nested)
-            maybe_nested->log(std::move(message));
-        else if (auto * channel = logger->getChannel())
-            channel->log(std::move(message));
-    }
-};

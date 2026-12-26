@@ -5,8 +5,6 @@
 #include <Functions/FunctionTokens.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/Regexps.h>
-#include <Common/StringUtils.h>
-#include <Common/assert_cast.h>
 
 #include <ranges>
 
@@ -34,15 +32,17 @@ private:
     Regexps::RegexpPtr re;
     OptimizedRegularExpression::MatchVec matches;
 
-    Pos pos;
-    Pos end;
+    Pos begin{};
+    Pos pos{};
+    Pos end{};
 
     std::optional<size_t> max_splits;
-    size_t splits;
-    bool max_substrings_includes_remaining_string;
+    size_t splits{};
+    bool max_substrings_includes_remaining_string{};
 
 public:
     static constexpr auto name = "splitByRegexp";
+    static constexpr auto signature = "(const String, String, [const NativeInteger]) -> Array(String)";
 
     static bool isVariadic() { return true; }
     static size_t getNumberOfArguments() { return 0; }
@@ -65,7 +65,7 @@ public:
                             "Must be constant string.", arguments[0].column->getName(), name);
 
         if (!col->getValue<String>().empty())
-            re = std::make_shared<OptimizedRegularExpression>(Regexps::createRegexp<false, false, false>(col->getValue<String>()));
+            re = std::make_shared<OptimizedRegularExpression>(Regexps::createRegexp<false, false, false, false>(col->getValue<String>()));
 
         max_substrings_includes_remaining_string = max_substrings_includes_remaining_string_;
         max_splits = extractMaxSplits(arguments, 2);
@@ -74,10 +74,15 @@ public:
     /// Called for each next string.
     void set(Pos pos_, Pos end_)
     {
+        begin = pos_;
         pos = pos_;
         end = end_;
         splits = 0;
     }
+
+    /// The bytes after the last separator that its search may have read: a regexp search can read to the end of
+    /// the value before it settles on a match. `FunctionTokens` charges them to the cancellation budget.
+    [[nodiscard]] size_t bytesAfterLastSearch() const { return re && pos && pos < end ? end - pos : 0; }
 
     /// Get the next token, if any, or return false.
     bool get(Pos & token_begin, Pos & token_end)
@@ -132,14 +137,16 @@ public:
                         return false;
             }
 
-            if (!re->match(pos, end - pos, matches) || !matches[0].length)
+            /// Match over the whole string starting at `pos`, so that the characters before `pos` are seen as context
+            /// for zero-width assertions such as `\b` and `^`. The returned offsets are relative to `begin`.
+            if (!re->match(begin, end - begin, pos - begin, matches) || !matches[0].length)
             {
                 token_end = end;
                 pos = end + 1;
             }
             else
             {
-                token_end = pos + matches[0].offset;
+                token_end = begin + matches[0].offset;
                 pos = token_end + matches[0].length;
                 ++splits;
             }
@@ -152,15 +159,17 @@ public:
 using FunctionSplitByRegexp = FunctionTokens<SplitByRegexpImpl>;
 
 /// Fallback splitByRegexp to splitByChar when its 1st argument is a trivial char for better performance
-class SplitByRegexpOverloadResolver : public IFunctionOverloadResolver
+class SplitByRegexpOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "splitByRegexp";
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<SplitByRegexpOverloadResolver>(context); }
 
     explicit SplitByRegexpOverloadResolver(ContextPtr context_)
-        : context(context_)
-        , split_by_regexp(FunctionSplitByRegexp::create(context)) {}
+        : split_by_char(FunctionFactory::instance().getImpl("splitByChar", context_))
+        , split_by_regexp(FunctionSplitByRegexp::create(context_))
+    {
+    }
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return SplitByRegexpImpl::getNumberOfArguments(); }
@@ -170,7 +179,7 @@ public:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
         if (patternIsTrivialChar(arguments))
-            return FunctionFactory::instance().getImpl("splitByChar", context)->build(arguments);
+            return split_by_char->build(arguments);
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
             split_by_regexp,
             DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })},
@@ -181,6 +190,8 @@ public:
     {
         return split_by_regexp->getReturnTypeImpl(arguments);
     }
+
+    String getSignatureString() const override { return split_by_regexp->getSignatureString(); }
 
 private:
     bool patternIsTrivialChar(const ColumnsWithTypeAndName & arguments) const
@@ -194,18 +205,18 @@ private:
         String pattern = col->getValue<String>();
         if (pattern.size() == 1)
         {
-            OptimizedRegularExpression re = Regexps::createRegexp<false, false, false>(pattern);
+            OptimizedRegularExpression re = Regexps::createRegexp<false, false, false, false>(pattern);
 
             std::string required_substring;
-            bool is_trivial;
-            bool required_substring_is_prefix;
+            bool is_trivial = false;
+            bool required_substring_is_prefix = false;
             re.getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
             return is_trivial && required_substring == pattern;
         }
         return false;
     }
 
-    ContextPtr context;
+    FunctionOverloadResolverPtr split_by_char;
     FunctionPtr split_by_regexp;
 };
 }
@@ -220,11 +231,11 @@ If no match is found for the regular expression, the string won't be split.
 Empty substrings may be selected when:
 - a non-empty regular expression match occurs at the beginning or end of the string
 - there are multiple consecutive non-empty regular expression matches
-- the original string string is empty while the regular expression is not empty.
+- the original string is empty while the regular expression is not empty.
 
-:::note
-Setting [`splitby_max_substrings_includes_remaining_string`](../../operations/settings/settings.md#splitby_max_substrings_includes_remaining_string) (default: `0`) controls if the remaining string is included in the last element of the result array when argument `max_substrings > 0`.
-:::
+<Note>
+Setting [`splitby_max_substrings_includes_remaining_string`](/reference/settings/session-settings/other#splitby_max_substrings_includes_remaining_string) (default: `0`) controls if the remaining string is included in the last element of the result array when argument `max_substrings > 0`.
+</Note>
 )";
     FunctionDocumentation::Syntax syntax = "splitByRegexp(regexp, s[, max_substrings])";
     FunctionDocumentation::Arguments arguments = {
@@ -238,9 +249,9 @@ Setting [`splitby_max_substrings_includes_remaining_string`](../../operations/se
         "Usage example",
         "SELECT splitByRegexp('\\\\d+', 'a12bc23de345f');",
         R"(
-┌─splitByRegex⋯c23de345f')─┐
-│ ['a12bc23de345f']        │
-└──────────────────────────┘
+┌─splitByRegexp('\\d+', 'a12bc23de345f')─┐
+│ ['a','bc','de','f']                    │
+└────────────────────────────────────────┘
         )"
     },
     {
@@ -255,7 +266,7 @@ Setting [`splitby_max_substrings_includes_remaining_string`](../../operations/se
     };
     FunctionDocumentation::IntroducedIn introduced_in = {21, 6};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::StringSplitting;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<SplitByRegexpOverloadResolver>(documentation);
 }

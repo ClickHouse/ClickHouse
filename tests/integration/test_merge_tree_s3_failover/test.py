@@ -1,3 +1,4 @@
+import io
 import logging
 import os
 import time
@@ -41,10 +42,22 @@ def run_endpoint(cluster):
     logging.info("S3 endpoint started")
 
 
-def fail_request(cluster, request):
+def fail_request(cluster, request, method=None, status=None, code=None, repeat=None):
+    url = "http://resolver:8080/fail_request/{}".format(request)
+    if method:
+        url += "/{}".format(method)
+    params = []
+    if status is not None:
+        params.append("status={}".format(status))
+    if code is not None:
+        params.append("code={}".format(code))
+    if repeat is not None:
+        params.append("repeat={}".format(repeat))
+    if params:
+        url += "?" + "&".join(params)
     response = cluster.exec_in_container(
         cluster.get_container_id("resolver"),
-        ["curl", "-s", "http://resolver:8080/fail_request/{}".format(request)],
+        ["curl", "-s", url],
     )
     assert response == "OK", 'Expected "OK", but got "{}"'.format(response)
 
@@ -123,52 +136,67 @@ def test_write_failover(
         ) ENGINE=MergeTree()
         ORDER BY id
         PARTITION BY dt
-        SETTINGS storage_policy='s3', min_bytes_for_wide_part={}, write_marks_for_substreams_in_compact_parts=1
+        -- auto_statistics_types='': otherwise the new materialize_statistics_on_insert default writes an
+        -- extra statistics.packed object per part, shifting the S3 request numbering this test injects into.
+        SETTINGS storage_policy='s3', min_bytes_for_wide_part={}, write_marks_for_substreams_in_compact_parts=1, auto_statistics_types='', add_minmax_index_for_numeric_columns=0
         """.format(
             min_bytes_for_wide_part
         )
     )
 
-    is_debug_mode = False
+    first_success_request = None
     success_count = 0
 
     for request in range(request_count + debug_request_count + 1):
-        # Fail N-th request to S3.
-        fail_request(cluster, request + 1)
+        # Fail N-th PUT request to S3.
+        # Use PUT method filter to avoid counting background GET/DELETE
+        # requests (e.g. cleanup of failed parts) that could consume the
+        # fail counter and make the test flaky.
+        fail_request(cluster, request + 1, "PUT")
 
         data = "('2020-03-01',0,'data'),('2020-03-01',1,'data')"
-        positive = request >= (
-            request_count + debug_request_count if is_debug_mode else request_count
-        )
         try:
             node.query("INSERT INTO s3_failover_test VALUES {}".format(data))
-            assert positive, "Insert query should be failed, request {}".format(request)
+
+            if first_success_request is None:
+                first_success_request = request
+
+            # INSERT must not succeed too early - all part files must have been written.
+            assert request >= request_count, (
+                "Insert query should have failed, request {} "
+                "(expected at least {} S3 requests)".format(request, request_count)
+            )
             success_count += 1
         except QueryRuntimeException as e:
-            if not is_debug_mode and positive:
-                is_debug_mode = True
-                positive = False
-
-            assert not positive, "Insert query shouldn't be failed, request {}".format(
-                request
+            # INSERT must not fail after it has already succeeded at a lower request number.
+            assert first_success_request is None, (
+                "Insert query shouldn't have failed at request {} "
+                "(first success was at request {})".format(request, first_success_request)
             )
+
             assert str(e).find("Expected Error") != -1, "Unexpected error {}".format(
                 str(e)
             )
 
-        if positive:
+        if first_success_request is not None:
             # Disable request failing.
             fail_request(cluster, 0)
 
-            assert node.query("CHECK TABLE s3_failover_test") == "1\n"
+            assert node.query("CHECK TABLE s3_failover_test SETTINGS check_query_single_value_result = 1") == "1\n"
             assert (
                 success_count > 1
                 or node.query("SELECT * FROM s3_failover_test FORMAT Values") == data
             )
 
-    assert success_count == (
-        1 if is_debug_mode else debug_request_count + 1
-    ), "Insert query should be successful at least once"
+    assert first_success_request is not None, (
+        "Insert query should have succeeded at least once"
+    )
+    assert first_success_request <= request_count + debug_request_count, (
+        "Insert query succeeded too late at request {}, "
+        "expected at most {} S3 requests".format(
+            first_success_request, request_count + debug_request_count
+        )
+    )
 
 
 # Check that second data part move is ended successfully if first attempt was failed.
@@ -189,8 +217,10 @@ def test_move_failover(cluster):
         """
     )
 
-    # Fail a request to S3 to break first TTL move.
-    fail_request(cluster, 1)
+    # Fail the first PUT request to S3 to break first TTL move.
+    # Use PUT method filter to avoid counting background GET/DELETE
+    # requests that could consume the fail counter and make the test flaky.
+    fail_request(cluster, 1, "PUT")
 
     node.query(
         "INSERT INTO s3_failover_test VALUES (now() - 1, 0, 'data'), (now() - 1, 1, 'data')"
@@ -238,7 +268,7 @@ def test_move_failover(cluster):
     assert exception.find("Expected Error") != -1, exception
 
     # Ensure data is not corrupted.
-    assert node.query("CHECK TABLE s3_failover_test") == "1\n"
+    assert node.query("CHECK TABLE s3_failover_test SETTINGS check_query_single_value_result = 1") == "1\n"
     assert (
         node.query("SELECT id,data FROM s3_failover_test FORMAT Values")
         == "(0,'data'),(1,'data')"
@@ -295,7 +325,12 @@ def test_retry_loading_parts(cluster):
     node.query("INSERT INTO s3_retry_loading_parts VALUES (42)")
     node.query("DETACH TABLE s3_retry_loading_parts")
 
-    fail_request(cluster, 5)
+    # Fail the 5th GET request to S3 to break the first part-loading attempt.
+    # Use GET method filter to avoid counting background PUT/DELETE requests
+    # (e.g. cleanup, or metadata writes on the shared cluster) that could
+    # consume the fail counter and either land on a non-retryable write or
+    # miss the part-loading read entirely, making the test flaky.
+    fail_request(cluster, 5, "GET")
     node.query("ATTACH TABLE s3_retry_loading_parts")
 
     assert node.contains_in_log(
@@ -303,3 +338,119 @@ def test_retry_loading_parts(cluster):
     )
     assert node.query("SELECT * FROM s3_retry_loading_parts") == "42\n"
     node.query("DROP TABLE s3_retry_loading_parts")
+
+
+BROKEN_PART_ERROR = "is broken and needs manual correction"
+
+
+def create_not_found_table(node, name):
+    node.query(
+        """
+        CREATE TABLE {} (id Int64) ENGINE=MergeTree() ORDER BY id
+        SETTINGS storage_policy='s3_no_retries'
+        """.format(
+            name
+        )
+    )
+    node.query("INSERT INTO {} VALUES (42)".format(name))
+    assert node.query("SELECT count() FROM {}".format(name)) == "1\n"
+
+
+def detached_parts(node, name):
+    return node.query(
+        "SELECT count() FROM system.detached_parts WHERE table = '{}' AND reason = 'broken-on-start'".format(
+            name
+        )
+    ).strip()
+
+
+# A transient not-found must not cost the part: the object is still there, so the load
+# is retried and the part comes back intact. A part that attaches is not broken, so the
+# absorbed attempt must not report it as needing manual correction either.
+def test_transient_not_found_at_part_load(cluster):
+    node = cluster.instances["node"]
+    create_not_found_table(node, "s3_transient_not_found")
+
+    node.query("DETACH TABLE s3_transient_not_found")
+
+    retries_before = int(node.count_in_log("at try 0 with retryable error"))
+    broken_before = int(node.count_in_log(BROKEN_PART_ERROR))
+    fail_request(cluster, 5, "GET", status=404, code="NoSuchKey")
+    node.query("ATTACH TABLE s3_transient_not_found")
+    fail_request(cluster, 0)
+
+    assert node.query("SELECT count() FROM s3_transient_not_found") == "1\n"
+    assert detached_parts(node, "s3_transient_not_found") == "0"
+    assert int(node.count_in_log("at try 0 with retryable error")) > retries_before
+    assert int(node.count_in_log(BROKEN_PART_ERROR)) == broken_before
+
+    node.query("DROP TABLE s3_transient_not_found")
+
+
+# Control: without a fault nothing is retried and nothing is detached.
+def test_no_fault_at_part_load(cluster):
+    node = cluster.instances["node"]
+    create_not_found_table(node, "s3_no_fault_load")
+
+    retries_before = int(node.count_in_log("at try 0 with retryable error"))
+    node.query("DETACH TABLE s3_no_fault_load")
+    node.query("ATTACH TABLE s3_no_fault_load")
+
+    assert node.query("SELECT count() FROM s3_no_fault_load") == "1\n"
+    assert detached_parts(node, "s3_no_fault_load") == "0"
+    assert int(node.count_in_log("at try 0 with retryable error")) == retries_before
+
+    node.query("DROP TABLE s3_no_fault_load")
+
+
+# Control: a not-found that outlives the retry budget is treated as genuine absence and
+# still detaches the part, exactly as before. The retry-log deltas assert that the budget was
+# really exhausted (two absorbed attempts before the final one settles the outcome), so the
+# test also fails if the implementation gave up early.
+def test_persistent_not_found_at_part_load(cluster):
+    node = cluster.instances["node"]
+    create_not_found_table(node, "s3_persistent_not_found")
+
+    node.query("DETACH TABLE s3_persistent_not_found")
+
+    try_0_before = int(node.count_in_log("at try 0 with retryable error"))
+    try_1_before = int(node.count_in_log("at try 1 with retryable error"))
+    fail_request(cluster, 5, "GET", status=404, code="NoSuchKey", repeat=3)
+    node.query("ATTACH TABLE s3_persistent_not_found")
+    fail_request(cluster, 0)
+
+    assert node.query("SELECT count() FROM s3_persistent_not_found") == "0\n"
+    assert detached_parts(node, "s3_persistent_not_found") == "1"
+    assert int(node.count_in_log("at try 0 with retryable error")) > try_0_before
+    assert int(node.count_in_log("at try 1 with retryable error")) > try_1_before
+
+    node.query("DROP TABLE s3_persistent_not_found")
+
+
+# Control: a corrupt part is still detached with zero absorbed retries - the new retry is
+# scoped to not-found and did not widen to every load failure.
+def test_corrupted_part_still_detached(cluster):
+    node = cluster.instances["node"]
+    create_not_found_table(node, "s3_corrupted_part")
+
+    data_path = node.query(
+        "SELECT data_paths[1] FROM system.tables WHERE name = 's3_corrupted_part'"
+    ).strip()
+    remote_path = node.query(
+        "SELECT remote_path FROM system.remote_data_paths "
+        "WHERE path || local_path = '{}' || 'all_1_1_0/checksums.txt'".format(data_path)
+    ).strip()
+
+    node.query("DETACH TABLE s3_corrupted_part")
+    garbage = b"garbage"
+    cluster.minio_client.put_object(
+        cluster.minio_bucket, remote_path, io.BytesIO(garbage), len(garbage)
+    )
+    retries_before = int(node.count_in_log("at try 0 with retryable error"))
+    node.query("ATTACH TABLE s3_corrupted_part")
+
+    assert node.query("SELECT count() FROM s3_corrupted_part") == "0\n"
+    assert detached_parts(node, "s3_corrupted_part") == "1"
+    assert int(node.count_in_log("at try 0 with retryable error")) == retries_before
+
+    node.query("DROP TABLE s3_corrupted_part")

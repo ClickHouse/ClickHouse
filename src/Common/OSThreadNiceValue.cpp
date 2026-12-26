@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/ErrnoException.h>
 #include <Common/OSThreadNiceValue.h>
 
 #if defined(OS_LINUX)
@@ -15,7 +16,7 @@ namespace DB
         extern const int CANNOT_SET_THREAD_PRIORITY;
     }
 
-    void OSThreadNiceValue::set([[maybe_unused]] const Int32 value, [[maybe_unused]] const UInt32 thread_id)
+    void OSThreadNiceValue::set(const Int32 value, const UInt32 thread_id)
     {
 #if defined(OS_LINUX)
         if (hasLinuxCapability(CAP_SYS_NICE))
@@ -26,10 +27,12 @@ namespace DB
                     "Failed to set the nice value {} for thread {}", value, thread_id);
             }
         }
+#else
+        UNUSED(value, thread_id);
 #endif
     }
 
-    scope_guard OSThreadNiceValue::scoped([[maybe_unused]] const Int32 value, [[maybe_unused]] const UInt32 thread_id)
+    scope_guard OSThreadNiceValue::scoped(const Int32 value, const UInt32 thread_id)
     {
 #if defined(OS_LINUX)
         errno = 0;
@@ -54,6 +57,7 @@ namespace DB
             }
         };
 #else
+        UNUSED(value, thread_id);
         return [](){};
 #endif
     }

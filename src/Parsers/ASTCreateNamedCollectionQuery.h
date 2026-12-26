@@ -3,6 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -14,7 +15,8 @@ public:
     std::string collection_name;
     SettingsChanges changes;
     bool if_not_exists = false;
-    std::unordered_map<String, bool> overridability;
+    bool or_replace = false;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     String getID(char) const override { return "CreateNamedCollectionQuery"; }
 
@@ -32,6 +34,6 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
 };
 
-using ASTCreateNamedCollectionQueryPtr = std::shared_ptr<ASTCreateNamedCollectionQuery>;
+using ASTCreateNamedCollectionQueryPtr = boost::intrusive_ptr<ASTCreateNamedCollectionQuery>;
 
 }

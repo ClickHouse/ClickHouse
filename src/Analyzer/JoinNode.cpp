@@ -1,3 +1,4 @@
+#include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ListNode.h>
@@ -10,6 +11,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 
 namespace DB
@@ -27,7 +29,7 @@ JoinNode::JoinNode(QueryTreeNodePtr left_table_expression_,
     JoinStrictness strictness_,
     JoinKind kind_,
     bool is_using_join_expression_)
-    : IQueryTreeNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::JOIN, children_size)
     , locality(locality_)
     , strictness(strictness_)
     , kind(kind_)
@@ -88,7 +90,7 @@ static ASTPtr tryMakeUsingColumnASTWithAlias(const QueryTreeNodePtr & node)
     if (lhs_column_node->getColumnName() == rhs_column_node->getColumnName())
         return nullptr;
 
-    auto node_ast = std::make_shared<ASTIdentifier>(lhs_column_node->getColumnName());
+    auto node_ast = make_intrusive<ASTIdentifier>(lhs_column_node->getColumnName());
     node_ast->setAlias(rhs_column_node->getColumnName());
     return node_ast;
 }
@@ -97,7 +99,7 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
 {
     const auto & list_node = node->as<ListNode &>();
 
-    auto expr_list = std::make_shared<ASTExpressionList>();
+    auto expr_list = make_intrusive<ASTExpressionList>();
     expr_list->children.reserve(list_node.getNodes().size());
 
     for (const auto & child : list_node.getNodes())
@@ -115,10 +117,12 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
 
 ASTPtr JoinNode::toASTTableJoin() const
 {
-    auto join_ast = std::make_shared<ASTTableJoin>();
+    auto join_ast = make_intrusive<ASTTableJoin>();
     join_ast->locality = locality;
     join_ast->strictness = strictness;
     join_ast->kind = kind;
+    join_ast->is_natural = is_natural && !hasJoinExpression();
+    join_ast->lateral = lateral;
 
     if (children[join_expression_child_index])
     {
@@ -139,6 +143,8 @@ ASTPtr JoinNode::toASTTableJoin() const
 
 void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "JOIN id: " << format_state.getNodeId(this);
 
     if (locality != JoinLocality::Unspecified)
@@ -149,11 +155,16 @@ void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, si
 
     buffer << ", kind: " << toString(kind);
 
+    if (lateral)
+        buffer << ", lateral: true";
+
+    /// Use the raw node accessors: in an unresolved tree (e.g. EXPLAIN QUERY TREE
+    /// with run_passes = 0) the children are still identifiers, not table expressions.
     buffer << '\n' << std::string(indent + 2, ' ') << "LEFT TABLE EXPRESSION\n";
-    getLeftTableExpression()->dumpTreeImpl(buffer, format_state, indent + 4);
+    getLeftTableExpressionNode()->dumpTreeImpl(buffer, format_state, indent + 4);
 
     buffer << '\n' << std::string(indent + 2, ' ') << "RIGHT TABLE EXPRESSION\n";
-    getRightTableExpression()->dumpTreeImpl(buffer, format_state, indent + 4);
+    getRightTableExpressionNode()->dumpTreeImpl(buffer, format_state, indent + 4);
 
     if (getJoinExpression())
     {
@@ -166,7 +177,8 @@ bool JoinNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
 {
     const auto & rhs_typed = assert_cast<const JoinNode &>(rhs);
     return locality == rhs_typed.locality && strictness == rhs_typed.strictness && kind == rhs_typed.kind &&
-        is_using_join_expression == rhs_typed.is_using_join_expression;
+        is_using_join_expression == rhs_typed.is_using_join_expression &&
+        is_natural == rhs_typed.is_natural && lateral == rhs_typed.lateral;
 }
 
 void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
@@ -175,18 +187,25 @@ void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
     state.update(strictness);
     state.update(kind);
     state.update(is_using_join_expression);
+    state.update(is_natural);
+    state.update(lateral);
 }
 
 QueryTreeNodePtr JoinNode::cloneImpl() const
 {
-    return std::make_shared<JoinNode>(
-        getLeftTableExpression(), getRightTableExpression(), getJoinExpression(),
+    auto clone = std::make_shared<JoinNode>(
+        getLeftTableExpressionNode(),
+        getRightTableExpressionNode(),
+        getJoinExpression(),
         locality, strictness, kind, is_using_join_expression);
+    clone->is_natural = is_natural;
+    clone->lateral = lateral;
+    return clone;
 }
 
 ASTPtr JoinNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ASTPtr tables_in_select_query_ast = std::make_shared<ASTTablesInSelectQuery>();
+    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
 
     addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[left_table_expression_child_index], options);
 
@@ -219,13 +238,13 @@ void JoinNode::crossToInner(const QueryTreeNodePtr & join_expression_)
 
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodePtr table_expression)
-    : IQueryTreeNode(1)
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, 1)
 {
     children = {std::move(table_expression)};
 }
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodes table_expressions, JoinTypes join_types_)
-    : IQueryTreeNode(table_expressions.size())
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, table_expressions.size())
     , join_types(std::move(join_types_))
 {
     children = std::move(table_expressions);
@@ -284,7 +303,7 @@ QueryTreeNodePtr CrossJoinNode::cloneImpl() const
 
 ASTPtr CrossJoinNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ASTPtr tables_in_select_query_ast = std::make_shared<ASTTablesInSelectQuery>();
+    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
 
     for (size_t i = 0; i < children.size(); ++i)
     {
@@ -294,7 +313,7 @@ ASTPtr CrossJoinNode::toASTImpl(const ConvertToASTOptions & options) const
 
         if (i > 0)
         {
-            auto join_ast = std::make_shared<ASTTableJoin>();
+            auto join_ast = make_intrusive<ASTTableJoin>();
             join_ast->locality = join_types[i - 1].locality;
             join_ast->strictness = JoinStrictness::Unspecified;
             join_ast->kind = join_types[i - 1].is_comma ? JoinKind::Comma : JoinKind::Cross;

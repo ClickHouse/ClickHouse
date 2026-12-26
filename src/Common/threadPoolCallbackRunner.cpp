@@ -1,3 +1,6 @@
+#include <Common/setThreadName.h>
+#include <Common/CurrentThread.h>
+#include <Common/Stopwatch.h>
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <Common/futex.h>
@@ -12,7 +15,7 @@ namespace ErrorCodes
 
 ThreadPoolCallbackRunnerFast::ThreadPoolCallbackRunnerFast() = default;
 
-void ThreadPoolCallbackRunnerFast::initThreadPool(ThreadPool & pool_, size_t max_threads_, std::string thread_name_, ThreadGroupPtr thread_group_)
+void ThreadPoolCallbackRunnerFast::initThreadPool(ThreadPool & pool_, size_t max_threads_, ThreadName thread_name_, ThreadGroupPtr thread_group_)
 {
     chassert(!pool);
     mode = Mode::ThreadPool;
@@ -54,7 +57,7 @@ void ThreadPoolCallbackRunnerFast::startMoreThreadsIfNeeded(size_t active_tasks_
 {
     while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
     {
-        pool->scheduleOrThrow([this] { threadFunction(); });
+        pool->scheduleOrThrow(NamedJob{thread_name, [this] { threadFunction(); }});
         ++threads; // only if scheduleOrThrow didn't throw
     }
 }
@@ -69,7 +72,20 @@ void ThreadPoolCallbackRunnerFast::operator()(std::function<void()> f)
     {
         std::unique_lock lock(mutex);
         queue.push_back(std::move(f));
-        startMoreThreadsIfNeeded(active_tasks_, lock);
+
+        try
+        {
+            startMoreThreadsIfNeeded(active_tasks_, lock);
+        }
+        catch (...)
+        {
+            /// Keep `queue` consistent with `queue_size` (as in `bulkSchedule`): the task must not
+            /// stay in the queue with no ticket for it, and the caller expects a task it failed to
+            /// schedule not to run.
+            queue.pop_back();
+            active_tasks.fetch_sub(1, std::memory_order_relaxed);
+            throw;
+        }
     }
 
     if (mode == Mode::ThreadPool)
@@ -84,7 +100,49 @@ void ThreadPoolCallbackRunnerFast::operator()(std::function<void()> f)
     }
 }
 
-void ThreadPoolCallbackRunnerFast::bulkSchedule(std::vector<std::function<void()>> fs)
+bool ThreadPoolCallbackRunnerFast::trySchedule(std::function<void()> f)
+{
+    if (mode == Mode::Disabled)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Thread pool runner is not initialized");
+
+    {
+        std::unique_lock lock(mutex);
+        queue.push_back(std::move(f));
+        size_t active_tasks_ = 1 + active_tasks.fetch_add(1, std::memory_order_relaxed);
+
+        if (mode == Mode::ThreadPool)
+        {
+            while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
+            {
+                if (!pool->trySchedule(NamedJob{thread_name, [this] { threadFunction(); }}))
+                    break;
+                ++threads;
+            }
+
+            if (threads == 0)
+            {
+                queue.pop_back();
+                active_tasks.fetch_sub(1, std::memory_order_relaxed);
+                return false;
+            }
+        }
+    }
+
+    if (mode == Mode::ThreadPool)
+    {
+#ifdef OS_LINUX
+        UInt32 prev_size = queue_size.fetch_add(1, std::memory_order_release);
+        if (prev_size < max_threads)
+            futexWake(&queue_size, 1);
+#else
+        queue_cv.notify_one();
+#endif
+    }
+
+    return true;
+}
+
+void ThreadPoolCallbackRunnerFast::bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs)
 {
     if (fs.empty())
         return;
@@ -92,23 +150,35 @@ void ThreadPoolCallbackRunnerFast::bulkSchedule(std::vector<std::function<void()
     if (mode == Mode::Disabled)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Thread pool runner is not initialized");
 
-    size_t active_tasks_ = fs.size() + active_tasks.fetch_add(fs.size(), std::memory_order_relaxed);
+    size_t n = fs.size();
+    size_t active_tasks_ = n + active_tasks.fetch_add(n, std::memory_order_relaxed);
 
     {
         std::unique_lock lock(mutex);
         queue.insert(queue.end(), std::move_iterator(fs.begin()), std::move_iterator(fs.end()));
-        startMoreThreadsIfNeeded(active_tasks_, lock);
+
+        try
+        {
+            startMoreThreadsIfNeeded(active_tasks_, lock);
+        }
+        catch (...)
+        {
+            /// Keep `queue` consistent with `queue_size`.
+            queue.erase(queue.end() - n, queue.end());
+            active_tasks.fetch_sub(n, std::memory_order_relaxed);
+            throw;
+        }
     }
 
     if (mode == Mode::ThreadPool)
     {
 #ifdef OS_LINUX
-        UInt32 prev_size = queue_size.fetch_add(fs.size(), std::memory_order_release);
+        UInt32 prev_size = queue_size.fetch_add(static_cast<UInt32>(n), std::memory_order_release);
         if (prev_size < max_threads)
-            futexWake(&queue_size, fs.size());
+            futexWake(&queue_size, static_cast<int>(n));
 #else
-        if (fs.size() < 4)
-            for (size_t i = 0; i < fs.size(); ++i)
+        if (n < 4)
+            for (size_t i = 0; i < n; ++i)
                 queue_cv.notify_one();
         else
             queue_cv.notify_all();
@@ -134,26 +204,31 @@ bool ThreadPoolCallbackRunnerFast::runTaskInline()
 void ThreadPoolCallbackRunnerFast::threadFunction()
 {
     std::optional<ThreadGroupSwitcher> switcher;
-    switcher.emplace(thread_group, thread_name.c_str());
+    switcher.emplace(thread_group, thread_name);
 
     while (true)
     {
         bool timed_out = false;
 
 #ifdef OS_LINUX
+        /// One deadline per idle period: wake-ups that leave the queue empty (e.g. signals) do not extend it.
+        UInt64 idle_deadline_ns = 0;
         UInt32 x = queue_size.load(std::memory_order_relaxed);
         while (true)
         {
             if (x == 0)
             {
-                Int64 waited = futexTimedWait(&queue_size, 0, THREAD_IDLE_TIMEOUT_NS);
-                x = queue_size.load(std::memory_order_relaxed);
-
-                if (waited < 0 && errno == ETIMEDOUT && x == 0)
+                const UInt64 now_ns = clock_gettime_ns(CLOCK_MONOTONIC);
+                if (idle_deadline_ns == 0)
+                    idle_deadline_ns = now_ns + THREAD_IDLE_TIMEOUT_NS;
+                else if (now_ns >= idle_deadline_ns)
                 {
                     timed_out = true;
                     break;
                 }
+
+                futexTimedWait(&queue_size, 0, idle_deadline_ns - now_ns);
+                x = queue_size.load(std::memory_order_relaxed);
             }
             else if (queue_size.compare_exchange_weak(
                         x, x - 1, std::memory_order_acquire, std::memory_order_relaxed))
@@ -300,7 +375,7 @@ void ShutdownHelper::shutdown()
     wait_shutdown();
 }
 
-template ThreadPoolCallbackRunnerUnsafe<void> threadPoolCallbackRunnerUnsafe<void>(ThreadPool &, const std::string &);
+template ThreadPoolCallbackRunnerUnsafe<void> threadPoolCallbackRunnerUnsafe<void>(ThreadPool & thread_pool, ThreadName thread);
 template class ThreadPoolCallbackRunnerLocal<void>;
 
 }

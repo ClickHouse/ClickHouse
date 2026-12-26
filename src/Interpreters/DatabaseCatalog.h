@@ -3,16 +3,20 @@
 #include <Core/UUID.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Interpreters/DDLGuard.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
+#include <Common/filesystemHelpers.h>
+#include <Common/escapeForFileName.h>
 
 #include <boost/noncopyable.hpp>
 #include <Poco/Logger.h>
 
 #include <array>
 #include <condition_variable>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -33,49 +37,10 @@ class IDisk;
 
 using DatabasePtr = std::shared_ptr<IDatabase>;
 using DatabaseAndTable = std::pair<DatabasePtr, StoragePtr>;
-using Databases = std::map<String, std::shared_ptr<IDatabase>>;
+using Databases = std::map<String, std::shared_ptr<IDatabase>, std::less<>>;
 using DiskPtr = std::shared_ptr<IDisk>;
 using TableNamesSet = std::unordered_set<QualifiedTableName>;
 
-/// Allows executing DDL query only in one thread.
-/// Puts an element into the map, locks tables's mutex, counts how much threads run parallel query on the table,
-/// when counter is 0 erases element in the destructor.
-/// If the element already exists in the map, waits when ddl query will be finished in other thread.
-class DDLGuard
-{
-public:
-    struct Entry
-    {
-        std::unique_ptr<std::mutex> mutex;
-        UInt32 counter;
-    };
-
-    /// Element name -> (mutex, counter).
-    /// NOTE: using std::map here (and not std::unordered_map) to avoid iterator invalidation on insertion.
-    using Map = std::map<String, Entry>;
-
-    DDLGuard(
-        Map & map_,
-        SharedMutex & db_mutex_,
-        std::unique_lock<std::mutex> guards_lock_,
-        const String & elem,
-        const String & database_name);
-    ~DDLGuard();
-
-    /// Unlocks table name, keeps holding read lock for database name
-    void releaseTableLock() noexcept;
-
-private:
-    Map & map;
-    SharedMutex & db_mutex;
-    Map::iterator it;
-    std::unique_lock<std::mutex> guards_lock;
-    std::unique_lock<std::mutex> table_lock;
-    bool table_lock_removed = false;
-    bool is_database_guard = false;
-};
-
-using DDLGuardPtr = std::unique_ptr<DDLGuard>;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -103,13 +68,15 @@ struct TemporaryTableHolder : boost::noncopyable, WithContext
 
     ~TemporaryTableHolder();
 
-    StorageID getGlobalTableID() const;
+    [[nodiscard]] StorageID getGlobalTableID() const;
 
-    StoragePtr getTable() const;
+    [[nodiscard]] StoragePtr getTable() const;
+
+    [[nodiscard]] std::shared_ptr<IDatabase> getDatabase() const;
 
     operator bool () const { return id != UUIDHelpers::Nil; } /// NOLINT
 
-    IDatabase * temporary_tables = nullptr;
+    std::weak_ptr<IDatabase> temporary_tables;
     UUID id = UUIDHelpers::Nil;
     FutureSetFromSubqueryPtr future_set;
 };
@@ -124,9 +91,11 @@ class BackgroundSchedulePoolTaskHolder;
 struct GetDatabasesOptions
 {
     bool with_datalake_catalogs{false};
+    bool with_remote_databases{true};
 };
 
-/// For some reason Context is required to get Storage from Database object
+/// For some reason Context is required to get Storage from Database object.
+/// This must not hold the Database mutex.
 class DatabaseCatalog : boost::noncopyable, WithMutableContext
 {
 public:
@@ -140,6 +109,17 @@ public:
     /// Returns true if a passed name is one of the predefined databases' names.
     static bool isPredefinedDatabase(std::string_view database_name);
 
+    static fs::path getMetadataDirPath() { return fs::path("metadata"); }
+    static fs::path getMetadataDirPath(const String & database_name) { return getMetadataDirPath() / escapeForFileName(database_name); }
+    static fs::path getMetadataFilePath(const String & database_name) { return getMetadataDirPath() / (escapeForFileName(database_name) + ".sql"); }
+    static fs::path getMetadataTmpFilePath(const String & database_name) { return getMetadataDirPath() / (escapeForFileName(database_name) + ".sql.tmp"); }
+
+    static fs::path getDataDirPath() { return fs::path("data"); }
+    static fs::path getDataDirPath(const String & database_name) { return getDataDirPath() / escapeForFileName(database_name); }
+
+    static fs::path getStoreDirPath() { return fs::path("store"); }
+    static fs::path getStoreDirPath(const UUID & uuid) { return getStoreDirPath() / getPathForUUID(uuid); }
+
     static DatabaseCatalog & init(ContextMutablePtr global_context_);
     static DatabaseCatalog & instance();
     static void shutdown(std::function<void()> shutdown_system_logs);
@@ -150,7 +130,18 @@ public:
     void loadMarkedAsDroppedTables();
 
     /// Get an object that protects the table from concurrently executing multiple DDL operations.
-    DDLGuardPtr getDDLGuard(const String & database, const String & table);
+    DDLGuardPtr getDDLGuard(const String & database, const String & table, const IDatabase * expected_database);
+
+    /// Guards the storage under its current name, following a concurrent RENAME. Waits without
+    /// polling sleeps. Returns nullptr on timeout, when `is_alive()` turns false, or right away
+    /// when an exclusive database DDL holds the database lock.
+    DDLGuardPtr tryGetDDLGuardForStorage(
+        const StoragePtr & storage,
+        const Poco::Timespan & timeout,
+        std::function<bool()> is_alive = [] { return true; });
+
+    /// Same, but throws TIMEOUT_EXCEEDED instead of returning nullptr.
+    DDLGuardPtr getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout);
     /// Get an object that protects the database from concurrent DDL queries all tables in the database
     std::unique_lock<SharedMutex> getExclusiveDDLGuardForDatabase(const String & database);
 
@@ -163,6 +154,12 @@ public:
     void assertDatabaseExists(const String & database_name) const;
     void assertDatabaseDoesntExist(const String & database_name) const;
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
+    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
+    /// so a query that names this database (as the database of a table, as a source of a database engine,
+    /// as the database of a view target) is refused.
+    static void assertNotTemporaryDatabase(std::string_view database_name);
+
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;
 
@@ -171,17 +168,20 @@ public:
     void updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database);
 
     /// database_name must be not empty
-    DatabasePtr getDatabase(const String & database_name) const;
-    DatabasePtr tryGetDatabase(const String & database_name) const;
+    DatabasePtr getDatabase(std::string_view database_name) const;
+    DatabasePtr tryGetDatabase(std::string_view database_name) const;
     DatabasePtr getDatabase(const UUID & uuid) const;
     DatabasePtr tryGetDatabase(const UUID & uuid) const;
-    bool isDatabaseExist(const String & database_name) const;
-    /// Datalake catalogs are implement at IDatabase level in ClickHouse.
-    /// In general case Datalake catalog is a some remote service which contains iceberg/delta tables.
-    /// Sometimes this service charges money for requests. With this flag we explicitly protect ourself
+    bool isDatabaseExist(std::string_view database_name) const;
+    /// Datalake catalogs are implemented at `IDatabase` level in ClickHouse.
+    /// In general case Datalake catalog is a remote service which contains iceberg/delta tables.
+    /// Sometimes this service charges money for requests. With this flag we explicitly protect ourselves
     /// to not accidentally query external non-free service for some trivial things like
-    /// autocompletion hints or system.tables query. We have a setting which allow to show
+    /// autocompletion hints or `system.tables` / `system.columns` queries. We have a setting which allows showing
     /// these databases everywhere, but user must explicitly specify it.
+    /// Remote databases such as `MySQL`/`PostgreSQL` are controlled separately by `GetDatabasesOptions::with_remote_databases`.
+    /// Note: `system.databases` always passes both flags as true because listing a database name
+    /// is purely local metadata and never requires calls to an external service.
     Databases getDatabases(GetDatabasesOptions options) const;
 
     /// Same as getDatabase(const String & database_name), but if database_name is empty, current database of local_context is used
@@ -209,6 +209,18 @@ public:
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
 
+    /// Detach all source-side view-dependency edges of a source table (the table is the source of one
+    /// or more materialized views) and return the list of dependent views. Used by `RENAME TABLE`
+    /// to re-key these edges under the new storage id via `addSourceViewDependencies`.
+    std::vector<StorageID> takeSourceViewDependencies(const StorageID & source_table_id);
+    void addSourceViewDependencies(const StorageID & source_table_id, const std::vector<StorageID> & view_ids);
+
+    /// Check that all dependent views of a streaming source table are ready.
+    /// Returns the list of ready views, or empty if not all are ready yet.
+    /// During server startup, returns empty to prevent streaming engines from
+    /// processing data before all MV dependencies are registered.
+    std::vector<StorageID> getReadyDependentViews(const StorageID & source_table_id, const ContextPtr & query_context) const;
+
     /// If table has UUID, addUUIDMapping(...) must be called when table attached to some database
     /// removeUUIDMapping(...) must be called when it detached,
     /// and removeUUIDMappingFinally(...) must be called when table is dropped and its data removed from disk.
@@ -218,6 +230,11 @@ public:
     void removeUUIDMappingFinally(const UUID & uuid);
     /// For moving table between databases
     void updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table);
+    /// Replaces `old_table` with `new_table` in the mapping of `uuid`, but only if the mapping holds
+    /// `old_table` and nobody holds it apart from the mapping and the caller, who holds one reference.
+    /// Returns whether the mapping was replaced. For a lazily loaded table, see
+    /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
+    bool replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table);
     /// This method adds empty mapping (with database and storage equal to nullptr).
     /// It's required to "lock" some UUIDs and protect us from collision.
     /// Collisions of random 122-bit integers are very unlikely to happen,
@@ -235,10 +252,12 @@ public:
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
-        StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
-    void undropTable(StorageID table_id);
+        const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
+    void undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled = {});
 
-    void waitTableFinallyDropped(const UUID & uuid);
+    void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
+
+    bool isShuttingDown() const { return is_shutting_down.load(); }
 
     /// Referential dependencies between tables: table "A" depends on table "B"
     /// if "B" is referenced in the definition of "A".
@@ -259,6 +278,7 @@ public:
     void checkTableCanBeAddedWithNoCyclicDependencies(const QualifiedTableName & table_name, const TableNamesSet & new_referential_dependencies, const TableNamesSet & new_loading_dependencies);
     void checkTableCanBeRenamedWithNoCyclicDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     void checkTablesCanBeExchangedWithNoCyclicDependencies(const StorageID & table_id_1, const StorageID & table_id_2);
+    void checkDatabaseCanBeRenamedWithNoCyclicDependencies(const String & old_database_name, const String & new_database_name, const Strings & tables_in_database);
 
     struct TableMarkedAsDropped
     {
@@ -267,6 +287,12 @@ public:
         DiskPtr db_disk;
         String metadata_path;
         time_t drop_time{};
+        /// Set when the storage object could not be materialized but the metadata
+        /// signals that table data lives on shared object storage (for example,
+        /// `MergeTree` with `leader_election = 1`). In that case `dropTableFinally`
+        /// must fail close: it must not run `removeRecursive` against disks because
+        /// the data is shared with another node that still owns the lease.
+        bool skip_disk_cleanup = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 
@@ -282,9 +308,11 @@ public:
     void startReplicatedDDLQueries();
     bool canPerformReplicatedDDLQueries() const;
 
-    void updateMetadataFile(const DatabasePtr & database);
+    void updateMetadataFile(const String & database_name, const ASTPtr & create_query);
     bool hasDatalakeCatalogs() const;
     bool isDatalakeCatalog(const String & database_name) const;
+    bool hasRemoteDatabases() const;
+    bool isRemoteDatabase(const String & database_name) const;
 
 private:
     // The global instance of database catalog. unique_ptr is to allow
@@ -293,7 +321,16 @@ private:
     static std::unique_ptr<DatabaseCatalog> database_catalog;
 
     explicit DatabaseCatalog(ContextMutablePtr global_context_);
+    /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
+    void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
+    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
+        const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
+
+    /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
+    /// Always returns a guard, check `ownsTableLock` for the outcome.
+    DDLGuardPtr tryGetDDLGuard(
+        const String & database, const String & table, const IDatabase * expected_database, std::chrono::milliseconds table_lock_timeout);
 
     void shutdownImpl(std::function<void()> shutdown_system_logs);
 
@@ -318,12 +355,9 @@ private:
 
     time_t getMinDropTime() TSA_REQUIRES(tables_marked_dropped_mutex);
     std::tuple<size_t, size_t> getDroppedTablesCountAndInuseCount();
-    std::vector<TablesMarkedAsDropped::iterator> getTablesToDrop();
-    void dropTablesParallel(std::vector<TablesMarkedAsDropped::iterator> tables);
+    TablesMarkedAsDropped getTablesToDrop();
+    void dropTablesParallel(TablesMarkedAsDropped tables);
     void rescheduleDropTableTask();
-
-    void cleanupStoreDirectoryTask();
-    bool maybeRemoveDirectory(const String & disk_name, const DiskPtr & disk, const String & unused_dir);
 
     void reloadDisksTask();
 
@@ -333,6 +367,7 @@ private:
 
     Databases databases TSA_GUARDED_BY(databases_mutex);
     Databases databases_without_datalake_catalogs TSA_GUARDED_BY(databases_mutex);
+    Databases databases_without_remote TSA_GUARDED_BY(databases_mutex);
     UUIDToStorageMap uuid_map;
 
     /// Referential dependencies between tables: table "A" depends on table "B"
@@ -343,7 +378,21 @@ private:
     TablesDependencyGraph loading_dependencies TSA_GUARDED_BY(databases_mutex);
 
     /// View dependencies between a source table and its view.
+    ///
+    /// Both tables of an edge are identified by name only, never by UUID. The edges come from the names in the
+    /// definitions of the views (they are added while the metadata is loaded, before the tables exist), and they
+    /// follow the names on `RENAME` and `EXCHANGE`.
+    ///
+    /// `getDependentViews` returns the id of a view as it is stored here, and the insert pipeline uses this id as
+    /// the identity of the view: it is a part of the insert deduplication token, see `DeduplicationInfo::setViewID`.
+    /// So the id of a view must not depend on which query has added the edge: a node of `TablesDependencyGraph`
+    /// remembers a UUID once any query mentions it, and then the same view would be `db.view` after `CREATE` or
+    /// a server restart, but a UUID after `ALTER`, and a retried `INSERT` would not be deduplicated in the view.
+    ///
+    /// Add edges only with `addViewDependencyUnlocked`, which maintains this.
     TablesDependencyGraph view_dependencies TSA_GUARDED_BY(databases_mutex);
+
+    void addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id) TSA_REQUIRES(databases_mutex);
 
     LoggerPtr log;
 
@@ -371,12 +420,13 @@ private:
 
     TablesMarkedAsDropped tables_marked_dropped TSA_GUARDED_BY(tables_marked_dropped_mutex);
     TablesMarkedAsDropped::iterator first_async_drop_in_queue TSA_GUARDED_BY(tables_marked_dropped_mutex);
-    std::unordered_set<UUID> tables_marked_dropped_ids TSA_GUARDED_BY(tables_marked_dropped_mutex);
+    /// A multiset: the same UUID may appear more than once when a fixed explicit UUID is reused across
+    /// CREATE OR REPLACE TABLE, which enqueues several intermediate tables sharing that UUID for drop.
+    std::unordered_multiset<UUID> tables_marked_dropped_ids TSA_GUARDED_BY(tables_marked_dropped_mutex);
     mutable std::mutex tables_marked_dropped_mutex;
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> drop_task;
     std::condition_variable wait_table_finally_dropped;
-    std::unique_ptr<BackgroundSchedulePoolTaskHolder> cleanup_task;
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> reload_disks_task;
     std::mutex reload_disks_mutex;
@@ -390,7 +440,8 @@ private:
 /// This class is useful when creating a table or database.
 /// Usually we create IStorage/IDatabase object first and then add it to IDatabase/DatabaseCatalog.
 /// But such object may start using a directory in store/ since its creation.
-/// To avoid race with cleanupStoreDirectoryTask() we have to mark UUID as used first.
+/// To prevent another table or database from using the same UUID (and so the same directory)
+/// concurrently, we have to mark UUID as used first.
 /// Then we can either add DatabasePtr/StoragePtr to the created UUID mapping
 /// or remove the lock if creation failed.
 /// See also addUUIDMapping(...)

@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_global_context.h>
 #include <Storages/HivePartitioningUtils.h>
-#include <DataTypes/DataTypeString.h>
+#include <Storages/VirtualColumnUtils.h>
 
 using namespace DB;
 using namespace DB::HivePartitioningUtils;
@@ -62,4 +61,14 @@ TEST(VirtualColumnUtils, parseHivePartitioningKeysFilenameWithPairInIt)
     ASSERT_EQ(map.size(), 1);
 
     ASSERT_EQ(map.at("year"), "2022");
+}
+
+TEST(VirtualColumnUtils, quotedHiveQueueCheckpoint)
+{
+    const std::string retained = R"(root/p="hello"/a.parquet)";
+    const std::string newer = R"(root/p="hello"/b.parquet)";
+    EXPECT_EQ(parseHivePartitioningKeysAndValues(retained).at("p"), R"("hello")");
+    EXPECT_EQ(VirtualColumnUtils::findHivePartitioningInPath(retained), R"(p="hello)");
+    EXPECT_EQ(VirtualColumnUtils::findHivePartitioningInPath(newer), R"(p="hello)");
+    EXPECT_EQ(VirtualColumnUtils::findHivePartitioningInPath("root/p=plain/a.parquet"), "p=plain");
 }

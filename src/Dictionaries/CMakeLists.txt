@@ -14,7 +14,7 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         CacheDictionary.cpp
         RangeHashedDictionary.cpp
         DirectDictionary.cpp
-        PROPERTIES COMPILE_FLAGS -g0)
+        PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
 extract_into_parent_list(clickhouse_dictionaries_sources dbms_sources
@@ -36,13 +36,14 @@ target_link_libraries(clickhouse_dictionaries
     PRIVATE
         clickhouse_common_io
         dbms
-        Poco::Redis
 )
 
 target_link_libraries(clickhouse_dictionaries PUBLIC ch_contrib::abseil_swiss_tables)
 
-if (TARGET ch_contrib::cassandra)
-    target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::cassandra)
+# For the compression in the Cassandra client.
+target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::lz4)
+if (TARGET ch_contrib::snappy)
+    target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::snappy)
 endif()
 
 if (TARGET ch_contrib::yaml_cpp)
@@ -51,6 +52,10 @@ endif()
 
 if (TARGET ch_contrib::vectorscan)
     target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::vectorscan)
+endif()
+
+if (TARGET ch_contrib::xgboost)
+    target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::xgboost)
 endif()
 
 add_subdirectory(Embedded)

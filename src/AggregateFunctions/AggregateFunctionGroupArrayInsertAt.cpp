@@ -3,6 +3,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -13,6 +14,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Interpreters/convertFieldToType.h>
+#include <base/wide_integer_to_string.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
@@ -65,10 +67,11 @@ private:
     SerializationPtr serialization;
     Field default_value;
     UInt64 length_to_resize = 0;    /// zero means - do not do resizing.
+    bool position_is_wide = false;
 
 public:
     AggregateFunctionGroupArrayInsertAtGeneric(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayInsertAtDataGeneric, AggregateFunctionGroupArrayInsertAtGeneric>(arguments, params, std::make_shared<DataTypeArray>(arguments[0]))
+        : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayInsertAtDataGeneric, AggregateFunctionGroupArrayInsertAtGeneric>(arguments, params, make_intrusive<DataTypeArray>(arguments[0]))
         , type(argument_types[0])
         , serialization(type->getDefaultSerialization())
     {
@@ -90,6 +93,7 @@ public:
 
         if (!isUInt(arguments[1]))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument of aggregate function {} must be unsigned integer.", getName());
+        position_is_wide = !isNativeUInt(arguments[1]);
 
         if (default_value.isNull())
             default_value = type->getDefault();
@@ -114,6 +118,20 @@ public:
         /// TODO Do positions need to be 1-based for this function?
         size_t position = columns[1]->getUInt(row_num);
 
+        /// `getUInt` keeps only the low 64 bits of a wider integer.
+        if (unlikely(position_is_wide))
+        {
+            const UInt512 full_position = applyVisitor(FieldVisitorConvertToNumber<UInt512>(), (*columns[1])[row_num]);
+            if (full_position > std::numeric_limits<UInt64>::max())
+            {
+                if (length_to_resize)
+                    return;
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: "
+                    "position argument ({}) is greater or equals to limit ({})",
+                    full_position, AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE);
+            }
+        }
+
         /// If position is larger than size to which array will be cut - simply ignore value.
         if (length_to_resize && position >= length_to_resize)
             return;
@@ -133,7 +151,7 @@ public:
         columns[0]->get(row_num, arr[position]);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         Array & arr_lhs = data(place).value;
         const Array & arr_rhs = data(rhs).value;
@@ -161,7 +179,7 @@ public:
             else
             {
                 writeBinary(UInt8(0), buf);
-                serialization->serializeBinary(elem, buf, {});
+                serialization->serializeBinary(elem, buf, getDefaultFormatSettings());
             }
         }
     }
@@ -174,6 +192,10 @@ public:
         if (size > AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                             "Too large array size (maximum: {})", AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE);
+
+        if (length_to_resize && size > length_to_resize)
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                            "Too large array size (maximum: {})", length_to_resize);
 
         Array & arr = data(place).value;
         arr.resize(size);
@@ -229,9 +251,78 @@ AggregateFunctionPtr createAggregateFunctionGroupArrayInsertAt(
 
 }
 
+void registerAggregateFunctionGroupArrayInsertAt(AggregateFunctionFactory & factory);
 void registerAggregateFunctionGroupArrayInsertAt(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("groupArrayInsertAt", createAggregateFunctionGroupArrayInsertAt);
+    FunctionDocumentation::Description description = R"(
+Inserts a value into the array at the specified position.
+
+If in one query several values are inserted into the same position, the function behaves in the following ways:
+- If a query is executed in a single thread, the first one of the inserted values is used.
+- If a query is executed in multiple threads, the resulting value is an undetermined one of the inserted values.
+    )";
+    FunctionDocumentation::Syntax syntax = "groupArrayInsertAt(default_x, size)([x, pos])";
+    FunctionDocumentation::Arguments arguments = {
+        {"x", "Value to be inserted.", {"Any"}},
+        {"pos", "Position at which the specified element `x` is to be inserted. Index numbering in the array starts from zero.", {"UInt32"}}
+    };
+    FunctionDocumentation::Parameters parameters = {
+        {"default_x", "Optional. Default value for substituting in empty positions.", {"Any"}},
+        {"size", "Optional. Length of the resulting array. When using this parameter, the default value `default_x` must be specified.", {"UInt32"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array with inserted values.", {"Array"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "Basic usage without parameters",
+        R"(
+SELECT groupArrayInsertAt(toString(number), number * 2) FROM numbers(5);
+        )",
+        R"(
+┌─groupArrayInsertAt(toString(number), multiply(number, 2))─┐
+│ ['0','','1','','2','','3','','4']                         │
+└───────────────────────────────────────────────────────────┘
+        )"
+    },
+    {
+        "Usage with default value parameter",
+        R"(
+SELECT groupArrayInsertAt('-')(toString(number), number * 2) FROM numbers(5);
+        )",
+        R"(
+┌─groupArrayInsertAt('-')(toString(number), multiply(number, 2))─┐
+│ ['0','-','1','-','2','-','3','-','4']                          │
+└────────────────────────────────────────────────────────────────┘
+        )"
+    },
+    {
+        "Usage with default value and size parameters",
+        R"(
+SELECT groupArrayInsertAt('-', 5)(toString(number), number * 2) FROM numbers(5);
+        )",
+        R"(
+┌─groupArrayInsertAt('-', 5)(toString(number), multiply(number, 2))─┐
+│ ['0','-','1','-','2']                                             │
+└───────────────────────────────────────────────────────────────────┘
+        )"
+    },
+    {
+        "Multi-threaded insertion into same position",
+        R"(
+SELECT groupArrayInsertAt(number, 0) FROM numbers_mt(10) SETTINGS max_block_size = 1;
+        )",
+        R"(
+┌─groupArrayInsertAt(number, 0)─┐
+│ [0]                           │
+└───────────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
+    FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
+
+    AggregateFunctionProperties properties = {.is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst};
+    factory.registerFunction("groupArrayInsertAt", {createAggregateFunctionGroupArrayInsertAt, documentation, properties});
 }
 
 }

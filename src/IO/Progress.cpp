@@ -5,6 +5,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/ProtocolDefines.h>
+#include <base/arithmeticOverflow.h>
+
+#include <limits>
 
 
 namespace DB
@@ -12,12 +15,25 @@ namespace DB
 
 namespace
 {
+    /// Saturates: the read progress reported by a remote server can be arbitrarily large.
+    void addSaturating(std::atomic<UInt64> & counter, UInt64 value)
+    {
+        UInt64 old_value = counter.load();
+        UInt64 new_value = 0;
+        do
+        {
+            if (common::addOverflow(old_value, value, new_value))
+                new_value = std::numeric_limits<UInt64>::max();
+        }
+        while (!counter.compare_exchange_weak(old_value, new_value));
+    }
+
     UInt64 getApproxTotalRowsToRead(UInt64 read_rows, UInt64 read_bytes, UInt64 total_bytes_to_read)
     {
         if (!read_rows || !read_bytes)
             return 0;
 
-        auto bytes_per_row = std::ceil(static_cast<double>(read_bytes) / read_rows);
+        auto bytes_per_row = std::ceil(static_cast<double>(read_bytes) / static_cast<double>(read_rows));
         return static_cast<UInt64>(std::ceil(static_cast<double>(total_bytes_to_read) / bytes_per_row));
     }
 }
@@ -32,7 +48,7 @@ bool Progress::empty() const
         && total_rows_to_read == 0
         && result_rows == 0
         && result_bytes == 0;
-    /// We deliberately don't include "elapsed_ns" as a volatile value.
+    /// We deliberately don't include "elapsed_ns" and "memory_usage" as a volatile value.
 }
 
 
@@ -108,17 +124,22 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool write_zero_values) const
     write("\"read_bytes\"", read_bytes);
     write("\"written_rows\"", written_rows);
     write("\"written_bytes\"", written_bytes);
+    if (write_zero_values && async_accepted_rows)
+        write("\"async_accepted_rows\"", async_accepted_rows);
+    if (write_zero_values && async_accepted_bytes)
+        write("\"async_accepted_bytes\"", async_accepted_bytes);
     write("\"total_rows_to_read\"", total_rows_to_read);
     write("\"result_rows\"", result_rows);
     write("\"result_bytes\"", result_bytes);
     write("\"elapsed_ns\"", elapsed_ns);
+    write("\"memory_usage\"", memory_usage);
     writeCString("}", out);
 }
 
 bool Progress::incrementPiecewiseAtomically(const Progress & rhs)
 {
-    read_rows += rhs.read_rows;
-    read_bytes += rhs.read_bytes;
+    addSaturating(read_rows, rhs.read_rows);
+    addSaturating(read_bytes, rhs.read_bytes);
 
     total_rows_to_read += rhs.total_rows_to_read;
     total_bytes_to_read += rhs.total_bytes_to_read;
@@ -126,10 +147,15 @@ bool Progress::incrementPiecewiseAtomically(const Progress & rhs)
     written_rows += rhs.written_rows;
     written_bytes += rhs.written_bytes;
 
+    async_accepted_rows += rhs.async_accepted_rows;
+    async_accepted_bytes += rhs.async_accepted_bytes;
+
     result_rows += rhs.result_rows;
     result_bytes += rhs.result_bytes;
 
     elapsed_ns += rhs.elapsed_ns;
+
+    memory_usage += rhs.memory_usage;
 
     return rhs.read_rows || rhs.written_rows;
 }
@@ -145,10 +171,15 @@ void Progress::reset()
     written_rows = 0;
     written_bytes = 0;
 
+    async_accepted_rows = 0;
+    async_accepted_bytes = 0;
+
     result_rows = 0;
     result_bytes = 0;
 
     elapsed_ns = 0;
+
+    memory_usage = 0;
 }
 
 ProgressValues Progress::getValues() const
@@ -164,10 +195,15 @@ ProgressValues Progress::getValues() const
     res.written_rows = written_rows.load(std::memory_order_relaxed);
     res.written_bytes = written_bytes.load(std::memory_order_relaxed);
 
+    res.async_accepted_rows = async_accepted_rows.load(std::memory_order_relaxed);
+    res.async_accepted_bytes = async_accepted_bytes.load(std::memory_order_relaxed);
+
     res.result_rows = result_rows.load(std::memory_order_relaxed);
     res.result_bytes = result_bytes.load(std::memory_order_relaxed);
 
     res.elapsed_ns = elapsed_ns.load(std::memory_order_relaxed);
+
+    res.memory_usage = memory_usage.load(std::memory_order_relaxed);
 
     return res;
 }
@@ -185,10 +221,15 @@ ProgressValues Progress::fetchValuesAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
+    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
+    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
+
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
     res.elapsed_ns = elapsed_ns.fetch_and(0);
+
+    res.memory_usage = memory_usage.fetch_and(0);
 
     return res;
 }
@@ -206,10 +247,15 @@ Progress Progress::fetchAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
+    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
+    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
+
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
     res.elapsed_ns = elapsed_ns.fetch_and(0);
+
+    res.memory_usage = memory_usage.fetch_and(0);
 
     return res;
 }
@@ -225,10 +271,15 @@ Progress & Progress::operator=(Progress && other) noexcept
     written_rows = other.written_rows.load(std::memory_order_relaxed);
     written_bytes = other.written_bytes.load(std::memory_order_relaxed);
 
+    async_accepted_rows = other.async_accepted_rows.load(std::memory_order_relaxed);
+    async_accepted_bytes = other.async_accepted_bytes.load(std::memory_order_relaxed);
+
     result_rows = other.result_rows.load(std::memory_order_relaxed);
     result_bytes = other.result_bytes.load(std::memory_order_relaxed);
 
     elapsed_ns = other.elapsed_ns.load(std::memory_order_relaxed);
+
+    memory_usage = other.memory_usage.load(std::memory_order_relaxed);
 
     return *this;
 }
@@ -247,6 +298,8 @@ void Progress::read(ReadBuffer & in, UInt64 server_revision)
     written_bytes.store(values.written_bytes, std::memory_order_relaxed);
 
     elapsed_ns.store(values.elapsed_ns, std::memory_order_relaxed);
+
+    memory_usage.store(values.memory_usage, std::memory_order_relaxed);
 }
 
 void Progress::write(WriteBuffer & out, UInt64 client_revision) const

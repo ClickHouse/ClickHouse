@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/MergeTreePartInfo.h>
+
+#include <Disks/IStoragePolicy.h>
+
 #include <Core/UUID.h>
 
 #include <optional>
@@ -24,19 +27,35 @@ struct PartProperties
     const std::set<std::string> projection_names = {};
 
     const bool all_ttl_calculated_if_any = false;
+    const bool is_in_volume_where_merges_avoid = false;
 
     /// Size of data part in bytes.
     const size_t size = 0;
 
-    /// How old this data part in seconds.
+    /// How old this data part in seconds. Negative if the part was modified after the time it is measured against.
     const time_t age = 0;
 
-    /// Information about different TTLs for part. Used by Part/Row Delete Merge Selectors.
+    /// Number of rows in part.
+    const size_t rows = 0;
+
+    /// Information about different TTLs for part. Used by Part Drop, Row Delete, Group By and Column Delete Merge Selectors.
     struct GeneralTTLInfo
     {
         const bool has_any_non_finished_ttls;
-        const time_t part_min_ttl;
+        /// The TTLs deleting rows: table and `WHERE`.
+        const bool has_any_non_finished_row_delete_ttls;
+        const bool has_any_non_finished_group_by_ttls;
+        const bool has_any_non_finished_column_ttls;
+
         const time_t part_max_ttl;
+        /// The earliest time at which a row expires for an unfinished TTL deleting rows.
+        const time_t row_delete_min_ttl;
+        /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL.
+        const time_t group_by_min_ttl;
+        /// The earliest time at which all rows have expired for an unfinished `GROUP BY` TTL (the minimum of their `max`).
+        const time_t group_by_min_of_max_ttl;
+        /// The earliest due time among the unfinished column TTLs.
+        const time_t column_min_ttl;
     };
     const std::optional<GeneralTTLInfo> general_ttl_info = std::nullopt;
 
@@ -56,6 +75,7 @@ using PartsRangeView = std::span<const PartProperties>;
 PartProperties buildPartProperties(
     const MergeTreeDataPartPtr & part,
     const StorageMetadataPtr & metadata_snapshot,
+    const StoragePolicyPtr & storage_policy,
     time_t current_time);
 
 }

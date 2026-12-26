@@ -6,24 +6,36 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <IO/ReadBufferFromString.h>
 
 #include <gtest/gtest.h>
 
-#include <unordered_map>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/scope_guard_safe.h>
+#include <thread>
 #include <vector>
 using namespace DB;
 
+namespace DB::ErrorCodes
+{
+    extern const int MEMORY_LIMIT_EXCEEDED;
+}
+
 TEST(ColumnUnique, InsertRange)
 {
-    std::unordered_map<String, size_t> ref_map;
-    auto data_type = std::make_shared<DataTypeString>();
+    UnorderedMapWithMemoryTracking<String, size_t> ref_map;
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
     auto column_string = ColumnString::create();
 
     size_t num_values = 1000000;
     size_t mod_to = 1000;
 
-    std::vector<size_t> indexes(num_values);
+    VectorWithMemoryTracking<size_t> indexes(num_values);
     for (size_t i = 0; i < num_values; ++i)
     {
         String str = toString(i % mod_to);
@@ -48,21 +60,21 @@ TEST(ColumnUnique, InsertRange)
 
     for (size_t i = 0; i < mod_to; ++i)
     {
-        ASSERT_EQ(std::to_string(i), nested->getDataAt(i + 1).toString());
+        ASSERT_EQ(std::to_string(i), nested->getDataAt(i + 1));
     }
 }
 
 TEST(ColumnUnique, InsertRangeWithOverflow)
 {
-    std::unordered_map<String, size_t> ref_map;
-    auto data_type = std::make_shared<DataTypeString>();
+    UnorderedMapWithMemoryTracking<String, size_t> ref_map;
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
     auto column_string = ColumnString::create();
 
     size_t num_values = 1000000;
     size_t mod_to = 1000;
 
-    std::vector<size_t> indexes(num_values);
+    VectorWithMemoryTracking<size_t> indexes(num_values);
     for (size_t i = 0; i < num_values; ++i)
     {
         String str = toString(i % mod_to);
@@ -93,12 +105,12 @@ TEST(ColumnUnique, InsertRangeWithOverflow)
 
     for (size_t i = 0; i < max_val; ++i)
     {
-        ASSERT_EQ(std::to_string(i), nested->getDataAt(i + 1).toString());
+        ASSERT_EQ(std::to_string(i), nested->getDataAt(i + 1));
     }
 
     for (size_t i = 0; i < mod_to - max_val; ++i)
     {
-        ASSERT_EQ(std::to_string(max_val + i), add_keys->getDataAt(i).toString());
+        ASSERT_EQ(std::to_string(max_val + i), add_keys->getDataAt(i));
     }
 }
 
@@ -117,10 +129,10 @@ void column_unique_unique_deserialize_from_arena_impl(ColumnType & column, const
         const char * pos = nullptr;
         for (size_t i = 0; i < num_values; ++i)
         {
-            auto ref = column_unique_pattern->serializeValueIntoArena(idx->getUInt(i), arena, pos);
-            const char * new_pos;
-            column_unique->uniqueDeserializeAndInsertFromArena(ref.data, new_pos);
-            ASSERT_EQ(new_pos - ref.data, ref.size) << "Deserialized data has different sizes at position " << i;
+            auto ref = column_unique_pattern->serializeValueIntoArena(idx->getUInt(i), arena, pos, nullptr);
+            ReadBufferFromString in(ref);
+            column_unique->uniqueDeserializeAndInsertFromArena(in, nullptr);
+            ASSERT_TRUE(in.eof()) << "Deserialized data has different sizes at position " << i;
 
             ASSERT_EQ(column_unique_pattern->getNestedNotNullableColumn()->getDataAt(idx->getUInt(i)),
                       column_unique->getNestedNotNullableColumn()->getDataAt(idx->getUInt(i)))
@@ -140,8 +152,8 @@ void column_unique_unique_deserialize_from_arena_impl(ColumnType & column, const
         const char * pos_lc = nullptr;
         for (size_t i = 0; i < num_values; ++i)
         {
-            auto ref_string = column.serializeValueIntoArena(i, arena_string, pos_string);
-            auto ref_lc = column_unique->serializeValueIntoArena(idx->getUInt(i), arena_lc, pos_lc);
+            auto ref_string = column.serializeValueIntoArena(i, arena_string, pos_string, nullptr);
+            auto ref_lc = column_unique->serializeValueIntoArena(idx->getUInt(i), arena_lc, pos_lc, nullptr);
             ASSERT_EQ(ref_string, ref_lc) << "Serialized data is different from pattern at position " << i;
         }
     }
@@ -149,13 +161,13 @@ void column_unique_unique_deserialize_from_arena_impl(ColumnType & column, const
 
 TEST(ColumnUnique, DeserializeFromArenaString)
 {
-    auto data_type = std::make_shared<DataTypeString>();
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_string = ColumnString::create();
 
     size_t num_values = 1000000;
     size_t mod_to = 1000;
 
-    std::vector<size_t> indexes(num_values);
+    VectorWithMemoryTracking<size_t> indexes(num_values);
     for (size_t i = 0; i < num_values; ++i)
     {
         String str = toString(i % mod_to);
@@ -167,14 +179,14 @@ TEST(ColumnUnique, DeserializeFromArenaString)
 
 TEST(ColumnUnique, DeserializeFromArenaNullableString)
 {
-    auto data_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+    auto data_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     auto column_string = ColumnString::create();
     auto null_mask = ColumnUInt8::create();
 
     size_t num_values = 1000000;
     size_t mod_to = 1000;
 
-    std::vector<size_t> indexes(num_values);
+    VectorWithMemoryTracking<size_t> indexes(num_values);
     for (size_t i = 0; i < num_values; ++i)
     {
         String str = toString(i % mod_to);
@@ -195,12 +207,12 @@ TEST(ColumnVector, CorrectnessOfReplicate)
     column->insertValue(2);
     column->insertValue(1);
 
-    const auto empty_column = column->replicate({0, 0, 0});
+    const auto empty_column = column->replicate(IColumn::Offsets{0, 0, 0});
     const auto * empty_column_ptr = typeid_cast<const ColumnUInt8 *>(empty_column.get());
     EXPECT_NE(empty_column_ptr, nullptr);
     EXPECT_EQ(empty_column_ptr->size(), 0);
 
-    const auto new_column = column->replicate({1, 1, 5});
+    const auto new_column = column->replicate(IColumn::Offsets{1, 1, 5});
     const auto * new_column_ptr = typeid_cast<const ColumnUInt8 *>(new_column.get());
     EXPECT_NE(new_column_ptr, nullptr);
     EXPECT_EQ(new_column_ptr->size(), 5);
@@ -211,3 +223,56 @@ TEST(ColumnVector, CorrectnessOfReplicate)
         ++it;
     }
 }
+
+/// Sanitizers replace `operator new`, so its allocations are not tracked and cannot hit the memory limit.
+#if !defined(SANITIZER)
+TEST(ColumnUnique, NullableViewIsRestoredWhenItsReconstructionHitsMemoryLimit)
+{
+    auto data_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+    auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
+    column_unique->uniqueInsert(Field(String("a")));
+    const size_t size = column_unique->size();
+
+    /// Run under the memory limit in a separate thread without a `ThreadStatus`, so that every allocation
+    /// goes straight to `total_memory_tracker`. In a thread with a `ThreadStatus` (e.g. after another test
+    /// called `MainThreadStatus::getInstance`) small allocations are deferred as untracked memory and do not
+    /// hit the limit, so the test would depend on the order in which the tests run.
+    int error_code = 0;
+    std::thread thread([&]
+    {
+        ASSERT_FALSE(CurrentThread::isInitialized());
+        const Int64 prev_hard_limit = total_memory_tracker.getHardLimit();
+        SCOPE_EXIT_SAFE(total_memory_tracker.setHardLimit(prev_hard_limit));
+        /// Let `operator new` refuse allocations of any size, as with a small
+        /// `min_allocation_size_to_throw_on_memory_limit` server setting.
+        const UInt64 prev_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+        SCOPE_EXIT_SAFE(CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(prev_min_allocation_size_to_throw));
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+
+        /// The callback itself succeeds, but every allocation after it fails, so the
+        /// re-creation of the nullable view after the callback hits the memory limit.
+        /// The exception must propagate instead of calling `std::terminate`.
+        try
+        {
+            column_unique->forEachMutableSubcolumn([](IColumn::WrappedPtr &)
+            {
+                total_memory_tracker.setHardLimit(total_memory_tracker.get());
+            });
+        }
+        catch (const Exception & e)
+        {
+            error_code = e.code();
+        }
+    });
+    thread.join();
+    ASSERT_EQ(error_code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    /// The nullable view and `reverse_index` must be valid after the exception.
+    ASSERT_NE(column_unique->getNestedColumn(), nullptr);
+    ASSERT_EQ(column_unique->getNestedColumn()->size(), size);
+    ASSERT_TRUE(column_unique->getNestedColumn()->isNullAt(column_unique->getNullValueIndex()));
+    ASSERT_EQ(column_unique->uniqueInsert(Field(String("a"))), size - 1);
+    ASSERT_EQ(column_unique->uniqueInsert(Field(String("b"))), size);
+    ASSERT_EQ(column_unique->getNestedColumn()->size(), size + 1);
+}
+#endif

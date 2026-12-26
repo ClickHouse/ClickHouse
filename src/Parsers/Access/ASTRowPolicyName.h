@@ -3,6 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/RowPolicyDefs.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -18,7 +19,7 @@ public:
     String toString() const { return full_name.toString(); }
 
     String getID(char) const override { return "RowPolicyName"; }
-    ASTPtr clone() const override { return std::make_shared<ASTRowPolicyName>(*this); }
+    ASTPtr clone() const override { return make_intrusive<ASTRowPolicyName>(*this); }
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTRowPolicyName>(clone()); }
 
     void replaceEmptyDatabase(const String & current_database);
@@ -38,11 +39,11 @@ protected:
 class ASTRowPolicyNames : public IAST, public ASTQueryWithOnCluster
 {
 public:
-    std::vector<RowPolicyName> full_names;
+    VectorWithMemoryTracking<RowPolicyName> full_names;
     Strings toStrings() const;
 
     String getID(char) const override { return "RowPolicyNames"; }
-    ASTPtr clone() const override { return std::make_shared<ASTRowPolicyNames>(*this); }
+    ASTPtr clone() const override { return make_intrusive<ASTRowPolicyNames>(*this); }
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTRowPolicyNames>(clone()); }
 
     void replaceEmptyDatabase(const String & current_database);

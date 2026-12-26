@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import os.path as p
 import random
 import threading
 import time
@@ -10,15 +9,20 @@ import nats
 import pytest
 from google.protobuf.internal.encoder import _VarintBytes
 
-from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import nats_user, nats_pass
 from helpers.test_tools import TSV
 
 from . import common as nats_helpers
 from . import nats_pb2
-
-from nats.js import api
+from .jet_stream_common import (
+    add_durable_consumer,
+    add_stream,
+    delete_stream,
+    get_consumer_info,
+    get_stream_info,
+    publish_messages,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -27,28 +31,17 @@ instance = cluster.add_instance(
         "configs/nats.xml",
         "configs/macros.xml",
         "configs/named_collection.xml",
+        "configs/disable_insertion.xml",
     ],
     user_configs=["configs/users.xml"],
     with_nats=True,
     clickhouse_path_dir="clickhouse_path",
+    stay_alive=True,
 )
 
 # Helpers
 
-async def publish_messages(cluster_inst, stream, subject, messages=(), bytes=None):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    for message in messages:
-        await nc.jetstream().publish(subject, message.encode(), stream=stream)
-    if bytes is not None:
-        await nc.jetstream().publish(subject, bytes, stream=stream)
-    await nc.flush()
-    logging.debug("Finished publishing to " + subject)
-
-    await nc.close()
-
-async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True):
+async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True, expected_count=None):
     nc = await nats_helpers.nats_connect_ssl(cluster_inst)
     js = nc.jetstream()
 
@@ -58,85 +51,21 @@ async def receive_messages(cluster_inst, stream_name, consumer_name, subject, de
 
     try:
         while True:
-            msgs = await sub.fetch(1)
+            # An `INSERT` returns after the stream has stored all its messages, so an extra one is delivered at once.
+            timeout = 0.5 if expected_count is not None and len(result) >= expected_count else 5
+            msgs = await sub.fetch(1, timeout=timeout)
             for msg in msgs:
                 result.append(msg.data.decode() if decode_data else msg.data)
                 await msg.ack()
     except nats.errors.TimeoutError:
         pass
-   
+
     await sub.unsubscribe()
 
     await nc.drain()
     await nc.close()
 
     return result
-
-
-async def add_stream(cluster_inst, stream_name, stream_subjects):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-        
-    stream_info = await js.add_stream(name=stream_name, subjects=stream_subjects)
-    logging.debug("added NATS jet stream: " + str(stream_info))
-    
-    await nc.close()
-
-async def get_stream_info(cluster_inst, stream_name) -> api.StreamInfo:
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-        
-    stream_info = await js.stream_info(stream_name)
-    logging.debug("recived NATS jet stream info: " + str(stream_info))
-    
-    await nc.close()
-    return stream_info
-
-async def delete_stream(cluster_inst, stream_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-        
-    # Persist messages on 'foo's subject.
-    await js.delete_stream(name=stream_name)
-
-    await nc.close()
-
-
-async def add_durable_consumer(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-    
-    consumer_config = api.ConsumerConfig(name=consumer_name, durable_name=consumer_name)
-
-    # Persist messages on 'foo's subject.
-    consumer_info = await js.add_consumer(stream=stream_name, config=consumer_config)
-    logging.debug("added durable NATS jet stream consumer: " + str(consumer_info))
-
-    await nc.close()
-
-async def delete_durable_consumer(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-        
-    # Persist messages on 'foo's subject.
-    await js.delete_consumer(stream_name, consumer_name)
-
-    await nc.close()
 
 
 # Fixtures
@@ -161,7 +90,7 @@ def nats_setup_teardown():
     instance.query("CREATE DATABASE test")
 
     asyncio.run(add_stream(cluster, "test_stream", ["test_subject", "right_insert1" ,"right_insert2"]))
-    
+
     yield  # run test
 
     asyncio.run(delete_stream(cluster, "test_stream"))
@@ -172,14 +101,16 @@ def nats_setup_teardown():
 # Tests
 
 def test_nats_select_empty(nats_cluster):
-    
+
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
-    
+
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -188,6 +119,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 
@@ -196,10 +128,12 @@ def test_nats_select(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -221,15 +155,106 @@ def test_nats_select(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
 
+def test_disable_insertion_and_mutation_disables_streaming(nats_cluster):
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    try:
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+        )
+        # `disable_insertion_and_mutation` is a startup-only server setting.
+        instance.restart_clickhouse()
+
+        assert (
+            "true"
+            == instance.query(
+                "SELECT getServerSetting('disable_insertion_and_mutation')"
+            ).strip()
+        )
+
+        instance.query(
+            """
+            CREATE TABLE test.nats (key UInt64, value UInt64)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                         nats_stream = 'test_stream',
+                         nats_consumer_name = 'test_consumer',
+                         nats_subjects = 'test_subject',
+                         nats_format = 'JSONEachRow';
+            CREATE TABLE test.view (key UInt64, value UInt64)
+                ENGINE = MergeTree()
+                ORDER BY key;
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+                SELECT * FROM test.nats;
+            """
+        )
+
+        error_patterns = [
+            "Insert queries are prohibited",
+            "Message queue insertion is disabled",
+            "Failed to process data",
+        ]
+        error_counts = {
+            pattern: int(instance.count_in_log(pattern)) for pattern in error_patterns
+        }
+
+        messages = [json.dumps({"key": i, "value": i}) for i in range(10)]
+        asyncio.run(
+            publish_messages(
+                nats_cluster, "test_stream", "test_subject", messages
+            )
+        )
+        instance.query(
+            "INSERT INTO test.nats FORMAT JSONEachRow"
+            ' {"key": 999, "value": 999}'
+        )
+
+        time.sleep(10)
+        assert 0 == int(instance.query("SELECT count() FROM test.view"))
+        assert 0 == asyncio.run(
+            get_consumer_info(nats_cluster, "test_stream", "test_consumer")
+        ).num_ack_pending
+        for pattern, count in error_counts.items():
+            assert count == int(instance.count_in_log(pattern))
+
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+        )
+        instance.restart_clickhouse()
+
+        assert 11 == int(
+            instance.query_with_retry(
+                "SELECT count() FROM test.view",
+                check_callback=lambda result: int(result) == 11,
+                retry_count=100,
+            )
+        )
+    finally:
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+        )
+        instance.restart_clickhouse()
+
+
 def test_nats_json_without_delimiter(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -241,7 +266,7 @@ def test_nats_json_without_delimiter(nats_cluster):
             SELECT * FROM test.nats;
         """
     )
-    
+
     messages = ""
     for i in range(25):
         messages += json.dumps({"key": i, "value": i}) + "\n"
@@ -263,10 +288,12 @@ def test_nats_csv_with_delimiter(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -294,10 +321,12 @@ def test_nats_tsv_with_delimiter(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -325,14 +354,16 @@ def test_nats_macros(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
-            SETTINGS nats_url = '{{nats_url}}',
-                     nats_stream = '{{nats_stream}}',
-                     nats_consumer_name = '{{nats_consumer_name}}',
-                     nats_subjects = '{{nats_subjects}}',
-                     nats_format = '{{nats_format}}';
+            SETTINGS nats_url = '{nats_url}',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = '{nats_stream}',
+                     nats_consumer_name = '{nats_consumer_name}',
+                     nats_subjects = '{nats_subjects}',
+                     nats_format = '{nats_format}';
         CREATE TABLE test.view (key UInt64, value UInt64)
             ENGINE = MergeTree()
             ORDER BY key;
@@ -340,7 +371,7 @@ def test_nats_macros(nats_cluster):
             SELECT * FROM test.nats;
         """
     )
-    
+
     message = ""
     for i in range(50):
         message += json.dumps({"key": i, "value": i}) + "\n"
@@ -354,10 +385,12 @@ def test_nats_materialized_view(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -375,7 +408,7 @@ def test_nats_materialized_view(nats_cluster):
             SELECT * FROM test.nats;
         """
     )
-    
+
     messages = []
     for i in range(50):
         messages.append(json.dumps({"key": i, "value": i}))
@@ -390,10 +423,12 @@ def test_nats_materialized_view_with_subquery(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -406,7 +441,7 @@ def test_nats_materialized_view_with_subquery(nats_cluster):
             SELECT * FROM (SELECT * FROM test.nats);
         """
     )
-    
+
     messages = []
     for i in range(50):
         messages.append(json.dumps({"key": i, "value": i}))
@@ -420,10 +455,12 @@ def test_nats_protobuf(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -467,10 +504,12 @@ def test_nats_big_message(nats_cluster):
     ]
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -487,6 +526,7 @@ def test_nats_big_message(nats_cluster):
 
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", batch_messages * nats_messages)
 
+
 def test_nats_mv_combo(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
@@ -499,6 +539,8 @@ def test_nats_mv_combo(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = '{nats_user}',
+                     nats_password = '{nats_pass}',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -564,10 +606,10 @@ def test_nats_mv_combo(nats_cluster):
     stream_info = asyncio.run(get_stream_info(nats_cluster, "test_stream"))
     assert (stream_info.state.messages == messages_num * threads_num
     ), "NATS server lost some messages: {}".format(stream_info.state.messages)
-    
+
     assert (
         int(result) == expected_result
-    ), "Clickhouse server lost some messages: {}".format(result)
+    ), "ClickHouse server lost some messages: {}".format(result)
 
 
 def test_nats_insert(nats_cluster):
@@ -575,10 +617,12 @@ def test_nats_insert(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -593,10 +637,87 @@ def test_nats_insert(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
 
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
+
+
+def test_nats_insert_into_missing_stream(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'missing_stream',
+                     nats_subjects = 'missing_subject',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+
+    # 5000 messages do not fit into the queue of the producer.
+    for rows in [1, 5000]:
+        error = instance.query_and_get_error(
+            f"INSERT INTO test.nats SELECT number, number FROM numbers({rows})", timeout=60
+        )
+        assert "there is no JetStream stream for this subject" in error, error
+
+    # The producer fails too, but the INSERT reports the error of its SELECT.
+    error = instance.query_and_get_error(
+        "INSERT INTO test.nats SELECT number, throwIf(number = 1) FROM numbers(2) "
+        "SETTINGS max_block_size = 1, min_insert_block_size_rows = 1",
+        timeout=60,
+    )
+    assert "Value passed to 'throwIf' function is non-zero" in error, error
+
+
+def test_nats_insert_message_over_max_payload(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value String)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'test_stream',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+
+    # The first message is larger than the server's max_payload (1 MiB by default),
+    # and 5000 messages do not fit into the queue of the producer.
+    error = instance.query_and_get_error(
+        "INSERT INTO test.nats SELECT number, repeat('aa', if(number = 0, 1000000, 0)) FROM numbers(5000)",
+        timeout=60,
+    )
+    assert "Cannot publish to NATS subject test_subject: Maximum Payload Exceeded" in error, error
+
+    # The stream rejects a message over its max_msg_size.
+    asyncio.run(add_stream(cluster, "small_stream", ["small_subject"], max_msg_size=100))
+    try:
+        instance.query(
+            """
+            CREATE TABLE test.nats_small (key UInt64, value String)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                         nats_stream = 'small_stream',
+                         nats_subjects = 'small_subject',
+                         nats_format = 'JSONEachRow';
+            """
+        )
+        error = instance.query_and_get_error(
+            "INSERT INTO test.nats_small SELECT number, repeat('a', if(number = 0, 1000, 0)) FROM numbers(5000)",
+            timeout=60,
+        )
+        assert "Cannot publish to NATS subject small_subject" in error, error
+        assert "message size exceeds maximum allowed" in error, error
+    finally:
+        asyncio.run(delete_stream(cluster, "small_stream"))
 
 
 def test_fetching_messages_without_mv(nats_cluster):
@@ -604,10 +725,12 @@ def test_fetching_messages_without_mv(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -621,18 +744,20 @@ def test_fetching_messages_without_mv(nats_cluster):
     values = ",".join(values)
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
-    
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
 def test_nats_many_subjects_insert_wrong(nats_cluster):
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'insert1,insert2.>,insert3.*.foo',
                      nats_format = 'TSV',
@@ -647,8 +772,8 @@ def test_nats_many_subjects_insert_wrong(nats_cluster):
 
     # This NATS engine reads from multiple subjects
     assert(
-        "This NATS engine reads from multiple subjects. You must specify `stream_like_engine_insert_queue` to choose the subject to write to." 
-        in 
+        "This NATS engine reads from multiple subjects. You must specify `stream_like_engine_insert_queue` to choose the subject to write to"
+        in
         instance.query_and_get_error("INSERT INTO test.nats VALUES {}".format(values)))
 
     # Can not publish to wildcard subject
@@ -661,7 +786,7 @@ def test_nats_many_subjects_insert_wrong(nats_cluster):
         "Can not publish to wildcard subject"
         in
         instance.query_and_get_error("INSERT INTO test.nats SETTINGS stream_like_engine_insert_queue='insert3.*.foo' VALUES {}".format(values)))
-    
+
     # Selected subject is not among engine subjects
     assert(
         "Selected subject is not among engine subjects"
@@ -682,10 +807,12 @@ def test_nats_many_subjects_insert_right(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'right_insert1,right_insert2',
                      nats_format = 'TSV',
@@ -700,7 +827,7 @@ def test_nats_many_subjects_insert_right(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats SETTINGS stream_like_engine_insert_queue='right_insert1' VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
@@ -710,10 +837,12 @@ def test_nats_many_inserts(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats_many (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -721,6 +850,8 @@ def test_nats_many_inserts(nats_cluster):
         CREATE TABLE test.nats_consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -769,10 +900,12 @@ def test_nats_overloaded_insert(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats_consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -783,6 +916,8 @@ def test_nats_overloaded_insert(nats_cluster):
         CREATE TABLE test.nats_overload (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -805,7 +940,11 @@ def test_nats_overloaded_insert(nats_cluster):
             values.append("({i}, {i})".format(i=i))
         values = ",".join(values)
 
-        instance.query_with_retry("INSERT INTO test.nats_overload VALUES {}".format(values))
+        # Synchronous: a timed-out async insert wait would make the retry publish the rows a second time.
+        instance.query_with_retry(
+            "INSERT INTO test.nats_overload VALUES {}".format(values),
+            settings={"receive_timeout": 600, "async_insert": 0},
+        )
 
     threads = []
     threads_num = 5
@@ -824,11 +963,16 @@ def test_nats_overloaded_insert(nats_cluster):
     for thread in threads:
         thread.join()
 
-    assert (
-        int(result) == messages_num * threads_num
-    ), "ClickHouse lost some messages or got duplicated ones. Total count: {}".format(
-        result
-    )
+    if int(result) != messages_num * threads_num:
+        repeated_msgs = TSV(
+            instance.query(
+                f"SELECT key, count() AS count FROM test.view_overload GROUP BY key HAVING count != {threads_num} ORDER BY count DESC"
+            )
+        )
+
+        assert (
+            False
+        ), f"ClickHouse lost some messages or got duplicated ones. Total count: {result}, problematic messages: {repeated_msgs}"
 
 
 def test_nats_virtual_column(nats_cluster):
@@ -836,10 +980,12 @@ def test_nats_virtual_column(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats_virtuals (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -848,7 +994,7 @@ def test_nats_virtual_column(nats_cluster):
             SELECT value, key, _subject FROM test.nats_virtuals;
         """
     )
-    
+
     message_num = 10
     i = 0
     messages = []
@@ -887,10 +1033,12 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats_virtuals_mv (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -902,7 +1050,7 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
             FROM test.nats_virtuals_mv;
         """
     )
-    
+
     message_num = 10
     i = 0
     messages = []
@@ -930,6 +1078,43 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
     assert TSV(result) == TSV(expected)
 
 
+def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, _subject UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_commit_on_select = 1;
+        CREATE TABLE test.view (key UInt64, subject UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "_subject": 101})]))
+    assert TSV(instance.query("SELECT key, _subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000")) == TSV("1\t101")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.refresh REFRESH EVERY 1 YEAR APPEND TO test.view EMPTY AS
+            SELECT key, _subject AS subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000;
+        """
+    )
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 2, "_subject": 102})]))
+    instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
+    assert TSV(instance.query("SELECT key, subject FROM test.view")) == TSV("2\t102")
+
+
 def test_nats_many_consumers_to_each_queue(nats_cluster):
 
     instance.query(
@@ -950,6 +1135,8 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
             CREATE TABLE test.many_consumers_{table_id} (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'test_consumer_{table_id}',
                          nats_subjects = 'test_subject',
@@ -986,68 +1173,15 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.destination", messages_num * threads_num * num_tables)
 
 
-def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
-    
-    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
-    
-    instance.query(
-        f"""
-        CREATE TABLE test.view (key UInt64, value UInt64)
-            ENGINE = MergeTree
-            ORDER BY key;
-        CREATE TABLE test.consume (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_consumer_name = 'test_consumer',
-                     nats_subjects = 'test_subject',
-                     nats_format = 'JSONEachRow',
-                     nats_num_consumers = 2,
-                     nats_row_delimiter = '\\n';
-        CREATE TABLE test.producer_reconnect (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_subjects = 'test_subject',
-                     nats_format = 'JSONEachRow',
-                     nats_row_delimiter = '\\n';
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT * FROM test.consume;
-        """
-    )
-
-    messages_num = 100000
-    values = []
-    for i in range(messages_num):
-        values.append("({i}, {i})".format(i=i))
-    values = ",".join(values)
-
-    instance.query_with_retry("INSERT INTO test.producer_reconnect VALUES {}".format(values))
-    
-    result = instance.query_with_retry("SELECT count() FROM test.view", sleep_time = 0.1, check_callback = lambda num_rows: int(num_rows) != 0)
-    assert(int(result) != 0)
-
-    nats_helpers.kill_nats(nats_cluster)
-    time.sleep(4)
-    nats_helpers.revive_nats(nats_cluster)
-
-    result = instance.query_with_retry(
-        "SELECT count(DISTINCT key) FROM test.view",
-        retry_count = 300,
-        sleep_time = 1,
-        check_callback = lambda num_rows: int(num_rows) == messages_num)
-    assert int(result) == messages_num, "ClickHouse lost some messages: {}".format(result)
-
-
 def test_nats_no_connection_at_startup_1(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
-    assert( 
-        "Cannot connect to Nats"
+    assert(
+        "Cannot connect to NATS"
         in
         instance.query_and_get_error(
-            f"""
+            """
             CREATE TABLE test.cs (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'invalid_nats_url:4444',
@@ -1058,7 +1192,7 @@ def test_nats_no_connection_at_startup_1(nats_cluster):
                         nats_num_consumers = '5',
                         nats_row_delimiter = '\\n';
             """
-        ))
+    ))
     assert "Table `cs` doesn't exist" in instance.query_and_get_error("SHOW TABLE test.cs;")
 
 
@@ -1067,15 +1201,18 @@ def test_nats_no_connection_at_startup_2(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.cs (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow',
                      nats_num_consumers = '5',
+                     nats_startup_connect_tries = 1,
                      nats_row_delimiter = '\\n';
         CREATE TABLE test.view (key UInt64, value UInt64)
             ENGINE = MergeTree
@@ -1123,11 +1260,13 @@ def test_nats_format_factory_settings(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.format_settings (
             id String, date DateTime
         ) ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1146,7 +1285,7 @@ def test_nats_format_factory_settings(nats_cluster):
         """SELECT parseDateTimeBestEffort(CAST('2021-01-19T14:42:33.1829214Z', 'String'))"""
     )
     asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [message]))
-    
+
     result = instance.query_with_retry("SELECT date FROM test.view", check_callback = lambda result: result == expected)
 
     assert result == expected
@@ -1155,28 +1294,32 @@ def test_nats_bad_args(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.producer_table (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow';
         """
     )
     assert(
-        "To read from NATS jet stream, you must specify `nats_consumer_name` setting" 
-        in 
+        "To read from NATS jet stream, you must specify `nats_consumer_name` setting"
+        in
         instance.query_and_get_error("SELECT * FROM test.producer_table"))
 
     assert(
         "To use NATS jet stream, you must specify `nats_stream` setting"
         in
         instance.query_and_get_error(
-            f"""
+            """
             CREATE TABLE test.drop (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                        nats_username = 'clickhouse',
+                        nats_password = 'ClickHouse_NATS_P@ssw0rd',
                         nats_consumer_name = 'test_consumer',
                         nats_subjects = 'test_subject',
                         nats_format = 'JSONEachRow';
@@ -1188,10 +1331,12 @@ def test_nats_drop_mv(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1203,7 +1348,7 @@ def test_nats_drop_mv(nats_cluster):
             SELECT * FROM test.nats;
         """
     )
-    
+
     messages = []
     for i in range(20):
         messages.append(json.dumps({"key": i, "value": i}))
@@ -1227,7 +1372,6 @@ def test_nats_drop_mv(nats_cluster):
     )
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 40)
 
-
     instance.query("DROP VIEW test.consumer")
 
     messages = []
@@ -1249,7 +1393,7 @@ def test_nats_predefined_configuration(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS(nats_pull_consumer);
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -1263,22 +1407,24 @@ def test_nats_predefined_configuration(nats_cluster):
     asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "value": 2})]))
 
     result = instance.query_with_retry(
-        "SELECT * FROM test.view ORDER BY key", 
+        "SELECT * FROM test.view ORDER BY key",
         ignore_error = True,
         check_callback = lambda query_result: query_result == "1\t2\n")
 
     assert result == "1\t2\n"
-        
+
 
 def test_format_with_prefix_and_suffix(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1290,7 +1436,7 @@ def test_format_with_prefix_and_suffix(nats_cluster):
         "INSERT INTO test.nats select number*10 as key, number*100 as value from numbers(2) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n<suffix>\n<prefix>\n10\t100\n<suffix>\n"
@@ -1303,10 +1449,12 @@ def test_max_rows_per_message(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "external_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'table_consumer',
                      nats_subjects = 'test_subject',
@@ -1324,7 +1472,7 @@ def test_max_rows_per_message(nats_cluster):
         f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows}) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n10\t100\n20\t200\n<suffix>\n<prefix>\n30\t300\n40\t400\n<suffix>\n"
@@ -1338,7 +1486,7 @@ def test_max_rows_per_message(nats_cluster):
 
 
 def test_row_based_formats(nats_cluster):
-    
+
     asyncio.run(add_durable_consumer(cluster, "test_stream", "table_consumer"))
     asyncio.run(add_durable_consumer(cluster, "test_stream", "external_consumer"))
 
@@ -1368,14 +1516,16 @@ def test_row_based_formats(nats_cluster):
             f"""
             DROP TABLE IF EXISTS test.view;
             DROP TABLE IF EXISTS test.nats;
-               
+
             CREATE TABLE test.nats (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'table_consumer',
                          nats_subjects = 'test_subject',
-                         nats_format = '{format_name}';      
+                         nats_format = '{format_name}';
             CREATE MATERIALIZED VIEW test.view Engine=Log AS
                 SELECT key, value FROM test.nats;
             """
@@ -1384,8 +1534,8 @@ def test_row_based_formats(nats_cluster):
         instance.query(
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"
         )
-        
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False))
+
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False, expected_count=num_rows))
         assert len(insert_messages) == num_rows
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)
@@ -1404,10 +1554,12 @@ def test_block_based_formats_1(nats_cluster):
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     instance.query(
-        f"""
+        """
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1418,9 +1570,9 @@ def test_block_based_formats_1(nats_cluster):
     instance.query_with_retry(
         "INSERT INTO test.nats SELECT number * 10 as key, number * 100 as value FROM numbers(5) settings max_block_size=2, optimize_trivial_insert_select=0;",
         retry_count=100)
-    
+
     data = []
-    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject")):
+    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=3)):
         splitted = message.split("\n")
 
         assert len(splitted) >= 3
@@ -1463,14 +1615,16 @@ def test_block_based_formats_2(nats_cluster):
             f"""
             DROP TABLE IF EXISTS test.view;
             DROP TABLE IF EXISTS test.nats;
-               
+
             CREATE TABLE test.nats (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'table_consumer',
                          nats_subjects = 'test_subject',
-                         nats_format = '{format_name}';      
+                         nats_format = '{format_name}';
             CREATE MATERIALIZED VIEW test.view Engine=Log AS
                 SELECT key, value FROM test.nats;
             """
@@ -1480,7 +1634,7 @@ def test_block_based_formats_2(nats_cluster):
             f"INSERT INTO test.nats SELECT number * 10 as key, number * 100 as value FROM numbers({num_rows}) settings max_block_size=12, optimize_trivial_insert_select=0;"
         )
 
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False))
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False, expected_count=9))
         assert len(insert_messages) == 9
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)

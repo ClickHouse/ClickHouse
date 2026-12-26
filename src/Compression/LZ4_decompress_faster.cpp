@@ -1,34 +1,11 @@
 #include <Compression/LZ4_decompress_faster.h>
 
-#include <cstring>
-#include <iostream>
-#include <Core/Defines.h>
+#include <base/defines.h>
 #include <base/types.h>
 #include <base/unaligned.h>
-#include <Common/Stopwatch.h>
-#include <Common/TargetSpecific.h>
 
-#ifdef __SSE2__
-#include <emmintrin.h>
-#endif
+#include <cstring>
 
-#ifdef __SSSE3__
-#include <tmmintrin.h>
-#endif
-
-#if USE_MULTITARGET_CODE
-#include <immintrin.h>
-#endif
-
-#ifdef __aarch64__
-#include <arm_neon.h>
-#endif
-
-static inline UInt16 LZ4_readLE16(const void* mem_ptr)
-{
-        const UInt8* p = reinterpret_cast<const UInt8*>(mem_ptr);
-        return static_cast<UInt16>(p[0]) + (p[1] << 8);
-}
 
 namespace LZ4
 {
@@ -36,732 +13,391 @@ namespace LZ4
 namespace
 {
 
-template <size_t N> [[maybe_unused]] void copy(UInt8 * dst, const UInt8 * src);
-template <size_t N> [[maybe_unused]] void wildCopy(UInt8 * dst, const UInt8 * src, UInt8 * dst_end);
-template <size_t N, bool USE_SHUFFLE> [[maybe_unused]] void copyOverlap(UInt8 * op, const UInt8 *& match, size_t offset);
-
-
-inline void copy8(UInt8 * dst, const UInt8 * src)
-{
-    memcpy(dst, src, 8);
-}
-
-inline void wildCopy8(UInt8 * dst, const UInt8 * src, const UInt8 * dst_end)
-{
-    /// Unrolling with clang is doing >10% performance degrade.
-    #pragma nounroll
-    do
-    {
-        copy8(dst, src);
-        dst += 8;
-        src += 8;
-    } while (dst < dst_end);
-}
-
-inline void copyOverlap8(UInt8 * op, const UInt8 *& match, size_t offset)
-{
-    /// 4 % n.
-    /// Or if 4 % n is zero, we use n.
-    /// It gives equivalent result, but is better CPU friendly for unknown reason.
-    static constexpr int shift1[] = { 0, 1, 2, 1, 4, 4, 4, 4 };
-
-    /// 8 % n - 4 % n
-    static constexpr int shift2[] = { 0, 0, 0, 1, 0, -1, -2, -3 };
-
-    op[0] = match[0];
-    op[1] = match[1];
-    op[2] = match[2];
-    op[3] = match[3];
-
-    match += shift1[offset];
-    memcpy(op + 4, match, 4);
-    match += shift2[offset];
-}
-
-
-#if defined(__x86_64__) || defined(__PPC__) || defined(__s390x__) || defined(__riscv) || defined(__loongarch64)
-
-/** We use 'xmm' (128bit SSE) registers here to shuffle 16 bytes.
+/** The format of a block is a list of sequences. A sequence is:
+  * - a token: the number of literals in the high 4 bits, the length of the match minus 4 in the low 4 bits;
+  * - if the number of literals is 15: more bytes of it, every one is added, the last one is not 255;
+  * - the literals;
+  * - the offset of the match, 2 bytes, little endian: the match is a copy of the bytes that are
+  *   `offset` bytes before the current end of the output; it can overlap its own result;
+  * - if the length in the token is 15: more bytes of it, in the same way.
+  * The last sequence ends after its literals.
   *
-  * It is possible to use 'mm' (64bit MMX) registers to shuffle just 8 bytes as we need.
+  * What the decoder is built around (the choices were made by measurements on Graviton 4, the numbers are cycles there;
+  * for a Xeon 8488C see the end of this comment):
   *
-  * There is corresponding version of 'pshufb' instruction that operates on 'mm' registers,
-  *  (it operates on MMX registers although it is available in SSSE3)
-  *  and compiler library has the corresponding intrinsic: '_mm_shuffle_pi8'.
+  * 1. The time of a short sequence is the time from one token to the next one: the load of the token (4),
+  *    the shift for the number of literals (1), the address of the next token (1 or more).
+  *    Nothing else has to wait, so everything else is done in parallel. So the address of the next token
+  *    is formed by its load, from a base that is ready in advance (see `loadNextToken`): 5 cycles instead of 6 to 8.
   *
-  * It can be done like this:
+  * 2. A branch that is taken in 5 to 20% of the sequences without a pattern costs more than the code under it.
+  *    So there is no branch on `offset < 16`: the first 16 bytes of every match go through a byte shuffle,
+  *    that is the identity for the offsets from 16. And the branches on the lengths are only for what
+  *    the format itself makes different: 15 in the token.
   *
-  *  unalignedStore(op, _mm_shuffle_pi8(
-  *      unalignedLoad<__m64>(match),
-  *      unalignedLoad<__m64>(masks + 8 * offset)));
+  * 3. The copies are in pieces of 16 bytes, and a short match is one piece of 16 bytes. A load that takes
+  *    a part of its bytes from a store that is not yet in the cache waits for the store (about 10 cycles),
+  *    and the stores of the previous sequences are still on the way. The more of the pieces that are loaded
+  *    and stored without a need, and the wider they are, the more often it happens.
   *
-  * This is perfectly correct and this code have the same or even better performance.
+  * 4. A long match with an offset less than 32 is the repetition of a short period. It is written
+  *    from registers, without loads: a load of what was just stored would wait for the store every time.
   *
-  * But if we write code this way, it will lead to
-  *  extremely weird and extremely non obvious
-  *  effects in completely unrelated parts of code.
-  *
-  * Because using MMX registers alters the mode of operation of x87 FPU,
-  *  and then operations with FPU become broken.
-  *
-  * Example 1.
-  * Compile this code without optimizations:
-  *
-    #include <vector>
-    #include <unordered_set>
-    #include <iostream>
-    #include <tmmintrin.h>
-
-    int main(int, char **)
-    {
-        [[maybe_unused]] __m64 shuffled = _mm_shuffle_pi8(__m64{}, __m64{});
-
-        std::vector<int> vec;
-        std::unordered_set<int> set(vec.begin(), vec.end());
-
-        std::cerr << set.size() << "\n";
-        return 0;
-    }
-
-    $ g++ -g -O0 -mssse3 -std=c++17 mmx_bug1.cpp && ./a.out
-    terminate called after throwing an instance of 'std::bad_alloc'
-    what():  std::bad_alloc
-
-    Also reproduced with clang. But only with libstdc++, not with libc++.
-
-  * Example 2.
-
-    #include <math.h>
-    #include <iostream>
-    #include <tmmintrin.h>
-
-    int main(int, char **)
-    {
-        double max_fill = 1;
-
-        std::cerr << (long double)max_fill << "\n";
-        [[maybe_unused]] __m64 shuffled = _mm_shuffle_pi8(__m64{}, __m64{});
-        std::cerr << (long double)max_fill << "\n";
-
-        return 0;
-    }
-
-    $ g++ -g -O0 -mssse3 -std=c++17 mmx_bug2.cpp && ./a.out
-    1
-    -nan
-
-  * Explanation:
-  *
-  * https://stackoverflow.com/questions/33692969/assembler-mmx-errors
-  * https://software.intel.com/en-us/node/524274
-  *
-  * Actually it's possible to use 'emms' instruction after decompression routine.
-  * But it's more easy to just use 'xmm' registers and avoid using 'mm' registers.
+  * There is one implementation for all data: it was faster than every one of the three variants
+  * that were here before (and that were chosen by measurements at run time) on every data set it was compared on.
+  * On the blocks made by the lz4 library from five tables (hits, amazon_reviews, ontime, noaa, bluesky) it takes
+  * 1.23 to 2.0 times less cycles than they did on Graviton 4, 1.4 to 1.9 times less on a Xeon 8488C,
+  * and 1.4 to 1.7 times less time on an EPYC 7R13 (against their best time over all the runs: the choice
+  * at run time did not always end on the same variant, and on one of the tables the time differed by 40%).
+  * Two of the choices were measured on x86-64 as well: with a branch instead of the byte shuffle (2) the decoder
+  * takes 9% more time on these blocks on the Xeon and 4% more on the EPYC, and without the base that is ready
+  * in advance (1), 1% more on the Xeon and 7% more on the EPYC.
   */
-inline void copyOverlap8Shuffle(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
 
-    static constexpr UInt8 __attribute__((__aligned__(8))) masks[] =
-    {
-        0, 1, 2, 2, 4, 3, 2, 1, /* offset = 0, not used as mask, but for shift amount instead */
-        0, 0, 0, 0, 0, 0, 0, 0, /* offset = 1 */
-        0, 1, 0, 1, 0, 1, 0, 1,
-        0, 1, 2, 0, 1, 2, 0, 1,
-        0, 1, 2, 3, 0, 1, 2, 3,
-        0, 1, 2, 3, 4, 0, 1, 2,
-        0, 1, 2, 3, 4, 5, 0, 1,
-        0, 1, 2, 3, 4, 5, 6, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, /* this row is not used: padding to allow read 16 bytes starting at previous row */
-    };
-
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(op),
-        _mm_shuffle_epi8(
-            _mm_loadu_si128(reinterpret_cast<const __m128i *>(match)),
-            _mm_loadu_si128(reinterpret_cast<const __m128i *>(masks + 8 * offset))));
-
-    match += masks[offset];
-
+/// The target has an instruction for a shuffle of 16 bytes by a mask from a register (`tbl` of NEON, `pshufb` of SSSE3).
+/// Otherwise the shuffle is compiled to a code that moves byte after byte,
+/// and it is used only for the matches with `offset < 16`, under a branch.
+#if defined(__aarch64__) || defined(__SSSE3__)
+constexpr bool has_byte_shuffle = true;
 #else
-    copyOverlap8(op, match, offset);
-#endif
-}
-
+constexpr bool has_byte_shuffle = false;
 #endif
 
+/// The number of bytes of a long run of literals or of a long match that are copied before the check of the length.
+/// With 32 instead, the data with many long matches was 4% slower.
+constexpr size_t LONG_COPY_WITHOUT_CHECK = 64;
 
-#ifdef __aarch64__
-
-inline void copyOverlap8Shuffle(UInt8 * op, const UInt8 *& match, const size_t offset)
+/// For a match with `offset < 16`, the bytes of the match are the `offset` bytes before it, repeated.
+/// `masks[offset]` makes the first 16 bytes of the match out of the 16 bytes at its source
+/// (of which only the first `offset` are meaningful). The row 16 is the identity, for all offsets from 16.
+/// `steps[offset]` is the largest multiple of `offset` that is not greater than 16:
+/// the same 16 bytes continue the match this far ahead.
+struct RepeatTables
 {
-    static constexpr UInt8 __attribute__((__aligned__(8))) masks[] =
+    alignas(16) UInt8 masks[17][16];
+    UInt8 steps[16];
+};
+
+constexpr RepeatTables repeat_tables = []
+{
+    RepeatTables res{};
+    for (size_t offset = 1; offset < 16; ++offset)
     {
-        0, 1, 2, 2, 4, 3, 2, 1, /* offset = 0, not used as mask, but for shift amount instead */
-        0, 0, 0, 0, 0, 0, 0, 0, /* offset = 1 */
-        0, 1, 0, 1, 0, 1, 0, 1,
-        0, 1, 2, 0, 1, 2, 0, 1,
-        0, 1, 2, 3, 0, 1, 2, 3,
-        0, 1, 2, 3, 4, 0, 1, 2,
-        0, 1, 2, 3, 4, 5, 0, 1,
-        0, 1, 2, 3, 4, 5, 6, 0,
-    };
+        for (size_t i = 0; i < 16; ++i)
+            res.masks[offset][i] = static_cast<UInt8>(i % offset);
+        res.steps[offset] = static_cast<UInt8>(16 / offset * offset);
+    }
+    for (size_t i = 0; i < 16; ++i)
+        res.masks[16][i] = static_cast<UInt8>(i);
+    return res;
+}();
 
-    unalignedStore<uint8x8_t>(op, vtbl1_u8(unalignedLoad<uint8x8_t>(match), unalignedLoad<uint8x8_t>(masks + 8 * offset)));
-    match += masks[offset];
+
+/// A piece of 16 bytes in a vector register.
+using Block16 = unsigned char __attribute__((vector_size(16)));
+
+ALWAYS_INLINE Block16 load16(const UInt8 * from)
+{
+    Block16 res;
+    memcpy(&res, from, 16);
+    return res;
 }
 
-#endif
-
-
-template <> void inline copy<8>(UInt8 * dst, const UInt8 * src) { copy8(dst, src); }
-template <> void inline wildCopy<8>(UInt8 * dst, const UInt8 * src, UInt8 * dst_end) { wildCopy8(dst, src, dst_end); }
-template <> void inline copyOverlap<8, false>(UInt8 * op, const UInt8 *& match, const size_t offset) { copyOverlap8(op, match, offset); }
-template <> void inline copyOverlap<8, true>(UInt8 * op, const UInt8 *& match, const size_t offset) { copyOverlap8Shuffle(op, match, offset); }
-
-
-inline void copy16(UInt8 * dst, const UInt8 * src)
+ALWAYS_INLINE void store16(UInt8 * to, Block16 block)
 {
-#ifdef __SSE2__
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst),
-        _mm_loadu_si128(reinterpret_cast<const __m128i *>(src)));
+    memcpy(to, &block, 16);
+}
+
+/// The byte `i` of the result is the byte `mask[i]` of the block.
+/// It is compiled to the instruction of the platform and one more, that clears the high bits of the bytes of the mask
+/// (up to 0.8% of the time). The intrinsics would save it, but this is one code for all platforms,
+/// and MSan knows exactly which bytes of the block get into the result.
+ALWAYS_INLINE Block16 shuffle(Block16 block, const UInt8 * mask)
+{
+    return __builtin_shufflevector(block, load16(mask));
+}
+
+
+/// Returns `base[index]`.
+///
+/// It is used for the token of the next sequence: `base` is the place of the current token plus 3
+/// (the token and the offset), `index` is the number of literals. The compiler also needs the sum
+/// of the place and of the number of literals for the offset, and it would load the token from this sum
+/// plus a constant: then the addition is between the two tokens, and a sequence takes one cycle more
+/// (measured: 5 to 14% of the time of decompression, the most on the data with short sequences).
+/// When the compiler does not know what the two values are, it gives them to the load as they are,
+/// and the load adds them by itself. The empty `asm` generates no instructions.
+///
+/// After the last literals of a block there is no next token, and the byte is taken from the padding.
+/// It is not used then. But MSan checks everything that is given to an `asm`, so it is not done under MSan.
+ALWAYS_INLINE size_t loadNextToken(const UInt8 * base, size_t index)
+{
+#if !defined(MEMORY_SANITIZER)
+    __asm__("" : "+r"(base));
+    size_t res = base[index];
+    __asm__("" : "+r"(res));
+    return res;
 #else
-    memcpy(dst, src, 16);
+    return base[index];
 #endif
 }
 
-inline void wildCopy16(UInt8 * dst, const UInt8 * src, const UInt8 * dst_end)
+
+/// Adds the bytes that continue a length of 15 in the token.
+/// Returns false if the block ends before the end of the length.
+ALWAYS_INLINE bool readLongLength(const UInt8 *& ip, const UInt8 * const ip_end, size_t & length)
 {
-    /// Unrolling with clang is doing >10% performance degrade.
-    #pragma nounroll
+    size_t byte = 0;
     do
     {
-        copy16(dst, src);
-        dst += 16;
-        src += 16;
-    } while (dst < dst_end);
+        if (unlikely(ip >= ip_end))
+            return false;
+        byte = *ip;
+        ++ip;
+        length += byte;
+    } while (byte == 255);
+    return true;
 }
 
-inline void copyOverlap16(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-    /// 4 % n.
-    static constexpr int shift1[]
-        = { 0,  1,  2,  1,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4 };
-
-    /// 8 % n - 4 % n
-    static constexpr int shift2[]
-        = { 0,  0,  0,  1,  0, -1, -2, -3, -4,  4,  4,  4,  4,  4,  4,  4 };
-
-    /// 16 % n - 8 % n
-    static constexpr int shift3[]
-        = { 0,  0,  0, -1,  0, -2,  2,  1,  8, -1, -2, -3, -4, -5, -6, -7 };
-
-    op[0] = match[0];
-    op[1] = match[1];
-    op[2] = match[2];
-    op[3] = match[3];
-
-    match += shift1[offset];
-    memcpy(op + 4, match, 4);
-    match += shift2[offset];
-    memcpy(op + 8, match, 8);
-    match += shift3[offset];
 }
 
 
-#if defined(__x86_64__) || defined(__PPC__) || defined(__s390x__) || defined (__riscv) || defined(__loongarch64)
-
-inline void copyOverlap16Shuffle(UInt8 * op, const UInt8 *& match, const size_t offset)
+bool decompress(const char * const source, char * const dest, size_t source_size, size_t dest_size)
 {
-#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
+    if (dest_size == 0)
+        return true;
 
-    static constexpr UInt8 __attribute__((__aligned__(16))) masks[] =
-    {
-        0,  1,  2,  1,  4,  1,  4,  2,  8,  7,  6,  5,  4,  3,  2,  1, /* offset = 0, not used as mask, but for shift amount instead */
-        0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, /* offset = 1 */
-        0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,
-        0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,
-        0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,
-        0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,  4,  5,  6,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  0,  1,  2,  3,  4,  5,  6,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  0,  1,  2,  3,  4,  5,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,  0,  1,  2,  3,  4,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,  0,  1,  2,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,  0,
-    };
-
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(op),
-        _mm_shuffle_epi8(
-            _mm_loadu_si128(reinterpret_cast<const __m128i *>(match)),
-            _mm_load_si128(reinterpret_cast<const __m128i *>(masks) + offset)));
-
-    match += masks[offset];
-
-#else
-    copyOverlap16(op, match, offset);
-#endif
-}
-
-#endif
-
-#ifdef __aarch64__
-
-inline void copyOverlap16Shuffle(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-    static constexpr UInt8 __attribute__((__aligned__(16))) masks[] =
-    {
-        0,  1,  2,  1,  4,  1,  4,  2,  8,  7,  6,  5,  4,  3,  2,  1, /* offset = 0, not used as mask, but for shift amount instead */
-        0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, /* offset = 1 */
-        0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,
-        0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,
-        0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,
-        0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,  4,  5,  6,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  0,  1,  2,  3,  4,  5,  6,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  0,  1,  2,  3,  4,  5,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,  0,  1,  2,  3,  4,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,  0,  1,  2,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,  0,
-    };
-
-    unalignedStore<uint8x8_t>(op,
-        vtbl2_u8(unalignedLoad<uint8x8x2_t>(match), unalignedLoad<uint8x8_t>(masks + 16 * offset)));
-
-    unalignedStore<uint8x8_t>(op + 8,
-        vtbl2_u8(unalignedLoad<uint8x8x2_t>(match), unalignedLoad<uint8x8_t>(masks + 16 * offset + 8)));
-
-    match += masks[offset];
-}
-
-#endif
-
-
-template <> void inline copy<16>(UInt8 * dst, const UInt8 * src) { copy16(dst, src); }
-template <> void inline wildCopy<16>(UInt8 * dst, const UInt8 * src, UInt8 * dst_end) { wildCopy16(dst, src, dst_end); }
-template <> void inline copyOverlap<16, false>(UInt8 * op, const UInt8 *& match, const size_t offset) { copyOverlap16(op, match, offset); }
-template <> void inline copyOverlap<16, true>(UInt8 * op, const UInt8 *& match, const size_t offset) { copyOverlap16Shuffle(op, match, offset); }
-
-
-inline void copy32(UInt8 * dst, const UInt8 * src)
-{
-    /// There was an AVX here but with mash with SSE instructions, we got a big slowdown.
-#if defined(__SSE2__)
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst),
-        _mm_loadu_si128(reinterpret_cast<const __m128i *>(src)));
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 16),
-        _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + 16)));
-#else
-    memcpy(dst, src, 16);
-    memcpy(dst + 16, src + 16, 16);
-#endif
-}
-
-inline void wildCopy32(UInt8 * dst, const UInt8 * src, const UInt8 * dst_end)
-{
-    /// Unrolling with clang is doing >10% performance degrade.
-    #pragma nounroll
-    do
-    {
-        copy32(dst, src);
-        dst += 32;
-        src += 32;
-    } while (dst < dst_end);
-}
-
-inline void copyOverlap32(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-    /// 4 % n.
-    static constexpr int shift1[]
-        = { 0,  1,  2,  1,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4 };
-
-    /// 8 % n - 4 % n
-    static constexpr int shift2[]
-        = { 0,  0,  0,  1,  0, -1, -2, -3, -4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4 };
-
-    /// 16 % n - 8 % n
-    static constexpr int shift3[]
-        = { 0,  0,  0, -1,  0, -2,  2,  1,  8, -1, -2, -3, -4, -5, -6, -7,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8 };
-
-    /// 32 % n - 16 % n
-    static constexpr int shift4[]
-        = { 0,  0,  0,  1,  0,  1, -2,  2,  0, -2, -4,  5,  4,  3,  2,  1,  0, -1, -2, -3, -4, -5, -6, -7, -8, -9,-10,-11,-12,-13,-14,-15 };
-
-    op[0] = match[0];
-    op[1] = match[1];
-    op[2] = match[2];
-    op[3] = match[3];
-
-    match += shift1[offset];
-    memcpy(op + 4, match, 4);
-    match += shift2[offset];
-    memcpy(op + 8, match, 8);
-    match += shift3[offset];
-    memcpy(op + 16, match, 16);
-    match += shift4[offset];
-}
-
-DECLARE_AVX512VBMI_SPECIFIC_CODE(
-inline void copyOverlap32Shuffle(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-    static constexpr UInt8 __attribute__((__aligned__(32))) masks[] =
-    {
-        0,  1,  2,  2,  4,  2,  2,  4,  8,  5,  2, 10,  8,  6,  4,  2, 16, 15, 14, 13, 12, 11, 10,  9,  8,  7,  6,  5,  4,  3,  2,  1,  /* offset=0, shift amount index. */
-        0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  /* offset=1 */
-        0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,  0,  1,
-        0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,  2,  0,  1,
-        0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,  2,  3,  4,  0,  1,
-        0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,  2,  3,  4,  5,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,  4,  5,  6,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7,  0,  1,  2,  3,  4,  5,  6,  7,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  0,  1,  2,  3,  4,  5,  6,  7,  8,  0,  1,  2,  3,  4,  5,  6,  7,  8,  0,  1,  2,  3,  4,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,  0,  1,  2,  3,  4,  5,  6,  7,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,  0,  1,  2,  3,  4,  5,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,  0,  1,  2,  3,  4,  5,  6,  7,  8,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,  0,  1,  2,  3,  4,  5,  6,  7,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,  0,  1,  2,  3,  4,  5,  6,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,  0,  1,  2,  3,  4,  5,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,  0,  1,  2,  3,  4,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,  0,  1,  2,  3,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,  0,  1,  2,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,  0,  1,
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,  0,
-    };
-
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(op),
-        _mm256_permutexvar_epi8(
-            _mm256_load_si256(reinterpret_cast<const __m256i *>(masks) + offset),
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(match))));
-    match += masks[offset];
-}
-) /// DECLARE_AVX512VBMI_SPECIFIC_CODE
-
-
-template <> void inline copy<32>(UInt8 * dst, const UInt8 * src) { copy32(dst, src); }
-template <> void inline wildCopy<32>(UInt8 * dst, const UInt8 * src, UInt8 * dst_end) { wildCopy32(dst, src, dst_end); }
-template <> void inline copyOverlap<32, false>(UInt8 * op, const UInt8 *& match, const size_t offset) { copyOverlap32(op, match, offset); }
-template <> void inline copyOverlap<32, true>(UInt8 * op, const UInt8 *& match, const size_t offset)
-{
-#if USE_MULTITARGET_CODE
-    TargetSpecific::AVX512VBMI::copyOverlap32Shuffle(op, match, offset);
-#else
-    copyOverlap32(op, match, offset);
-#endif
-}
-
-
-/// See also https://stackoverflow.com/a/30669632
-
-template <size_t copy_amount, bool use_shuffle>
-bool NO_INLINE decompressImpl(const char * const source, char * const dest, size_t source_size, size_t dest_size)
-{
     const UInt8 * ip = reinterpret_cast<const UInt8 *>(source);
+    const UInt8 * const ip_end = ip + source_size;
     UInt8 * op = reinterpret_cast<UInt8 *>(dest);
-    const UInt8 * const input_end = ip + source_size;
-    UInt8 * const output_begin = op;
-    UInt8 * const output_end = op + dest_size;
+    UInt8 * const op_begin = op;
+    UInt8 * const op_end = op + dest_size;
 
-    /// Unrolling with clang is doing >10% performance degrade.
-    #pragma nounroll
+    /// There is nothing to decompress from, but the caller expects `dest_size` bytes.
+    if (unlikely(ip >= ip_end))
+        return false;
+
+    /// The last place where a match can start: its offset and one more byte have to be inside the block.
+    /// In a block of less than three bytes there is no such place.
+    const UInt8 * const ip_match_limit = source_size >= 3 ? ip_end - 3 : ip;
+
+    size_t token = *ip;
+
     while (true)
     {
-        size_t length;
+        /// Here `ip` is at a token inside the block, and the token is already loaded.
+        /// `op` can be after `op_end` (by less than 16 bytes) if the previous match was too long:
+        /// it is found below, when the literals are added.
 
-        auto continue_read_length = [&]
+        size_t length = token >> 4;
+        size_t next_token = 0;
+
+        if (likely(length != 15))
         {
-            unsigned s;
-            do
-            {
-                s = *ip++;
-                length += s;
-            } while (unlikely(s == 255 && ip < input_end));
-        };
+            /// Up to 14 literals. The 16 bytes are inside the source and its padding, because `ip < ip_end`.
+            store16(op, load16(ip + 1));
 
-        /// Get literal length.
-
-        if (unlikely(ip >= input_end))
-            return false;
-
-        const unsigned token = *ip++;
-        length = token >> 4;
-
-        UInt8 * copy_end;
-        size_t real_length;
-
-        /// It might be true fairly often for well-compressed columns.
-        /// ATST it may hurt performance in other cases because this condition is hard to predict (especially if the number of zeros is ~50%).
-        /// In such cases this `if` will significantly increase number of mispredicted instructions. But seems like it results in a
-        /// noticeable slowdown only for implementations with `copy_amount` > 8. Probably because they use havier instructions.
-        if constexpr (copy_amount == 8)
-            if (length == 0)
-                goto decompress_match;
-
-        if (length == 0x0F)
-        {
-            if (unlikely(ip + 1 >= input_end))
-                return false;
-            continue_read_length();
-        }
-
-        /// Copy literals.
-
-        copy_end = op + length;
-
-        /// input: Hello, world
-        ///        ^-ip
-        /// output: xyz
-        ///            ^-op  ^-copy_end
-        /// output: xyzHello, w
-        ///                   ^- excessive copied bytes due to "wildCopy"
-        /// input: Hello, world
-        ///              ^-ip
-        /// output: xyzHello, w
-        ///                  ^-op (we will overwrite excessive bytes on next iteration)
-
-        if (unlikely(copy_end > output_end))
-            return false;
-
-        // Due to implementation specifics the copy length is always a multiple of copy_amount
-        real_length = 0;
-
-        static_assert(copy_amount == 8 || copy_amount == 16 || copy_amount == 32);
-        if constexpr (copy_amount == 8)
-            real_length = (((length >> 3) + 1) * 8);
-        else if constexpr (copy_amount == 16)
-            real_length = (((length >> 4) + 1) * 16);
-        else if constexpr (copy_amount == 32)
-            real_length = (((length >> 5) + 1) * 32);
-
-        if (unlikely(ip + real_length >= input_end + ADDITIONAL_BYTES_AT_END_OF_BUFFER))
-            return false;
-
-        wildCopy<copy_amount>(op, ip, copy_end); /// Here we can write up to copy_amount - 1 bytes after buffer.
-
-        if (copy_end == output_end)
-            return true;
-
-        ip += length;
-        op = copy_end;
-
-    decompress_match:
-
-        if (unlikely(ip + 1 >= input_end))
-            return false;
-
-        /// Get match offset.
-
-        size_t offset = LZ4_readLE16(ip);
-        ip += 2;
-        const UInt8 * match = op - offset;
-
-        if (unlikely(match < output_begin))
-            return false;
-
-        /// Get match length.
-
-        length = token & 0x0F;
-        if (length == 0x0F)
-        {
-            if (unlikely(ip + 1 >= input_end))
-                return false;
-            continue_read_length();
-        }
-        length += 4;
-
-        /// Copy match within block, that produce overlapping pattern. Match may replicate itself.
-
-        copy_end = op + length;
-
-        if (unlikely(copy_end > output_end))
-            return false;
-
-        /** Here we can write up to copy_amount - 1 - 4 * 2 bytes after buffer.
-          * The worst case when offset = 1 and length = 4
-          */
-
-        if (unlikely(offset < copy_amount))
-        {
-            /// output: Hello
-            ///              ^-op
-            ///         ^-match; offset = 5
-            ///
-            /// output: Hello
-            ///         [------] - copy_amount bytes
-            ///              [------] - copy them here
-            ///
-            /// output: HelloHelloHel
-            ///            ^-match   ^-op
-
-            copyOverlap<copy_amount, use_shuffle>(op, match, offset);
+            /// The token of the next sequence, if the match of this one has no more bytes of the length.
+            /// It can be after the end of the block: then it is not used.
+            next_token = loadNextToken(ip + 3, length);
+            ip += 1 + length;
         }
         else
         {
-            copy<copy_amount>(op, match);
-            match += copy_amount;
+            /// A long run of literals. Most of them have one more byte of the length.
+            ++ip;
+            if (unlikely(ip >= ip_end))
+                return false;
+
+            const size_t extra = *ip;
+            const UInt8 * const next_token_base = ip + 18;
+            ++ip;
+
+            bool many_bytes_of_length = false;
+            if (likely(extra != 255))
+            {
+                length += extra;
+            }
+            else
+            {
+                length += 255;
+                if (unlikely(!readLongLength(ip, ip_end, length)))
+                    return false;
+                many_bytes_of_length = true;
+            }
+
+            /// The literals have to be inside the source and to fit into the destination. `op` can be after `op_end` here.
+            if (unlikely(op >= op_end || length > static_cast<size_t>(op_end - op) || length > static_cast<size_t>(ip_end - ip)))
+                return false;
+
+            /// The token of the next sequence. Only now it is known that it is not far after the end of the block.
+            /// The address does not wait for `length`: it is the place of the byte of the length plus this byte.
+            next_token = many_bytes_of_length ? ip[length + 2] : loadNextToken(next_token_base, extra);
+
+            /// The first pieces are copied before the check of the length: up to 49 bytes after the end of the literals
+            /// are read and written. Then up to 31 bytes.
+            static_assert(LONG_COPY_WITHOUT_CHECK == 64);
+            store16(op, load16(ip));
+            store16(op + 16, load16(ip + 16));
+            store16(op + 32, load16(ip + 32));
+            store16(op + 48, load16(ip + 48));
+            if (unlikely(length > LONG_COPY_WITHOUT_CHECK))
+            {
+                size_t pos = LONG_COPY_WITHOUT_CHECK;
+                /// Unrolled, it takes registers from the rest of the loop, and some of its values go to the stack.
+#pragma clang loop unroll(disable)
+                do
+                {
+                    store16(op + pos, load16(ip + pos));
+                    store16(op + pos + 16, load16(ip + pos + 16));
+                    pos += 32;
+                } while (pos < length);
+            }
+
+            ip += length;
         }
 
-        op += copy_amount;
+        op += length;
 
-        copy<copy_amount>(op, match);   /// copy_amount + copy_amount - 1 - 4 * 2 bytes after buffer.
-        if (length > copy_amount * 2)
+        /// The end of the output: the block has to end here. Or the previous match was too long.
+        if (unlikely(op >= op_end))
+            break;
+
+        /// The offset and at least one more byte, the next token or a byte of the length of the match,
+        /// have to be inside the block: a block cannot end with a match. Nothing after the end of the block
+        /// is used for a decision or for the result, although it can be read.
+        if (unlikely(ip > ip_match_limit))
+            return false;
+
+        const size_t offset = unalignedLoadLittleEndian<UInt16>(ip);
+        ip += 2;
+
+        /// The offset is not zero and the match does not start before the output.
+        /// (The lz4 library accepts a zero offset, and copies what was in the destination.)
+        if (unlikely(offset == 0))
+            return false;
+        if (unlikely(offset > static_cast<size_t>(op - op_begin)))
+            return false;
+
+        const UInt8 * match = op - offset;
+        length = token & 15;
+
+        if (likely(length <= 12))
         {
-            if (unlikely(copy_end > output_end))
+            /// A match of 4 to 16 bytes: one piece of 16 bytes.
+            /// It is written inside the destination and its padding, because `op < op_end`.
+            /// If the match goes after the end of the output, it is found when the next literals are added.
+            if (has_byte_shuffle)
+                store16(op, shuffle(load16(match), repeat_tables.masks[offset < 16 ? offset : 16]));
+            else if (likely(offset >= 16))
+                store16(op, load16(match));
+            else
+                store16(op, shuffle(load16(match), repeat_tables.masks[offset]));
+
+            op += length + 4;
+            token = next_token;
+            continue;
+        }
+
+        /// A match of 17 bytes or more.
+
+        /// 15 in the token is not predictable, so one more byte of the length is added without a branch.
+        /// It is inside the block: see `ip_match_limit`. Only 15 and 255 give the sum of 270: one comparison.
+        const size_t extra = *ip;
+        const ssize_t has_extra = length == 15;
+        if (unlikely(length + extra == 15 + 255))
+        {
+            if (unlikely(!readLongLength(ip, ip_end, length)))
                 return false;
-            wildCopy<copy_amount>(op + copy_amount, match + copy_amount, copy_end);
+        }
+        else
+        {
+            length += extra & static_cast<size_t>(-has_extra);
+            ip += has_extra;
+        }
+        length += 4;
+
+        /// Here `op < op_end`.
+        if (unlikely(length > static_cast<size_t>(op_end - op)))
+            return false;
+
+        UInt8 * const copy_end = op + length;
+
+        if (likely(offset >= 32))
+        {
+            /// The first 32 bytes of the match are before `op`. Every other load is after the stores of the previous pieces,
+            /// so it is also correct for the offsets less than 64.
+            const Block16 first = load16(match);
+            const Block16 second = load16(match + 16);
+            store16(op, first);
+            store16(op + 16, second);
+            if (likely(length <= LONG_COPY_WITHOUT_CHECK))
+            {
+                /// Load nothing past the end of the match: with `offset < 64` such a load can wait for the stores above.
+                /// The pieces at `length / 2` and `length - 16` cover the bytes after the first 32. Up to 15 bytes after
+                /// the end of the match are written.
+                const size_t third = length / 2;
+                store16(op + third, load16(match + third));
+                store16(op + length - 16, load16(match + length - 16));
+            }
+            else
+            {
+                /// Up to 31 bytes after the end of the match are written.
+                store16(op + 32, load16(match + 32));
+                store16(op + 48, load16(match + 48));
+                op += LONG_COPY_WITHOUT_CHECK;
+                match += LONG_COPY_WITHOUT_CHECK;
+                do
+                {
+                    store16(op, load16(match));
+                    store16(op + 16, load16(match + 16));
+                    op += 32;
+                    match += 32;
+                } while (op < copy_end);
+            }
+        }
+        else if (offset >= 16)
+        {
+            /// A period of 16 to 31 bytes: it is in two registers (the bytes of the second one after the period
+            /// do not matter), and it is written again and again, every time `offset` bytes ahead.
+            /// Up to 31 bytes after the end of the match are written.
+            const Block16 first = load16(match);
+            const Block16 second = load16(match + 16);
+            do
+            {
+                store16(op, first);
+                store16(op + 16, second);
+                op += offset;
+            } while (op < copy_end);
+        }
+        else
+        {
+            /// A period of 1 to 15 bytes: 16 bytes of its repetition are in a register.
+            /// Up to 31 bytes after the end of the match are written.
+            const Block16 pattern = shuffle(load16(match), repeat_tables.masks[offset]);
+            const size_t step = repeat_tables.steps[offset];
+            do
+            {
+                store16(op, pattern);
+                store16(op + step, pattern);
+                op += 2 * step;
+            } while (op < copy_end);
         }
 
         op = copy_end;
-    }
-}
 
-}
-
-
-bool decompress(
-    const char * const source,
-    char * const dest,
-    size_t source_size,
-    size_t dest_size,
-    PerformanceStatistics & statistics [[maybe_unused]])
-{
-    if (source_size == 0 || dest_size == 0)
-        return true;
-
-    /// Don't run timer if the block is too small.
-    if (dest_size >= 32768)
-    {
-        size_t variant_size = 4;
-#if USE_MULTITARGET_CODE && !defined(MEMORY_SANITIZER)
-        /// best_variant == 4 only valid when AVX512VBMI available
-        if (isArchSupported(DB::TargetArch::AVX512VBMI))
-            variant_size = 5;
-#endif
-        size_t best_variant = statistics.select(variant_size);
-
-        /// Run the selected method and measure time.
-
-        Stopwatch watch;
-        bool success = true;
-        if (best_variant == 0)
-            success = decompressImpl<16, true>(source, dest, source_size, dest_size);
-        if (best_variant == 1)
-            success = decompressImpl<16, false>(source, dest, source_size, dest_size);
-        if (best_variant == 2)
-            success = decompressImpl<8, true>(source, dest, source_size, dest_size);
-        if (best_variant == 3)
-            success = decompressImpl<32, false>(source, dest, source_size, dest_size);
-        if (best_variant == 4)
-            success = decompressImpl<32, true>(source, dest, source_size, dest_size);
-
-        watch.stop();
-
-        /// Update performance statistics.
-
-        statistics.data[best_variant].update(watch.elapsedSeconds(), dest_size);
-
-        return success;
+        if (unlikely(ip >= ip_end))
+            return false;
+        token = *ip;
     }
 
-    return decompressImpl<8, false>(source, dest, source_size, dest_size);
-}
-
-
-void StreamStatistics::literal(size_t length)
-{
-    ++num_tokens;
-    sum_literal_lengths += length;
-}
-
-void StreamStatistics::match(size_t length, size_t offset)
-{
-    ++num_tokens;
-    sum_match_lengths += length;
-    sum_match_offsets += offset;
-    count_match_offset_less_8 += offset < 8;
-    count_match_offset_less_16 += offset < 16;
-    count_match_replicate_itself += offset < length;
-}
-
-void StreamStatistics::print() const
-{
-    std::cerr
-        << "Num tokens: " << num_tokens
-        << ", Avg literal length: " << static_cast<double>(sum_literal_lengths) / num_tokens
-        << ", Avg match length: " << static_cast<double>(sum_match_lengths) / num_tokens
-        << ", Avg match offset: " << static_cast<double>(sum_match_offsets) / num_tokens
-        << ", Offset < 8 ratio: " << static_cast<double>(count_match_offset_less_8) / num_tokens
-        << ", Offset < 16 ratio: " << static_cast<double>(count_match_offset_less_16) / num_tokens
-        << ", Match replicate itself: " << static_cast<double>(count_match_replicate_itself) / num_tokens
-        << "\n";
-}
-
-void statistics(
-    const char * const source,
-    char * const dest,
-    size_t dest_size,
-    StreamStatistics & stat)
-{
-    const UInt8 * ip = reinterpret_cast<const UInt8 *>(source);
-    UInt8 * op = reinterpret_cast<UInt8 *>(dest);
-    UInt8 * const output_end = op + dest_size;
-    while (true)
-    {
-        size_t length;
-
-        auto continue_read_length = [&]
-        {
-            unsigned s;
-            do
-            {
-                s = *ip++;
-                length += s;
-            } while (unlikely(s == 255));
-        };
-
-        auto token = *ip++;
-        length = token >> 4;
-        if (length == 0x0F)
-            continue_read_length();
-
-        stat.literal(length);
-
-        ip += length;
-        op += length;
-
-        if (op > output_end)
-            return;
-
-        size_t offset = unalignedLoad<UInt16>(ip);
-        ip += 2;
-
-        length = token & 0x0F;
-        if (length == 0x0F)
-            continue_read_length();
-        length += 4;
-
-        stat.match(length, offset);
-
-        op += length;
-    }
+    /// The output is complete. The block is correct if nothing is written after the end of the output
+    /// and the literals of the last sequence are inside the block.
+    ///
+    /// The bytes of the block after these literals are not looked at. A compressor does not leave any,
+    /// and the lz4 library rejects such a block, but the decoder that was here before accepted it
+    /// (in every one of its variants), and a block that was read once has to remain readable.
+    return op == op_end && ip <= ip_end;
 }
 
 }

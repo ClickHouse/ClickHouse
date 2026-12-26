@@ -1,7 +1,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 
-#include <Functions/divide/divide.h>
+#include <Functions/divideImpl.h>
+
+#include <optional>
 
 
 namespace DB
@@ -25,15 +27,30 @@ struct DivideIntegralByConstantImpl
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
+    static constexpr bool signed_by_unsigned = is_signed_v<A> && !is_signed_v<B>;
+    /// `DivideIntegralImpl` reinterprets an unsigned divisor as signed when it is as wide as the dividend.
+    static_assert(!signed_by_unsigned || sizeof(B) < sizeof(A));
+
     template <OpCase op_case>
-    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap)
+    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
     {
         if constexpr (op_case == OpCase::RightConstant)
         {
             if (right_nullmap && (*right_nullmap)[0])
                 return;
 
+            /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
+            if constexpr (signed_by_unsigned)
+            {
+                if (size == 0)
+                    return;
+            }
+
             vectorConstant(a, *b, c, size);
+        }
+        else if constexpr (signed_by_unsigned)
+        {
+            BinaryOperation<A, B, Op>::template process<op_case>(a, b, c, size, right_nullmap);
         }
         else
         {
@@ -56,23 +73,52 @@ struct DivideIntegralByConstantImpl
     static void NO_INLINE NO_SANITIZE_UNDEFINED vectorConstant(const A * __restrict a_pos, B b, ResultType * __restrict c_pos, size_t size)
     {
         /// Division by -1. By the way, we avoid FPE by division of the largest negative number by -1.
-        if (unlikely(is_signed_v<B> && b == -1))
+        if constexpr (is_signed_v<B>)
         {
-            for (size_t i = 0; i < size; ++i)
-                c_pos[i] = -make_unsigned_t<A>(a_pos[i]);   /// Avoid UBSan report in signed integer overflow.
-            return;
+            if (b == -1) [[unlikely]]
+            {
+                /// The quotient of the minimal signed number by -1 does not fit in the result type,
+                /// so this case must be an exception, same as `throwIfDivisionLeadsToFPE` in the
+                /// generic and constant-folded paths. Silently wrapping it would place the wrapped
+                /// value out of order in an otherwise monotonic result, and consumers relying on the
+                /// monotonicity of `intDiv` by a constant (e.g. reading in order for
+                /// `ORDER BY intDiv(key, -1)`) would then work on a stream that is not actually
+                /// sorted: a logical error in `DistinctSortedStreamTransform` in debug builds,
+                /// wrong query results in release builds.
+                using SignedA = make_signed_t<A>;
+                bool has_min = false;
+                for (size_t i = 0; i < size; ++i)
+                {
+                    has_min |= static_cast<SignedA>(a_pos[i]) == std::numeric_limits<SignedA>::min();
+                    c_pos[i] = -make_unsigned_t<A>(a_pos[i]);   /// Avoid UBSan report in signed integer overflow.
+                }
+                if (has_min) [[unlikely]]
+                    throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division of minimal signed number by minus one");
+                return;
+            }
         }
 
         /// Division with too large divisor.
-        if (unlikely(b > std::numeric_limits<A>::max()
-            || (std::is_signed_v<A> && std::is_signed_v<B> && b < std::numeric_limits<A>::lowest())))
+        if (b > std::numeric_limits<A>::max()) [[unlikely]]
         {
             for (size_t i = 0; i < size; ++i)
                 c_pos[i] = 0;
             return;
         }
+        else
+        {
+            if constexpr (std::is_signed_v<A> && std::is_signed_v<B>)
+            {
+                if (b < std::numeric_limits<A>::lowest()) [[unlikely]]
+                {
+                    for (size_t i = 0; i < size; ++i)
+                        c_pos[i] = 0;
+                    return;
+                }
+            }
+        }
 
-        if (unlikely(static_cast<A>(b) == 0))
+        if (static_cast<A>(b) == 0) [[unlikely]]
             throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by zero");
 
         divideImpl(a_pos, b, c_pos, size);
@@ -90,6 +136,7 @@ private:
 };
 
 /** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64, Int32 by the numbers of the same sign.
+  * Also Int64 and Int32 by narrower unsigned numbers.
   * Can be expanded to all possible combinations, but more code is needed.
   */
 
@@ -116,6 +163,13 @@ template <> struct BinaryOperationImpl<Int32, Int8, DivideIntegralImpl<Int32, In
 template <> struct BinaryOperationImpl<Int32, Int16, DivideIntegralImpl<Int32, Int16>> : DivideIntegralByConstantImpl<Int32, Int16> {};
 template <> struct BinaryOperationImpl<Int32, Int32, DivideIntegralImpl<Int32, Int32>> : DivideIntegralByConstantImpl<Int32, Int32> {};
 template <> struct BinaryOperationImpl<Int32, Int64, DivideIntegralImpl<Int32, Int64>> : DivideIntegralByConstantImpl<Int32, Int64> {};
+
+template <> struct BinaryOperationImpl<Int64, UInt8, DivideIntegralImpl<Int64, UInt8>> : DivideIntegralByConstantImpl<Int64, UInt8> {};
+template <> struct BinaryOperationImpl<Int64, UInt16, DivideIntegralImpl<Int64, UInt16>> : DivideIntegralByConstantImpl<Int64, UInt16> {};
+template <> struct BinaryOperationImpl<Int64, UInt32, DivideIntegralImpl<Int64, UInt32>> : DivideIntegralByConstantImpl<Int64, UInt32> {};
+
+template <> struct BinaryOperationImpl<Int32, UInt8, DivideIntegralImpl<Int32, UInt8>> : DivideIntegralByConstantImpl<Int32, UInt8> {};
+template <> struct BinaryOperationImpl<Int32, UInt16, DivideIntegralImpl<Int32, UInt16>> : DivideIntegralByConstantImpl<Int32, UInt16> {};
 }
 
 struct NameIntDiv { static constexpr auto name = "intDiv"; };
@@ -138,9 +192,9 @@ in the range of the dividend, or when dividing a minimal negative number by minu
     FunctionDocumentation::Arguments arguments = {argument1, argument2};
     FunctionDocumentation::ReturnedValue returned_value = {"Result of integer division of `x` and `y`"};
     FunctionDocumentation::Example example1 = {"Integer division of two floats", "SELECT intDiv(toFloat64(1), 0.001) AS res, toTypeName(res)", R"(
-┌──res─┬─toTypeName(intDiv(toFloat64(1), 0.001))─┐
-│ 1000 │ Int64                                   │
-└──────┴─────────────────────────────────────────┘
+┌──res─┬─toTypeName(res)─┐
+│ 1000 │ Int64           │
+└──────┴─────────────────┘
     )"};
     FunctionDocumentation::Example example2 = {
         "Quotient does not fit in the range of the dividend",
@@ -159,8 +213,8 @@ large number: While processing intDiv(1, 0.001) AS res, toTypeName(res).
     };
     FunctionDocumentation::Examples examples = {example1, example2};
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
-    FunctionDocumentation::Category categories = FunctionDocumentation::Category::Arithmetic;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, categories};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Arithmetic;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionIntDiv>(documentation);
 }
@@ -187,8 +241,8 @@ minimal negative number by minus one.
         {"Dividing a minimal negative number by minus 1", "SELECT intDivOrNull(-9223372036854775808, -1)", "\\N"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {25, 5};
-    FunctionDocumentation::Category categories = FunctionDocumentation::Category::Arithmetic;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, categories};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Arithmetic;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionIntDivOrNull>(documentation);
 }

@@ -1,8 +1,14 @@
 -- Tags: no-parallel-replicas
+-- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
+SET force_primary_key_reverse_order = 0;
+
 -- ^ because we are using query_log
+-- add_minmax_index_for_numeric_columns=0: Different read rows
 
 SET read_in_order_use_virtual_row = 1;
 SET use_query_condition_cache = 0;
+SET use_skip_indexes_for_top_k = 0;
+SET use_top_k_dynamic_filtering = 0;
 
 DROP TABLE IF EXISTS t;
 
@@ -16,7 +22,8 @@ CREATE TABLE t
 ENGINE = MergeTree
 ORDER BY (x, y, z)
 SETTINGS index_granularity = 8192,
-index_granularity_bytes = 10485760;
+index_granularity_bytes = 10485760,
+add_minmax_index_for_numeric_columns=0;
 
 SYSTEM STOP MERGES t;
 
@@ -50,7 +57,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT read_rows
 FROM system.query_log
-WHERE current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
 AND log_comment = 'preliminary merge, no filter'
 AND type = 'QueryFinish'
 ORDER BY query_start_time DESC
@@ -74,7 +81,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT read_rows
 FROM system.query_log
-WHERE current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
 AND log_comment = 'preliminary merge with filter'
 AND type = 'QueryFinish'
 ORDER BY query_start_time DESC
@@ -97,7 +104,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT read_rows
 FROM system.query_log
-WHERE current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
 AND log_comment = 'no preliminary merge, no filter'
 AND type = 'QueryFinish'
 ORDER BY query_start_time DESC
@@ -121,7 +128,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT read_rows
 FROM system.query_log
-WHERE current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
 AND log_comment = 'no preliminary merge, with filter'
 AND type = 'QueryFinish'
 ORDER BY query_start_time DESC

@@ -1,5 +1,7 @@
 #include <Formats/StructureToFormatSchemaUtils.h>
 #include <IO/WriteHelpers.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -47,7 +49,7 @@ String getSchemaFieldName(const String & column_name)
     {
         if (islower(symbol))
             break;
-        symbol = tolower(symbol);
+        symbol = static_cast<char>(tolower(symbol));
     }
     return result;
 }
@@ -56,7 +58,7 @@ String getSchemaMessageName(const String & column_name)
 {
     String result = column_name;
     if (!column_name.empty() && isalpha(column_name[0]))
-        result[0] = toupper(column_name[0]);
+        result[0] = static_cast<char>(toupper(column_name[0]));
     return result;
 }
 
@@ -82,8 +84,11 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
     /// Find all columns with dots '.' or underscores '_' (if allowed) and move them into a tuple.
     /// For example if we have columns 'a.b UInt32, a.c UInt32, x_y String' we will
     /// change it to 'a Tuple(b UInt32, c UInt32), x Tuple(y String)'
+    /// Each recursion level strips one name component, so a name with many components recurses deeply.
+    checkStackSize();
+
     NamesAndTypesList result;
-    std::unordered_map<String, NamesAndTypesList> nested;
+    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> nested;
     for (const auto & [name, type] : names_and_types)
     {
         auto [field_name, nested_name] = splitName(name, allow_split_by_underscore);
@@ -101,7 +106,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
         elements = collectNested(elements, allow_split_by_underscore, format_name);
 
     for (const auto & [field_name, elements]: nested)
-        result.emplace_back(field_name, std::make_shared<DataTypeTuple>(elements.getTypes(), elements.getNames()));
+        result.emplace_back(field_name, make_intrusive<DataTypeTuple>(elements.getTypes(), elements.getNames()));
 
     return result;
 }

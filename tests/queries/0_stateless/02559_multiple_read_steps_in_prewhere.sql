@@ -1,3 +1,7 @@
+-- Tags: no-parallel-replicas
+-- Disable force_primary_key_reverse_order: tests PREWHERE with row policies, output depends on key direction
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS test_02559;
 
 CREATE TABLE test_02559 (id1 UInt64, id2 UInt64) ENGINE=MergeTree ORDER BY id1 SETTINGS min_bytes_for_wide_part = 0;

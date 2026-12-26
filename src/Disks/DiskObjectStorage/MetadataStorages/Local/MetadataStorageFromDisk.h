@@ -1,0 +1,164 @@
+#pragma once
+
+#include <Disks/DiskObjectStorage/Replication/Location.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/DiskObjectStorageMetadata.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IRemovalQueue.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <Disks/IDisk.h>
+
+#include <Common/ObjectStorageKeyGenerator.h>
+#include <Common/SharedMutex.h>
+
+#include <base/defines.h>
+
+#include <Poco/Util/AbstractConfiguration.h>
+
+namespace DB
+{
+
+/// Stores metadata on a separate disk
+/// (used for object storages, like S3 and related).
+class MetadataStorageFromDisk final : public IMetadataStorage
+{
+private:
+    friend class MetadataStorageFromDiskTransaction;
+
+    mutable SharedMutex metadata_mutex;
+    const DiskPtr disk;
+    const std::string compatible_key_prefix;
+    const ObjectStorageKeyGeneratorPtr key_generator;
+
+    const RemovalQueuePtr objects_to_remove;
+
+public:
+    static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
+
+    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
+
+    MetadataTransactionPtr createTransaction() override;
+
+    ObjectStorageKeyGeneratorPtr getKeyGenerator() const override { return key_generator; }
+
+    bool supportWritingWithAppend() const override;
+
+    const std::string & getPath() const override;
+
+    MetadataStorageType getType() const override { return MetadataStorageType::Local; }
+
+    /// The metadata files live on a local `disk`, so they are syncable.
+    void syncMetadataFile(const std::string & path) override;
+
+    /// Metadata on disk for an empty file can store empty list of blobs and size=0
+    bool supportsEmptyFilesWithoutBlobs() const override { return true; }
+    bool areBlobPathsRandom() const override { return true; }
+
+    bool existsFile(const std::string & path) const override;
+    bool existsDirectory(const std::string & path) const override;
+    bool existsFileOrDirectory(const std::string & path) const override;
+
+    uint64_t getFileSize(const String & path) const override;
+
+    Poco::Timestamp getLastModified(const std::string & path) const override;
+
+    time_t getLastChanged(const std::string & path) const override;
+
+    bool supportsStat() const override { return disk->supportsStat(); }
+
+    struct stat stat(const String & path) const override { return disk->stat(path); }
+
+    std::vector<std::string> listDirectory(const std::string & path) const override;
+
+    DirectoryIteratorPtr iterateDirectory(const std::string & path) const override;
+
+    std::string readFileToString(const std::string & path) const override;
+
+    std::string readInlineDataToString(const std::string & path) const override;
+
+    std::unordered_map<String, String> getSerializedMetadata(const std::vector<String> & file_paths) const override;
+
+    uint32_t getHardlinkCount(const std::string & path) const override;
+
+    DiskPtr getDisk() const { return disk; }
+
+    StoredObjects getStorageObjects(const std::string & path) const override;
+
+    DiskObjectStorageMetadataPtr readMetadata(const std::string & path) const;
+
+    DiskObjectStorageMetadataPtr readMetadataUnlocked(const std::string & path, std::unique_lock<SharedMutex> & lock) const;
+    DiskObjectStorageMetadataPtr readMetadataUnlocked(const std::string & path, std::shared_lock<SharedMutex> & lock) const;
+
+    bool isReadOnly() const override { return disk->isReadOnly(); }
+    bool isRemote() const override { return disk->isRemote(); }
+
+    void startup() override;
+
+    BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
+    int64_t recordAsRemoved(const StoredObjects & blobs) override;
+    int64_t getDeadBlobsQueueEstimate() override;
+
+    /// The storage has a single location, so there is never anything to replicate.
+    bool hasMissingBlobsQueue() const override { return false; }
+};
+
+class MetadataStorageFromDiskTransaction final : public IMetadataTransaction
+{
+private:
+    MetadataStorageFromDisk & metadata_storage;
+
+    /// We collect all removed in transaction blobs here. After successful tx commit
+    /// these blobs will be scheduled for background removal (into the removal queue of the storage).
+    StoredObjects objects_to_remove;
+    MetadataOperationsHolder operations;
+
+    /// Whether the metadata files written by this transaction have to be fsync'ed.
+    bool sync_metadata = false;
+
+public:
+    explicit MetadataStorageFromDiskTransaction(MetadataStorageFromDisk & metadata_storage_);
+
+    void commit(const TransactionCommitOptionsVariant & options) override;
+    TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant &options) override;
+
+    void setSyncMetadata(bool sync) override { sync_metadata = sync; }
+
+    void writeStringToFile(const std::string & path, const std::string & data) override;
+
+    void writeInlineDataToFile(const std::string & path, const std::string & data) override;
+
+    void createMetadataFile(const std::string & path, const StoredObjects & objects) override;
+
+    void addBlobToMetadata(const std::string & path, const StoredObject & object) override;
+
+    void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
+
+    void setReadOnly(const std::string & path) override;
+
+    void unlinkFile(const std::string & path, bool if_exists, bool should_remove_objects) override;
+
+    void createDirectory(const std::string & path) override;
+
+    void createDirectoryRecursive(const std::string & path) override;
+
+    void removeDirectory(const std::string & path) override;
+
+    void removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects) override;
+
+    void createHardLink(const std::string & path_from, const std::string & path_to) override;
+
+    void moveFile(const std::string & path_from, const std::string & path_to) override;
+
+    void moveDirectory(const std::string & path_from, const std::string & path_to) override;
+
+    void replaceFile(const std::string & path_from, const std::string & path_to) override;
+
+    void truncateFile(const std::string & src_path, size_t target_size) override;
+
+    ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
+    StoredObjects getSubmittedForRemovalBlobs() override;
+};
+
+}

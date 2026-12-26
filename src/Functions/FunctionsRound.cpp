@@ -1,9 +1,106 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsRound.h>
 
+#include <array>
+#include <cmath>
+
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int ILLEGAL_COLUMN;
+}
+
+namespace
+{
+
+template <typename ScaleType>
+bool tryGetRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales)
+{
+    const auto * scale_column_typed = checkAndGetColumn<ColumnVector<ScaleType>>(&scale_column);
+    if (!scale_column_typed)
+        return false;
+
+    const auto & data = scale_column_typed->getData();
+    const size_t rows = data.size();
+    scales.resize(rows);
+
+    bool is_out_of_range = false;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        is_out_of_range |= accurate::greaterOp(data[i], std::numeric_limits<Scale>::max())
+            || accurate::lessOp(data[i], std::numeric_limits<Scale>::min());
+        scales[i] = static_cast<Scale>(data[i]);
+    }
+
+    if (is_out_of_range)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale argument for rounding function is too large");
+
+    return true;
+}
+
+}
+
+bool isRoundingScaleType(TypeIndex type_index)
+{
+    return callOnBasicType<void, true, false, false, false>(type_index, [](const auto &) { return true; });
+}
+
+void getRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales)
+{
+    if (tryGetRoundingScales<UInt8>(scale_column, scales)
+        || tryGetRoundingScales<UInt16>(scale_column, scales)
+        || tryGetRoundingScales<UInt32>(scale_column, scales)
+        || tryGetRoundingScales<UInt64>(scale_column, scales)
+        || tryGetRoundingScales<UInt128>(scale_column, scales)
+        || tryGetRoundingScales<UInt256>(scale_column, scales)
+        || tryGetRoundingScales<UInt512>(scale_column, scales)
+        || tryGetRoundingScales<Int8>(scale_column, scales)
+        || tryGetRoundingScales<Int16>(scale_column, scales)
+        || tryGetRoundingScales<Int32>(scale_column, scales)
+        || tryGetRoundingScales<Int64>(scale_column, scales)
+        || tryGetRoundingScales<Int128>(scale_column, scales)
+        || tryGetRoundingScales<Int256>(scale_column, scales)
+        || tryGetRoundingScales<Int512>(scale_column, scales))
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the scale argument of a rounding function", scale_column.getName());
+}
+
+Scale getRoundingScale(const ColumnConst & scale_column)
+{
+    PaddedPODArray<Scale> scales;
+    getRoundingScales(scale_column.getDataColumn(), scales);
+    return scales[0];
+}
+
+const ScaledExp10 & scaledExp10(int n)
+{
+    static const auto powers = []
+    {
+        std::array<ScaledExp10, max_scaled_exp10 + 1> res{};
+        Float64 power = 0x1p-192;
+        for (size_t i = 0; i <= 22; ++i)
+        {
+            res[i] = {power, 0};
+            power *= 10;
+        }
+        /// 10^22 is exact, so each step rounds only the error terms.
+        for (size_t i = 23; i < res.size(); ++i)
+        {
+            const auto & prev = res[i - 22];
+            const Float64 product = prev.hi * 1e22;
+            const Float64 error = std::fma(prev.hi, 1e22, -product) + prev.lo * 1e22;
+            res[i].hi = product + error;
+            res[i].lo = error - (res[i].hi - product);
+        }
+        return res;
+    }();
+    return powers[n];
+}
 
 REGISTER_FUNCTION(Round)
 {
@@ -44,7 +141,7 @@ If rounding causes an overflow (for example, `floor(-128, -1)`), the result is u
         };
         FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionFloor>(documentation, FunctionFactory::Case::Insensitive);
     }
 
@@ -81,7 +178,7 @@ If rounding causes an overflow (for example, `ceiling(255, -1)`), the result is 
         };
         FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionCeil>(documentation, FunctionFactory::Case::Insensitive);
     }
 
@@ -100,7 +197,7 @@ Like [`floor`](#floor) but returns the rounded number with the largest absolute 
         };
         FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionTrunc>(documentation, FunctionFactory::Case::Insensitive);
     }
 
@@ -137,7 +234,7 @@ If rounding causes an overflow (for example, `round(255, -1)`), the result is un
         },
         {
             "Decimal inputs",
-            "SELECT cast(number / 2 AS  Decimal(10,4)) AS x, round(x) FROM system.numbers LIMIT 3;",
+            "SELECT cast(number / 2 AS Decimal(10,4)) AS x, round(x) FROM system.numbers LIMIT 3;",
             R"(
 ┌───x─┬─round(x)─┐
 │   0 │        0 │
@@ -149,7 +246,7 @@ If rounding causes an overflow (for example, `round(255, -1)`), the result is un
         };
         FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionRound>(documentation, FunctionFactory::Case::Insensitive);
     }
 
@@ -162,22 +259,22 @@ If the rounding number is halfway between two numbers, the function uses a metho
 - If `N < 0`, the function rounds to the left of the decimal point
 - If `N = 0`, the function rounds to the next integer
 
-:::info Notes
+<Info title="Notes">
 - When the rounding number is halfway between two numbers, it's rounded to the nearest even digit at the specified decimal position.
 For example: `3.5` rounds up to `4`, `2.5` rounds down to `2`.
 - The `round` function performs the same rounding for floating point numbers.
 - The `roundBankers` function also rounds integers the same way, for example, `roundBankers(45, -1) = 40`.
 - In other cases, the function rounds numbers to the nearest integer.
-:::
+</Info>
 
-:::tip Use banker's rounding for summation or subtraction of numbers
+<Tip title="Use banker's rounding for summation or subtraction of numbers">
 Using banker's rounding, you can reduce the effect that rounding numbers has on the results of summing or subtracting these numbers.
 
 For example, sum numbers `1.5, 2.5, 3.5, 4.5` with different rounding:
 - No rounding: `1.5 + 2.5 + 3.5 + 4.5 = 12`.
 - Banker's rounding: `2 + 2 + 4 + 4 = 12`.
 - Rounding to the nearest integer: `2 + 3 + 4 + 5 = 14`.
-:::
+</Tip>
 )";
         FunctionDocumentation::Syntax syntax = "roundBankers(x[, N])";
         FunctionDocumentation::Arguments arguments = {
@@ -190,7 +287,7 @@ For example, sum numbers `1.5, 2.5, 3.5, 4.5` with different rounding:
         };
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionRoundBankers>(documentation, FunctionFactory::Case::Sensitive);
     }
 
@@ -223,7 +320,7 @@ If the value is less than the lower bound, the lower bound is returned.
         };
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::Rounding;
-        FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+        FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<FunctionRoundDown>(documentation);
     }
 
