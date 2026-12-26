@@ -46,6 +46,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INVALID_CONFIG_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int NO_ELEMENTS_IN_CONFIG;
 }
@@ -120,9 +121,11 @@ void Client::initialize(const Poco::Util::AbstractConfiguration & config)
         return;
 
     auto component_guard = Coordination::setCurrentComponent("ACME::Client::initialize");
-    terms_of_service_agreed = config.getBool("acme.terms_of_service_agreed");
+    terms_of_service_agreed = config.getBool("acme.terms_of_service_agreed", false);
     if (!terms_of_service_agreed)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ACME certificate provisioning requires accepting the terms of service.");
+        throw Exception(
+            ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "ACME certificate provisioning requires acme.terms_of_service_agreed to be true.");
 
     {
         std::lock_guard key_lock(private_acme_key_mutex);
