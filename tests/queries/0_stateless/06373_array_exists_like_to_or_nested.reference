@@ -1,0 +1,47 @@
+-- 6 levels, LIKE
+1
+1
+1
+1
+1
+1
+-- 6 levels, ILIKE
+1
+1
+1
+1
+1
+1
+-- 6 levels, NOT LIKE
+1
+1
+1
+1
+1
+1
+-- 6 levels, NOT ILIKE
+1
+1
+1
+1
+1
+1
+-- the inner levels are rewritten, the outer ones are not
+1	1	1
+-- a grouping key gets the same decision in SELECT and GROUP BY
+0	3
+1	3
+0	3
+1	3
+1	3
+\N	3
+1	3
+\N	3
+-- the limit for a flat list: 1000 patterns are rewritten, 1001 are not
+0
+1
+-- a long list of patterns
+10
+10
+10
+10

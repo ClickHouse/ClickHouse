@@ -1,0 +1,44 @@
+-- ROLLUP
+0	1
+1	2
+\N	3
+0	1
+1	2
+\N	3
+-- both copies are rewritten
+SELECT\n    or(like(toString(__table1.number), \'0\'), like(toString(__table1.number), \'1\')) AS k,\n    count() AS `count()`\nFROM numbers(3) AS __table1\nGROUP BY or(like(toString(__table1.number), \'0\'), like(toString(__table1.number), \'1\'))\n    WITH ROLLUP\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+-- CUBE
+0	1
+1	2
+\N	3
+0	1
+1	2
+\N	3
+-- GROUPING SETS
+0	\N	1
+1	\N	2
+\N	0	2
+\N	1	1
+0	\N	1
+1	\N	2
+\N	0	2
+\N	1	1
+-- single pattern
+0	2
+1	1
+\N	3
+0	2
+1	1
+\N	3
+-- Nullable haystack: neither copy is rewritten
+0	1
+1	2
+\N	3
+0	1
+1	2
+\N	3
+-- NULL haystack: `arrayExists` returns 0, not NULL
+0	3
+0	3
+0	3
+0	3
