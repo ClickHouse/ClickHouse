@@ -2093,8 +2093,9 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
     {
         auto load_exception = std::current_exception();
 
-        /// Don't scare people with broken part error if it's retryable, an I/O error or an object store not-found.
-        if (!isRetryableException(load_exception) && !isIOErrorException(load_exception) && !isObjectStorageNotFoundException(load_exception))
+        /// Don't scare people with broken part error if it's retryable, an I/O error, an object store not-found or a cancelled query.
+        if (!isRetryableException(load_exception) && !isIOErrorException(load_exception) && !isObjectStorageNotFoundException(load_exception)
+            && !isQueryCancellation(load_exception))
         {
             if (Exception * e = current_exception_cast<Exception *>())
             {
@@ -2229,7 +2230,9 @@ void IMergeTreeDataPart::loadProjections(
                 }
                 catch (...)
                 {
-                    if (isRetryableException(std::current_exception()))
+                    /// A cancelled query (e.g. `ATTACH TABLE` hitting `max_execution_time` during a remote
+                    /// read) says nothing about the projection's files, so it must not mark it broken.
+                    if (isRetryableException(std::current_exception()) || isQueryCancellation(std::current_exception()))
                         throw;
 
                     auto message = getCurrentExceptionMessage(true);
@@ -4134,9 +4137,12 @@ void IMergeTreeDataPart::calculateColumnsSizesOnDisk() const
     if (getColumns().empty() || checksums.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot calculate columns sizes when columns or checksums are not initialized");
 
+    /// The total is summed aside: a calculation that throws part way must not leave a partial sum to be added to again.
     auto new_column_sizes_ptr = std::make_unique<ColumnSizeByName>();
-    calculateEachColumnSizes(*new_column_sizes_ptr, total_columns_size);
+    ColumnSize new_total_columns_size;
+    calculateEachColumnSizes(*new_column_sizes_ptr, new_total_columns_size);
     columns_sizes = std::move(new_column_sizes_ptr);
+    total_columns_size = new_total_columns_size;
 }
 
 void IMergeTreeDataPart::calculateSecondaryIndicesSizesOnDisk() const
