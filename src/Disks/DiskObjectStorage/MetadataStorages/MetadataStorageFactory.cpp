@@ -9,6 +9,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/MetadataStorageFromPlainRewritableObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Web/MetadataStorageFromIndexPages.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Web/MetadataStorageFromStaticFilesWebServer.h>
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/loadLocalDiskConfig.h>
 #include <Interpreters/Context.h>
@@ -19,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int NO_ELEMENTS_IN_CONFIG;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
     extern const int INVALID_CONFIG_PARAMETER;
@@ -140,6 +142,13 @@ static void registerMetadataStorageFromDisk(MetadataStorageFactory & factory)
         const ObjectStorageRouterPtr & object_storages,
         bool run_local_paths_check) -> MetadataStoragePtr
     {
+        /// The description of a query-local disk with `local` metadata is refused when it is validated
+        /// (`DiskFromAST::createTransientDisk`). The type of the metadata is worked out there from the description,
+        /// and here it is known for sure, so this makes certain of it before anything is created: such a disk would
+        /// read the metadata directory through a local disk and take the queue of removed objects next to it.
+        if (DiskFromAST::isCreatingTransientDisk())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A query-local disk cannot have `local` metadata");
+
         checkSingleLocation(cluster);
 
         auto metadata_path = config.getString(config_prefix + ".metadata_path",

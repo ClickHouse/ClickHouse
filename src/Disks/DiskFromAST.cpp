@@ -2,9 +2,11 @@
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/IStoragePolicy.h>
+#include <Disks/loadLocalDiskConfig.h>
 #include <Access/Common/AccessFlags.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/ReadOnlyDiskWrapper.h>
+#include <base/scope_guard.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
@@ -128,22 +130,27 @@ static bool hasCredentialsMarker(const ASTs & args, const std::string & marker)
     return std::ranges::any_of(args, [&](const ASTPtr & arg) { return getCredentialsMarker(arg) == marker; });
 }
 
-/// `serializations` holds the definition, then other forms of it (other credentials markers, other disks below it);
-/// `adds_marker` tells which of them add a marker. Returns the indexes and names of the registered disks the forms match,
-/// the one used first. The others are returned only if this session may use them. If none matches, the first form is
-/// created.
-static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
+/// The resolved configuration of a dynamically described disk, validated by `getValidatedDiskConfig`.
+struct ValidatedDiskConfig
+{
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config;
+    bool uses_server_credentials = false;
+    bool restriction_exempt = false;
+};
+
+/// Build the configuration of a dynamically described disk and run every validation on it (the server-managed
+/// credential restrictions). Shared by the registered (`getOrCreateCustomDisk`) and the transient
+/// (`createTransientDisk`) creation paths.
+static ValidatedDiskConfig getValidatedDiskConfig(
     const ASTs & disk_args,
-    const std::vector<std::string> & serializations,
-    const std::vector<bool> & adds_marker,
+    const std::string & serialization,
     ContextPtr context,
     bool attach,
     bool for_system_database,
     bool stored_definition)
 {
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config;
-    bool uses_server_credentials = false;
-    bool restriction_exempt = false;
+    ValidatedDiskConfig result;
+    auto & config = result.config;
     {
         DynamicS3DiskCredentialInfo s3_disk_info;
         auto xml_document = getDiskConfigurationFromASTImpl(disk_args, context, attach, &s3_disk_info, for_system_database, stored_definition);
@@ -165,23 +172,9 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
 
         validateResolvedAzureDiskCredentials(*config, context, attach, for_system_database);
 
-        uses_server_credentials = diskUsesServerCredentials(*config, s3_disk_info);
-        restriction_exempt = s3_disk_info.restriction_exempt;
+        result.uses_server_credentials = diskUsesServerCredentials(*config, s3_disk_info);
+        result.restriction_exempt = s3_disk_info.restriction_exempt;
     }
-
-    const bool restricted = !attach && !restriction_exempt && context->shouldRestrictUserQueryS3Credentials();
-
-    /// `ServerCredentialMarkerInjector` records the opt-in in the definition of such a disk, except in a definition with
-    /// a nested disk function, which it takes for a wrapper. It chose the marker from an earlier resolution of the
-    /// definition, so the marker is also missing if the section of an `include` changed in between.
-    if (!attach && !stored_definition && !context->shouldRestrictUserQueryS3Credentials() && azureDiskUsesServerIdentity(*config)
-        && !hasCredentialsMarker(disk_args, AZURE_SERVER_CREDENTIALS_MARKER))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "The disk `{}` uses the server's own Azure identity, which is not recorded in its definition: "
-            "it contains a nested disk function, or the configuration its `include` names changed while the disk "
-            "was being created (in that case, retry the query)",
-            serializations[0]);
 
     Poco::Util::AbstractConfiguration::Keys disk_settings_keys;
     config->keys(disk_settings_keys);
@@ -195,6 +188,39 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Disk function `{}` must have other arguments apart from `name`, which describe disk configuration. Invalid disk description.",
+            serialization);
+
+    return result;
+}
+
+/// `serializations` holds the definition, then other forms of it (other credentials markers, other disks below it);
+/// `adds_marker` tells which of them add a marker. Returns the indexes and names of the registered disks the forms match,
+/// the one used first. The others are returned only if this session may use them. If none matches, the first form is
+/// created.
+static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
+    const ASTs & disk_args,
+    const std::vector<std::string> & serializations,
+    const std::vector<bool> & adds_marker,
+    ContextPtr context,
+    bool attach,
+    bool for_system_database,
+    bool stored_definition)
+{
+    auto [config, uses_server_credentials, restriction_exempt]
+        = getValidatedDiskConfig(disk_args, serializations[0], context, attach, for_system_database, stored_definition);
+
+    const bool restricted = !attach && !restriction_exempt && context->shouldRestrictUserQueryS3Credentials();
+
+    /// `ServerCredentialMarkerInjector` records the opt-in in the definition of such a disk, except in a definition with
+    /// a nested disk function, which it takes for a wrapper. It chose the marker from an earlier resolution of the
+    /// definition, so the marker is also missing if the section of an `include` changed in between.
+    if (!attach && !stored_definition && !context->shouldRestrictUserQueryS3Credentials() && azureDiskUsesServerIdentity(*config)
+        && !hasCredentialsMarker(disk_args, AZURE_SERVER_CREDENTIALS_MARKER))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The disk `{}` uses the server's own Azure identity, which is not recorded in its definition: "
+            "it contains a nested disk function, or the configuration its `include` names changed while the disk "
+            "was being created (in that case, retry the query)",
             serializations[0]);
 
     auto get_disk_name = [&](UInt128 hash) -> std::string
@@ -600,6 +626,154 @@ std::string DiskFromAST::createCustomDisk(
     return assert_cast<const ASTLiteral &>(*ast).value.safeGet<String>();
 }
 
+/// The local paths a resolved configuration of a query-local disk can carry: the `path` of a `local` disk
+/// or of a local object storage backend (the disk root and every `locations.<name>` child). The disk
+/// creators check them as well when they create the disk, but a query that never creates the disk
+/// (`DESCRIBE`) has to be held to the same restriction. A disk with `local` metadata is refused here as well.
+static void checkTransientDiskLocalPaths(const Poco::Util::AbstractConfiguration & config, ContextPtr context)
+{
+    /// `local` is a disk of its own; for every other type the backend is `object_storage_type` when it is
+    /// given and the `type` itself otherwise, the same way `ObjectStorageFactory::create` picks it.
+    auto check_backend = [&](const std::string & prefix, bool is_root)
+    {
+        auto type = config.getString(prefix + "type", is_root ? "local" : "");
+        auto backend = (is_root && type == "local") ? type : config.getString(prefix + "object_storage_type", type);
+        if (backend == "local" || backend == "local_blob_storage" || backend == "local_plain" || backend == "local_plain_rewritable")
+        {
+            checkCustomLocalDiskPath(config.getString(prefix + "path", ""), context);
+
+            /// The same validation of the local configuration (a `path` ending with `/`, `keep_free_space_*`)
+            /// that `registerDiskLocal` and the local object storage creators run when they create the disk.
+            /// It does not create anything. The prefix is passed the same way the creators get it.
+            String path;
+            UInt64 keep_free_space_bytes = 0;
+            String config_prefix = prefix.empty() ? prefix : prefix.substr(0, prefix.size() - 1);
+            loadDiskLocalConfig("query-local disk", config, config_prefix, context, path, keep_free_space_bytes);
+        }
+    };
+
+    check_backend("", /* is_root */ true);
+    if (config.has("locations"))
+    {
+        Poco::Util::AbstractConfiguration::Keys locations;
+        config.keys("locations", locations);
+        for (const auto & location : locations)
+            check_backend("locations." + location + ".", /* is_root */ false);
+    }
+
+    /// Without a `metadata_type`, an object storage disk picks it from its `type` and, failing that, from its
+    /// backend, the same way `registerDiskObjectStorage` and `MetadataStorageFactory::getCompatibilityMetadataTypeHint`
+    /// do.
+    ///
+    /// A query-local disk reads what is in a storage, without any state of the server. `local` metadata is such a
+    /// state: a directory of the server with a file for every file of the disk, which names the objects to read
+    /// and is read through a local disk, and next to it the queue of the objects that the disk still has to remove.
+    /// A disk that is created for a query must neither trust nor maintain it, so it is not accepted.
+    auto type = config.getString("type", "local");
+    if (type == "local")
+        return;
+
+    auto metadata_type = config.getString("metadata_type", "");
+    if (metadata_type.empty())
+    {
+        if (type.contains("with_keeper"))
+            metadata_type = "keeper";
+        else if (type.contains("plain") && type.contains("rewritable"))
+            metadata_type = "plain_rewritable";
+        else if (type.contains("plain"))
+            metadata_type = "plain";
+        else if (!config.has("locations") && config.getString("object_storage_type", type) == "web")
+            metadata_type = "web";
+        else
+            metadata_type = "local";
+    }
+
+    if (metadata_type == "local")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A query-local object storage disk cannot have `local` metadata{}: the metadata is a directory of the server, "
+            "and such a disk reads what is in the object storage. Use `metadata_type = plain` or `plain_rewritable`",
+            config.has("metadata_type") ? "" : fmt::format(" (it is the default for the type `{}`)", type));
+}
+
+/// Resolve and validate the configuration of a query-local disk without creating it.
+static ValidatedDiskConfig getValidatedTransientDiskConfig(
+    const ASTPtr & disk_function_ast, ContextPtr context, std::string & serialization)
+{
+    if (!isDiskFunction(disk_function_ast))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a disk function");
+
+    const auto * function = disk_function_ast->as<ASTFunction>();
+    const auto * function_args_expr = assert_cast<const ASTExpressionList *>(function->arguments.get());
+    const auto & disk_args = function_args_expr->children;
+    serialization = function->formatWithSecretsOneLine();
+
+    /// The caller has checked access for the source that the description names. An `include` adds elements from the
+    /// substitutions file of the server, which the description does not show, so a query-local disk does not take it,
+    /// whatever `dynamic_disk_allow_include` says.
+    if (usesInclude(disk_args))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The description of a query-local disk cannot have an `include`");
+
+    auto validated = getValidatedDiskConfig(
+        disk_args, serialization, context, /* attach */ false, /* for_system_database */ false, /* stored_definition */ false);
+    auto & config = validated.config;
+
+    /// A transient disk is not registered anywhere, so there is nothing a `name` could refer to later,
+    /// and nothing checks it against the disks of the server configuration.
+    if (config->has("name"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The description of a query-local disk cannot have a `name`");
+
+    checkTransientDiskLocalPaths(*config, context);
+
+    return validated;
+}
+
+void DiskFromAST::validateTransientDisk(const ASTPtr & disk_function_ast, ContextPtr context)
+{
+    std::string serialization;
+    getValidatedTransientDiskConfig(disk_function_ast, context, serialization);
+}
+
+/// Set while `createTransientDisk` creates a disk on this thread.
+static thread_local bool creating_transient_disk = false;
+
+DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, ContextPtr context)
+{
+    std::string serialization;
+    auto validated = getValidatedTransientDiskConfig(disk_function_ast, context, serialization);
+    const auto & config = validated.config;
+
+    auto disk_settings_hash = sipHash128(serialization.data(), serialization.size());
+    auto disk_name = DiskSelector::TMP_INTERNAL_DISK_PREFIX + toString(disk_settings_hash);
+
+    /// The disk is created the same way as a registered custom disk, but it is not put into the
+    /// `DiskSelector` of the context: it lives only as long as the returned pointer, so a query
+    /// cannot grow the global disk map. Creating the disk starts it, which can create directories;
+    /// with `custom_disk` and without `attach` the disk creators check every local path against
+    /// `custom_local_disks_base_directory` before anything is created.
+    ///
+    /// The object storages of a custom disk check unfiltered `READ` and `WRITE` on their source, because a
+    /// custom disk stores data there. A query-local disk is read-only and its caller has already checked
+    /// `READ` on the source, possibly filtered by the location the disk reads from, so that check is skipped.
+    /// In return, the creator of an object storage must not write to the source of such a disk
+    /// (`isCreatingTransientDisk`): the read-only wrapper of the disk is installed only after its creation.
+    DiskPtr disk;
+    {
+        chassert(!creating_transient_disk);
+        creating_transient_disk = true;
+        SCOPE_EXIT({ creating_transient_disk = false; });
+        disk = DiskFactory::instance().create(
+            disk_name, *config, /* config_path */"", context, context->getDisksMap(), /* attach */false, /* custom_disk */true);
+    }
+    disk->markDiskAsCustom(disk_settings_hash, validated.uses_server_credentials);
+
+    return disk;
+}
+
+bool DiskFromAST::isCreatingTransientDisk()
+{
+    return creating_transient_disk;
+}
+
 void DiskFromAST::ensureDiskIsAllowed(const DiskPtr & disk, ContextPtr context, bool check_remote_hosts)
 {
     /// A custom disk can be named by another session than the one that created it, through its storage policy.
@@ -685,6 +859,10 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
 
 void DiskFromAST::checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context)
 {
+    /// See `createTransientDisk`: the object storage is created on this thread, inside the factory call.
+    if (creating_transient_disk)
+        return;
+
     if (const auto source = getSourceOfObjectStorage(type))
         context->checkAccess(AccessType::READ | AccessType::WRITE, AccessTypeObjects::toStringSource(*source));
 }

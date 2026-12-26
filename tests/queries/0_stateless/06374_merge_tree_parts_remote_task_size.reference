@@ -1,0 +1,10 @@
+-- the tasks are as big as the setting says
+100000	4999950000	6400000
+100000	4999950000	6400000
+-- with a PREWHERE, as big as its columns
+100	4950000	6400
+100	4950000	6400
+-- 195 tasks of 8 granules make many times more requests than 3 tasks of 4 MiB
+OK
+-- tasks sized by both columns make more requests than tasks sized by the PREWHERE column
+OK

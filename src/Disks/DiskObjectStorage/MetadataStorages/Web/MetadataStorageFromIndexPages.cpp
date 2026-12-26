@@ -379,7 +379,7 @@ MetadataStorageFromIndexPages::IndexPage MetadataStorageFromIndexPages::readInde
                    .withConnectionGroup(HTTPConnectionGroupType::DISK)
                    .withSettings(request_context->getReadSettings())
                    .withTimeouts(timeouts)
-                   .withRedirects(settings[Setting::max_http_get_redirects])
+                   .withRedirects(object_storage.followsRedirects() ? settings[Setting::max_http_get_redirects] : 0)
                    .withEnableUrlEncoding(enable_url_encoding)
                    .withHostFilter(&request_context->getRemoteHostFilter())
                    .withHeaders(object_storage.getHeaders())
