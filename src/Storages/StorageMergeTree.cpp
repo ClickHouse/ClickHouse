@@ -5791,11 +5791,7 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
     if (leader_election_ptr)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "BACKUP is not supported under `leader_election`");
 
-    DataPartsVector data_parts;
-    if (partitions)
-        data_parts = getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));
-    else
-        data_parts = getVisibleDataPartsVector(local_context);
+    auto data_parts = getDataPartsForBackup(partitions, backup_settings, local_context);
 
     Int64 min_data_version = std::numeric_limits<Int64>::max();
     for (const auto & data_part : data_parts)

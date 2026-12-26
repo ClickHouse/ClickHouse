@@ -26,6 +26,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/BackupLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTSystemQuery.h>
@@ -516,6 +517,11 @@ struct BackupsWorker::BackupStarter
         /// `BACKUP ... ASYNC` works after the request has ended.
         backup_context->resetClientRequestCallbacks();
 
+        /// A backup `TO Client` is sent through the connection of the request, which waits for the backup
+        /// unless it is `ASYNC`.
+        if (!backup_settings.async)
+            backup_context->setClientBinaryDataCallback(query_context->getClientBinaryDataCallback());
+
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
         /// so they reach the `used_privileges`/`missing_privileges` columns of `system.query_log`.
@@ -543,6 +549,22 @@ struct BackupsWorker::BackupStarter
             throw Exception(ErrorCodes::ACCESS_DENIED, "Setting 'backup_uuid' cannot be set explicitly");
 
         on_cluster = !backup_query->cluster.empty() || is_internal_backup;
+
+        /// A backup `TO Client` is sent through the connection of this request while it waits for the backup.
+        if (backup_info.backup_engine_name == "Client" && (on_cluster || backup_settings.async))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`BACKUP ... TO Client` cannot be `ASYNC` or `ON CLUSTER`: "
+                "the backup is sent through the connection of the query while the query runs");
+
+        if (!backup_settings.backup_part_name.empty())
+        {
+            const auto & elements = backup_query->elements;
+            if (backup_info.backup_engine_name != "Client" || elements.size() != 1
+                || elements.front().type != ASTBackupQuery::ElementType::TABLE || elements.front().partitions
+                || elements.front().except_data || backup_settings.structure_only)
+                throw Exception(ErrorCodes::WRONG_BACKUP_SETTINGS,
+                    "`backup_part_name` requires `BACKUP TABLE ... TO Client` with a single table and no partition filter");
+        }
 
         /// BackupCoordinationOnCluster doesn't pass the packing settings on, so packing would silently do nothing.
         if (on_cluster && backup_settings.backup_use_packed_format)
@@ -692,7 +714,8 @@ struct BackupsWorker::BackupStarter
         }
 
         chassert(backup_settings.data_file_name_prefix_length);
-        backup_coordination = backups_worker.makeBackupCoordination(on_cluster, backup_settings, backup_context);
+        backup_coordination = backups_worker.makeBackupCoordination(
+            on_cluster, backup_settings, backup_context, /* is_stored= */ backup_info.backup_engine_name != "Client");
         backup_coordination->startup();
 
         chassert(!backup);
@@ -1526,6 +1549,61 @@ void BackupsWorker::doRestore(
 }
 
 
+void BackupsWorker::restoreTableDataFromOpenedBackup(
+    const BackupPtr & backup,
+    const String & database_name_in_backup,
+    const String & table_name_in_backup,
+    const String & database_name,
+    const String & table_name,
+    const RemoteTableData & remote_table_data,
+    const ContextMutablePtr & context)
+{
+    ASTBackupQuery::Elements elements;
+    auto & element = elements.emplace_back();
+    element.type = ASTBackupQuery::ElementType::TABLE;
+    element.database_name = database_name_in_backup;
+    element.table_name = table_name_in_backup;
+    element.new_database_name = database_name;
+    element.new_table_name = table_name;
+
+    RestoreSettings restore_settings;
+    restore_settings.create_table = RestoreTableCreationMode::kMustExist;
+    restore_settings.create_database = RestoreDatabaseCreationMode::kMustExist;
+    restore_settings.allow_different_table_def = true;
+    restore_settings.allow_different_database_def = true;
+    restore_settings.allow_non_empty_tables = true;
+    restore_settings.remote_table_data = remote_table_data;
+    restore_settings.restore_table_data = true;
+    restore_settings.restore_access_entities = false;
+    restore_settings.restore_functions = false;
+
+    auto restore_coordination
+        = std::make_shared<RestoreCoordinationLocal>(allow_concurrent_restores, *concurrency_counters, /* is_restore_query_= */ false);
+
+    /// A backup read from a stream gives its files in the order of the stream. One thread runs the tasks in the order
+    /// they were added in, which is the order the backup lists its files in, so no file waits for another.
+    ThreadPool thread_pool(
+        CurrentMetrics::RestoreThreads,
+        CurrentMetrics::RestoreThreadsActive,
+        CurrentMetrics::RestoreThreadsScheduled,
+        /* max_threads_= */ 1,
+        /* max_free_threads_= */ 0,
+        /* queue_size_= */ 0);
+
+    try
+    {
+        RestorerFromBackup restorer{elements, restore_settings, restore_coordination, backup, context, thread_pool, {}};
+        restorer.run(RestorerFromBackup::RESTORE);
+        finishCoordinationOnSuccess(*restore_coordination, /* is_internal= */ false);
+    }
+    catch (...)
+    {
+        reportErrorAndFinish(*restore_coordination, std::current_exception(), /* is_internal= */ false);
+        throw;
+    }
+}
+
+
 void BackupsWorker::sendQueryToOtherHosts(const ASTBackupQuery & backup_or_restore_query, const ClusterPtr & cluster,
     size_t only_shard_num, size_t only_replica_num, ContextMutablePtr context, const AccessRightsElements & access_to_check,
     const ZooKeeperRetriesInfo & retries_info) const
@@ -1550,11 +1628,11 @@ void BackupsWorker::sendQueryToOtherHosts(const ASTBackupQuery & backup_or_resto
 
 
 std::shared_ptr<IBackupCoordination>
-BackupsWorker::makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context) const
+BackupsWorker::makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context, bool is_stored) const
 {
     if (!on_cluster)
     {
-        return std::make_shared<BackupCoordinationLocal>(backup_settings, allow_concurrent_backups, *concurrency_counters);
+        return std::make_shared<BackupCoordinationLocal>(backup_settings, allow_concurrent_backups, *concurrency_counters, is_stored);
     }
 
     bool is_internal_backup = backup_settings.internal;
@@ -1835,6 +1913,72 @@ BackupStatus BackupsWorker::wait(const OperationID & backup_or_restore_id, bool 
     return waitImpl(backup_or_restore_id, rethrow_exception, /* deadline= */ {}, reached_final_status);
 }
 
+BackupStatus BackupsWorker::waitForBackupToClient(const OperationID & backup_id, const ContextPtr & query_context)
+{
+    static constexpr auto keep_alive_interval = std::chrono::seconds(10);
+
+    /// Declared before the lock below, so that it runs after the lock is released.
+    SCOPE_EXIT(
+    {
+        std::lock_guard infos_lock{infos_mutex};
+        /// `waitAll` and `cancelAll` look for the operations by the IDs that they have taken before.
+        if (!num_holders_of_unfinished_operations)
+            infos.erase(backup_id);
+    });
+
+    const auto send_to_client = query_context->getClientBinaryDataCallback();
+    const auto process_list_element = query_context->getProcessListElement();
+    bool client_is_lost = false;
+
+    auto send_keep_alive = [&]
+    {
+        if (!send_to_client || client_is_lost)
+            return;
+
+        try
+        {
+            send_to_client({});
+        }
+        catch (...)
+        {
+            /// The client has gone or has canceled the query. The backup uses the connection of the query, so this thread
+            /// has to wait for the backup anyway. The query is canceled with this exception, which stops the backup,
+            /// and the wait ends with the error of the backup.
+            client_is_lost = true;
+            if (process_list_element)
+                process_list_element->cancelQuery(CancelReason::CANCELLED_BY_USER, std::current_exception());
+        }
+    };
+
+    /// The time of the next empty chunk does not depend on how often this thread is woken up: `status_changed`
+    /// is notified by every backup and restore of the server.
+    auto time_of_next_keep_alive = std::chrono::steady_clock::now() + keep_alive_interval;
+
+    std::unique_lock lock{infos_mutex};
+    while (true)
+    {
+        auto it = infos.find(backup_id);
+        if (it == infos.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown backup ID {}", backup_id);
+
+        const auto & info = it->second.info;
+        if (isFailedOrCancelled(info.status))
+            std::rethrow_exception(info.exception);
+        if (isFinalStatus(info.status))
+            return info.status;
+
+        status_changed.wait_until(lock, time_of_next_keep_alive);
+
+        if (std::chrono::steady_clock::now() >= time_of_next_keep_alive)
+        {
+            lock.unlock();
+            send_keep_alive();
+            lock.lock();
+            time_of_next_keep_alive = std::chrono::steady_clock::now() + keep_alive_interval;
+        }
+    }
+}
+
 std::vector<BackupOperationID> BackupsWorker::getUnfinishedOperations() const
 {
     std::vector<OperationID> res;
@@ -1893,7 +2037,13 @@ void BackupsWorker::waitAll()
     {
         std::lock_guard lock{infos_mutex};
         current_operations = getUnfinishedOperations();
+        ++num_holders_of_unfinished_operations;
     }
+    SCOPE_EXIT(
+    {
+        std::lock_guard lock{infos_mutex};
+        --num_holders_of_unfinished_operations;
+    });
 
     if (current_operations.empty())
         return;
@@ -1942,7 +2092,13 @@ bool BackupsWorker::cancelAll(bool wait_, std::optional<TimePoint> deadline)
     {
         std::lock_guard lock{infos_mutex};
         current_operations = getUnfinishedOperations();
+        ++num_holders_of_unfinished_operations;
     }
+    SCOPE_EXIT(
+    {
+        std::lock_guard lock{infos_mutex};
+        --num_holders_of_unfinished_operations;
+    });
 
     if (current_operations.empty())
         return true;

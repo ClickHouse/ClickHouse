@@ -37,6 +37,7 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
+#include <Core/BinaryDataPacket.h>
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
@@ -1767,6 +1768,16 @@ Packet Connection::receivePacket()
                 sanitizeUntrustedServerString(server_timezone);
                 res.server_timezone = server_timezone;
                 return res;
+
+            case Protocol::Server::BinaryData:
+            {
+                /// The bytes of the query that asked for the data, as the blocks of `Data` packets are.
+                const size_t prev_bytes = in->count();
+                readBinaryDataPacketBody(res.binary_data, *in);
+                if (throttler)
+                    throttler->throttle(in->count() - prev_bytes);
+                return res;
+            }
 
             default:
                 /// In unknown state, disconnect - to not leave unsynchronised connection.

@@ -45,15 +45,6 @@ std::optional<PartitionCommand> PartitionCommand::parse(const ASTAlterCommand * 
         res.partition = command_ast->partition->clone();
         return res;
     }
-    if (command_ast->type == ASTAlterCommand::ATTACH_PARTITION)
-    {
-        PartitionCommand res;
-        res.type = ATTACH_PARTITION;
-        res.partition = command_ast->partition->clone();
-        res.part = command_ast->part;
-        res.from_path = command_ast->from;
-        return res;
-    }
     if (command_ast->type == ASTAlterCommand::MOVE_PARTITION)
     {
         PartitionCommand res;
@@ -93,12 +84,14 @@ std::optional<PartitionCommand> PartitionCommand::parse(const ASTAlterCommand * 
         res.from_table = command_ast->from_table;
         return res;
     }
-    if (command_ast->type == ASTAlterCommand::FETCH_PARTITION)
+    if (command_ast->type == ASTAlterCommand::ATTACH_PARTITION || command_ast->type == ASTAlterCommand::FETCH_PARTITION)
     {
         PartitionCommand res;
-        res.type = FETCH_PARTITION;
+        res.type = command_ast->type == ASTAlterCommand::ATTACH_PARTITION ? ATTACH_PARTITION : FETCH_PARTITION;
         res.partition = command_ast->partition->clone();
         res.from_path = command_ast->from;
+        if (command_ast->from_remote)
+            res.from_remote = command_ast->from_remote->clone();
         res.part = command_ast->part;
         return res;
     }

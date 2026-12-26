@@ -62,6 +62,10 @@ public:
     /// Whether the definition of the table was checked to be the same as in the backup.
     bool isTableDefinitionSameAsInBackup(const IStorage & storage) const;
 
+    /// Returns the definition which the backup has for the table that is restored into `storage`,
+    /// or nullptr if this restore does not have it.
+    ASTPtr getCreateTableQueryInBackup(const IStorage & storage) const;
+
     /// Adds a data restore task which will be later returned by getDataRestoreTasks().
     /// This function can be called by implementations of IStorage::restoreFromBackup() in inherited storage classes.
     void addDataRestoreTask(DataRestoreTask && new_task);

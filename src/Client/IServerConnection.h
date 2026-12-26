@@ -44,6 +44,9 @@ struct Packet
     std::optional<ParallelReadRequest> request;
 
     std::string server_timezone;
+
+    /// The chunk of a `BinaryData` packet. Its checksum has been verified.
+    String binary_data;
 };
 
 

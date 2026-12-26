@@ -40,6 +40,7 @@ namespace ErrorCodes
     M(Bool, backup_create_database_for_tables) \
     M(Bool, async) \
     M(Bool, decrypt_files_from_encrypted_disks) \
+    M(String, backup_part_name) \
     M(Bool, deduplicate_files) \
     M(Bool, fsync_backup_files) \
     M(Bool, allow_s3_native_copy) \

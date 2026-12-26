@@ -111,6 +111,8 @@ To allow concurrent backups and restores, set both server settings to `true` and
 
 The server reads these settings only once, so `SYSTEM RELOAD CONFIG` does not apply a change.
 
+The limit excludes backups sent `TO Client` and restores performed by [remote `ATTACH` and `FETCH`](/reference/statements/alter/partition#fetch-partition-from-remote). These operations transfer data between servers. A backup `TO Client` appears in `system.backups` only while it runs. [`system.backup_log`](/reference/system-tables/backup_log) keeps its record.
+
 ## Compressed vs uncompressed backups {#compressed-vs-uncompressed}
 
 ClickHouse backups support compression through the `compression_method` and `compression_level` settings.
@@ -200,6 +202,7 @@ Each of the commands above is detailed below:
 | `File('<path>/<filename>')`                                            | Store to/restore from local file system                                                                                                              |
 | `Disk('<disk_name>', '<path>/')`                                       | Store to/restore from a configured disk                                                                                                              |
 | `S3('<S3 endpoint>/<path>', '<Access key ID>', '<Secret access key>')` | Store to/restore from Amazon S3 or S3-compatible storage                                                                                             |
+| `Client`                                                               | **(BACKUP only)** Stream the backup to the client over the native protocol. [Remote `ATTACH` and `FETCH`](/reference/statements/alter/partition#fetch-partition-from-remote) use this engine to transfer a single part, a partition or all partitions between servers. `ASYNC` and `ON CLUSTER` are unsupported. |
 | `[SETTINGS ...]`                                                       | See below for complete list of settings                                                                                                              |                                                                                                                         |
 | `[ASYNC]`                                                              | Makes the operation run asynchronously (returns immediately with an ID you can monitor)                                                              |
 

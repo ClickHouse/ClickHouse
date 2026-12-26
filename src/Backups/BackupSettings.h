@@ -47,6 +47,9 @@ struct BackupSettings
     /// Whether the BACKUP command should decrypt files stored on encrypted disks.
     bool decrypt_files_from_encrypted_disks = false;
 
+    /// Select one active data part for a transfer with `BACKUP TABLE ... TO Client`.
+    String backup_part_name;
+
     /// Whether the BACKUP will omit similar files (within one backup only).
     bool deduplicate_files = true;
 

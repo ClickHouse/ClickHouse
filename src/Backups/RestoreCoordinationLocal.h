@@ -5,6 +5,7 @@
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Common/Logger.h>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_set>
 
@@ -17,7 +18,10 @@ class ASTCreateQuery;
 class RestoreCoordinationLocal : public IRestoreCoordination
 {
 public:
-    RestoreCoordinationLocal(bool allow_concurrent_restore_, BackupConcurrencyCounters & concurrency_counters_);
+    /// `is_restore_query_` is false for a restore that is a part of another query, which adds data that it receives
+    /// to a table (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`): it is not a `RESTORE` of its own, so it
+    /// neither needs the server setting `allow_concurrent_restores` nor counts for it.
+    RestoreCoordinationLocal(bool allow_concurrent_restore_, BackupConcurrencyCounters & concurrency_counters_, bool is_restore_query_ = true);
     ~RestoreCoordinationLocal() override;
 
     void setQueryIsSentToOtherHosts() override {}
@@ -83,7 +87,7 @@ public:
 
 private:
     LoggerPtr const log;
-    BackupConcurrencyCheck concurrency_check;
+    std::optional<BackupConcurrencyCheck> concurrency_check;
 
     std::set<std::pair<String /* database_zk_path */, String /* table_name */>> acquired_tables_in_replicated_databases TSA_GUARDED_BY(mutex);
     std::unordered_set<String /* table_zk_path */> acquired_data_in_replicated_tables TSA_GUARDED_BY(mutex);
