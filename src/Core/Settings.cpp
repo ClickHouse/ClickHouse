@@ -493,6 +493,8 @@ This way, when many queries run concurrently, each of them is planned with fewer
 The fair share is taken once per query, when its plan is built, so that all parts of the query (subqueries, sets, joined tables) are planned with the same number of streams.
 
 It only applies if `max_threads` is `auto` (not set explicitly) and `use_concurrency_control` is enabled.
+
+Queries that take their CPU slots from the workload scheduler do not count in the fair share. This is the default since version 27.1, see the `workloads_respect_server_cpu_limit` server setting.
 )", 0, \
         {"26.10", false, true, "New setting to choose the parallelism of a query from the fair share of CPU slots of the concurrency control"}) \
     DECLARE(Bool, use_concurrency_control_for_indexes, true, R"(

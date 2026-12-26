@@ -161,10 +161,10 @@ def test_incremental_backup_of_workload_entities():
         "CREATE OR REPLACE WORKLOAD sql_wl IN all SETTINGS priority = 3, max_concurrent_threads = 4"
     )
     expected_workloads = instance.query(
-        "SELECT name, create_query FROM system.workloads ORDER BY name"
+        "SELECT name, create_query FROM system.workloads WHERE source != 'implicit' ORDER BY name"
     )
     expected_resources = instance.query(
-        "SELECT name, create_query FROM system.resources ORDER BY name"
+        "SELECT name, create_query FROM system.resources WHERE source != 'implicit' ORDER BY name"
     )
 
     incremental_backup_name = new_backup_name()
@@ -195,11 +195,15 @@ def test_incremental_backup_of_workload_entities():
     instance.query("DROP WORKLOAD sql_wl")
     instance.query("DROP RESOURCE sql_res")
     instance.query("DROP RESOURCE sql_res2")
-    assert names(instance.query("SELECT name FROM system.workloads")) == [
+    assert names(
+        instance.query("SELECT name FROM system.workloads WHERE source != 'implicit'")
+    ) == [
         "all",
         "cfg_wl",
     ]
-    assert names(instance.query("SELECT name FROM system.resources")) == ["cfg_res"]
+    assert names(
+        instance.query("SELECT name FROM system.resources WHERE source != 'implicit'")
+    ) == ["cfg_res"]
 
     instance.query(
         f"RESTORE TABLE system.workloads, TABLE system.resources FROM {incremental_backup_name}"
@@ -209,11 +213,15 @@ def test_incremental_backup_of_workload_entities():
     # sql_res through the base backup, sql_res2, no resurrected sql_wl2, and the config-defined
     # entities still exactly once each.
     assert (
-        instance.query("SELECT name, create_query FROM system.workloads ORDER BY name")
+        instance.query(
+            "SELECT name, create_query FROM system.workloads WHERE source != 'implicit' ORDER BY name"
+        )
         == expected_workloads
     )
     assert (
-        instance.query("SELECT name, create_query FROM system.resources ORDER BY name")
+        instance.query(
+            "SELECT name, create_query FROM system.resources WHERE source != 'implicit' ORDER BY name"
+        )
         == expected_resources
     )
 
@@ -290,22 +298,29 @@ def test_backup_restore_on_cluster():
 
     # The entities replicate to node2 through the shared storage.
     assert_eq_with_retry(
-        node2, "SELECT name FROM system.workloads ORDER BY name", "all\nsql_wl\n"
+        node2,
+        "SELECT name FROM system.workloads WHERE source != 'implicit' ORDER BY name",
+        "all\nsql_wl\n",
     )
-    assert_eq_with_retry(node2, "SELECT name FROM system.resources", "sql_res\n")
+    assert_eq_with_retry(
+        node2, "SELECT name FROM system.resources WHERE source != 'implicit'", "sql_res\n"
+    )
 
     backup_name = new_backup_name()
     node1.query(
         f"BACKUP TABLE system.workloads, TABLE system.resources ON CLUSTER 'workloads_cluster' TO {backup_name}"
     )
 
-    # Drop every entity across the cluster; the drop replicates to node2 as well. Only the root workload
-    # (empty name) is left, it is always present.
+    # Drop every entity across the cluster; the drop replicates to node2 as well.
     node1.query("DROP WORKLOAD sql_wl")
     node1.query("DROP WORKLOAD all")
     node1.query("DROP RESOURCE sql_res")
-    assert_eq_with_retry(node2, "SELECT count() FROM system.workloads", "1\n")
-    assert_eq_with_retry(node2, "SELECT count() FROM system.resources", "0\n")
+    assert_eq_with_retry(
+        node2, "SELECT count() FROM system.workloads WHERE source != 'implicit'", "0\n"
+    )
+    assert_eq_with_retry(
+        node2, "SELECT count() FROM system.resources WHERE source != 'implicit'", "0\n"
+    )
 
     node1.query(
         f"RESTORE TABLE system.workloads, TABLE system.resources ON CLUSTER 'workloads_cluster' FROM {backup_name}"
@@ -314,9 +329,13 @@ def test_backup_restore_on_cluster():
     # The SQL entities are restored and visible on BOTH replicas.
     for node in (node1, node2):
         assert_eq_with_retry(
-            node, "SELECT name FROM system.workloads ORDER BY name", "all\nsql_wl\n"
+            node,
+            "SELECT name FROM system.workloads WHERE source != 'implicit' ORDER BY name",
+            "all\nsql_wl\n",
         )
-        assert_eq_with_retry(node, "SELECT name FROM system.resources", "sql_res\n")
+        assert_eq_with_retry(
+            node, "SELECT name FROM system.resources WHERE source != 'implicit'", "sql_res\n"
+        )
 
     # Clean up so module teardown (and any re-run) starts from empty storage.
     node1.query("DROP WORKLOAD IF EXISTS sql_wl")

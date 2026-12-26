@@ -70,7 +70,7 @@ def test_create() -> None:
     )
 
     def do_checks() -> None:
-        common_select_part = "select count() from system.scheduler where path ilike"
+        common_select_part = "select count() from system.scheduler where resource='query' and path ilike"
 
         assert node.query(f"{common_select_part} '%/admin/%' and type='allocation_queue'") == "1\n"
 
@@ -137,9 +137,10 @@ class QueryPool:
 
 
 def concurrent_queries() -> int:
+    # This query has a slot too, in the implicit workload `default`
     return int(
         node.query(
-            "select value from system.metrics where name='ConcurrentQueryAcquired'"
+            "select value - 1 from system.metrics where name='ConcurrentQueryAcquired'"
         ).strip()
     )
 
