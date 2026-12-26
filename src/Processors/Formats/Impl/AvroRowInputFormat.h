@@ -54,6 +54,7 @@ public:
     /// `absent_columns` are known to be missing from the file and get defaults even if `allow_missing_fields` is false:
     /// their `initial-default` from `column_mapper` if any (not for `absent_columns_without_default`), else the type default.
     /// No field of the file is read into them.
+    /// `top_level_read_names_`, if set: the name each top-level field of the file is read as; a field without one is not read.
     AvroDeserializer(
         const Block & header,
         const avro::ValidSchema & schema,
@@ -62,7 +63,8 @@ public:
         const FormatSettings & settings_,
         const NameSet & absent_columns_ = {},
         const NameSet & absent_columns_without_default = {},
-        const ColumnMapper * column_mapper = nullptr);
+        const ColumnMapper * column_mapper = nullptr,
+        std::optional<UnorderedMapWithMemoryTracking<String, String>> top_level_read_names_ = {});
     AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
 
     /// Not movable: stored closures capture `this` and references into `symbolic_skip_fn_map`.
@@ -163,6 +165,7 @@ private:
     /// Bitmap of columns found in Avro schema
     VectorWithMemoryTracking<bool> column_found;
     NameSet absent_columns;
+    std::optional<UnorderedMapWithMemoryTracking<String, String>> top_level_read_names;
     /// By column position.
     VectorWithMemoryTracking<std::optional<Field>> absent_column_defaults;
     DataTypes column_types;
@@ -246,6 +249,8 @@ public:
 
     [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
+    void setColumnMapper(const ColumnMapperPtr & column_mapper_) override { column_mapper = column_mapper_; }
+
     /// If `allow_nullable_tuple_type` is false, a union [null, record] is converted to a plain
     /// Tuple instead of Nullable(Tuple). Schema inference passes
     /// schema_inference_allow_nullable_tuple_type here, because otherwise it would return a type
@@ -256,6 +261,7 @@ private:
 
     bool confluent;
     const FormatSettings format_settings;
+    ColumnMapperPtr column_mapper;
 };
 
 }
