@@ -309,6 +309,13 @@ class _Environment(MetaClasses.Serializable):
         # CI engine environments serialised by `_build_ci_environment` are not wiped.
         JOB_OUTPUT_STREAM = os.getenv("GITHUB_OUTPUT", "") or obj.get("JOB_OUTPUT_STREAM", "")
         obj["JOB_OUTPUT_STREAM"] = JOB_OUTPUT_STREAM
+        # A failed-job rerun reuses the Config job's serialized environment, which
+        # carries the attempt from when Config last ran (Config is not re-run by
+        # "Re-run failed jobs"). GitHub exports the live attempt via GITHUB_RUN_ATTEMPT
+        # on every rerun, so prefer it when present; fall back to the stored value so
+        # non-GitHub (native-engine) environments keep their serialized attempt.
+        if "GITHUB_RUN_ATTEMPT" in os.environ:
+            obj["RUN_ATTEMPT"] = int(os.environ["GITHUB_RUN_ATTEMPT"])
         if "PARAMETER" in obj:
             obj["PARAMETER"] = _to_object(obj["PARAMETER"])
         # Filter out unexpected arguments - only keep fields defined in the dataclass
