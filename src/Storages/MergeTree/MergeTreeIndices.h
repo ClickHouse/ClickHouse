@@ -155,8 +155,8 @@ struct IMergeTreeIndexBulkGranules
     /// A granule of an index like `set` stores a variable number of values, so the default implementation
     /// loops over the per-granule API and stops once at least `DEFAULT_BLOCK_SIZE` values are read: the
     /// batch stays bounded by the number of values rather than by the number of granules. Implementations
-    /// for indexes with one fixed-width value per granule (e.g. minmax) can override it to read all `count`
-    /// granules and amortize per-granule dispatch over the chunk. Used by `MergeTreeIndexReader::readRange`.
+    /// such as `minmax` can override it to read fixed-width values in bulk or stop at a byte limit.
+    /// Used by `MergeTreeIndexReader::readRange`.
     [[nodiscard]] virtual size_t deserializeBinaryBulk(size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version)
     {
         size_t granules_read = 0;
@@ -171,7 +171,7 @@ struct IMergeTreeIndexBulkGranules
     }
 
     /// How many more granules can be added before the batch has to be evaluated. Zero means the batch is full.
-    /// `max_granules` limits a batch of an index with one fixed-width value per granule (e.g. minmax). The
+    /// `max_granules` limits a batch of an index with a fixed number of values per granule (e.g. `minmax`). The
     /// default is for indexes like `set`: the batch is bounded only by the number of values, the same way as
     /// in the default `deserializeBinaryBulk`, so that a small `max_granules` does not split it.
     [[nodiscard]] virtual size_t batchCapacity(size_t /*max_granules*/) const

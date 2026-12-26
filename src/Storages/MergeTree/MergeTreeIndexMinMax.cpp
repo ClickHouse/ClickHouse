@@ -840,110 +840,95 @@ void MergeTreeIndexBulkGranulesMinMax::getTopKMarks(int direction,
 namespace
 {
 
-/// Classify an index column's type for the native-width read fast path. Any Nullable type (or
-/// wrapper that prefixes bytes onto the value) is excluded: the v1 format inserts a per-value
-/// is_null byte, and v2 uses a Null-tagged Field for all-NULL granules. The slow path handles
-/// both correctly; we only take the fast path when the on-disk layout is exactly a raw POD
-/// ColumnVector<T> element per min / per max.
-MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind classifyFastKind(const IDataType & type)
+/// About one default block of `UInt64` pairs. A single large granule can exceed the budget.
+constexpr size_t MAX_MINMAX_BATCH_BYTES = 1_MiB;
+
+using ReadPairs = MergeTreeIndexBulkGranulesMinMaxColumnar::ReadPairs;
+
+template <typename T>
+ReadPairs getNativeReader(const IColumn & column)
 {
-    using FastKind = MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind;
-    if (type.isNullable())
-        return FastKind::None;
+    if (!typeid_cast<const ColumnVector<T> *>(&column))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for native minmax index reader", column.getName());
+
+    return [](IColumn & min_col, IColumn & max_col, ReadBuffer & istr, size_t count)
+    {
+        auto & min_data = assert_cast<ColumnVector<T> &>(min_col).getData();
+        auto & max_data = assert_cast<ColumnVector<T> &>(max_col).getData();
+        /// The same byte order as `SerializationNumber::serializeBinary`, which wrote the granule.
+        for (size_t i = 0; i < count; ++i)
+        {
+            T raw;
+            readBinaryLittleEndian(raw, istr);
+            min_data.push_back(raw);
+            readBinaryLittleEndian(raw, istr);
+            max_data.push_back(raw);
+        }
+    };
+}
+
+/// Only types whose bounds are stored as two native numbers, without any wrapper bytes.
+ReadPairs getNativeReader(const IDataType & type, const IColumn & column)
+{
     WhichDataType which(type);
     if (which.isUInt8())
-        return FastKind::U8;
+        return getNativeReader<UInt8>(column);
     if (which.isUInt16() || which.isDate())
-        return FastKind::U16;
+        return getNativeReader<UInt16>(column);
     if (which.isUInt32() || which.isDateTime())
-        return FastKind::U32;
+        return getNativeReader<UInt32>(column);
     if (which.isUInt64())
-        return FastKind::U64;
-    /// Enum8 stores values in `ColumnVector<Int8>`, so it must use the I8 fast path.
-    /// Routing it under U8 caused `assert_cast<ColumnVector<UInt8>>` to throw at runtime.
+        return getNativeReader<UInt64>(column);
     if (which.isInt8() || which.isEnum8())
-        return FastKind::I8;
+        return getNativeReader<Int8>(column);
     if (which.isInt16() || which.isEnum16())
-        return FastKind::I16;
+        return getNativeReader<Int16>(column);
     if (which.isInt32() || which.isDate32())
-        return FastKind::I32;
+        return getNativeReader<Int32>(column);
     if (which.isInt64())
-        return FastKind::I64;
+        return getNativeReader<Int64>(column);
     if (which.isFloat32())
-        return FastKind::F32;
+        return getNativeReader<Float32>(column);
     if (which.isFloat64())
-        return FastKind::F64;
-    return FastKind::None;
-}
-
-template <typename T>
-bool fastKindMatchesColumn(const IColumn & column)
-{
-    return typeid_cast<const ColumnVector<T> *>(&column) != nullptr;
-}
-
-bool fastKindMatchesColumn(MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind kind, const IColumn & column)
-{
-    using FastKind = MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind;
-    switch (kind)
-    {
-        case FastKind::U8:  return fastKindMatchesColumn<UInt8>(column);
-        case FastKind::U16: return fastKindMatchesColumn<UInt16>(column);
-        case FastKind::U32: return fastKindMatchesColumn<UInt32>(column);
-        case FastKind::U64: return fastKindMatchesColumn<UInt64>(column);
-        case FastKind::I8:  return fastKindMatchesColumn<Int8>(column);
-        case FastKind::I16: return fastKindMatchesColumn<Int16>(column);
-        case FastKind::I32: return fastKindMatchesColumn<Int32>(column);
-        case FastKind::I64: return fastKindMatchesColumn<Int64>(column);
-        case FastKind::F32: return fastKindMatchesColumn<Float32>(column);
-        case FastKind::F64: return fastKindMatchesColumn<Float64>(column);
-        case FastKind::None: return true;
-    }
-    return false;
-}
-
-/// The column type is checked against the `FastKind` once, in the constructor of
-/// `MergeTreeIndexBulkGranulesMinMaxColumnar`.
-template <typename T>
-ALWAYS_INLINE void fastReadPair(IColumn & min_col, IColumn & max_col, ReadBuffer & istr)
-{
-    auto & min_data = assert_cast<ColumnVector<T> &>(min_col).getData();
-    auto & max_data = assert_cast<ColumnVector<T> &>(max_col).getData();
-    /// The same byte order as `SerializationNumber::serializeBinary`, which wrote the granule.
-    T raw;
-    readBinaryLittleEndian(raw, istr);
-    min_data.push_back(raw);
-    readBinaryLittleEndian(raw, istr);
-    max_data.push_back(raw);
+        return getNativeReader<Float64>(column);
+    return nullptr;
 }
 
 }
 
 MergeTreeIndexBulkGranulesMinMaxColumnar::MergeTreeIndexBulkGranulesMinMaxColumnar(const Block & index_sample_block)
-    : datatypes(index_sample_block.getDataTypes())
 {
-    const size_t num_columns = index_sample_block.columns();
-    serializations.reserve(num_columns);
-    cols.resize(num_columns);
-    for (size_t i = 0; i < num_columns; ++i)
+    cols.reserve(index_sample_block.columns());
+    for (const auto & elem : index_sample_block)
     {
-        const auto & type = index_sample_block.getByPosition(i).type;
-        /// A bound that can be `NULL` is never read here: `tryBuildMinMaxActions` leaves every index with
-        /// such a column on the scalar path. So this reader has no handling of `NULL` that could diverge
-        /// from `MergeTreeIndexGranuleMinMax::deserializeBinary`.
+        const auto & type = elem.type;
         if (hasTypeThatCanContainNulls(type))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Bulk filtering of the minmax index does not support the type {} that can contain NULL", type->getName());
-        serializations.push_back(type->getDefaultSerialization());
 
-        auto & column = cols[i];
+        auto & column = cols.emplace_back();
         column.min_col = type->createColumn();
         column.max_col = type->createColumn();
-        column.fast_kind = classifyFastKind(*type);
-        if (!fastKindMatchesColumn(column.fast_kind, *column.min_col))
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Column {} of type {} does not match the fast read path of the minmax index", column.min_col->getName(), type->getName());
+        column.read_pairs = getNativeReader(*type, *column.min_col);
+        if (!column.read_pairs)
+            column.serialization = type->getDefaultSerialization();
     }
+
+    if (std::ranges::all_of(cols, &PerColumn::read_pairs))
+    {
+        for (const auto & column : cols)
+            native_bytes_per_granule += 2 * column.min_col->sizeOfValueIfFixed();
+    }
+}
+
+size_t MergeTreeIndexBulkGranulesMinMaxColumnar::batchCapacity(size_t max_granules) const
+{
+    if (native_bytes_per_granule)
+        max_granules = std::min(max_granules, std::max<size_t>(1, MAX_MINMAX_BATCH_BYTES / native_bytes_per_granule));
+    else if (batch_bytes >= MAX_MINMAX_BATCH_BYTES)
+        return 0;
+
+    return max_granules - std::min(max_granules, size());
 }
 
 void MergeTreeIndexBulkGranulesMinMaxColumnar::startGranules(size_t granule_num)
@@ -961,107 +946,64 @@ void MergeTreeIndexBulkGranulesMinMaxColumnar::deserializeBinary(
 {
     startGranules(granule_num);
 
-    const size_t num_columns = cols.size();
-    Field min_val;
-    Field max_val;
+    if (version != 1 && version != 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
-    for (size_t i = 0; i < num_columns; ++i)
+    const size_t row = size();
+    for (auto & column : cols)
     {
-        auto & pc = cols[i];
-
-        /// Fast path: the column is a fixed-width numeric, non-Nullable type. The on-disk
-        /// serialization in v1 and v2 is the raw native bytes, so we can skip the `Field`
-        /// round-trip and push straight into `ColumnVector<T>::getData()`.
-        if (pc.fast_kind != FastKind::None)
+        if (column.read_pairs)
+            column.read_pairs(*column.min_col, *column.max_col, istr, 1);
+        else
         {
-            switch (pc.fast_kind)
-            {
-                case FastKind::U8:  fastReadPair<UInt8>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::U16: fastReadPair<UInt16>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::U32: fastReadPair<UInt32>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::U64: fastReadPair<UInt64>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::I8:  fastReadPair<Int8>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::I16: fastReadPair<Int16>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::I32: fastReadPair<Int32>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::I64: fastReadPair<Int64>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::F32: fastReadPair<Float32>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::F64: fastReadPair<Float64>(*pc.min_col, *pc.max_col, istr); break;
-                case FastKind::None: chassert(false); break;
-            }
-            continue;
+            /// Non-nullable bounds have the same representation in both index versions.
+            Field value;
+            column.serialization->deserializeBinary(value, istr, format_settings);
+            column.min_col->insert(value);
+            column.serialization->deserializeBinary(value, istr, format_settings);
+            column.max_col->insert(value);
         }
 
-        /// Slow path: mirrors `MergeTreeIndexGranuleMinMax::deserializeBinary` for a type that cannot
-        /// contain `NULL` (see the constructor), where the formats of versions 1 and 2 are the same.
-        if (version != 1 && version != 2)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
-
-        serializations[i]->deserializeBinary(min_val, istr, format_settings);
-        serializations[i]->deserializeBinary(max_val, istr, format_settings);
-        pc.min_col->insert(min_val);
-        pc.max_col->insert(max_val);
+        /// Count repeated `LowCardinality` values at their full size, as in `getPossibleGranules`.
+        batch_bytes += column.min_col->byteSizeAt(row) + column.max_col->byteSizeAt(row);
     }
-}
-
-namespace
-{
-
-using ReadPairFn = void (*)(IColumn &, IColumn &, ReadBuffer &);
-
-ReadPairFn readPairFunction(MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind kind)
-{
-    using FastKind = MergeTreeIndexBulkGranulesMinMaxColumnar::FastKind;
-    switch (kind)
-    {
-        case FastKind::U8:  return &fastReadPair<UInt8>;
-        case FastKind::U16: return &fastReadPair<UInt16>;
-        case FastKind::U32: return &fastReadPair<UInt32>;
-        case FastKind::U64: return &fastReadPair<UInt64>;
-        case FastKind::I8:  return &fastReadPair<Int8>;
-        case FastKind::I16: return &fastReadPair<Int16>;
-        case FastKind::I32: return &fastReadPair<Int32>;
-        case FastKind::I64: return &fastReadPair<Int64>;
-        case FastKind::F32: return &fastReadPair<Float32>;
-        case FastKind::F64: return &fastReadPair<Float64>;
-        case FastKind::None: return nullptr;
-    }
-    return nullptr;
-}
-
 }
 
 size_t MergeTreeIndexBulkGranulesMinMaxColumnar::deserializeBinaryBulk(
     size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version)
 {
-    startGranules(first_granule_num);
+    if (!native_bytes_per_granule)
+    {
+        /// Do not reserve `count` rows here. Even the reservation for a wide `FixedString` can exceed the budget.
+        size_t read = 0;
+        while (read < count && batch_bytes < MAX_MINMAX_BATCH_BYTES)
+        {
+            deserializeBinary(first_granule_num + read, istr, version);
+            ++read;
+        }
+        return read;
+    }
 
-    const size_t num_columns = cols.size();
+    startGranules(first_granule_num);
     for (auto & column : cols)
     {
         column.min_col->reserve(column.min_col->size() + count);
         column.max_col->reserve(column.max_col->size() + count);
     }
 
-    /// Resolve per-column fast-path function pointers once per chunk. For an index whose
-    /// every column qualifies we avoid the switch-per-granule; for one that has any
-    /// non-fast-path column we drop to the per-granule slow path.
-    std::vector<ReadPairFn> fns(num_columns);
-    for (size_t i = 0; i < num_columns; ++i)
+    /// For a single column, dispatch once for the whole range.
+    if (cols.size() == 1)
     {
-        fns[i] = readPairFunction(cols[i].fast_kind);
-        if (!fns[i])
-        {
-            for (size_t g = 0; g < count; ++g)
-                deserializeBinary(first_granule_num + g, istr, version);
-            return count;
-        }
+        auto & column = cols.front();
+        column.read_pairs(*column.min_col, *column.max_col, istr, count);
+        return count;
     }
 
-    /// The on-disk layout is interleaved by granule, so the granule loop stays outermost.
+    /// Multiple columns are interleaved on disk.
     for (size_t g = 0; g < count; ++g)
     {
-        for (size_t i = 0; i < num_columns; ++i)
-            fns[i](*cols[i].min_col, *cols[i].max_col, istr);
+        for (auto & column : cols)
+            column.read_pairs(*column.min_col, *column.max_col, istr, 1);
     }
     return count;
 }

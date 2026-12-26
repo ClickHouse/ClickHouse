@@ -4,6 +4,7 @@
 #include <Formats/FormatSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <mutex>
 
 namespace DB
@@ -128,42 +129,32 @@ struct MergeTreeIndexBulkGranulesMinMaxColumnar final : public IMergeTreeIndexBu
 {
     explicit MergeTreeIndexBulkGranulesMinMaxColumnar(const Block & index_sample_block);
     void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) override;
-    /// Optimized bulk read for fast-kind columns: one virtual call per chunk (instead of per
-    /// granule) and a tight inner `readBinaryLittleEndian` loop. For columns whose `fast_kind` is
-    /// `None` (Decimal, DateTime64, UUID, String, ...) this falls back to
-    /// looping over the per-granule `deserializeBinary`. Always reads all `count` granules: a granule
-    /// holds exactly one min and one max value per column.
     [[nodiscard]] size_t deserializeBinaryBulk(size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version) override;
     [[nodiscard]] size_t numValues() const override { return size(); }
-    [[nodiscard]] size_t batchCapacity(size_t max_granules) const override { return max_granules - std::min(max_granules, size()); }
+    [[nodiscard]] size_t batchCapacity(size_t max_granules) const override;
 
-    /// Native type used by the raw-byte read path; `None` uses normal deserialization.
-    enum class FastKind : UInt8
-    {
-        None = 0,
-        U8, U16, U32, U64,
-        I8, I16, I32, I64,
-        F32, F64,
-    };
+    using ReadPairs = void (*)(IColumn &, IColumn &, ReadBuffer &, size_t);
 
     struct PerColumn
     {
         MutableColumnPtr min_col;
         MutableColumnPtr max_col;
-        /// Non-`None` enables the raw-bytes read path in `deserializeBinary`.
-        FastKind fast_kind = FastKind::None;
+        ReadPairs read_pairs = nullptr;
+        SerializationPtr serialization;
     };
 
-    DataTypes datatypes;
-    Serializations serializations;
-    FormatSettings format_settings;
-    std::vector<PerColumn> cols;
+    VectorWithMemoryTracking<PerColumn> cols;
     /// Granule numbers are consecutive: row `i` of the columns holds granule `first_granule + i`.
     size_t first_granule = 0;
     [[nodiscard]] size_t size() const { return cols.empty() ? 0 : cols.front().min_col->size(); }
 
 private:
     void startGranules(size_t granule_num);
+
+    FormatSettings format_settings;
+    /// Zero if any column needs its ordinary serialization.
+    size_t native_bytes_per_granule = 0;
+    size_t batch_bytes = 0;
 };
 
 struct MergeTreeIndexBulkGranulesMinMax final : public IMergeTreeIndexBulkGranules

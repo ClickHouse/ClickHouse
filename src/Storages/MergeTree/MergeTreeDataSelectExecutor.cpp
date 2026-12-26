@@ -3796,10 +3796,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         /// Granules are evaluated in batches. A batch is not tied to one index range: when an earlier index
         /// or the primary key leaves the ranges fragmented, it collects the granules of many ranges, so the
         /// number of evaluations of the condition depends on the number of granules and not on the number of
-        /// ranges. A batch is cut by `IMergeTreeIndexBulkGranules::batchCapacity` to avoid part-sized
-        /// intermediate storage: after `max_block_size` granules of an index with one value per granule
-        /// (minmax), or once it holds at least `DEFAULT_BLOCK_SIZE` values of an index like `set`, where a
-        /// single granule stores many values.
+        /// ranges. `batchCapacity` bounds a `minmax` batch by both `max_block_size` and the size of the
+        /// bounds in bytes. A `set` batch is limited by the number of values across its granules.
         const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
 
         /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
