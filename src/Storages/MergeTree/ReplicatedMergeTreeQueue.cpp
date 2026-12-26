@@ -573,6 +573,11 @@ void ReplicatedMergeTreeQueue::updateStateOnQueueEntryRemoval(
     LOG_TEST(log, "Removing {} entry {} from queue with type {}",
              is_successful ? "successful" : "unsuccessful",
              entry->znode_name, entry->getDescriptionForLogs(format_version));
+
+    /// A mutation can wait for the parts that this entry drops. Scheduled first, so that a throw changes no state.
+    if (entry->type == LogEntry::DROP_PART)
+        storage.mutations_finalizing_task->schedule();
+
     /// Update insert times.
     if (entry->type == LogEntry::GET_PART || entry->type == LogEntry::ATTACH_PART)
     {
