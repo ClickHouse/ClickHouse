@@ -44,7 +44,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt32>();
+        return make_intrusive<DataTypeUInt32>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
@@ -158,7 +158,7 @@ ColumnPtr FunctionArrayUniq::executeImpl(const ColumnsWithTypeAndName & argument
             if (num_arguments == 1)
                 data_columns[i] = &nullable_col->getNestedColumn();
 
-            null_map = nullable_col->getNullMapData();
+            null_map = nullable_col->tryGetNullMapData();
             break;
         }
     }

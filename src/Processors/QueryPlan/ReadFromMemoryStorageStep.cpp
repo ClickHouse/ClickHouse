@@ -104,7 +104,8 @@ struct MemorySourceFilter
     /// The query condition cache, or nullptr if it is not used. An entry describes one block of the
     /// snapshot, split into granules of `query_condition_cache_granule_rows` rows, and records the
     /// granules where no row satisfies a condition. The source skips such blocks and granules without
-    /// evaluating the steps on them. There are two conditions:
+    /// evaluating the steps on them, except that a block whose granules that may match hold at least 3/4
+    /// of its rows is read whole. There are two conditions:
     /// - PREWHERE, which the source evaluates itself. No row passing the steps is the same as no row
     ///   satisfying PREWHERE only if no other step (the row-level security filter, the TopN threshold)
     ///   has removed rows before it, so only then the source writes the entries.
@@ -126,7 +127,8 @@ struct MemorySourceFilter
     /// missing in the blocks, which come from its stored siblings, or a cast to a changed type).
     UInt64 columns_hash = 0;
 
-    static constexpr size_t query_condition_cache_granule_rows = 8192;
+    /// No marks to align to: smaller granules keep fewer rows when the matches are spread over the table.
+    static constexpr size_t query_condition_cache_granule_rows = 1024;
 
     [[nodiscard]] String getQueryConditionCachePartName(size_t block_index) const
     {
@@ -292,7 +294,7 @@ class MemorySource : public ISource
         for (const auto & name_type : virtuals)
             res.insert({name_type.type->createColumn(), name_type.type, name_type.name});
         if (with_global_row_index)
-            res.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            res.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         return res;
     }
 
@@ -444,18 +446,16 @@ private:
         const size_t granule_rows = MemorySourceFilter::query_condition_cache_granule_rows;
         const size_t num_granules = (num_src_rows + granule_rows - 1) / granule_rows;
         const bool use_query_condition_cache = filter->query_condition_cache && num_granules;
+        bool attach_mark_ranges_info = use_query_condition_cache && filter->attach_mark_ranges_info;
         String query_condition_cache_part_name;
 
-        /// The granules skipped by the entry of the filter of the query. Nothing is known about PREWHERE
-        /// on them, so they must not be recorded as having no rows satisfying it.
-        QueryConditionCache::MatchingMarks granules_skipped_by_filter_condition;
+        /// The granules that may have rows satisfying both conditions, or std::nullopt if nothing is known.
+        std::optional<QueryConditionCache::MatchingMarks> matching_granules;
 
         if (use_query_condition_cache)
         {
             query_condition_cache_part_name = filter->getQueryConditionCachePartName(block_index);
 
-            /// The granules that may have rows satisfying both conditions, or std::nullopt if nothing is known.
-            std::optional<QueryConditionCache::MatchingMarks> matching_granules;
             for (const auto & condition_hash : {filter->prewhere_condition_hash, filter->filter_condition_hash})
             {
                 if (!condition_hash)
@@ -470,13 +470,6 @@ private:
                         "The query condition cache entry for block {} of a Memory table has {} granules instead of {}",
                         query_condition_cache_part_name, entry->size(), num_granules);
 
-                if (condition_hash == filter->filter_condition_hash && filter->write_prewhere_condition)
-                {
-                    granules_skipped_by_filter_condition.resize(num_granules);
-                    for (size_t granule = 0; granule < num_granules; ++granule)
-                        granules_skipped_by_filter_condition[granule] = !(*entry)[granule];
-                }
-
                 if (!matching_granules)
                     matching_granules = std::move(entry);
                 else
@@ -490,21 +483,35 @@ private:
                 if (num_matching_granules == 0)
                     return std::nullopt;
 
-                /// Start with the rows of the granules that may have matches, as if a step had filtered the others out.
                 if (num_matching_granules != num_granules)
                 {
-                    combined_mask.resize_fill(num_src_rows, 0);
-                    num_rows = 0;
+                    size_t num_granule_rows = 0;
                     for (size_t granule = 0; granule < num_granules; ++granule)
+                        if ((*matching_granules)[granule])
+                            num_granule_rows += std::min(granule_rows, num_src_rows - granule * granule_rows);
+
+                    /// Cutting copies every column read, which pays only when a small part of the block remains; otherwise
+                    /// the steps or the filter of the query remove the rows of the skipped granules, which have no matches.
+                    if (num_granule_rows * 4 < num_src_rows * 3)
                     {
-                        if (!(*matching_granules)[granule])
-                            continue;
-                        const size_t begin = granule * granule_rows;
-                        const size_t end = std::min(begin + granule_rows, num_src_rows);
-                        std::fill(combined_mask.begin() + begin, combined_mask.begin() + end, 1);
-                        num_rows += end - begin;
+                        /// Start with the rows of the granules that may have matches, as if a step had filtered the others out.
+                        combined_mask.resize_fill(num_src_rows, 0);
+                        for (size_t granule = 0; granule < num_granules; ++granule)
+                        {
+                            if (!(*matching_granules)[granule])
+                                continue;
+                            const size_t begin = granule * granule_rows;
+                            const size_t end = std::min(begin + granule_rows, num_src_rows);
+                            std::fill(combined_mask.begin() + begin, combined_mask.begin() + end, 1);
+                        }
+                        num_rows = num_granule_rows;
+                        num_scanned_rows = num_granule_rows;
                     }
-                    num_scanned_rows = num_rows;
+                    else if (filter->steps.empty())
+                    {
+                        /// The filter of the query evaluates the condition on the whole block, whose entry is already written.
+                        attach_mark_ranges_info = false;
+                    }
                 }
             }
         }
@@ -521,7 +528,9 @@ private:
             MarkRanges granules_without_matches;
             for (size_t granule = 0; granule < num_granules; ++granule)
             {
-                if (!granules_skipped_by_filter_condition.empty() && granules_skipped_by_filter_condition[granule])
+                /// Nothing is known about PREWHERE on the granules skipped by the entry of the filter of the query,
+                /// and those skipped by the entry of PREWHERE are already recorded.
+                if (matching_granules && !(*matching_granules)[granule])
                     continue;
                 if (!no_rows_passed)
                 {
@@ -638,7 +647,7 @@ private:
                 if (combined_mask.empty() || combined_mask[row])
                     global_row_index_data.push_back(block_start_row + row);
             chassert(global_row_index_data.size() == num_rows);
-            block.insert({std::move(global_row_index), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            block.insert({std::move(global_row_index), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         }
 
         progress(num_scanned_rows, num_read_bytes);
@@ -651,7 +660,7 @@ private:
 
         Chunk chunk(std::move(result_columns), num_rows);
 
-        if (use_query_condition_cache && filter->attach_mark_ranges_info)
+        if (attach_mark_ranges_info)
         {
             /// Without the granules removed above, which are already known to have no matches, the chunk
             /// does not hold all rows of the block, so only the whole block can be recorded.
@@ -985,7 +994,7 @@ void ReadFromMemoryStorageStep::rebuildOutputHeader()
         query_info.prewhere_info);
 
     if (read_global_row_index)
-        header.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+        header.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
 
     output_header = std::make_shared<const Block>(std::move(header));
 }
@@ -1339,11 +1348,6 @@ static Names getArraysOfRequestedNested(const NamesAndTypesList & physical_colum
 
 Pipe ReadFromMemoryStorageStep::makePipe()
 {
-    /// With lazy materialization, every column may be deferred to the lazy branch, e.g. for
-    /// `ORDER BY rowNumberInAllBlocks()`, and the main branch reads only the global row index.
-    if (!read_global_row_index || !columns_to_read.empty())
-        storage_snapshot->check(columns_to_read);
-
     auto [physical_column_names, virtual_column_names] = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(columns_to_read, storage_snapshot);
     auto physical_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), physical_column_names);
     auto virtual_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader), virtual_column_names);

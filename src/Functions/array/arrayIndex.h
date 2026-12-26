@@ -62,6 +62,7 @@ struct HasAction
 {
     using ResultType = UInt8;
     static constexpr const bool resume_execution = false;
+    static constexpr bool is_boolean_valued = true;
     static constexpr void apply(ResultType & current, size_t) noexcept { current = 1; }
 };
 
@@ -639,6 +640,13 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { ConcreteAction::is_boolean_valued; })
+            return ConcreteAction::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] String getSignatureString() const override
@@ -677,7 +685,7 @@ public:
                         "Second argument for function {} must be String when the first argument is JSON. Actual {}",
                         getName(), second_argument_type->getName());
 
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             }
 
             inner_type = map_type ? map_type->getKeyType() : array_type->getNestedType();
@@ -705,7 +713,7 @@ public:
                 second_argument_type->getName());
         }
 
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
@@ -784,6 +792,13 @@ private:
         return DateTimeUnit::NotDateTime;
     }
 
+    [[nodiscard]] static bool countsDifferentDateTimeUnits(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+    {
+        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
+        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
+        return element_unit != DateTimeUnit::NotDateTime && needle_unit != DateTimeUnit::NotDateTime && element_unit != needle_unit;
+    }
+
     /// A `Date` counts days, a `DateTime` counts seconds since the epoch and a `Time` counts seconds
     /// within a day, and every comparison below reads both sides as the raw numbers they are stored
     /// as, where 19723 days is not 1704067200 seconds. So `has` did not find
@@ -802,11 +817,7 @@ private:
         const auto & element_type = array_type->getNestedType();
         const auto & needle_type = arguments[1].type;
 
-        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
-        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
-
-        if (element_unit == DateTimeUnit::NotDateTime || needle_unit == DateTimeUnit::NotDateTime
-            || element_unit == needle_unit)
+        if (!countsDifferentDateTimeUnits(element_type, needle_type))
             return nullptr;
 
         /// A pair of date or time types always has a common type, which `allowArguments` has already
@@ -818,7 +829,7 @@ private:
     {
         const auto & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
         const auto common_type = getLeastSupertype(DataTypes{element_type, arguments[1].type});
-        const auto common_array_type = std::make_shared<DataTypeArray>(common_type);
+        const auto common_array_type = make_intrusive<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
         new_arguments[0].column = castColumn(arguments[0], common_array_type);
@@ -846,6 +857,27 @@ private:
         return executeInCommonType(arguments, result_type);
     }
 
+    static bool isContainerType(const DataTypePtr & type) { return isTuple(type) || isArray(type) || isMap(type); }
+
+    /// Two container `Field`s are equal only when their members have the same `Field` type: a `Date` member counts days
+    /// and a `DateTime` one seconds. So compare a constant array of containers in the common type, as the non-constant path does.
+    [[nodiscard]] ColumnPtr executeContainersInConstant(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        if (!isColumnConst(*arguments[0].column))
+            return nullptr;
+
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!array_type)
+            return nullptr;
+
+        const auto element_type = removeNullable(array_type->getNestedType());
+        const auto needle_type = removeNullable(arguments[1].type);
+        if (!isContainerType(element_type) || !isContainerType(needle_type) || element_type->equals(*needle_type))
+            return nullptr;
+
+        return executeInCommonType(arguments, result_type);
+    }
+
     /** If one or both arguments passed to this function are nullable,
       * we create a new column that contains non-nullable arguments:
       *
@@ -861,10 +893,23 @@ private:
       */
     [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
+        /// A `Nullable(Interval)` takes the generic path, the only one that converts different units before comparing.
+        if (const auto * needle_nullable = checkAndGetColumnConstData<ColumnNullable>(arguments[1].column.get());
+            needle_nullable && !needle_nullable->isNullAt(0) && !isInterval(removeNullable(arguments[1].type)))
+        {
+            ColumnsWithTypeAndName new_arguments = arguments;
+            new_arguments[1].column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), arguments[1].column->size());
+            new_arguments[1].type = removeNullable(arguments[1].type);
+            return executeArrayImpl(new_arguments, result_type);
+        }
+
         if (auto res = executeDifferentDateTimeUnits(arguments, result_type))
             return res;
 
         if (auto res = executeEnumNeedleInConstantStrings(arguments, result_type))
+            return res;
+
+        if (auto res = executeContainersInConstant(arguments, result_type))
             return res;
 
         const ColumnPtr & ptr = arguments[0].column;
@@ -901,14 +946,14 @@ private:
             auto & data = source_columns[0];
 
             data.column = ColumnArray::create(nested_col, col_array->getOffsetsPtr());
-            data.type = std::make_shared<DataTypeArray>(
+            data.type = make_intrusive<DataTypeArray>(
                 static_cast<const DataTypeNullable &>(*static_cast<const DataTypeArray &>(*arguments[0].type).getNestedType())
                     .getNestedType());
 
             auto & null_map = source_columns[2];
 
-            null_map.column = nullable->getNullMapColumnPtr();
-            null_map.type = std::make_shared<DataTypeUInt8>();
+            null_map.column = nullable->tryGetNullMapColumnPtr();
+            null_map.type = make_intrusive<DataTypeUInt8>();
         }
         else
         {
@@ -923,8 +968,8 @@ private:
             arg.type = static_cast<const DataTypeNullable &>(*arguments[1].type).getNestedType();
 
             auto & null_map = source_columns[3];
-            null_map.column = arg_nullable->getNullMapColumnPtr();
-            null_map.type = std::make_shared<DataTypeUInt8>();
+            null_map.column = arg_nullable->tryGetNullMapColumnPtr();
+            null_map.type = make_intrusive<DataTypeUInt8>();
         }
         else
         {
@@ -1160,6 +1205,10 @@ private:
             && !right_const->isNullAt(0) && right_const->getDataColumnPtr()->getFloat64(0) == 0.0)
             return nullptr;
 
+        /// The dictionary is searched for the needle cast to the element type, not in the type such a pair meets in.
+        if (countsDifferentDateTimeUnits(target_type, needle_type))
+            return nullptr;
+
         UInt64 index = 0;
         UInt64 left_size = arguments[0].column->size();
         ResultColumnPtr col_result = ResultColumnType::create();
@@ -1206,7 +1255,7 @@ private:
         auto array_column = ColumnArray::create(keys, offsets);
 
         const auto & type_map = assert_cast<const DataTypeMap &>(*arguments[0].type);
-        auto array_type = std::make_shared<DataTypeArray>(type_map.getKeyType());
+        auto array_type = make_intrusive<DataTypeArray>(type_map.getKeyType());
 
         auto arguments_copy = arguments;
         arguments_copy[0].column = std::move(array_column);
@@ -1511,9 +1560,9 @@ private:
 
             if (!isString(removeNullable(arguments[1].type)))
             {
-                DataTypePtr string_type = std::make_shared<DataTypeString>();
+                DataTypePtr string_type = make_intrusive<DataTypeString>();
                 if (arguments[1].type->isNullable())
-                    string_type = std::make_shared<DataTypeNullable>(string_type);
+                    string_type = make_intrusive<DataTypeNullable>(string_type);
 
                 searched_value_holder = castColumn(arguments[1], string_type);
                 item_arg = searched_value_holder.get();
@@ -1527,7 +1576,9 @@ private:
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
                 /// The array is sorted by the numeric values of the enum, which is not the order of the names.
+                /// The cast of a container to the common type may not keep the order either.
                 if (enum_type
+                    || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
                     || isColumnNullableOrLowCardinalityNullable(
                         assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData()))
                     current = Impl::Main<ConcreteAction, true>::linearSearchConst(arr, value);
@@ -1613,22 +1664,9 @@ private:
             return nullptr;
 
         const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const DataTypePtr needle_type = removeNullable(removeLowCardinality(arguments[1].type));
+        const DataTypePtr & needle_type = arguments[1].type;
         if (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type))
             return nullptr;
-
-        /// `executeArrayImpl` unwraps a non-constant `Nullable` needle, but not a constant one.
-        ColumnPtr needle_column = arguments[1].column->convertToFullColumnIfLowCardinality();
-        ColumnPtr const_needle_null_map;
-        if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle_column.get()))
-        {
-            if (const auto * needle_nullable = checkAndGetColumn<ColumnNullable>(&needle_const->getDataColumn()))
-            {
-                if (needle_nullable->isNullAt(0))
-                    const_needle_null_map = ColumnUInt8::create(col_array->size(), UInt8(1));
-                needle_column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), needle_column->size());
-            }
-        }
 
         /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
         const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
@@ -1636,14 +1674,14 @@ private:
         {
             DataTypePtr wide_type;
             if (is_512_bit)
-                wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
+                wide_type = make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*type));
             else
-                wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
+                wide_type = make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), getDecimalScale(*type));
             return ColumnWithTypeAndName{castColumn({column, type, ""}, wide_type), wide_type, ""};
         };
 
         ColumnWithTypeAndName elements = widen(col_array->getDataPtr(), element_type);
-        ColumnWithTypeAndName needle = widen(needle_column, needle_type);
+        ColumnWithTypeAndName needle = widen(arguments[1].column, needle_type);
         if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle.column.get()))
             needle.column = ColumnConst::create(needle_const->getDataColumnPtr(), elements.column->size());
         else
@@ -1653,8 +1691,6 @@ private:
                               ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
-        if (const_needle_null_map)
-            null_map_item = assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
         auto col_res = ResultColumnType::create();
         auto one = ColumnUInt8::create(1, UInt8(1));
         const IColumn & found_value = *one;

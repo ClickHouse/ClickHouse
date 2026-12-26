@@ -1,0 +1,32 @@
+-- UPDATE and DELETE: rows 2, 3, 4, 7, 8 updated, rows 5, 6 deleted
+1	0
+2	2
+3	128
+4	4
+7	7
+8	8
+9	0
+10	0
+11	0
+12	0
+-- DEFAULT of a column
+1	44
+2	86
+3	128
+1	66
+2	128
+3	190
+-- ON CLUSTER: row 2 updated
+1	0
+2	2
+3	0
+-- allowed: the alias is not a column, row 9 updated
+9	9
+10	0
+11	0
+12	0
+-- denied: the name of the alias, outside the lambdas, is a column without SELECT
+9	9
+10	0
+11	0
+12	0

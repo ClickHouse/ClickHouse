@@ -52,11 +52,17 @@ NeedleSearch chooseNeedleSearch(const ColumnString & needle_column, const Generi
     return NeedleSearch::Lookup;
 }
 
-bool rowHasNeedle(const ColumnString & haystack, size_t begin, size_t end, std::string_view needle)
+[[nodiscard]] std::string_view stringAt(ColumnString::CharsView chars, ColumnString::OffsetsView offsets, size_t i)
+{
+    const ssize_t pos = static_cast<ssize_t>(i);
+    return {reinterpret_cast<const char *>(&chars[offsets[pos - 1]]), offsets[pos] - offsets[pos - 1]};
+}
+
+bool rowHasNeedle(ColumnString::CharsView chars, ColumnString::OffsetsView offsets, size_t begin, size_t end, std::string_view needle)
 {
     for (size_t j = begin; j < end; ++j)
     {
-        const std::string_view element = haystack.getDataAt(j);
+        const std::string_view element = stringAt(chars, offsets, j);
         if (memequalSmallAllowOverflow15(element.data(), element.size(), needle.data(), needle.size()))
             return true;
     }
@@ -67,32 +73,41 @@ bool rowHasNeedle(const ColumnString & haystack, size_t begin, size_t end, std::
 NO_INLINE size_t findNeedle(
     const ColumnString & haystack, size_t begin, size_t end, const ColumnString & needle_column, size_t from, size_t to)
 {
+    const auto haystack_chars = haystack.getChars();
+    const auto haystack_offsets = haystack.getOffsets();
+    const auto needle_chars = needle_column.getChars();
+    const auto needle_offsets = needle_column.getOffsets();
+
     for (size_t i = from; i < to; ++i)
-        if (rowHasNeedle(haystack, begin, end, needle_column.getDataAt(i)))
+        if (rowHasNeedle(haystack_chars, haystack_offsets, begin, end, stringAt(needle_chars, needle_offsets, i)))
             return i;
     return to;
 }
 
-size_t stringBytes(const ColumnString & column, size_t begin, size_t end)
+size_t stringBytes(ColumnString::OffsetsView offsets, size_t begin, size_t end)
 {
-    const auto & offsets = column.getOffsets();
     return offsets[static_cast<ssize_t>(end) - 1] - offsets[static_cast<ssize_t>(begin) - 1];
 }
 
-size_t stringLookupWork(const ColumnString & haystack, size_t begin, size_t end)
+size_t stringLookupWork(ColumnString::OffsetsView offsets, size_t begin, size_t end)
 {
-    return string_lookup_work * (end - begin) + string_hash_work_per_byte * stringBytes(haystack, begin, end);
+    return string_lookup_work * (end - begin) + string_hash_work_per_byte * stringBytes(offsets, begin, end);
 }
 
 void hasAnyStringByComparison(const ColumnString & haystack, ColumnArray::OffsetsView offsets,
     const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t from_row, size_t size)
 {
+    const auto haystack_chars = haystack.getChars();
+    const auto haystack_offsets = haystack.getOffsets();
+    const auto needle_chars = needle_column.getChars();
+    const auto needle_offsets = needle_column.getOffsets();
+
     size_t prev_offset = offsets[static_cast<ssize_t>(from_row) - 1];
     for (size_t row = from_row; row < size; ++row)
     {
         UInt8 found = 0;
         for (size_t i = needles.begin; i < needles.begin + needles.size && !found; ++i)
-            found = rowHasNeedle(haystack, prev_offset, offsets[row], needle_column.getDataAt(i));
+            found = rowHasNeedle(haystack_chars, haystack_offsets, prev_offset, offsets[row], stringAt(needle_chars, needle_offsets, i));
         result[row] = found;
         prev_offset = offsets[row];
     }
@@ -114,6 +129,8 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, 0, size);
         return true;
     }
+    const auto haystack_chars = haystack->getChars();
+    const auto haystack_offsets = haystack->getOffsets();
     const size_t needles_end = needles.begin + needles.size;
     /// The first needle not searched in the row where the search stopped.
     size_t resume_needle = needles.begin;
@@ -152,10 +169,10 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
             UInt8 found = 0;
             for (; j < offsets[row] && !found; ++j)
             {
-                const std::string_view element = haystack->getDataAt(j);
+                const std::string_view element = stringAt(haystack_chars, haystack_offsets, j);
                 found = element.size() <= max_needle_size && needle_lengths[element.size()] && needle_set.has(element);
             }
-            add_lookup_work(stringLookupWork(*haystack, begin, j));
+            add_lookup_work(stringLookupWork(haystack_offsets, begin, j));
             result[row] = found;
         }
     };
@@ -170,11 +187,11 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
     auto search_row = [&](size_t row, size_t begin, size_t end, ConstArrayLookup::Work & work) ALWAYS_INLINE
     {
         /// The first needle often settles the row. Such a row is not counted, so that it costs what a plain comparison does.
-        UInt8 found = rowHasNeedle(*haystack, begin, end, first_needle);
+        UInt8 found = rowHasNeedle(haystack_chars, haystack_offsets, begin, end, first_needle);
         if (!found && begin != end)
         {
             const size_t needle_work = (end - begin) * string_compare_work;
-            work.table += stringLookupWork(*haystack, begin, end);
+            work.table += stringLookupWork(haystack_offsets, begin, end);
             work.search += needle_work;
             if (work.exceeded())
             {
@@ -199,7 +216,7 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
     };
 
     const size_t build_work
-        = string_build_work * needles.size + string_hash_work_per_byte * stringBytes(*needle_column, needles.begin, needles_end);
+        = string_build_work * needles.size + string_hash_work_per_byte * stringBytes(needle_column->getOffsets(), needles.begin, needles_end);
     ConstArrayLookup::searchThenLookup(first.offsets, size, build_work, search_row, lookup_rows);
     return true;
 }

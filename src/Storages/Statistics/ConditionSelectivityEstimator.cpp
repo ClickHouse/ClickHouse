@@ -31,6 +31,7 @@ namespace ProfileEvents
 {
     extern const Event SelectivityEstimatorInSetNotBuilt;
     extern const Event SelectivityEstimatorInSetEstimatedFromSize;
+    extern const Event SelectivityEstimatorMergedStatistics;
 }
 
 namespace DB
@@ -165,6 +166,42 @@ static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStati
     return result;
 }
 
+/// A filter on the key limits the number of distinct keys independently of how many rows pass.
+/// For example, every row with a `UInt32` key below 2000 can match a set of just 2000 keys.
+static void limitDistinctValuesByRange(ColumnStats & stats, const PlainRanges & ranges)
+{
+    if (ranges.ranges.size() != 1)
+        return;
+    const auto bounds = stats.valueRange(ValueRangeGuarantee::Superset);
+    if (!bounds)
+        return;
+
+    /// The literal and the column can have different signedness. Widen before intersecting and subtracting.
+    auto integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return field.safeGet<UInt64>();
+        if (field.getType() == Field::Types::Int64)
+            return field.safeGet<Int64>();
+        return {};
+    };
+    const auto min = integer(bounds->min);
+    const auto max = integer(bounds->max);
+    if (!min || !max)
+        return;
+
+    const auto & range = ranges.ranges.front();
+    const auto left = range.left.isNegativeInfinity() ? min : integer(range.left);
+    const auto right = range.right.isPositiveInfinity() ? max : integer(range.right);
+    if (!left || !right)
+        return;
+
+    /// `Range` already converts open integer bounds to inclusive ones where possible.
+    const Int128 width = std::min(*right, *max) - std::max(*left, *min) + 1;
+    if (width > 0 && width < stats.num_distinct_values)
+        stats.num_distinct_values = static_cast<UInt64>(width);
+}
+
 RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const
 {
     /// walk through the tree and calculate selectivity for every rpn node.
@@ -245,6 +282,10 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         }
     }
     auto * final_element = rpn_stack.top();
+    /// A disjunction can admit values outside a column's range. An already finalized clause may
+    /// have had its selectivity negated without flipping its ranges.
+    const bool ranges_constrain_rows = !final_element->finalized
+        && (final_element->function == RPNElement::FUNCTION_IN_RANGE || final_element->function == RPNElement::FUNCTION_AND);
     final_element->finalize(column_estimators, metadata);
     RelationProfile result;
     Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
@@ -272,6 +313,11 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         column_stats.addTransformation(RowSubset);
         if (result.rows < estimated_cardinality)
             column_stats.ndv_provenance.add(EstimatedRowCountClamp);
+        if (ranges_constrain_rows)
+        {
+            if (auto it = final_element->column_ranges.find(column_name); it != final_element->column_ranges.end())
+                limitDistinctValuesByRange(column_stats, it->second);
+        }
         result.column_stats.emplace(column_name, std::move(column_stats));
     }
     return result;
@@ -325,7 +371,7 @@ bool isAlwaysTrueEquality(const ActionsDAG::Node & node)
 bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const
 {
     const auto * node_dag = node.getDAGNode();
-    if (node_dag && node_dag->result_type->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+    if (node_dag && node_dag->result_type->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
     {
         /// If the inferred result type is Nullable(Nothing) at the query analysis stage,
         /// we don't analyze this node further as its condition will always be false.
@@ -728,10 +774,12 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     /// else: incompatible statistics (e.g. a concurrent ALTER changed the column type,
     /// shifting the aggregate-function state layout). Skip this part's statistics so the
