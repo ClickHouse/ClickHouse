@@ -17,6 +17,12 @@ nan	1
 nan result	500
 default	1
 default result	500
+asof stateful default	1
+asof non-deterministic default	1
+asof side effect default	1
+default over unread column	2
+default over unread column asof	1	79
+default over unread column inner	1	79
 hive	1
 hive only	1
 UInt8	2

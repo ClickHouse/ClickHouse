@@ -28,7 +28,8 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(
             .name = function_name,
             .is_deterministic = *is_deterministic,
             .is_deterministic_in_scope_of_query = *is_deterministic,
-            .is_stateful = false};
+            .is_stateful = false,
+            .has_observable_side_effects = false};
 
     FunctionOverloadResolverPtr function;
 
@@ -56,7 +57,8 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(
         .name = function->getName(),
         .is_deterministic = function->isDeterministic(),
         .is_deterministic_in_scope_of_query = function->isDeterministicInScopeOfQuery(),
-        .is_stateful = function->isStateful()};
+        .is_stateful = function->isStateful(),
+        .has_observable_side_effects = function->hasObservableSideEffects()};
 }
 
 }
