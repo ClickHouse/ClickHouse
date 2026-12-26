@@ -122,6 +122,10 @@ protected:
         const std::vector<String> & deduplication_block_ids,
         UInt64 deduplication_cache_min_version = 0);
 
+    /// Adds checks to the request that commits the part. If one of them fails, `throwCommitCheckFailed` is called.
+    virtual void addCommitChecks(const IMergeTreeDataPart & /*part*/, Coordination::Requests & /*ops*/) const {}
+    [[noreturn]] virtual void throwCommitCheckFailed(const IMergeTreeDataPart & part) const;
+
     StorageReplicatedMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
 

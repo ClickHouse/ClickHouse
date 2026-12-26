@@ -1,0 +1,39 @@
+direct join used	1
+stored 0.
+inner	-0	0	positive
+inner	0	0	positive
+inner	1	1	one
+left	-0	0	positive
+left	0	0	positive
+left	1	1	one
+left	2	0	
+left semi	-0	0	positive
+left semi	0	0	positive
+left semi	1	1	one
+left anti	2	0	
+stored -0.
+inner	-0	-0	negative
+inner	0	-0	negative
+inner	1	1	one
+left	-0	-0	negative
+left	0	-0	negative
+left	1	1	one
+left	2	0	
+left semi	-0	-0	negative
+left semi	0	-0	negative
+left semi	1	1	one
+left anti	2	0	
+stored 0. and -0.
+inner	-0	-0	negative
+inner	-0	0	positive
+inner	0	-0	negative
+inner	0	0	positive
+inner	1	1	one
+key types
+Float32	1
+BFloat16	1
+Nullable(Float64)	1
+LowCardinality(Float64)	1
+Tuple(Float64, UInt8)	1
+Array(Float64)	1
+Nullable(Float64) = Float64	1
