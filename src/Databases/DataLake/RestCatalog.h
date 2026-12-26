@@ -19,6 +19,11 @@ namespace DB
 class ReadBuffer;
 }
 
+namespace Azure::Identity
+{
+class ClientSecretCredential;
+}
+
 namespace DataLake
 {
 
@@ -143,6 +148,7 @@ public:
         std::string tenant_id;
         DB::SecretString bearer_token;
         DB::SecretString refresh_token;
+        std::shared_ptr<Azure::Identity::ClientSecretCredential> client_secret_credential;
         Config config;
     };
     using CatalogStateVersion = MultiVersion<CatalogState>::Version;

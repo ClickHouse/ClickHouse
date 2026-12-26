@@ -1117,9 +1117,7 @@ void DatabaseDataLake::applyCatalogSpecificConfiguration([[maybe_unused]] Storag
         if (!auth->refresh_token.empty())
             access_token_provider = [onelake_catalog] { return onelake_catalog->getCurrentAccessToken(); };
         azure_configuration->setInitializationAsOneLake(
-            auth->client_id,
-            auth->client_secret,
-            auth->tenant_id,
+            auth->client_secret_credential,
             auth->bearer_token,
             std::move(access_token_provider),
             settings[DatabaseDataLakeSetting::onelake_use_blob_endpoint].value

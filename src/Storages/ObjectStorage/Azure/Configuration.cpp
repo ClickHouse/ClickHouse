@@ -22,7 +22,6 @@
 #include <Interpreters/Context.h>
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
-#include <azure/identity/client_secret_credential.hpp>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Common/RemoteHostFilter.h>
@@ -57,6 +56,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -1160,13 +1160,13 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
                 std::chrono::system_clock::time_point{}
             );
         }
+        else if (onelake_client_secret_credential)
+        {
+            parsed_arguments.connection_params.auth_method = onelake_client_secret_credential;
+        }
         else
         {
-            parsed_arguments.connection_params.auth_method = std::make_shared<Azure::Identity::ClientSecretCredential>(
-                onelake_tenant_id,
-                onelake_client_id,
-                std::string(onelake_client_secret)
-            );
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The configuration of a OneLake table has no credentials");
         }
     }
     else

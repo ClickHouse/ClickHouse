@@ -3,6 +3,7 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
+#include <azure/identity/client_secret_credential.hpp>
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
 
@@ -69,6 +70,7 @@ class StorageAzureConfigurationFriend : private StorageAzureConfiguration
 {
 public:
     using StorageAzureConfiguration::getBlobVersionId;
+    using StorageAzureConfiguration::setInitializationAsOneLake;
 
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context) override
     {
@@ -274,6 +276,19 @@ TEST(StorageAzureConfiguration, FromASTKeepsExtraCredentialsInEngineArgs)
     reattached.fromAST(engine_args, Context::getGlobalContextInstance(), false);
     const auto & params = reattached.getConnectionParams();
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(params.auth_method));
+}
+
+TEST(StorageAzureConfiguration, OneLakeTableUsesTheClientSecretCredentialItReceives)
+{
+    const auto credential = std::make_shared<Azure::Identity::ClientSecretCredential>("tenant", "client", "secret");
+    ASTs engine_args{make_intrusive<ASTLiteral>(String("abfss://ws@onelake.dfs.fabric.microsoft.com/lh.Lakehouse/Tables/ns/t1"))};
+    StorageAzureConfigurationFriend conf;
+    conf.setInitializationAsOneLake(credential, "", {}, /* use_blob_endpoint */ true);
+    conf.fromAST(engine_args, Context::getGlobalContextInstance(), false);
+
+    const auto & auth_method = conf.getConnectionParams().auth_method;
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<Azure::Identity::ClientSecretCredential>>(auth_method));
+    EXPECT_EQ(std::get<std::shared_ptr<Azure::Identity::ClientSecretCredential>>(auth_method).get(), credential.get());
 }
 
 TEST(StorageAzureConfiguration, FromASTWithAccount)

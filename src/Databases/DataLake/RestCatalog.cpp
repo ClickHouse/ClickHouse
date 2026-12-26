@@ -18,6 +18,9 @@
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/StorageCredentials.h>
+#if USE_AZURE_BLOB_STORAGE
+#include <azure/identity/client_secret_credential.hpp>
+#endif
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
@@ -267,6 +270,13 @@ std::unordered_set<std::string> getAllowedBigLakeMetadataServiceHosts(
     return allowed;
 }
 
+void setClientSecretCredential([[maybe_unused]] RestCatalog::CatalogState & catalog_state)
+{
+#if USE_AZURE_BLOB_STORAGE
+    catalog_state.client_secret_credential = std::make_shared<Azure::Identity::ClientSecretCredential>(
+        catalog_state.tenant_id, catalog_state.client_id, std::string(catalog_state.client_secret));
+#endif
+}
 
 }
 
@@ -524,6 +534,7 @@ OneLakeCatalog::OneLakeCatalog(
         {
             initial_state.client_id = onelake_client_id;
             initial_state.client_secret = onelake_client_secret;
+            setClientSecretCredential(initial_state);
             update_token_if_expired = true;
             break;
         }
@@ -775,6 +786,9 @@ void OneLakeCatalog::applySettingsChangesToState(
         else
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Unexpected setting `{}` after validation", change.name);
     }
+
+    if (auth_mode == AuthMode::ClientCredentials)
+        setClientSecretCredential(new_state);
 
     if (auth_mode == AuthMode::BearerToken)
     {
