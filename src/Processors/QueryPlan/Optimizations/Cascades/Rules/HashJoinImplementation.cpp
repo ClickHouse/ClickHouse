@@ -251,11 +251,15 @@ void HashJoinImplementation::StrategyEnumerator::addBroadcastJoins(size_t node_c
         return left_header->getByName(name).type->equals(*output_header->getByName(name).type);
     };
 
+    /// Every output row stays on the node of its left row, so a layout function of the left input also
+    /// divides the output.
     DistributionDescription keyed_left_dist;
     keyed_left_dist.node_count = node_count;
     keyed_left_dist.without_enforcer = required_properties.distribution.without_enforcer;
+    keyed_left_dist.layout_function = required_properties.distribution.layout_function;
     DistributionDescription keyed_output_dist;
     keyed_output_dist.node_count = node_count;
+    keyed_output_dist.layout_function = required_properties.distribution.layout_function;
 
     for (const auto & required_col_set : required_properties.distribution.columns)
     {
