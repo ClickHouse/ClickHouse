@@ -447,6 +447,8 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
     const bool has_rows = !aggregation_result.empty();
     if (has_rows)
     {
+        description.checkSetPartsAreExecutable();
+
         auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
         auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
 
