@@ -227,12 +227,14 @@ public:
         MergeTreeBlockSizePredictorPtr size_predictor_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_);
 
+    /// The steps of `prewhere_plan`, if it has a plan, run in place of the last steps of `prewhere_actions`.
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
         MergeTreeIndexBuildContextPtr index_build_context,
         LazyMaterializingRowsPtr lazy_materializing_rows,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
-        bool collect_predicate_statistics);
+        bool collect_predicate_statistics,
+        const TaskPrewherePlan & prewhere_plan);
 
     void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
@@ -280,7 +282,8 @@ public:
         const Readers & readers,
         const PrewhereExprInfo & prewhere_actions,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
-        bool collect_predicate_statistics);
+        bool collect_predicate_statistics,
+        const TaskPrewherePlan & prewhere_plan);
 
 private:
     [[nodiscard]] UInt64 estimateNumRows() const;

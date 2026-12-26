@@ -166,8 +166,7 @@ struct Read
     Read(const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & conditions)
     {
         Settings settings;
-        settings.set("parquet_adaptive_prewhere_step_order", true);
-        order = AdaptivePrewhereStepOrder::create(prewhereOf(dag, conditions), settings);
+        order = AdaptivePrewhereStepOrder::create(prewhereOf(dag, conditions), settings, /*split_arguments=*/ {});
         store = &order->getStore();
         planned = order->getPlannedPlan({"a", "b", "c"});
     }
@@ -221,6 +220,12 @@ void addSegment(PrewhereStepMeasurementStore & store, const PrewhereStepOrder & 
 PrewhereStepOrder choose(PrewhereStepMeasurementStore & store)
 {
     return store.chooseOrder(0);
+}
+
+/// The same for a read task of a read in which one read task at a time runs a proposal on trial. `trial` is set if this one does.
+PrewhereStepOrder chooseOneAtATime(PrewhereStepMeasurementStore & store, PrewhereOrderTrial & trial)
+{
+    return store.chooseOrder(0, &trial);
 }
 
 }
@@ -357,10 +362,9 @@ TEST(AdaptivePrewhereStepOrder, PrewhereWithAnAliasOfAnAndGetsNoStepOrder)
     const auto * c_below = conditions.compare("less", conditions.c, 10);
     const auto * b_above = conditions.compare("greater", conditions.b, 5);
     Settings settings;
-    settings.set("parquet_adaptive_prewhere_step_order", true);
-    EXPECT_TRUE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {a_and_b_below, c_below, b_above}), settings));
+    EXPECT_TRUE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {a_and_b_below, c_below, b_above}), settings, {}));
     const auto * cond_ab = &conditions.dag.addAlias(*a_and_b_below, "cond_ab");
-    EXPECT_FALSE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {cond_ab, c_below, b_above}), settings));
+    EXPECT_FALSE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {cond_ab, c_below, b_above}), settings, {}));
 }
 
 /// The model: which of two neighbors goes first.
@@ -515,6 +519,63 @@ TEST(AdaptivePrewhereStepOrder, ProposalThatFailsTheTrialIsNotTriedAgain)
     }
 }
 
+/// One read task at a time runs the proposal on trial: the first to choose holds the trial, and one that chooses meanwhile
+/// runs the planned order, the current one. The first ends after 8 granules, so the proposal is still on trial and the next to choose
+/// holds the trial. A row subgroup, which chooses without a trial to hold, runs the proposal whoever holds the trial.
+TEST(AdaptivePrewhereStepOrder, ProposalOnTrialRunsOnOneReadTaskAtATime)
+{
+    const auto store = storeMovingStepOne();
+    addSegment(*store, planned_order, 10);
+    PrewhereOrderTrial first;
+    EXPECT_EQ(chooseOneAtATime(*store, first), moved_order);
+    EXPECT_TRUE(first);
+    PrewhereOrderTrial other;
+    EXPECT_EQ(chooseOneAtATime(*store, other), planned_order);
+    EXPECT_FALSE(other);
+    EXPECT_EQ(choose(*store), moved_order);
+
+    addSegment(*store, moved_order, 12, /*granules=*/ 8);
+    first.reset();
+    PrewhereOrderTrial second;
+    PrewhereOrderTrial third;
+    EXPECT_EQ(chooseOneAtATime(*store, second), moved_order);
+    EXPECT_TRUE(second);
+    EXPECT_EQ(chooseOneAtATime(*store, third), planned_order);
+    EXPECT_FALSE(third);
+}
+
+/// The trial ends once 16 granules of the proposal are measured, while the read task that ran them still holds the trial: the
+/// next to choose run the proposal, which was measured 3% cheaper, and hold nothing.
+TEST(AdaptivePrewhereStepOrder, ProposalThatPassesTheTrialRunsWhileTheTrialIsHeld)
+{
+    const auto store = storeMovingStepOne();
+    addSegment(*store, planned_order, 10);
+    PrewhereOrderTrial first;
+    EXPECT_EQ(chooseOneAtATime(*store, first), moved_order);
+    addSegment(*store, moved_order, 9.7, /*granules=*/ 16);
+    PrewhereOrderTrial next;
+    EXPECT_EQ(chooseOneAtATime(*store, next), moved_order);
+    EXPECT_FALSE(next);
+}
+
+/// At the start of a read the model proposes the planned order, which is the current one and not measured yet. Every read task
+/// runs it and none holds the trial, so the first read task to choose after the model proposes the moved order tries it.
+TEST(AdaptivePrewhereStepOrder, CurrentOrderNotMeasuredYetTakesNoTrial)
+{
+    PrewhereStepMeasurementStore store;
+    store.addSegment(0, 2);
+    PrewhereOrderTrial first;
+    PrewhereOrderTrial second;
+    EXPECT_EQ(chooseOneAtATime(store, first), planned_order);
+    EXPECT_EQ(chooseOneAtATime(store, second), planned_order);
+    EXPECT_FALSE(first || second);
+
+    store.add(0, weak);
+    store.add(1, selective);
+    EXPECT_EQ(chooseOneAtATime(store, second), moved_order);
+    EXPECT_TRUE(second);
+}
+
 /// The model proposes the planned order, the current one. The moved order was measured 2% cheaper, which isn't enough to replace it.
 /// The planned order then costs 10.5 ns per row, the mean of its two calls: the moved order, now 3% cheaper, becomes the current
 /// order although the model doesn't propose it.
@@ -596,6 +657,28 @@ TEST(AdaptivePrewhereStepOrder, EachSegmentIsOrderedApart)
     EXPECT_EQ(columnsOfSteps(*read.choose()), (std::vector<Names>{{"b"}, {"a"}, {"c"}, {"b"}, {"a"}}));
 }
 
+/// The same read, one read task at a time running a proposal on trial. The read has one trial for its two segments: the read
+/// task that holds it runs the proposals of both, and one that chooses meanwhile runs the planned order in both.
+TEST(AdaptivePrewhereStepOrder, ReadTaskHoldingTheTrialTriesTheProposalOfEachSegment)
+{
+    Conditions conditions;
+    Read read(
+        conditions.dag,
+        {conditions.compare("less", conditions.a, 95), conditions.compare("less", conditions.b, 50),
+         conditions.notRowNumber(conditions.c), conditions.compare("less", conditions.a, 90),
+         conditions.compare("less", conditions.b, 1)});
+    read.store->add(0, weak);
+    read.store->add(1, measured(1000, 1, 0.5, 1));
+    read.store->add(3, measured(1000, 1, 0.9, 1));
+    read.store->add(4, selective);
+    PrewhereOrderTrial first;
+    PrewhereOrderTrial second;
+    EXPECT_EQ(columnsOfSteps(*read.order->choosePlan(&first)), (std::vector<Names>{{"b"}, {"a"}, {"c"}, {"b"}, {"a"}}));
+    EXPECT_TRUE(first);
+    EXPECT_EQ(read.order->choosePlan(&second), read.planned);
+    EXPECT_FALSE(second);
+}
+
 /// `a < 90 AND b < 10 AND c < 10 AND a != rowNumberInBlock()`: `a < 90` passes the most rows and moves behind `c < 10`, next to the
 /// last condition. A plain split of that order runs the two in one step. The reordered plan keeps the last condition in a step of
 /// its own, so it still runs on the rows the other three pass.
@@ -631,7 +714,8 @@ TEST(AdaptivePrewhereStepOrder, StepOfTwoConditionsMovesWhole)
 }
 
 /// `a < 90 AND a < 90 AND b < 10`: the planned split runs the condition written twice in one step. The split of the order with
-/// `b < 10` first runs it as two steps. Those aren't the planned steps, so the plan of the planned order runs.
+/// `b < 10` first runs it as two steps. Those aren't the planned steps, so the plan of the planned order runs. A read task that
+/// gets the planned order this way holds no trial.
 TEST(AdaptivePrewhereStepOrder, OrderWhoseSplitRunsOtherStepsKeepsThePlannedOrder)
 {
     Conditions conditions;
@@ -643,5 +727,10 @@ TEST(AdaptivePrewhereStepOrder, OrderWhoseSplitRunsOtherStepsKeepsThePlannedOrde
     read.store->add(1, selective);
     /// The store chooses the moved order, but the plan is that of the planned order.
     EXPECT_EQ(read.store->chooseOrder(0), moved_order);
-    EXPECT_EQ(read.choose(), read.planned);
+    for (size_t i = 0; i < 2; ++i)
+    {
+        PrewhereOrderTrial trial;
+        EXPECT_EQ(read.order->choosePlan(&trial), read.planned);
+        EXPECT_FALSE(trial);
+    }
 }

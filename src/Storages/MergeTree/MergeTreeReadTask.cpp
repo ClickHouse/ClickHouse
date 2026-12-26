@@ -283,7 +283,8 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
     const Readers & task_readers,
     const PrewhereExprInfo & prewhere_actions,
     const ReadStepsPerformanceCounters & read_steps_performance_counters,
-    bool collect_predicate_statistics)
+    bool collect_predicate_statistics,
+    const TaskPrewherePlan & prewhere_plan)
 {
     if (prewhere_actions.steps.size() != task_readers.prewhere.size())
     {
@@ -327,13 +328,27 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
             can_read_incomplete_granules);
     }
 
+    /// The plan's steps run in place of the last steps of `prewhere_actions`, which are the same steps in the planned order. A reader
+    /// reads the columns of the planned step of its position, so a step that the plan moved takes the reader of its planned position.
+    const auto & plan = prewhere_plan.plan;
+    const size_t first_plan_step = prewhere_actions.steps.size() - (plan ? plan->prewhere.steps.size() : 0);
+    const size_t first_plan_reader = range_readers.size() + first_plan_step;
+
     size_t counter_idx = 0;
     for (size_t i = 0; i < prewhere_actions.steps.size(); ++i)
     {
+        size_t reader = i;
+        const auto * step = prewhere_actions.steps[i].get();
+        if (i >= first_plan_step)
+        {
+            step = plan->prewhere.steps[i - first_plan_step].get();
+            if (const auto & measured = plan->measured_steps[i - first_plan_step])
+                reader = first_plan_step + measured->planned_step_idx;
+        }
         range_readers.emplace_back(
-            task_readers.prewhere[i].get(),
+            task_readers.prewhere[reader].get(),
             range_readers.empty() ? Block{} : range_readers.back().getSampleBlock(),
-            prewhere_actions.steps[i].get(),
+            step,
             step_counter(counter_idx++),
             /*main_reader_=*/ false,
             can_read_incomplete_granules);
@@ -350,7 +365,7 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
             can_read_incomplete_granules);
     }
 
-    return MergeTreeReadersChain{std::move(range_readers), task_readers.patches};
+    return MergeTreeReadersChain{std::move(range_readers), task_readers.patches, prewhere_plan, first_plan_reader};
 }
 
 void MergeTreeReadTask::initializeReadersChain(
@@ -358,7 +373,8 @@ void MergeTreeReadTask::initializeReadersChain(
     MergeTreeIndexBuildContextPtr index_build_context,
     LazyMaterializingRowsPtr lazy_materializing_rows,
     const ReadStepsPerformanceCounters & read_steps_performance_counters,
-    bool collect_predicate_statistics)
+    bool collect_predicate_statistics,
+    const TaskPrewherePlan & prewhere_plan)
 {
     if (readers_chain.isInitialized())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Range readers chain is already initialized");
@@ -376,7 +392,7 @@ void MergeTreeReadTask::initializeReadersChain(
 
     readers_chain = createReadersChain(
         readers, all_prewhere_actions, read_steps_performance_counters,
-        collect_predicate_statistics);
+        collect_predicate_statistics, prewhere_plan);
 }
 
 void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows)

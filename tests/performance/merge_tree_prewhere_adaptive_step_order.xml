@@ -1,0 +1,83 @@
+<!-- PREWHERE over a MergeTree table of 20 parts, with JOIN runtime filters among the conditions. The planner runs the
+     conditions of the query first and the runtime filters after them, and it does not know how many rows a filter passes.
+     In the first queries that order is worse than the best one:
+     - two runtime filters with the selective one last;
+     - a selective runtime filter behind a costly `LIKE`;
+     - a selective Bloom filter behind an exact set.
+     With `merge_tree_adaptive_prewhere_step_order`, the read measures the conditions on the first part
+     and runs them in the better order on the later ones.
+     The last queries are controls: already planned in the better order, or with nothing to gain. They must not become slower. -->
+<test iceberg="0">
+    <settings>
+        <!-- One stream: the later parts see what the first one measured, and the numbers do not depend on the runner's cores. -->
+        <max_threads>1</max_threads>
+        <!-- The joins run as written. Runtime filters on columns of one size are planned in the order of their joins. -->
+        <query_plan_optimize_join_order_limit>0</query_plan_optimize_join_order_limit>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>adaptive</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- Wide parts without statistics: the planner orders the conditions by column size, and the key columns have one size.
+         The parts are not merged. -->
+    <create_query>
+        CREATE TABLE merge_tree_step_order_fact
+        (
+            rid UInt64,
+            k3 UInt32 CODEC(NONE), k50 UInt32 CODEC(NONE), k50b UInt32 CODEC(NONE), k50s UInt32 CODEC(NONE), kl UInt32 CODEC(NONE),
+            x UInt32, s64 String
+        )
+        ENGINE = MergeTree ORDER BY rid
+        SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = '', max_bytes_to_merge_at_max_space_in_pool = 1
+    </create_query>
+    <create_query>CREATE TABLE merge_tree_step_order_dim (k UInt32, a UInt32) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE merge_tree_step_order_dim_large (k UInt32, a UInt32) ENGINE = MergeTree ORDER BY k</create_query>
+
+    <!-- `a` of the key `t * 2667 % 4000` is `t`, as 3 * 2667 % 4000 = 1: `a < 600` selects 600 of the 4000 keys, `a < 120` selects 120.
+         A key column holds a selected key in a set share of the rows, so the size of a filter's set and the share of the rows
+         it passes are chosen apart: `k3` 3%, `k50` and `k50b` 50% (`a < 600`), `k50s` 50% (`a < 120`).
+         `kl` is any key of the large table, where `a < 30` selects 3% of the keys. Each block of 1,048,576 rows makes a part. -->
+    <fill_query>INSERT INTO merge_tree_step_order_dim SELECT number, number * 3 % 4000 FROM numbers(4000)</fill_query>
+    <fill_query>INSERT INTO merge_tree_step_order_dim_large SELECT number, cityHash64(number, 13) % 1000 FROM numbers(1000000)</fill_query>
+    <fill_query><![CDATA[
+        INSERT INTO merge_tree_step_order_fact SELECT
+            number AS rid,
+            if(cityHash64(number, 1) % 100 < 3, cityHash64(number, 2) % 600, 600 + cityHash64(number, 2) % 3400) * 2667 % 4000 AS k3,
+            if(cityHash64(number, 3) % 100 < 50, cityHash64(number, 4) % 600, 600 + cityHash64(number, 4) % 3400) * 2667 % 4000 AS k50,
+            if(cityHash64(number, 5) % 100 < 50, cityHash64(number, 6) % 600, 600 + cityHash64(number, 6) % 3400) * 2667 % 4000 AS k50b,
+            if(cityHash64(number, 7) % 100 < 50, cityHash64(number, 8) % 120, 120 + cityHash64(number, 8) % 3880) * 2667 % 4000 AS k50s,
+            cityHash64(number, 9) % 1000000 AS kl,
+            cityHash64(number, 10) % 100 AS x,
+            concat(toString(1000 + cityHash64(number, 11) % 9000), repeat('y', 25), if(cityHash64(number, 12) % 100 < 50, 'needle', 'noodle'), repeat('y', 29)) AS s64
+        FROM numbers(20971520)
+        SETTINGS max_block_size = 1048576, min_insert_block_size_rows = 1048576
+    ]]></fill_query>
+
+    <!-- The setting is in the queries: in `<settings>`, it would fail the test on a server without it. -->
+    <!-- Two runtime filters of 600 keys, passing 50% and 3%, the 50% one joined first: the 3% one first is better. -->
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k50 = d1.k JOIN merge_tree_step_order_dim AS d2 ON f.k3 = d2.k WHERE d1.a &lt; 600 AND d2.a &lt; 600 SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+
+    <!-- A `LIKE` on a 64-byte string passing 50%, planned ahead of a runtime filter passing 3%: the filter first is better. -->
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k3 = d1.k WHERE d1.a &lt; 600 AND f.s64 LIKE '%needle%' SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+
+    <!-- An exact set of 120 keys passing 50%, joined ahead of a Bloom filter of 30,000 keys passing 3%: the latter first is better. -->
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k50s = d1.k JOIN merge_tree_step_order_dim_large AS d2 ON f.kl = d2.k WHERE d1.a &lt; 120 AND d2.a &lt; 30 SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+
+    <!-- Controls: the first query with the 3% filter joined first; two filters passing 50% each; `x < 3` planned ahead of a filter
+         passing 50%; no join, `x < 3` planned ahead of the `LIKE`, as `x` is the smaller column. -->
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k3 = d1.k JOIN merge_tree_step_order_dim AS d2 ON f.k50 = d2.k WHERE d1.a &lt; 600 AND d2.a &lt; 600 SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k50 = d1.k JOIN merge_tree_step_order_dim AS d2 ON f.k50b = d2.k WHERE d1.a &lt; 600 AND d2.a &lt; 600 SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+    <query>SELECT count(), sum(f.rid) FROM merge_tree_step_order_fact AS f JOIN merge_tree_step_order_dim AS d1 ON f.k50 = d1.k WHERE d1.a &lt; 600 AND f.x &lt; 3 SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+    <query>SELECT count(), sum(rid) FROM merge_tree_step_order_fact WHERE x &lt; 3 AND s64 LIKE '%needle%' SETTINGS merge_tree_adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS merge_tree_step_order_fact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS merge_tree_step_order_dim</drop_query>
+    <drop_query>DROP TABLE IF EXISTS merge_tree_step_order_dim_large</drop_query>
+</test>
