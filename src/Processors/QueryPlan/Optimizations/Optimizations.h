@@ -364,6 +364,8 @@ using Stack = VectorWithMemoryTracking<Frame>;
 
 /// Second pass optimizations
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+/// Skip reading the leading granules consumed by an OFFSET when reading in primary key order.
+void optimizeSkipOffsetForReadInOrder(const Stack & stack);
 
 /// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
 /// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
