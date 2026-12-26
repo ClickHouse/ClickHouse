@@ -34,3 +34,9 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND is_initial_query AND type != 'QueryStart'
     AND (query LIKE '%uniqUpTo%' OR query LIKE '%groupArray%') AND query NOT LIKE '%query_log%'
 ORDER BY event_time_microseconds;
+
+-- Copying an array of tuples does not visit its elements, so charging the copy must not visit them either.
+WITH arrayWithConstant(400000000 + number, tuple()) AS a
+SELECT any(CAST(arrayConcat(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a), 'Variant(Array(Tuple()), UInt8)')) OVER ()
+FROM numbers(2) FORMAT Null
+SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw';

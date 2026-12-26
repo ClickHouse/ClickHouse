@@ -15,7 +15,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// `IColumn::byteSizeAt` does not count the memory that an aggregate function state owns.
+/// `IColumn::byteSize` does not count all the memory that an aggregate function state owns.
 bool isResultSizeKnown(const IAggregateFunction & function)
 {
     /// Such a state owns no memory, e.g. `sumState`.

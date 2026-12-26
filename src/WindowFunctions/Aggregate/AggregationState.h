@@ -86,21 +86,23 @@ public:
         if (rows <= 0)
             return;
 
-        size_t units_per_copy = 0;
+        size_t units_per_copy = 1;
         if (is_result_size_known)
         {
-            units_per_copy = 1 + result.byteSizeAt(result.size() - 1) / CancellationBudget::bytes_per_unit;
+            /// Unlike `byteSizeAt`, `byteSize` does not visit every element of an array.
+            const size_t old_bytes = result.byteSize();
+            result.insertRangeFrom(result, result.size() - 1, 1);
+            units_per_copy += (result.byteSize() - old_bytes) / CancellationBudget::bytes_per_unit;
         }
         else
         {
             const Stopwatch watch;
             result.insertRangeFrom(result, result.size() - 1, 1);
-            units_per_copy = 1 + watch.elapsedNanoseconds() / nanoseconds_per_unit;
-            budget.chargeUnits(units_per_copy);
-            --rows;
+            units_per_copy += watch.elapsedNanoseconds() / nanoseconds_per_unit;
         }
+        budget.chargeUnits(units_per_copy);
 
-        for (Int64 row = 0; row < rows; ++row)
+        for (Int64 row = 1; row < rows; ++row)
         {
             budget.chargeUnits(units_per_copy);
             result.insertRangeFrom(result, result.size() - 1, 1);
