@@ -786,6 +786,9 @@ public:
         /// checks that would break the loading of already-existing tables are gated on it.
         void check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const;
 
+        /// `merged_block` may also have calculated columns, such as the key expressions, which are not stored in the part.
+        void checkNestedArraySizes(const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const;
+
         [[nodiscard]] String getModeName() const;
 
         /// True when both tables would merge a part with identical semantics, i.e. every
@@ -1152,7 +1155,8 @@ public:
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
-    void loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts);
+    /// Returns the broken parts of rolled back transactions: the caller removes them, after their deduplication entries.
+    MutableDataPartsVector loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts);
 
     /// Check the set of data parts on disk and load if needed, assuming the data on disk can change under the hood.
     /// This method allows read-only replicas of tables on a shared storage.

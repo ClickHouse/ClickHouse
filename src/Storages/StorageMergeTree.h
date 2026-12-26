@@ -435,7 +435,7 @@ private:
     void dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch);
 
     /// Forgets the entries of exactly this rolled back part in `from_log`, which can be a log that is not published yet.
-    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part);
+    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part, bool sync_to_disk);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
