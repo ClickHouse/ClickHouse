@@ -1,0 +1,9 @@
+a	2
+a	2
+b dateTrunc	2
+b dateTrunc	2
+b toStartOfInterval	2
+b toStartOfInterval	2
+c	{"CAST(t, \'Int32\')":1}	2
+c	2
+c	{"CAST(t, \'INT\')":1}	2
