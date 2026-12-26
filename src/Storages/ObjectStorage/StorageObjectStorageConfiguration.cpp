@@ -499,7 +499,8 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
         getRawPath().hasGlobsIgnorePlaceholders(),
         getRawPath().hasPartitionWildcard(),
         partition_columns_in_data_file,
-        compression_method);
+        compression_method,
+        /* format_may_be_unresolved */ may_keep_format_unresolved && !columns.empty());
 
     if (partition_strategy)
     {
