@@ -755,50 +755,47 @@ bool VersionMetadata::validateAgainstPersistedMetadata(const VersionInfo & curre
 
     VersionInfo persisted_info = readMetadata();
 
-    if (current_info.creation_tid != persisted_info.creation_tid)
+    /// Writers store the file before they update memory: compare only states of the same storing version.
+    VersionInfo memory_info = current_info;
+    if (persisted_info.storing_version > memory_info.storing_version)
+    {
+        memory_info = getInfo();
+        if (memory_info.storing_version != persisted_info.storing_version)
+            return true;
+    }
+
+    if (memory_info.creation_tid != persisted_info.creation_tid)
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, creation_tid mismatched {} and {}",
-            current_info.creation_tid,
+            memory_info.creation_tid,
             persisted_info.creation_tid);
 
-    if (current_info.removal_tid != persisted_info.removal_tid && !current_info.removal_tid.isNonTransactional())
+    if (memory_info.removal_tid != persisted_info.removal_tid && !memory_info.removal_tid.isNonTransactional())
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, removal_tid mismatched {} and {}",
-            current_info.removal_tid,
+            memory_info.removal_tid,
             persisted_info.removal_tid);
 
-    /// Either side may lead. Memory can learn the commit CSN or RolledBack before disk records it;
-    /// `setAndStoreCreationCSN` stores before it sets, so disk can say RolledBack while memory is still Unknown,
-    /// but only once the creating transaction is itself rolled back. `MergeTreeTransaction::rollback` sets `csn`
-    /// to RolledBack before it stores, and the txn stays in `running_list` until rollback returns, so the lookup
-    /// covers that window whatever the session version (`getCSN` misses it after a session change).
-    /// `current_info` may predate the read; a txn gone from `running_list` has set memory, so look up first, then re-read.
-    /// A live txn's `csn` is never RolledBack, so a stray RolledBack write is still rejected.
-    if (current_info.creation_csn != persisted_info.creation_csn && current_info.creation_csn != Tx::RolledBackCSN
-        && persisted_info.creation_csn != Tx::UnknownCSN
-        && !(persisted_info.creation_csn == Tx::RolledBackCSN && current_info.creation_csn == Tx::UnknownCSN
-             && [&]
-             {
-                 auto txn = TransactionManager::instance().tryGetRunningTransaction(current_info.creation_tid.getHash());
-                 return txn ? txn->getCSN() == Tx::RolledBackCSN : getInfo().creation_csn == Tx::RolledBackCSN;
-             }()))
+    /// Memory can learn the commit CSN or RolledBack before disk records it.
+    if (memory_info.creation_csn != persisted_info.creation_csn && memory_info.creation_csn != Tx::RolledBackCSN
+        && persisted_info.creation_csn != Tx::UnknownCSN)
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, creation_csn mismatched {} and {}",
-            current_info.creation_csn,
+            memory_info.creation_csn,
             persisted_info.creation_csn);
 
     /// Same reasoning as creation_csn above: in-memory removal_csn can be learned from
     /// TransactionManager before the metadata file is rewritten with the final CSN.
     /// NonTransactionalCSN is set in-memory immediately but may not yet be on disk.
-    if (current_info.removal_csn != persisted_info.removal_csn && current_info.removal_csn != Tx::NonTransactionalCSN
+    if (memory_info.removal_csn != persisted_info.removal_csn && memory_info.removal_csn != Tx::NonTransactionalCSN
         && persisted_info.removal_csn != Tx::UnknownCSN)
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, removal_csn mismatched {} and {}",
-            current_info.removal_csn,
+            memory_info.removal_csn,
             persisted_info.removal_csn);
 
     if (persisted_info.removal_csn != 0 && persisted_info.removal_tid.isEmpty())
