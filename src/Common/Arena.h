@@ -157,6 +157,18 @@ private:
         allocated_bytes += head.size();
     }
 
+    /// Only whole ASan granules: the edge granules can belong to allocations that other threads poison at the same time.
+    static void poisonOldRegion([[maybe_unused]] const char * data, [[maybe_unused]] size_t size)
+    {
+#if defined(ADDRESS_SANITIZER)
+        static constexpr uintptr_t granule = 8;
+        const uintptr_t begin = (reinterpret_cast<uintptr_t>(data) + granule - 1) & ~(granule - 1);
+        const uintptr_t end = (reinterpret_cast<uintptr_t>(data) + size) & ~(granule - 1);
+        if (begin < end)
+            ASAN_POISON_MEMORY_REGION(reinterpret_cast<const char *>(begin), end - begin);
+#endif
+    }
+
     friend class ArenaAllocator;
     template <size_t> friend class AlignedArenaAllocator;
 
@@ -348,7 +360,7 @@ public:
         if (old_data)
         {
             memcpy(res, old_data, old_size);
-            ASAN_POISON_MEMORY_REGION(old_data, old_size);
+            poisonOldRegion(old_data, old_size);
         }
         return res;
     }
@@ -359,7 +371,7 @@ public:
         if (old_data)
         {
             memcpy(res, old_data, old_size);
-            ASAN_POISON_MEMORY_REGION(old_data, old_size);
+            poisonOldRegion(old_data, old_size);
         }
         return res;
     }
