@@ -1,5 +1,8 @@
 -- Isolate from the default ratio threshold: the spill must be triggered only by the explicit settings.
 SET max_bytes_ratio_before_external_distinct = 0;
+-- With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+-- FIXME: switch to enable_workload_memory_spilling
+SET workload = 'no_such_workload';
 
 -- The result of `DISTINCT` with the spill must be identical to the in-memory result.
 SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 300000 AS k FROM numbers_mt(3000000)) SETTINGS max_bytes_before_external_distinct = 0;

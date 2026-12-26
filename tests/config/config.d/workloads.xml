@@ -1,0 +1,4 @@
+<clickhouse>
+    <implicit_default_workload>true</implicit_default_workload>
+    <workloads_respect_server_memory_limit>true</workloads_respect_server_memory_limit>
+</clickhouse>

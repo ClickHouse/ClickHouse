@@ -1,6 +1,9 @@
 -- The threshold is compared with the memory tracked by the query, so allocations must not linger in the
 -- thread-local untracked buffers. At a 1-byte threshold a spilling `LIMIT BY` spills from its first chunk.
 SET max_bytes_ratio_before_external_limit_by = 0;
+-- With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+-- FIXME: switch to enable_workload_memory_spilling
+SET workload = 'no_such_workload';
 SET max_bytes_before_external_limit_by = 1;
 SET max_untracked_memory = 0;
 SET max_block_size = 1000;

@@ -34,9 +34,9 @@ $CLICKHOUSE_CLIENT -m -q "
 "
 
 echo '--- workloads before backup ---'
-$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.workloads ORDER BY name"
+$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.workloads WHERE source != 'implicit' ORDER BY name"
 echo '--- resources before backup ---'
-$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.resources ORDER BY name"
+$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.resources WHERE source != 'implicit' ORDER BY name"
 
 echo '--- backup ---'
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE system.workloads, TABLE system.resources TO ${backup_name}" | cut -f2
@@ -50,17 +50,17 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP RESOURCE 04409_mem;
 "
 
-echo '--- counts after drop (expect 1, the root workload, and 0) ---'
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.workloads"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.resources"
+echo '--- explicit workloads and resources after drop (expect 0 and 0) ---'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.workloads WHERE source != 'implicit'"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.resources WHERE source != 'implicit'"
 
 echo '--- restore ---'
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE system.workloads, TABLE system.resources FROM ${backup_name}" | cut -f2
 
 echo '--- workloads after restore (must match before) ---'
-$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.workloads ORDER BY name"
+$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.workloads WHERE source != 'implicit' ORDER BY name"
 echo '--- resources after restore (must match before) ---'
-$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.resources ORDER BY name"
+$CLICKHOUSE_CLIENT -q "SELECT name, create_query FROM system.resources WHERE source != 'implicit' ORDER BY name"
 
 # --- Access control during restore ---
 # RESTORE creates WORKLOAD/RESOURCE entities via storeEntity(), bypassing the interpreters' own access
