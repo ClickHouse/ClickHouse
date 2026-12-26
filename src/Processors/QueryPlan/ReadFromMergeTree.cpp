@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
@@ -5205,7 +5206,31 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return data.getStorageID().getFullTableName() + query_info.parallel_replicas_read_suffix;
+}
+
+size_t ReadFromMergeTree::findParallelReplicasReadSuffix(std::string_view table_name)
+{
+    const size_t pos = table_name.rfind(parallel_replicas_read_suffix_marker);
+    if (pos == std::string_view::npos)
+        return std::string_view::npos;
+
+    /// `<16 hex digits>_<number>`
+    constexpr size_t id_size = 16;
+    const auto suffix = table_name.substr(pos + parallel_replicas_read_suffix_marker.size());
+    if (suffix.size() < id_size + 2 || suffix[id_size] != '_' || !std::ranges::all_of(suffix.substr(0, id_size), isHexDigit))
+        return std::string_view::npos;
+
+    const auto number = suffix.substr(id_size + 1);
+    if (!std::ranges::all_of(number, isNumericASCII))
+        return std::string_view::npos;
+
+    return pos;
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(UInt64 fragment_id, size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("{}{:016x}_{}", parallel_replicas_read_suffix_marker, fragment_id, read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -8864,7 +8889,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
 
     StorageID table_id = data.getStorageID();
     writeStringBinary(table_id.getDatabaseName(), ctx.out);
-    writeStringBinary(table_id.getTableName(), ctx.out);
+    writeStringBinary(table_id.getTableName() + query_info.parallel_replicas_read_suffix, ctx.out);
     writeVarUInt(getAllColumnNames().size(), ctx.out);
     for (const auto & column : getAllColumnNames())
         writeStringBinary(column, ctx.out);
@@ -8990,6 +9015,20 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool enable_parallel_reading = flags & 32;
     const bool query_condition_cache_disabled = flags & 64;
 
+    /// Only a parallel replicas read has the suffix, the initiator never ships a table whose own name has it,
+    /// see `mergeTreeReadCanBeShipped`. `make_distributed_plan` ships the table name as is.
+    String parallel_replicas_read_suffix;
+    if (enable_parallel_reading)
+    {
+        /// An initiator without the suffix ships the name of a table which only looks suffixed as is.
+        if (const size_t pos = findParallelReplicasReadSuffix(table_name);
+            pos != std::string_view::npos && !DatabaseCatalog::instance().isTableExist(StorageID(database_name, table_name), ctx.context))
+        {
+            parallel_replicas_read_suffix = table_name.substr(pos);
+            table_name.resize(pos);
+        }
+    }
+
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
     if (has_sample_size_ratio)
@@ -8999,6 +9038,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 
     SelectQueryInfo query_info;
     query_info.table_expression_modifiers.emplace(has_final, sample_size_ratio, sample_offset_ratio);
+    query_info.parallel_replicas_read_suffix = std::move(parallel_replicas_read_suffix);
 
     /// The limits are not serialized, and `ISource` falls back to an empty list, so without this the byte
     /// limits and the read-speed and timeout checks would not be enforced for a read in a shipped plan
