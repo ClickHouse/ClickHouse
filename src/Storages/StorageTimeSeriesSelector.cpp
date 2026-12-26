@@ -1022,8 +1022,7 @@ namespace
         return makeASTForLogicalAnd(std::move(conditions));
     }
 
-    /// Makes the PREWHERE filter for a table with buckets of samples (see `filter_in_prewhere` in makeSelectQueryFromSamplesTable):
-    /// `NOT (id NOT IN <select_query_from_tags_table> OR max_time < <min_time> OR min_time > <max_time>)`.
+    /// Makes `NOT (id NOT IN <select_query_from_tags_table> OR max_time < <min_time> OR min_time > <max_time>)`.
     /// PREWHERE is split into read steps by AND only, so this condition is one step.
     ASTPtr makePrewhereFilterForSamplesTable(
         ASTPtr select_query_from_tags_table,
@@ -1065,12 +1064,7 @@ namespace
     ///
     /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
     ///
-    /// The same with `filter_in_prewhere`, which is allowed only for a table with buckets of samples and a time range with a bound:
-    ///
-    /// SELECT ...
-    /// FROM samples_table_id
-    /// PREWHERE NOT ((id NOT IN <select_query_from_tags_table>) OR (max_time < <min_time>) OR (min_time > <max_time>))
-    /// WHERE indexHint((bucket >= <min_bucket>) AND (bucket <= <max_bucket>))
+    /// With `filter_in_prewhere` it has PREWHERE (see makePrewhereFilterForSamplesTable), and WHERE is only an indexHint() on `bucket`.
     ///
     /// For a table of an earlier version storing one sample per row (`samples_bucket_step_seconds` is zero):
     ///
@@ -1152,8 +1146,7 @@ namespace
             select_query->setExpression(ASTSelectQuery::Expression::PREWHERE, makePrewhereFilterForSamplesTable(
                 select_query_from_tags_table, time_range_to_filter_samples, table_timestamp_type));
 
-            /// All the samples of a row are in its bucket, so a row with samples in the time range matches the conditions on `bucket` too:
-            /// only the index needs them.
+            /// All the samples of a row are in its bucket, so the conditions on `bucket` filter out no more rows: only the index needs them.
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, makeASTFunction("indexHint", makeASTForLogicalAnd(makeBucketConditions(
                 time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets, table_timestamp_type))));
         }
@@ -1676,8 +1669,7 @@ void StorageTimeSeriesSelector::readImpl(
                       quoteString(config.selector.toString()));
         }
 
-        /// The recent samples table has many small parts, and a selector reads a few granules of each: a read step per condition
-        /// costs more there than it saves.
+        /// The recent samples table has many small parts, where a read step per condition costs more than it saves.
         const bool filter_in_prewhere = (samples_table_kind == ViewTarget::RecentSamples) && samples_bucket_step_seconds
             && (time_range_to_filter_samples.min_time || time_range_to_filter_samples.max_time)
             && !context->getSettingsRef().isChanged("optimize_move_to_prewhere") && samples_table->supportsPrewhere();
