@@ -1,0 +1,5 @@
+rows on the second replica	1
+parts	['all_0_2_2']
+the replica has started	1	1	1
+the replica has caught up	0
+rows on the second replica	3

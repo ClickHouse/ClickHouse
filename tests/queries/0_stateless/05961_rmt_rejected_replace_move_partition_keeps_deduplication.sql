@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `MOVE PARTITION TO TABLE` are not supported
 -- no-replicated-database: `SYSTEM STOP MERGES` stops merges on the local replica only, and the MOVE case needs three parts
 -- no-shared-merge-tree: tests the Keeper deduplication blocks of ReplicatedMergeTree
 

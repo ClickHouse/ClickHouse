@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # zookeeper: the test edits the `leader_election` node of a replicated table in Keeper by hand.
 # no-shared-merge-tree: `leader_election` is a `ReplicatedMergeTree` node that the substituted
 #   engine never creates, so none of the three states below can be set up.
+# no-simple-replicated-merge-tree: the same, `SimpleReplicatedMergeTree` has no `leader_election` node.
 # no-replicated-database: the nodes are addressed by the table's literal ZooKeeper path, which a
 #   `Replicated` database rewrites.
 

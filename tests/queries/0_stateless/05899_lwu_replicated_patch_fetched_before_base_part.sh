@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-shared-catalog, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-shared-catalog, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # Tag no-parallel: replicated_queue_fail_next_entry is a server-global ONCE failpoint, so a concurrent
 #                  test's queue entry would consume it instead of the fetch of the base part
 # Tag no-shared-merge-tree, no-shared-catalog: tests the ReplicatedMergeTree queue and the leader's cleanup

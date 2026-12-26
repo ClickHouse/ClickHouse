@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+-- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the fail points of `ReplicatedMergeTree`
 -- no-parallel: enables a server-global failpoint on the deduplication-conflict path.
 -- no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 -- no-replicated-database: the table is created with an explicit replica name.

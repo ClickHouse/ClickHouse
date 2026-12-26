@@ -1,0 +1,13 @@
+before the backup	20	190
+the restored replica	20	190
+a new replica	20	190
+a partition is restored to r1	30	290
+and it is replicated to r2	30	290
+parts of the merged partition on r1	1
+r1 before the backup of both replicas	40	635
+r2 before the backup of both replicas	30	290
+r1 is restored along with r2	40	635
+r2 is restored along with r1	40	635
+the original table	10	45
+the restored table	10	45
+the path has the UUID of the restored table	1

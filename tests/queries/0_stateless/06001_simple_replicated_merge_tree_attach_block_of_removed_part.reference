@@ -1,0 +1,10 @@
+r1 after the part is attached	1
+blocks	1
+blocks after the partition is detached	0
+blocks, one refers to a removed part	1
+r1 after the part is attached again	1
+detached parts of r1	0
+blocks	1
+r2	1
+r1 after the part is attached on both replicas	2	3
+r2 after the part is attached on both replicas	2	3

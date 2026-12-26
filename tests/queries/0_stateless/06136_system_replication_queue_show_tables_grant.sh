@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # Tag zookeeper: the fixture needs ReplicatedMergeTree tables, which need a Keeper.
 # Tag no-shared-merge-tree: SharedMergeTree replicas share the data, so a stopped fetch leaves no GET_PART entry behind.
 # Tag no-replicated-database: it replaces the ZooKeeper path and the replica name, so the two tables of a database would not be replicas of one shard.
+# Tag no-simple-replicated-merge-tree: `SimpleReplicatedMergeTree` has no replication queue, so its tables have no entries in `system.replication_queue`.
 
 # `system.replication_queue` applies the `SHOW TABLES` privilege to every row it returns: a user
 # without the global privilege sees a queue entry only when it holds `SHOW TABLES` on the whole

@@ -1,0 +1,9 @@
+parts after the merge	all_0_1_1
+1	1	1
+2	1	1
+k	UInt64
+u2	UInt64
+v	UInt8
+unfinished mutations	0
+rows before the mutation	2
+rows after the mutation and the merge	1

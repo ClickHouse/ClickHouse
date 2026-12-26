@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# no-simple-replicated-merge-tree: the engine does not support lightweight updates.
 # zookeeper: needs ReplicatedMergeTree
 # no-parallel: holds the server wide PAUSEABLE failpoint rmt_mutate_task_pause_in_prepare, which would also
 # pause a concurrent test's replicated mutation

@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+-- Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `FETCH PARTITION` and `FETCH PART` are not supported
 -- no-shared-merge-tree: SharedMergeTree supports neither FETCH PART nor STOP REPLICATED SENDS
 -- no-replicated-database: the tables use explicit Keeper paths and replica names
 

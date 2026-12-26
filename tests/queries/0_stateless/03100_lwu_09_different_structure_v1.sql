@@ -1,4 +1,5 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Clone of 03100_lwu_09_different_structure with the legacy patch part format (`patch_parts_version = 'v1'`).
 -- no-replicated-database: 03100_lwu_03_join
 

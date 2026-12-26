@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: long, zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-parallel
+# Tags: long, zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-parallel, no-simple-replicated-merge-tree
+# no-simple-replicated-merge-tree: the engine does not support lightweight updates.
 # long: the stalled update waits 45 s, longer than the 30 s Keeper session timeout.
 # no-replicated-database, no-shared-merge-tree: the test reads the block_numbers path of the table in Keeper.
 # no-parallel: SYSTEM RECONNECT ZOOKEEPER ends the Keeper session of the whole server.

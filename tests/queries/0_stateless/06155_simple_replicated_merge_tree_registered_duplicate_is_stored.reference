@@ -1,0 +1,14 @@
+The query fails after the replica has registered itself
+FAULT_INJECTED
+a2	1
+replicas registered for the part	2
+a2 after it is loaded again	1
+the quorum is reached
+a1	1
+The result of the request that registers the replica is unknown
+KEEPER_EXCEPTION
+b2	1
+replicas registered for the part	2
+b2 after it is loaded again	1
+the quorum is reached
+b1	1

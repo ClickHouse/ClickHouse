@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-ordinary-database
+# Tags: zookeeper, no-parallel, no-ordinary-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the fault injection of `ReplicatedMergeTree` (`create_replicated_merge_tree_fault_injection_probability`)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

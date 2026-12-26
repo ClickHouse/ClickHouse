@@ -1,0 +1,18 @@
+The data is inserted into one replica, another replica does not fetch it
+r1	2
+r2	0
+The same data is inserted into the replica that does not have it: it is stored as the same part
+r1	2
+r2	2
+r1	all_0_0_0	2
+r2	all_0_0_0	2
+The same data is inserted into the replicas that have it: it is skipped
+r1	2
+r2	2
+Other data is inserted as usual
+r1	3
+r2	3
+r1	all_0_0_0	2
+r1	all_1_1_0	1
+r2	all_0_0_0	2
+r2	all_1_1_0	1

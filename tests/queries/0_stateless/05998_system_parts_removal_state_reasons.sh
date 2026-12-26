@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas
+# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas, no-simple-replicated-merge-tree
 # Tag zookeeper: ReplicatedMergeTree
+# Tag no-simple-replicated-merge-tree: zero-copy replication is not supported
 # Tag no-fasttest: the zero-copy phase needs the `s3_cache` storage policy
 # Tag no-ordinary-database: transactions need an Atomic database
 # Tag no-replicated-database: the table is created with an explicit replica path
