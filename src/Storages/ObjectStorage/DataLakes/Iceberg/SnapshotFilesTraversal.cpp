@@ -26,7 +26,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version)
+    Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs)
 {
     SnapshotReferencedFiles files;
 
@@ -52,7 +53,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
                 continue;
 
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version,
+                table_partition_specs);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -191,7 +193,8 @@ ReachableFilesResult collectReachableFiles(
         context,
         log,
         current_schema_id,
-        metadata->getValue<Int32>(f_format_version));
+        metadata->getValue<Int32>(f_format_version),
+        tryGetPartitionSpecs(metadata));
 
     for (const auto & path : snapshot_files.manifest_list_paths)
         reachable.insert(resolver.resolve(path));

@@ -766,7 +766,7 @@ However, as we will see later, only 39 granules out of that selected 1076 granul
 
 Whilst the primary index based on the compound primary key (UserID, URL) was very useful for speeding up queries filtering for rows with a specific UserID value, the index isn't providing significant help with speeding up the query that filters for rows with a specific URL value.
 
-The reason for this is that the URL column isn't the first key column and therefore ClickHouse is using a generic exclusion search algorithm (instead of binary search) over the URL column's index marks, and **the effectiveness of that algorithm is dependant on the cardinality difference** between the URL column and its predecessor key column UserID.
+The reason for this is that the URL column isn't the first key column and therefore ClickHouse is using a generic exclusion search algorithm (instead of binary search) over the URL column's index marks, and **the effectiveness of that algorithm is dependent on the cardinality difference** between the URL column and its predecessor key column UserID.
 
 In order to illustrate that, we give some details about how the generic exclusion search works.
 
@@ -1517,7 +1517,7 @@ In contrast to the diagram above, the diagram below sketches the on-disk order o
 </div>
 
 Now the table's rows are first ordered by their `ch` value, and rows that have the same `ch` value are ordered by their `cl` value.
-But because the first key column `ch` has high cardinality, it is unlikely that there are rows with the same `ch` value. And because of that is is also unlikely that `cl` values are ordered (locally - for rows with the same `ch` value).
+But because the first key column `ch` has high cardinality, it is unlikely that there are rows with the same `ch` value. And because of that it is also unlikely that `cl` values are ordered (locally - for rows with the same `ch` value).
 
 Therefore the `cl` values are most likely in random order and therefore have a bad locality and compression ration, respectively.
 

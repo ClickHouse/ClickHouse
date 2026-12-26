@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Formats/MarkInCompressedFile.h>
+#include <Common/GallopingSearch.h>
 #include <Common/ProfileEvents.h>
 #include <Columns/ColumnsNumber.h>
 #include <algorithm>
@@ -233,22 +234,6 @@ void PostingListCursor::decodeBlock(size_t block_idx)
 
     decoded_count = count;
     index = 0;
-}
-
-/// Lower bound by galloping search: cheap when the answer is close to `first`, which is the common
-/// case for a cursor advancing over dense posting lists, and O(log n) otherwise.
-static const uint32_t * gallopingLowerBound(const uint32_t * first, const uint32_t * last, uint32_t target)
-{
-    const size_t size = static_cast<size_t>(last - first);
-    if (size == 0 || *first >= target)
-        return first;
-
-    size_t bound = 1;
-    while (bound < size && first[bound] < target)
-        bound *= 2;
-
-    /// first[bound / 2] < target, so the answer is in (bound / 2, bound], clamped to the range.
-    return std::lower_bound(first + bound / 2 + 1, first + std::min(bound + 1, size), target);
 }
 
 void PostingListCursor::advance(uint32_t target)

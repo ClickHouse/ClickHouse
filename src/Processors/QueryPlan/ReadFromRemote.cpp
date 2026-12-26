@@ -383,7 +383,7 @@ ASTPtr tryBuildAdditionalFilterAST(
         if (node->column)
         {
             ASTPtr literal;
-            if (typeNeedsExactLiteralSerialization(*node->result_type, escape_dots))
+            if (constantNeedsExactLiteralSerialization(*node->column, *node->result_type, escape_dots))
                 /// Preserve exact values, active `Variant` members and escaped `JSON` keys just as in `ConstantNode`.
                 literal = columnConstantToExactLiteralAST(node->column, 0, node->result_type, /*date_time_as_numbers=*/true, escape_dots);
             else

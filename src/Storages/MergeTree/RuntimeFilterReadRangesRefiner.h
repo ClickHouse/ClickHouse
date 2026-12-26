@@ -6,6 +6,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <mutex>
+#include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -44,6 +45,7 @@ private:
     const StorageMetadataPtr metadata_snapshot;
     const ContextPtr context;
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> descriptors;
+    const LoggerPtr log;
 
     /// Written once by setFilter before any refine call (guaranteed by the gating edge).
     std::once_flag set_filter_once;
