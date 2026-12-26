@@ -147,9 +147,9 @@ namespace
 
 namespace
 {
-    Poco::AutoPtr<Poco::XML::Document> buildXMLFromYAMLNode(const YAML::Node & node_yml)
+    Poco::AutoPtr<Poco::XML::Document> buildXMLFromYAMLNode(const YAML::Node & node_yml, Poco::XML::NamePool * name_pool)
     {
-        Poco::AutoPtr<Poco::XML::Document> xml = new Document;
+        Poco::AutoPtr<Poco::XML::Document> xml = new Document(name_pool);
         Poco::AutoPtr<Poco::XML::Element> root_node = xml->createElement("clickhouse");
         xml->appendChild(root_node);
         try
@@ -183,7 +183,7 @@ namespace
     }
 }
 
-Poco::AutoPtr<Poco::XML::Document> YAMLParser::parse(const String& path)
+Poco::AutoPtr<Poco::XML::Document> YAMLParser::parse(const String & path, Poco::XML::NamePool * name_pool)
 {
     /// Not `YAML::LoadFile`: it opens the file by the narrow byte string, which on Windows goes
     /// through the active code page and so misses any path outside it. Opening the stream
@@ -201,10 +201,10 @@ Poco::AutoPtr<Poco::XML::Document> YAMLParser::parse(const String& path)
         /// yaml-cpp cannot parse the file because its contents are incorrect
         throw Exception(ErrorCodes::CANNOT_PARSE_YAML, "Unable to parse YAML configuration file {}, {}", path, e.what());
     }
-    return buildXMLFromYAMLNode(node_yml);
+    return buildXMLFromYAMLNode(node_yml, name_pool);
 }
 
-Poco::AutoPtr<Poco::XML::Document> YAMLParser::parseString(const String & yaml)
+Poco::AutoPtr<Poco::XML::Document> YAMLParser::parseString(const String & yaml, Poco::XML::NamePool * name_pool)
 {
     YAML::Node node_yml;
     try
@@ -216,7 +216,7 @@ Poco::AutoPtr<Poco::XML::Document> YAMLParser::parseString(const String & yaml)
         /// yaml-cpp cannot parse the string because its contents are incorrect
         throw Exception(ErrorCodes::CANNOT_PARSE_YAML, "Unable to parse YAML configuration from a string, {}", e.what());
     }
-    return buildXMLFromYAMLNode(node_yml);
+    return buildXMLFromYAMLNode(node_yml, name_pool);
 }
 
 }
@@ -225,12 +225,12 @@ Poco::AutoPtr<Poco::XML::Document> YAMLParser::parseString(const String & yaml)
 namespace DB
 {
 
-Poco::AutoPtr<Poco::XML::Document> DummyYAMLParser::parse(const String & path)
+Poco::AutoPtr<Poco::XML::Document> DummyYAMLParser::parse(const String & path, Poco::XML::NamePool *)
 {
     throw Exception(ErrorCodes::CANNOT_PARSE_YAML, "Unable to parse YAML configuration file {} without usage of yaml-cpp library", path);
 }
 
-Poco::AutoPtr<Poco::XML::Document> DummyYAMLParser::parseString(const String & /*yaml*/)
+Poco::AutoPtr<Poco::XML::Document> DummyYAMLParser::parseString(const String & /*yaml*/, Poco::XML::NamePool *)
 {
     throw Exception(ErrorCodes::CANNOT_PARSE_YAML, "Unable to parse YAML configuration without usage of yaml-cpp library");
 }

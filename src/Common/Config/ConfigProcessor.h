@@ -87,7 +87,8 @@ public:
         zkutil::ZooKeeperNodeCache * zk_node_cache = {},
         const Coordination::EventPtr & zk_changed_event = {});
 
-    static XMLDocumentPtr parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser);
+    static XMLDocumentPtr parseConfig(
+        const std::string & config_path, Poco::XML::DOMParser & dom_parser, Poco::XML::NamePool * name_pool = nullptr);
 
     /// These configurations will be used if there is no configuration file.
     static void registerEmbeddedConfig(const std::string & name, std::string_view content);
