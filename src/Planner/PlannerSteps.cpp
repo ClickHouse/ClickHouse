@@ -2208,8 +2208,8 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
     NameSet fake_name_set;
     for (const auto & column : query_node.getProjectionColumns())
     {
-        fake_column_descriptions.add(ColumnDescription(column.name, column.type));
-        fake_name_set.emplace(column.name);
+        if (fake_name_set.emplace(column.name).second)
+            fake_column_descriptions.add(ColumnDescription(column.name, column.type));
     }
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
