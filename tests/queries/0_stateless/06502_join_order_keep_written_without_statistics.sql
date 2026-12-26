@@ -61,8 +61,9 @@ CREATE TABLE nation_log (id UInt64, name String) ENGINE = Log;
 
 INSERT INTO orders SELECT number, number % 1000 FROM numbers(5000);
 INSERT INTO customer SELECT number, number % 25 FROM numbers(1000);
-INSERT INTO nation SELECT number, concat('n', toString(number)) FROM numbers(25);
-INSERT INTO nation_stats SELECT number, concat('n', toString(number)) FROM numbers(25);
+-- The tables whose row count has to be unknown are large, because the row count of a small table can be taken as its estimate.
+INSERT INTO nation SELECT number, concat('n', toString(number)) FROM numbers(60000);
+INSERT INTO nation_stats SELECT number, concat('n', toString(number)) FROM numbers(60000);
 INSERT INTO nation_by_name SELECT number, concat('n', toString(number)) FROM numbers(25);
 INSERT INTO nation_policy SELECT number, concat('n', toString(number)) FROM numbers(25);
 INSERT INTO nation_tags SELECT number, ['x', 'y'] FROM numbers(25);
