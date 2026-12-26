@@ -94,7 +94,7 @@ Name of the data part. The part naming structure can be used to determine many a
         {"bytes_on_disk",                               make_intrusive<DataTypeUInt64>(),    "Total size of all the data part files in bytes."},
         {"data_compressed_bytes",                       make_intrusive<DataTypeUInt64>(),    "Total size of compressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
         {"data_uncompressed_bytes",                     make_intrusive<DataTypeUInt64>(),    "Total size of uncompressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
-        {"primary_key_size",                            make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) used by primary key values in the primary.idx/cidx file on disk."},
+        {"primary_key_size",                            make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) used by primary key values in the primary.idx/cidx file on disk, including primary keys of projections stored in this part."},
         {"marks_bytes",                                 make_intrusive<DataTypeUInt64>(),    "The size of the file with marks."},
         {"secondary_indices_compressed_bytes",          make_intrusive<DataTypeUInt64>(),    "Total size of compressed data for secondary indices in the data part. All the auxiliary files (for example, files with marks) are not included."},
         {"secondary_indices_uncompressed_bytes",        make_intrusive<DataTypeUInt64>(),    "Total size of uncompressed data for secondary indices in the data part. All the auxiliary files (for example, files with marks) are not included."},
@@ -111,8 +111,8 @@ Name of the data part. The part naming structure can be used to determine many a
         {"max_block_number",                            make_intrusive<DataTypeInt64>(),     "The maximum number of data parts that make up the current part after merging."},
         {"level",                                       make_intrusive<DataTypeUInt32>(),    "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
         {"data_version",                                make_intrusive<DataTypeUInt64>(),    "Number that is used to determine which mutations should be applied to the data part (mutations with a version higher than data_version)."},
-        {"primary_key_bytes_in_memory",                 make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) used by primary key values. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero the bytes live in the part itself and are accounted within `jemalloc.mergetree_arena.active_bytes`. They are NEVER counted in `PrimaryIndexCacheBytes` — those are mutually exclusive per part: an index lives either in the part (this metric) or in the shared `PrimaryIndexCache` (the other), depending on `primary_key_lazy_load` and `use_primary_key_cache`."},
-        {"primary_key_bytes_in_memory_allocated",       make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) reserved for primary key values. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero, included in `jemalloc.mergetree_arena.active_bytes`. See the note on `primary_key_bytes_in_memory` for the relationship with `PrimaryIndexCacheBytes`."},
+        {"primary_key_bytes_in_memory",                 make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) used by primary key values, including primary keys of projections stored in this part. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero the bytes live in the part itself and are accounted within `jemalloc.mergetree_arena.active_bytes`. They are NEVER counted in `PrimaryIndexCacheBytes` — those are mutually exclusive per part: an index lives either in the part (this metric) or in the shared `PrimaryIndexCache` (the other), depending on `primary_key_lazy_load` and `use_primary_key_cache`."},
+        {"primary_key_bytes_in_memory_allocated",       make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) reserved for primary key values, including primary keys of projections stored in this part. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero, included in `jemalloc.mergetree_arena.active_bytes`. See the note on `primary_key_bytes_in_memory` for the relationship with `PrimaryIndexCacheBytes`."},
         {"index_granularity_bytes_in_memory",           make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) used by index granularity values (will be 0 in case of primary_key_lazy_load=1 and use_primary_key_cache=1). When non-zero the bytes are part-owned and accounted within `jemalloc.mergetree_arena.active_bytes`."},
         {"index_granularity_bytes_in_memory_allocated", make_intrusive<DataTypeUInt64>(),    "The amount of memory (in bytes) reserved for index granularity values (will be 0 in case of primary_key_lazy_load=1 and use_primary_key_cache=1). When non-zero, included in `jemalloc.mergetree_arena.active_bytes`."},
         {"is_frozen",                                   make_intrusive<DataTypeUInt8>(),     "Flag that shows that a partition data backup exists. 1, the backup exists. 0, the backup does not exist. For more details, see FREEZE PARTITION."},
@@ -242,7 +242,21 @@ void StorageSystemParts::processPart(
     if (columns_mask[src_index++])
     {
         auto index_size = part->getIndexSizeFromFile();
-        columns[res_index++]->insert(index_size.data_compressed > 0 ? index_size.data_compressed : index_size.data_uncompressed);
+        UInt64 primary_key_size = index_size.data_compressed > 0 ? index_size.data_compressed : index_size.data_uncompressed;
+
+        /// Include primary keys of projections stored inside this part. They are taken from the checksums directly,
+        /// not via `getIndexSizeFromFile`, because a part may still contain a projection that was already dropped
+        /// from the table metadata (e.g. written by an `INSERT` that started before `DROP PROJECTION`).
+        for (const auto & [_, projection_part] : part->getProjectionParts())
+        {
+            const auto & files = projection_part->checksums.files;
+            auto it = files.find("primary" + getIndexExtension(true));
+            if (it == files.end())
+                it = files.find("primary" + getIndexExtension(false));
+            if (it != files.end())
+                primary_key_size += it->second.file_size;
+        }
+        columns[res_index++]->insert(primary_key_size);
     }
     if (columns_mask[src_index++])
         columns[res_index++]->insert(get_columns_size().marks);
@@ -287,9 +301,20 @@ void StorageSystemParts::processPart(
     if (columns_mask[src_index++])
         columns[res_index++]->insert(static_cast<UInt64>(part->info.getDataVersion()));
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getIndexSizeInBytes());
+    {
+        /// Include primary keys of projections stored inside this part.
+        UInt64 primary_key_bytes_in_memory = part->getIndexSizeInBytes();
+        for (const auto & [_, projection_part] : part->getProjectionParts())
+            primary_key_bytes_in_memory += projection_part->getIndexSizeInBytes();
+        columns[res_index++]->insert(primary_key_bytes_in_memory);
+    }
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getIndexSizeInAllocatedBytes());
+    {
+        UInt64 primary_key_bytes_in_memory_allocated = part->getIndexSizeInAllocatedBytes();
+        for (const auto & [_, projection_part] : part->getProjectionParts())
+            primary_key_bytes_in_memory_allocated += projection_part->getIndexSizeInAllocatedBytes();
+        columns[res_index++]->insert(primary_key_bytes_in_memory_allocated);
+    }
     if (columns_mask[src_index++])
         columns[res_index++]->insert(part->getIndexGranularityBytes());
     if (columns_mask[src_index++])
