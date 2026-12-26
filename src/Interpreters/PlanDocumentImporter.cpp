@@ -22,6 +22,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
@@ -130,6 +131,22 @@ bool hasSubquery(const ASTPtr & ast)
         if (hasSubquery(child))
             return true;
     return false;
+}
+
+/// The same, and also looks into the bodies of the user-defined SQL functions that the expression calls.
+bool readsTable(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (hasSubquery(ast))
+        return true;
+
+    auto with_bodies_of_functions = ast->clone();
+    UserDefinedSQLFunctionVisitor::visit(with_bodies_of_functions, context);
+    return hasSubquery(with_bodies_of_functions);
+}
+
+bool hasAlias(const ASTPtr & ast)
+{
+    return !ast->tryGetAlias().empty() || std::ranges::any_of(ast->children, hasAlias);
 }
 
 String commaSeparated(const Names & texts)
@@ -416,9 +433,10 @@ private:
     String checkedText(IParser & parser, const String & text, const Node & node, const char * what) const
     {
         const ASTPtr ast = parsedText(parser, text, node, what);
-        if (hasSubquery(ast))
+        if (readsTable(ast, context))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: {} of the node '{}' has a subquery. A plan document reads tables only in `read` nodes", what, node.id);
+                "Plan document: {} of the node '{}' has a subquery, or calls a user-defined function that has one. A plan document "
+                "reads tables only in `read` nodes", what, node.id);
 
         return ast->formatWithSecretsOneLine();
     }
@@ -769,7 +787,15 @@ private:
                 select += fmt::format(" OFFSET {}", checkedText(ratio_parser, node.sample_offset, node, "the sample offset"));
         }
         if (!node.condition.empty())
+        {
+            /// Each name is a column of the table. An alias could take the place of a column with the same name.
+            ParserExpression filter_parser;
+            if (hasAlias(parsedText(filter_parser, node.condition, node, "the filter")))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the filter of the read node '{}' gives an alias to an expression. Only the columns of a "
+                    "`project` node and the aggregates of a node can have an alias", node.id);
             select += fmt::format(" WHERE {}", checkedExpression(node.condition, node, "the filter"));
+        }
 
         auto plan = planSelect(index, select, {}, Context::createCopy(context));
         optimizeRead(plan);
@@ -1555,7 +1581,7 @@ private:
 
             auto * function = ast->as<ASTFunction>();
             const String alias = ast->tryGetAlias();
-            if (!function || function->isWindowFunction() || alias.empty() || hasSubquery(ast))
+            if (!function || function->isWindowFunction() || alias.empty() || readsTable(ast, context))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Plan document: the function '{}' of the window node '{}' must be one function call without `OVER` and "
                     "with an alias, such as `sum(x) AS total`", text, node.id);
@@ -1698,10 +1724,17 @@ private:
     {
         const auto & settings = context->getSettingsRef();
 
-        /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
-        /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
+        /// These settings are not for a `read` node: they would also change the meaning of the row policies of its table
+        /// and of the query of a view.
         if (!inputs.empty())
+        {
+            /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
+            /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
             node_context->setSetting("optimize_functions_to_subcolumns", false);
+            /// A name in an expression of a node is a column of the node's input. Without this, a column that the node
+            /// returns under the same name would be used, as in the `SELECT` list of a query.
+            node_context->setSetting("prefer_column_name_to_alias", true);
+        }
 
         ParserSelectWithUnionQuery parser;
         ASTPtr ast = parseQuery(

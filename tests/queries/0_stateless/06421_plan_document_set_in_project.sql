@@ -18,9 +18,9 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SELECT '-- an IN in a column of a project node, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
-  {"id": "c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
+  {"id": "__plan_set_c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
   {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust", "o_total"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN c AS is_r1"], "sets": ["c"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN __plan_set_c AS is_r1"], "sets": ["__plan_set_c"]},
   {"id": "a", "op": "aggregate", "input": "p", "keys": ["is_r1"], "aggregates": ["count() AS orders", "sum(o_total) AS total"]},
   {"id": "s", "op": "sort", "input": "a", "by": ["is_r1 ASC"]}]}$plan$;
 SELECT o_cust IN (SELECT c_id FROM t_in_customers WHERE c_region = 'r1') AS is_r1, count(), sum(o_total)
@@ -28,9 +28,9 @@ FROM t_in_orders GROUP BY is_r1 ORDER BY is_r1;
 
 SELECT '-- a read node and a project node name one set, then the same query';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
-  {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust"], "filter": "o_cust IN c OR o_id < 10", "sets": ["c"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_cust NOT IN c AS is_other"], "sets": ["c"]},
+  {"id": "__plan_set_c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
+  {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust"], "filter": "o_cust IN __plan_set_c OR o_id < 10", "sets": ["__plan_set_c"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_cust NOT IN __plan_set_c AS is_other"], "sets": ["__plan_set_c"]},
   {"id": "a", "op": "aggregate", "input": "p", "aggregates": ["count() AS orders", "sum(is_other) AS others"]}]}$plan$;
 SELECT count(), sum(is_other) FROM
 (
@@ -46,18 +46,18 @@ SETTINGS query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1,
 
 SELECT '-- the document of a document';
 EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
-  {"id": "c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
+  {"id": "__plan_set_c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
   {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust", "o_total"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN c AS is_r1"], "sets": ["c"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN __plan_set_c AS is_r1"], "sets": ["__plan_set_c"]},
   {"id": "a", "op": "aggregate", "input": "p", "keys": ["is_r1"], "aggregates": ["count() AS orders", "sum(o_total) AS total"]},
   {"id": "s", "op": "sort", "input": "a", "by": ["is_r1 ASC"]}]}$plan$;
 
 SELECT '-- sets of a project node that are not correct';
 -- No column of the node has `IN c`.
 RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
-  {"id": "c", "op": "read", "table": "t_in_customers", "columns": ["c_id"]},
+  {"id": "__plan_set_c", "op": "read", "table": "t_in_customers", "columns": ["c_id"]},
   {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_cust + 1 AS next_cust"], "sets": ["c"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_cust + 1 AS next_cust"], "sets": ["__plan_set_c"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The node does not name the set of its `IN`.
 RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
   {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust"]},
@@ -74,9 +74,9 @@ SET max_rows_to_group_by = 0;
 SELECT '-- a cluster: the rows of the set go to one node, and the project node is on each node that reads';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "c", "op": "read", "table": "t_in_customers", "columns": ["c_id"], "filter": "c_region = 'r1'", "mode": "parallel"},
-  {"id": "cg", "op": "exchange", "input": "c", "kind": "gather"},
+  {"id": "__plan_set_cg", "op": "exchange", "input": "c", "kind": "gather"},
   {"id": "o", "op": "read", "table": "t_in_orders", "columns": ["o_cust", "o_total"], "mode": "parallel"},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN cg AS is_r1"], "sets": ["cg"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_total", "o_cust IN __plan_set_cg AS is_r1"], "sets": ["__plan_set_cg"]},
   {"id": "pa", "op": "aggregate", "input": "p", "keys": ["is_r1"], "aggregates": ["count() AS orders", "sum(o_total) AS total"],
    "phase": "partial"},
   {"id": "g", "op": "exchange", "input": "pa", "kind": "gather"},

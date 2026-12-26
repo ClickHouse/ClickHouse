@@ -90,8 +90,8 @@ RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
 -- One use is in the plan of a set.
 RUN PLAN $plan${"version": 1, "result": "c", "nodes": [
   {"id": "big", "op": "read", "table": "t_doc_orders", "columns": ["o_cust"], "filter": "o_total > 990"},
-  {"id": "keys", "op": "project", "input": "big", "columns": ["o_cust AS big_cust"]},
-  {"id": "f", "op": "filter", "input": "big", "condition": "o_cust IN keys", "sets": ["keys"]},
+  {"id": "__plan_set_keys", "op": "project", "input": "big", "columns": ["o_cust AS big_cust"]},
+  {"id": "f", "op": "filter", "input": "big", "condition": "o_cust IN __plan_set_keys", "sets": ["__plan_set_keys"]},
   {"id": "c", "op": "project", "input": "f", "columns": ["o_cust"]}]}$plan$; -- { serverError NOT_IMPLEMENTED }
 -- A cycle.
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [

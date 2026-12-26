@@ -151,6 +151,12 @@ public:
         return id;
     }
 
+    String makeSetId(size_t number)
+    {
+        /// The number comes after `_`, which the prefix has already.
+        return makeNodeId(String(PLAN_DOCUMENT_SET_PREFIX.substr(0, PLAN_DOCUMENT_SET_PREFIX.size() - 1)), number);
+    }
+
     [[nodiscard]] bool isNodeId(const String & name) const { return node_ids.contains(name); }
 
 private:
@@ -588,6 +594,8 @@ private:
 
         auto lambda = makeASTLambda(arguments, std::move(body));
         lambda->setIsOperator(true);
+        /// Without this, more than one argument would be written as `tuple(x, y) -> ...`, which the parser does not read.
+        lambda->arguments->children.front()->as<ASTFunction &>().setIsOperator(true);
         return lambda;
     }
 
@@ -1086,7 +1094,10 @@ private:
         checkAllStepsHaveForm(*plan->getRootNode());
         collectStepsThatSaveRows(*plan->getRootNode());
         const auto relation = withNamesOfResult(exportStep(*plan->getRootNode()), *plan->getCurrentHeader());
-        const auto & id = document.nodes[relation.node].id;
+        /// The node got a usual id when it was made, before it was known that its rows are a set.
+        auto & id = document.nodes[relation.node].id;
+        if (!id.starts_with(PLAN_DOCUMENT_SET_PREFIX))
+            id = names.makeSetId(relation.node + 1);
         position_of_set.emplace(id, relation.node);
         id_of_exported_set.emplace(state, id);
         return id;

@@ -19,9 +19,9 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SELECT '-- a scalar in an expression of the filter of a read, then the same query';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
-  {"id": "avg_total", "op": "aggregate", "input": "all", "aggregates": ["avg(o_total) AS a"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * avg_total",
-   "scalars": ["avg_total"]},
+  {"id": "__plan_scalar_avg_total", "op": "aggregate", "input": "all", "aggregates": ["avg(o_total) AS a"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * __plan_scalar_avg_total",
+   "scalars": ["__plan_scalar_avg_total"]},
   {"id": "r", "op": "aggregate", "input": "o", "aggregates": ["count() AS orders", "sum(o_total) AS total"]}]}$plan$;
 SELECT count(), sum(o_total) FROM t_scalar_orders WHERE o_total > 1.5 * (SELECT avg(o_total) FROM t_scalar_orders);
 
@@ -31,12 +31,12 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 SET log_comment = '06425_scalar_of_two_nodes';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
-  {"id": "grand", "op": "aggregate", "input": "all", "aggregates": ["sum(o_total) AS s"]},
+  {"id": "__plan_scalar_grand", "op": "aggregate", "input": "all", "aggregates": ["sum(o_total) AS s"]},
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_group", "o_total"]},
   {"id": "sums", "op": "aggregate", "input": "o", "keys": ["o_group"], "aggregates": ["sum(o_total) AS total"]},
-  {"id": "f", "op": "filter", "input": "sums", "condition": "total > grand / 50 AND o_group % 5 = 0", "scalars": ["grand"]},
-  {"id": "p", "op": "project", "input": "f", "columns": ["o_group", "round(100 * total / grand, 3) AS share"],
-   "scalars": ["grand"]},
+  {"id": "f", "op": "filter", "input": "sums", "condition": "total > __plan_scalar_grand / 50 AND o_group % 5 = 0", "scalars": ["__plan_scalar_grand"]},
+  {"id": "p", "op": "project", "input": "f", "columns": ["o_group", "round(100 * total / __plan_scalar_grand, 3) AS share"],
+   "scalars": ["__plan_scalar_grand"]},
   {"id": "s", "op": "sort", "input": "p", "by": ["o_group ASC"]}]}$plan$;
 SET log_comment = '';
 SELECT o_group, round(100 * sum(o_total) / (SELECT sum(o_total) FROM t_scalar_orders), 3) AS share
@@ -53,10 +53,10 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
 
 SELECT '-- a plan without rows gives NULL, then the same query';
 RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
-  {"id": "none", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_id > 1000000"},
+  {"id": "__plan_scalar_none", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_id > 1000000"},
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "none AS value", "toTypeName(none) AS type"],
-   "scalars": ["none"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "__plan_scalar_none AS value", "toTypeName(__plan_scalar_none) AS type"],
+   "scalars": ["__plan_scalar_none"]},
   {"id": "s", "op": "sort", "input": "p", "by": ["o_id ASC"]},
   {"id": "l", "op": "limit", "input": "s", "limit": 2}]}$plan$;
 SELECT o_id, (SELECT o_total FROM t_scalar_orders WHERE o_id > 1000000) AS value, toTypeName(value) AS type
@@ -64,13 +64,13 @@ FROM t_scalar_orders ORDER BY o_id LIMIT 2;
 
 SELECT '-- the plan of a scalar uses another scalar and a set, then the same query';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
-  {"id": "groups", "op": "read", "table": "t_scalar_limits", "columns": ["l_group"], "filter": "l_group < 5"},
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "__plan_set_groups", "op": "read", "table": "t_scalar_limits", "columns": ["l_group"], "filter": "l_group < 5"},
   {"id": "big", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"],
-   "filter": "o_total > lim AND o_group IN groups", "scalars": ["lim"], "sets": ["groups"]},
-  {"id": "min_big", "op": "aggregate", "input": "big", "aggregates": ["min(o_total) AS m"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id", "o_total"], "filter": "o_total = min_big",
-   "scalars": ["min_big"]},
+   "filter": "o_total > __plan_scalar_lim AND o_group IN __plan_set_groups", "scalars": ["__plan_scalar_lim"], "sets": ["__plan_set_groups"]},
+  {"id": "__plan_scalar_min_big", "op": "aggregate", "input": "big", "aggregates": ["min(o_total) AS m"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id", "o_total"], "filter": "o_total = __plan_scalar_min_big",
+   "scalars": ["__plan_scalar_min_big"]},
   {"id": "r", "op": "aggregate", "input": "o", "aggregates": ["count() AS orders", "sum(o_id) AS ids"]}]}$plan$;
 SELECT count(), sum(o_id) FROM t_scalar_orders
 WHERE o_total =
@@ -83,8 +83,8 @@ WHERE o_total =
 SELECT '-- a node of the plan of a scalar is also an input of the plan of the result, then the same query';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
-  {"id": "max_total", "op": "aggregate", "input": "o", "aggregates": ["max(o_total) AS m"]},
-  {"id": "f", "op": "filter", "input": "o", "condition": "o_total = max_total", "scalars": ["max_total"]},
+  {"id": "__plan_scalar_max_total", "op": "aggregate", "input": "o", "aggregates": ["max(o_total) AS m"]},
+  {"id": "f", "op": "filter", "input": "o", "condition": "o_total = __plan_scalar_max_total", "scalars": ["__plan_scalar_max_total"]},
   {"id": "r", "op": "aggregate", "input": "f", "aggregates": ["count() AS orders", "sum(o_total) AS total"]}]}$plan$;
 SELECT count(), sum(o_total) FROM t_scalar_orders WHERE o_total = (SELECT max(o_total) FROM t_scalar_orders);
 
@@ -92,9 +92,9 @@ SELECT '-- a value that is an array, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "l", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group < 3"},
   {"id": "ga", "op": "aggregate", "input": "l", "aggregates": ["groupArray(l_limit) AS a"]},
-  {"id": "arr", "op": "project", "input": "ga", "columns": ["arraySort(a) AS sorted"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "has(arr, o_id)", "scalars": ["arr"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "arr", "toTypeName(arr) AS type"], "scalars": ["arr"]},
+  {"id": "__plan_scalar_arr", "op": "project", "input": "ga", "columns": ["arraySort(a) AS sorted"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "has(__plan_scalar_arr, o_id)", "scalars": ["__plan_scalar_arr"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "__plan_scalar_arr", "toTypeName(__plan_scalar_arr) AS type"], "scalars": ["__plan_scalar_arr"]},
   {"id": "s", "op": "sort", "input": "p", "by": ["o_id ASC"]}]}$plan$;
 SELECT o_id, (SELECT arraySort(groupArray(l_limit)) FROM t_scalar_limits WHERE l_group < 3) AS arr, toTypeName(arr) AS type
 FROM t_scalar_orders WHERE has(arr, o_id) ORDER BY o_id;
@@ -105,63 +105,66 @@ SET optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 SELECT '-- the plan of the result has no step of the plan of the scalar';
 EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
-  {"id": "avg_total", "op": "aggregate", "input": "all", "aggregates": ["avg(o_total) AS a"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * avg_total",
-   "scalars": ["avg_total"]},
+  {"id": "__plan_scalar_avg_total", "op": "aggregate", "input": "all", "aggregates": ["avg(o_total) AS a"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * __plan_scalar_avg_total",
+   "scalars": ["__plan_scalar_avg_total"]},
   {"id": "r", "op": "aggregate", "input": "o", "aggregates": ["count() AS orders", "sum(o_total) AS total"]}]}$plan$;
 
 SELECT '-- the document of a plan has the value of the scalar, and not its plan. A column that is only the value has the id as its name';
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SET query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1;
 EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
-  {"id": "lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_id < lim", "scalars": ["lim"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "lim", "o_id + lim AS next"], "scalars": ["lim"]}]}$plan$;
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_id < __plan_scalar_lim", "scalars": ["__plan_scalar_lim"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "__plan_scalar_lim", "o_id + __plan_scalar_lim AS next"], "scalars": ["__plan_scalar_lim"]}]}$plan$;
 
 SELECT '-- scalars that are not correct';
 -- The plan of the scalar returns more than one row.
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "many", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > many",
-   "scalars": ["many"]}]}$plan$; -- { serverError INCORRECT_RESULT_OF_SCALAR_SUBQUERY }
+  {"id": "__plan_scalar_many", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > __plan_scalar_many",
+   "scalars": ["__plan_scalar_many"]}]}$plan$; -- { serverError INCORRECT_RESULT_OF_SCALAR_SUBQUERY }
 -- The plan of the scalar returns two columns.
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "pair", "op": "read", "table": "t_scalar_limits", "columns": ["l_group", "l_limit"], "filter": "l_group = 3"},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > pair.2",
-   "scalars": ["pair"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "__plan_scalar_pair", "op": "read", "table": "t_scalar_limits", "columns": ["l_group", "l_limit"], "filter": "l_group = 3"},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > __plan_scalar_pair.2",
+   "scalars": ["__plan_scalar_pair"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- No node has the id.
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > lim",
-   "scalars": ["lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > __plan_scalar_lim",
+   "scalars": ["__plan_scalar_lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- No expression of the node uses the value.
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > 300",
-   "scalars": ["lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+   "scalars": ["__plan_scalar_lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- Only a `read`, `filter` or `project` node has the field.
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
-  {"id": "a", "op": "aggregate", "input": "o", "aggregates": ["countIf(o_total > lim) AS orders"],
-   "scalars": ["lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "a", "op": "aggregate", "input": "o", "aggregates": ["countIf(o_total > __plan_scalar_lim) AS orders"],
+   "scalars": ["__plan_scalar_lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The plan of the scalar uses the node that uses the scalar.
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > top",
-   "scalars": ["top"]},
-  {"id": "top", "op": "aggregate", "input": "o", "aggregates": ["max(o_total) AS m"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > __plan_scalar_top",
+   "scalars": ["__plan_scalar_top"]},
+  {"id": "__plan_scalar_top", "op": "aggregate", "input": "o", "aggregates": ["max(o_total) AS m"]},
   {"id": "r", "op": "aggregate", "input": "o", "aggregates": ["count() AS orders"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The id of the scalar is also a column of the table.
+DROP TABLE IF EXISTS t_scalar_same_name;
+CREATE TABLE t_scalar_same_name (o_id UInt64, __plan_scalar_lim UInt64) ENGINE = MergeTree ORDER BY o_id;
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "o_group", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_id"], "filter": "o_total > o_group",
-   "scalars": ["o_group"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "o", "op": "read", "table": "t_scalar_same_name", "columns": ["o_id"], "filter": "o_id > __plan_scalar_lim",
+   "scalars": ["__plan_scalar_lim"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+DROP TABLE t_scalar_same_name;
 -- The id of the scalar is also a column of the input.
 RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
-  {"id": "total", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "__plan_scalar_total", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
   {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_group", "o_total"]},
-  {"id": "sums", "op": "aggregate", "input": "o", "keys": ["o_group"], "aggregates": ["sum(o_total) AS total"]},
-  {"id": "f", "op": "filter", "input": "sums", "condition": "o_group > total",
-   "scalars": ["total"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "sums", "op": "aggregate", "input": "o", "keys": ["o_group"], "aggregates": ["sum(o_total) AS __plan_scalar_total"]},
+  {"id": "f", "op": "filter", "input": "sums", "condition": "o_group > __plan_scalar_total",
+   "scalars": ["__plan_scalar_total"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 -- A document with `exchange` nodes is a plan for a cluster. Here all its parts run on this server.
 SET distributed_plan_execute_locally = 1;
@@ -173,18 +176,18 @@ SELECT '-- the plan of the scalar and the plan of the result are plans for a clu
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "mode": "parallel"},
   {"id": "ga", "op": "exchange", "input": "all", "kind": "gather"},
-  {"id": "avg_total", "op": "aggregate", "input": "ga", "aggregates": ["avg(o_total) AS a"]},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * avg_total",
-   "scalars": ["avg_total"], "mode": "parallel"},
+  {"id": "__plan_scalar_avg_total", "op": "aggregate", "input": "ga", "aggregates": ["avg(o_total) AS a"]},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > 1.5 * __plan_scalar_avg_total",
+   "scalars": ["__plan_scalar_avg_total"], "mode": "parallel"},
   {"id": "g", "op": "exchange", "input": "o", "kind": "gather"},
   {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS orders", "sum(o_total) AS total"]}]}$plan$;
 SELECT count(), sum(o_total) FROM t_scalar_orders WHERE o_total > 1.5 * (SELECT avg(o_total) FROM t_scalar_orders);
 
 SELECT '-- the plan of the scalar is a plan for one node, and the plan of the result is a plan for a cluster';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
-  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > lim",
-   "scalars": ["lim"], "mode": "parallel"},
+  {"id": "__plan_scalar_lim", "op": "read", "table": "t_scalar_limits", "columns": ["l_limit"], "filter": "l_group = 3"},
+  {"id": "o", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "filter": "o_total > __plan_scalar_lim",
+   "scalars": ["__plan_scalar_lim"], "mode": "parallel"},
   {"id": "g", "op": "exchange", "input": "o", "kind": "gather"},
   {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS orders", "sum(o_total) AS total"]}]}$plan$;
 SELECT count(), sum(o_total) FROM t_scalar_orders WHERE o_total > (SELECT l_limit FROM t_scalar_limits WHERE l_group = 3);
@@ -193,9 +196,9 @@ SELECT '-- the plan of the scalar is a plan for a cluster, and the plan of the r
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"], "mode": "parallel"},
   {"id": "ga", "op": "exchange", "input": "all", "kind": "gather"},
-  {"id": "avg_total", "op": "aggregate", "input": "ga", "aggregates": ["avg(o_total) AS a"]},
-  {"id": "l", "op": "read", "table": "t_scalar_limits", "columns": ["l_group", "l_limit"], "filter": "l_limit < avg_total",
-   "scalars": ["avg_total"]},
+  {"id": "__plan_scalar_avg_total", "op": "aggregate", "input": "ga", "aggregates": ["avg(o_total) AS a"]},
+  {"id": "l", "op": "read", "table": "t_scalar_limits", "columns": ["l_group", "l_limit"], "filter": "l_limit < __plan_scalar_avg_total",
+   "scalars": ["__plan_scalar_avg_total"]},
   {"id": "s", "op": "sort", "input": "l", "by": ["l_group ASC"]}]}$plan$;
 SELECT l_group, l_limit FROM t_scalar_limits WHERE l_limit < (SELECT avg(o_total) FROM t_scalar_orders) ORDER BY l_group;
 

@@ -23,8 +23,8 @@ RUN PLAN $plan${"version": 1, "result": "t", "nodes": [
   {"id": "e", "op": "exchange", "kind": "shuffle", "input": "r2", "keys": ["a"]},
   {"id": "ag", "op": "aggregate", "input": "e", "keys": ["a"], "aggregates": ["count() AS n"]},
   {"id": "f", "op": "filter", "input": "ag", "condition": "n = 2", "columns": ["a"]},
-  {"id": "s", "op": "exchange", "kind": "gather", "input": "f"},
-  {"id": "r", "op": "read", "table": "set_without_key", "columns": ["a"], "filter": "a IN (s)", "mode": "parallel", "sets": ["s"]},
+  {"id": "__plan_set_s", "op": "exchange", "kind": "gather", "input": "f"},
+  {"id": "r", "op": "read", "table": "set_without_key", "columns": ["a"], "filter": "a IN (__plan_set_s)", "mode": "parallel", "sets": ["__plan_set_s"]},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "r"},
   {"id": "t", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(a) AS s1"]}]}$plan$
 SETTINGS log_comment = 'set_without_key';
@@ -34,8 +34,8 @@ RUN PLAN $plan${"version": 1, "result": "t", "nodes": [
   {"id": "e", "op": "exchange", "kind": "shuffle", "input": "r2", "keys": ["a"]},
   {"id": "ag", "op": "aggregate", "input": "e", "keys": ["a"], "aggregates": ["count() AS n"]},
   {"id": "f", "op": "filter", "input": "ag", "condition": "n = 2", "columns": ["a"]},
-  {"id": "s", "op": "exchange", "kind": "gather", "input": "f"},
-  {"id": "r", "op": "read", "table": "set_with_key", "columns": ["a"], "filter": "a IN (s)", "mode": "parallel", "sets": ["s"]},
+  {"id": "__plan_set_s", "op": "exchange", "kind": "gather", "input": "f"},
+  {"id": "r", "op": "read", "table": "set_with_key", "columns": ["a"], "filter": "a IN (__plan_set_s)", "mode": "parallel", "sets": ["__plan_set_s"]},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "r"},
   {"id": "t", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(a) AS s1"]}]}$plan$
 SETTINGS log_comment = 'set_with_key';

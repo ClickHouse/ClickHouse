@@ -49,11 +49,11 @@ SELECT x, (SELECT min(x) FROM left_rows) AS lowest FROM left_rows WHERE x IN (SE
 SETTINGS additional_result_filter = 'x > 1';
 RUN PLAN '{"version": 1, "result": "s", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"]},
   {"id": "rows_of_set", "op": "read", "table": "right_rows", "columns": ["y"]},
-  {"id": "set_of_x", "op": "project", "input": "rows_of_set", "columns": ["y AS x"]},
+  {"id": "__plan_set_x", "op": "project", "input": "rows_of_set", "columns": ["y AS x"]},
   {"id": "rows_of_scalar", "op": "read", "table": "left_rows", "columns": ["x"]},
-  {"id": "lowest_x", "op": "aggregate", "input": "rows_of_scalar", "aggregates": ["min(x) AS x"]},
-  {"id": "f", "op": "filter", "input": "r", "condition": "x IN set_of_x", "sets": ["set_of_x"]},
-  {"id": "p", "op": "project", "input": "f", "columns": ["x", "lowest_x AS lowest"], "scalars": ["lowest_x"]},
+  {"id": "__plan_scalar_lowest", "op": "aggregate", "input": "rows_of_scalar", "aggregates": ["min(x) AS x"]},
+  {"id": "f", "op": "filter", "input": "r", "condition": "x IN __plan_set_x", "sets": ["__plan_set_x"]},
+  {"id": "p", "op": "project", "input": "f", "columns": ["x", "__plan_scalar_lowest AS lowest"], "scalars": ["__plan_scalar_lowest"]},
   {"id": "s", "op": "sort", "input": "p", "by": ["x"]}]}' SETTINGS additional_result_filter = 'x > 1';
 
 SELECT '-- In a plan with exchanges';

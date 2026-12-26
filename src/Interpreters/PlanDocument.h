@@ -6,9 +6,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
+#include <string_view>
 
 namespace DB
 {
+
+/// The id of the root node of the plan of a set or of a scalar is a name in expressions. It starts with one of these.
+inline constexpr std::string_view PLAN_DOCUMENT_SET_PREFIX = "__plan_set_";
+inline constexpr std::string_view PLAN_DOCUMENT_SCALAR_PREFIX = "__plan_scalar_";
 
 /// A query plan that a client writes as a JSON document:
 ///
@@ -29,12 +34,14 @@ namespace DB
 /// The right side of an `IN` can be the rows of another plan of the document. The node with the `IN` names the root
 /// node of that plan in its field `sets`, and its condition has the id of that node in the place of a subquery:
 ///
-///   {"id": "big", "op": "aggregate", ...},
-///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN big", "sets": ["big"]}
+///   {"id": "__plan_set_big", "op": "aggregate", ...},
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN __plan_set_big",
+///    "sets": ["__plan_set_big"]}
 ///
 /// A `project` node can have such an `IN` in its columns:
 ///
-///   {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "o_id IN big AS is_big"], "sets": ["big"]}
+///   {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "o_id IN __plan_set_big AS is_big"],
+///    "sets": ["__plan_set_big"]}
 ///
 /// More than one node can name one set. Its rows are then made one time. These nodes must be in one plan: all in the
 /// plan of the result, or all in the plan of one other set.
@@ -43,13 +50,20 @@ namespace DB
 /// scalar subquery. The node names the root node of that plan in its field `scalars`, and its expressions have the id
 /// of that node as the name of the value:
 ///
-///   {"id": "avg_total", "op": "aggregate", ...},
-///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_total > 2 * avg_total",
-///    "scalars": ["avg_total"]}
+///   {"id": "__plan_scalar_avg", "op": "aggregate", ...},
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_total > 2 * __plan_scalar_avg",
+///    "scalars": ["__plan_scalar_avg"]}
 ///
 /// The plan of a scalar returns one column. It runs before the node is planned: one row gives the value, no rows give
 /// `NULL`, and more rows are an error. It is a plan of its own, with its own exchanges, sets and scalars. A node that
 /// is in two such plans runs in each of them.
+///
+/// The id of a set starts with `__plan_set_` and the id of a scalar with `__plan_scalar_`, followed by letters, digits or
+/// `_`. So such an id is always one plain name in an expression, and it does not look like a column. If a column has the
+/// same name, give another id to the node: backquotes do not make the two names different.
+///
+/// `columns` of a `read` node has the names of the columns as they are, without backquotes. In an expression, a name
+/// such as `a column with space` needs backquotes, as in SQL.
 ///
 /// A document has only decisions: what the result is, and how the plan runs. A field that is not there has its usual
 /// value. What the server finds by itself is not in a document: types, settings, the parts of a table, the order of the

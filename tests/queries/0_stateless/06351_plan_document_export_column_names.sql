@@ -51,31 +51,31 @@ SET max_rows_to_group_by = 0;
 
 SELECT '-- the plan of a set of a document has the name `sum_1`, which the expression `sum(plus_1)` of that plan would get';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "r", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (g)", "sets": ["g"]},
+  {"id": "r", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (__plan_set_g)", "sets": ["__plan_set_g"]},
   {"id": "sr", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "mode": "parallel"},
   {"id": "ss", "op": "exchange", "input": "sr", "kind": "shuffle", "keys": ["v"]},
   {"id": "sa", "op": "aggregate", "input": "ss", "keys": ["v"], "aggregates": ["sum(plus_1) AS sum_1"]},
   {"id": "sf", "op": "filter", "input": "sa", "condition": "sum_1 > 10"},
   {"id": "sp", "op": "project", "input": "sf", "columns": ["v"]},
-  {"id": "g", "op": "exchange", "input": "sp", "kind": "gather"},
+  {"id": "__plan_set_g", "op": "exchange", "input": "sp", "kind": "gather"},
   {"id": "a", "op": "aggregate", "input": "r", "keys": ["v"], "aggregates": ["max(plus_1) AS max_1"]}]}$plan$;
 
 SELECT '-- the document of that plan';
 -- The plan of each node of a document comes from the planner, so these settings change the steps that the export sees.
 SET query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1;
 EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "r", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (g)", "sets": ["g"]},
+  {"id": "r", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (__plan_set_g)", "sets": ["__plan_set_g"]},
   {"id": "sr", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "mode": "parallel"},
   {"id": "ss", "op": "exchange", "input": "sr", "kind": "shuffle", "keys": ["v"]},
   {"id": "sa", "op": "aggregate", "input": "ss", "keys": ["v"], "aggregates": ["sum(plus_1) AS sum_1"]},
   {"id": "sf", "op": "filter", "input": "sa", "condition": "sum_1 > 10"},
   {"id": "sp", "op": "project", "input": "sf", "columns": ["v"]},
-  {"id": "g", "op": "exchange", "input": "sp", "kind": "gather"},
+  {"id": "__plan_set_g", "op": "exchange", "input": "sp", "kind": "gather"},
   {"id": "a", "op": "aggregate", "input": "r", "keys": ["v"], "aggregates": ["max(plus_1) AS max_1"]}]}$plan$;
 
 SELECT '-- that document gives the rows of the plan';
 RUN PLAN $plan${"version": 1, "result": "project_12", "nodes": [
-  {"id": "read_1", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (project_10)", "sets": ["project_10"]},
+  {"id": "read_1", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "filter": "v IN (__plan_set_project_10)", "sets": ["__plan_set_project_10"]},
   {"id": "read_2", "op": "read", "table": "t_doc_names", "columns": ["v", "plus_1"], "mode": "parallel"},
   {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "shuffle", "keys": ["v"]},
   {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": ["v"], "aggregates": ["sum(plus_1) AS sum_2"]},
@@ -84,7 +84,7 @@ RUN PLAN $plan${"version": 1, "result": "project_12", "nodes": [
   {"id": "project_7", "op": "project", "input": "filter_6", "columns": ["v"]},
   {"id": "exchange_8", "op": "exchange", "input": "project_7", "kind": "gather"},
   {"id": "project_9", "op": "project", "input": "exchange_8", "columns": ["v AS v_2"]},
-  {"id": "project_10", "op": "project", "input": "project_9", "columns": ["v_2 AS v"]},
+  {"id": "__plan_set_project_10", "op": "project", "input": "project_9", "columns": ["v_2 AS v"]},
   {"id": "aggregate_11", "op": "aggregate", "input": "read_1", "keys": ["v"], "aggregates": ["max(plus_1) AS max_2"]},
   {"id": "project_12", "op": "project", "input": "aggregate_11", "columns": ["v", "max_2 AS max_1"]}]}$plan$;
 

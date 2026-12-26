@@ -76,9 +76,6 @@ QueryPlanOptimizationSettings settingsThatKeepOperators(const ContextPtr & conte
 ContextMutablePtr makePlanningContext(const ContextPtr & query_context)
 {
     auto planning_context = Context::createCopy(query_context);
-    /// A name in an expression of a node is a column of the node's input. Without this, a column that the node
-    /// returns under the same name would be used, as in the `SELECT` list of a query.
-    planning_context->setSetting("prefer_column_name_to_alias", Field(true));
     /// A `join` node is a join, and an `aggregate` node reads its input.
     planning_context->setSetting("rewrite_in_to_join", Field(false));
     planning_context->setSetting("optimize_trivial_count_query", Field(false));

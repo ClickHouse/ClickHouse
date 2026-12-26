@@ -10,9 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 document='{"version": 1, "result": "r", "nodes": [
   {"id": "numbers", "op": "read", "table": "system.numbers", "columns": ["number"]},
-  {"id": "top", "op": "aggregate", "input": "numbers", "aggregates": ["max(number) AS m"]},
+  {"id": "__plan_scalar_top", "op": "aggregate", "input": "numbers", "aggregates": ["max(number) AS m"]},
   {"id": "one", "op": "read", "table": "system.one", "columns": ["dummy"]},
-  {"id": "r", "op": "project", "input": "one", "columns": ["dummy + top AS value"], "scalars": ["top"]}]}'
+  {"id": "r", "op": "project", "input": "one", "columns": ["dummy + __plan_scalar_top AS value"], "scalars": ["__plan_scalar_top"]}]}'
 
 $CLICKHOUSE_CLIENT --query_id="$query_id" --query="RUN PLAN '${document}' SETTINGS allow_experimental_query_plan_document = 1, enable_parallel_replicas = 0, max_rows_to_read = 0, max_bytes_to_read = 0" >/dev/null 2>&1 &
 client_pid=$!

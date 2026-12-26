@@ -47,7 +47,7 @@ Expression (Project names)
 {"version": 1, "result": "project_3", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_scalar_orders", "columns": ["o_id"], "filter": "o_id < _CAST(300, \'Nullable(UInt64)\')"},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["o_id", "_CAST(300, \'Nullable(UInt64)\') AS _CAST_1", "o_id + _CAST(300, \'Nullable(UInt64)\') AS plus_1"]},
-  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["o_id", "_CAST(300, \'Nullable(UInt64)\') AS lim", "plus_1 AS next"]}]}
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["o_id", "_CAST(300, \'Nullable(UInt64)\') AS __plan_scalar_lim", "plus_1 AS next"]}]}
 -- scalars that are not correct
 -- the plan of the scalar and the plan of the result are plans for a cluster, then the same query
 2500	2186250

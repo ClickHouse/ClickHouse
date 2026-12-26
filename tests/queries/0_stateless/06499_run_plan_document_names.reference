@@ -1,0 +1,16 @@
+-- a row policy and a view with an alias that is also a column: SQL, document
+0
+0
+2	2
+2	2
+-- in the filter of a read, an alias is refused
+-- column names with spaces and dots
+110
+-- the id of a scalar or of a set must have its prefix and no dot: `s.x` could also be the element `x` of `s`
+[1]	1	100
+-- a lambda with more than one argument
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.names_rows", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["arrayMap((a, b) -> arraySum((c, d) -> ((c * d) + a), array(b), array(b)), array(x), array(x + 1)) AS result"]}]}
+[5]
+[5]

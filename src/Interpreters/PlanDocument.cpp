@@ -1,12 +1,14 @@
 #include <Interpreters/PlanDocument.h>
 
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
+#include <algorithm>
 #include <fmt/ranges.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -416,6 +418,17 @@ void checkNodeFields(const PlanDocument::Node & node)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the exchange '{}' has the field `sorted_by`, which only a gather exchange can have", node.id);
     }
+}
+
+/// The id of a set or of a scalar is a name in the expressions of the node. With this form it cannot be read as
+/// something else, as `s.x` could be the element `x` of `s`.
+void checkIdOfPlanInExpressions(const String & id, std::string_view prefix, const PlanDocument::Node & node, const char * what)
+{
+    const bool has_form = id.starts_with(prefix) && id.size() > prefix.size() && std::ranges::all_of(id, isWordCharASCII);
+    if (!has_form)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the node '{}' names the {} '{}'. The id of a {} must be `{}` followed by letters, digits or `_`",
+            node.id, what, id, what, prefix);
 }
 
 /// The nodes that `node` takes rows from: its inputs, then the root nodes of the plans of its sets.
@@ -919,9 +932,15 @@ PlanDocument PlanDocument::parse(const String & json)
         for (const auto & input_id : references_of_node[i].inputs)
             node.inputs.push_back(position_of(input_id, node, "input"));
         for (const auto & set_id : references_of_node[i].sets)
+        {
             node.sets.push_back(position_of(set_id, node, "set"));
+            checkIdOfPlanInExpressions(set_id, PLAN_DOCUMENT_SET_PREFIX, node, "set");
+        }
         for (const auto & scalar_id : node.scalars)
+        {
             scalars_of_nodes[i].push_back(position_of(scalar_id, node, "scalar"));
+            checkIdOfPlanInExpressions(scalar_id, PLAN_DOCUMENT_SCALAR_PREFIX, node, "scalar");
+        }
         checkNodeFields(node);
     }
 

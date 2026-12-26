@@ -27,9 +27,9 @@ ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${quota} KEYED BY normalized_query_hash FO
 document="{\"version\": 1, \"result\": \"r\", \"nodes\": [
   {\"id\": \"odd\", \"op\": \"read\", \"table\": \"${CLICKHOUSE_DATABASE}.t_scalar_quota\", \"columns\": [\"x\"],
    \"filter\": \"x % 2 = 1\"},
-  {\"id\": \"total\", \"op\": \"aggregate\", \"input\": \"odd\", \"aggregates\": [\"sum(x) AS s\"]},
+  {\"id\": \"__plan_scalar_total\", \"op\": \"aggregate\", \"input\": \"odd\", \"aggregates\": [\"sum(x) AS s\"]},
   {\"id\": \"t\", \"op\": \"read\", \"table\": \"${CLICKHOUSE_DATABASE}.t_scalar_quota\", \"columns\": [\"x\"]},
-  {\"id\": \"p\", \"op\": \"project\", \"input\": \"t\", \"columns\": [\"x + total AS y\"], \"scalars\": [\"total\"]},
+  {\"id\": \"p\", \"op\": \"project\", \"input\": \"t\", \"columns\": [\"x + __plan_scalar_total AS y\"], \"scalars\": [\"__plan_scalar_total\"]},
   {\"id\": \"r\", \"op\": \"aggregate\", \"input\": \"p\", \"aggregates\": [\"sum(y) AS result\"]}]}"
 # No parallel replicas for the queries of the quota user: each replica that reads uses the quota for its own query.
 run_plan="RUN PLAN '${document}' SETTINGS allow_experimental_query_plan_document = 1, enable_parallel_replicas = 0"

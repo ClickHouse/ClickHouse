@@ -33,7 +33,7 @@ cluster=(--distributed_plan_execute_locally 1 --param__internal_cascades_cluster
 
 function read_node()
 {
-    echo "{\"id\": \"r\", \"op\": \"read\", \"table\": \"${db}.$1\", \"columns\": [$2] $3}"
+    echo "{\"id\": \"${4:-r}\", \"op\": \"read\", \"table\": \"${db}.$1\", \"columns\": [$2] $3}"
 }
 sort='{"id": "s", "op": "sort", "input": "r", "by": ["x"]}'
 gather='{"id": "g", "op": "exchange", "kind": "gather", "input": "r"}'
@@ -48,17 +48,17 @@ run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"s\", \"nodes\": [$(read_no
 run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"r\", \"nodes\": [$(read_node t_access '"x"' ', "filter": "x < 3"')]}'"
 
 echo "-- the policy of a table in the plan of a set and of a scalar"
-max_of='{"id": "m", "op": "aggregate", "input": "r", "aggregates": ["min(x) AS smallest"]}'
+max_of='{"id": "__plan_scalar_m", "op": "aggregate", "input": "r", "aggregates": ["min(x) AS smallest"]}'
 one='{"id": "o", "op": "read", "table": "system.one", "columns": ["dummy"]}'
-run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"x"'), ${max_of}, ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"m AS smallest\"], \"scalars\": [\"m\"]}]}'"
-run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"x"'), ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"toUInt64(1) IN r AS has_1\", \"toUInt64(4) IN r AS has_4\"], \"sets\": [\"r\"]}]}'"
+run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"x"'), ${max_of}, ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"__plan_scalar_m AS smallest\"], \"scalars\": [\"__plan_scalar_m\"]}]}'"
+run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"x"' '' __plan_set_r), ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"toUInt64(1) IN __plan_set_r AS has_1\", \"toUInt64(4) IN __plan_set_r AS has_4\"], \"sets\": [\"__plan_set_r\"]}]}'"
 
 echo "-- a column without a grant: in the columns, only in the condition, in a plan for a cluster, in EXPLAIN, in a set"
 run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"r\", \"nodes\": [$(read_node t_access '"x", "secret"')]}'"
 run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"r\", \"nodes\": [$(read_node t_access '"x"' ", \"filter\": \"secret = ''s4''\"")]}'"
 run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"g\", \"nodes\": [$(read_node t_access '"secret"' ', "mode": "parallel"'), ${gather}]}'" "${cluster[@]}"
 run_as_user "EXPLAIN RUN PLAN '{\"version\": 1, \"result\": \"r\", \"nodes\": [$(read_node t_access '"secret"')]}'"
-run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"secret"'), ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"''s4'' IN r AS has\"], \"sets\": [\"r\"]}]}'"
+run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"p\", \"nodes\": [$(read_node t_access '"secret"' '' __plan_set_r), ${one}, {\"id\": \"p\", \"op\": \"project\", \"input\": \"o\", \"columns\": [\"''s4'' IN __plan_set_r AS has\"], \"sets\": [\"__plan_set_r\"]}]}'"
 
 echo "-- a table without a grant: a read node, the name of a table in an expression"
 run_as_user "RUN PLAN '{\"version\": 1, \"result\": \"r\", \"nodes\": [$(read_node t_no_access '"y"')]}'"

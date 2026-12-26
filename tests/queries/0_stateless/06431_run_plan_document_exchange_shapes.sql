@@ -177,8 +177,8 @@ SELECT o_cust, sum(o_total) AS t, grouping(o_cust) AS l FROM orders GROUP BY o_c
 SELECT '-- A set whose plan has exchanges';
 RUN PLAN '{"version": 1, "result": "r", "nodes": [
   {"id": "c", "op": "read", "table": "customers", "columns": ["c_id"], "filter": "c_region = \'EU\'", "mode": "parallel"},
-  {"id": "gc", "op": "exchange", "kind": "gather", "input": "c"},
-  {"id": "o", "op": "read", "table": "orders", "columns": ["o_total"], "filter": "o_cust IN gc", "sets": ["gc"], "mode": "parallel"},
+  {"id": "__plan_set_gc", "op": "exchange", "kind": "gather", "input": "c"},
+  {"id": "o", "op": "read", "table": "orders", "columns": ["o_total"], "filter": "o_cust IN __plan_set_gc", "sets": ["__plan_set_gc"], "mode": "parallel"},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "o"},
   {"id": "r", "op": "aggregate", "aggregates": ["count() AS c", "sum(o_total) AS s"], "input": "g"}]}';
 SELECT count() AS c, sum(o_total) AS s FROM orders WHERE o_cust IN (SELECT c_id FROM customers WHERE c_region = 'EU');

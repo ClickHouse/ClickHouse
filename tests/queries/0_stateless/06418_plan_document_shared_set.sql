@@ -20,9 +20,9 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
-  {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN keys", "sets": ["keys"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN keys", "sets": ["keys"]},
+  {"id": "__plan_set_keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN __plan_set_keys", "sets": ["__plan_set_keys"]},
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN __plan_set_keys", "sets": ["__plan_set_keys"]},
   {"id": "j", "op": "join", "inputs": ["o", "l"], "on": "o_id = l_order"},
   {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS lines", "sum(o_total) AS total", "sum(l_qty) AS qty"]}]}$plan$;
 SELECT count(), sum(o_total), sum(l_qty) FROM t_set_orders INNER JOIN t_set_lines ON o_id = l_order
@@ -33,11 +33,11 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
-  {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN keys", "sets": ["keys"]},
+  {"id": "__plan_set_keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN __plan_set_keys", "sets": ["__plan_set_keys"]},
   {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"]},
   {"id": "j", "op": "join", "inputs": ["o", "l"], "kind": "right", "on": "o_id = l_order"},
-  {"id": "f", "op": "filter", "input": "j", "condition": "l_order NOT IN keys", "sets": ["keys"]},
+  {"id": "f", "op": "filter", "input": "j", "condition": "l_order NOT IN __plan_set_keys", "sets": ["__plan_set_keys"]},
   {"id": "a", "op": "aggregate", "input": "f", "aggregates": ["count() AS lines", "sum(o_total) AS total", "sum(l_qty) AS qty"]}]}$plan$;
 SELECT count(), sum(o_total), sum(l_qty)
 FROM (SELECT * FROM t_set_orders WHERE o_id IN (SELECT l_order FROM t_set_lines GROUP BY l_order HAVING sum(l_qty) > 17)) AS o
@@ -46,14 +46,14 @@ WHERE l_order NOT IN (SELECT l_order FROM t_set_lines GROUP BY l_order HAVING su
 
 SELECT '-- the shared set is the second set of the read and the first set of the filter, then the same query';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "groups", "op": "read", "table": "t_set_orders", "columns": ["o_group"], "filter": "o_id < 3"},
+  {"id": "__plan_set_groups", "op": "read", "table": "t_set_orders", "columns": ["o_group"], "filter": "o_id < 3"},
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
-  {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
+  {"id": "__plan_set_keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
   {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"],
-   "filter": "l_group IN groups OR l_order IN keys", "sets": ["groups", "keys"]},
-  {"id": "f", "op": "filter", "input": "l", "condition": "l_order NOT IN keys", "sets": ["keys"]},
+   "filter": "l_group IN __plan_set_groups OR l_order IN __plan_set_keys", "sets": ["__plan_set_groups", "__plan_set_keys"]},
+  {"id": "f", "op": "filter", "input": "l", "condition": "l_order NOT IN __plan_set_keys", "sets": ["__plan_set_keys"]},
   {"id": "a", "op": "aggregate", "input": "f", "aggregates": ["count() AS lines", "sum(l_qty) AS qty"]}]}$plan$;
 SELECT count(), sum(l_qty)
 FROM
@@ -70,9 +70,9 @@ SET log_comment = '06418_shared_set_made_one_time';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_group", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_group"], "aggregates": ["sum(l_qty) AS qty"]},
-  {"id": "groups", "op": "project", "input": "sums", "columns": ["l_group AS set_group"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN groups", "sets": ["groups"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN groups", "sets": ["groups"]},
+  {"id": "__plan_set_groups", "op": "project", "input": "sums", "columns": ["l_group AS set_group"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
   {"id": "j", "op": "join", "inputs": ["o", "l"], "on": "o_id = l_order"},
   {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS lines", "sum(o_total) AS total", "sum(l_qty) AS qty"]}]}$plan$;
 SET log_comment = '';
@@ -90,9 +90,9 @@ EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "j", "n
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_group", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_group"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 300"},
-  {"id": "groups", "op": "project", "input": "big", "columns": ["l_group AS set_group"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN groups", "sets": ["groups"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN groups", "sets": ["groups"]},
+  {"id": "__plan_set_groups", "op": "project", "input": "big", "columns": ["l_group AS set_group"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
   {"id": "j", "op": "join", "inputs": ["o", "l"], "on": "o_id = l_order"}]}$plan$;
 
 SELECT '-- the document of that plan';
@@ -102,9 +102,9 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "j", "nodes": 
   {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_group", "l_qty"]},
   {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_group"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 300"},
-  {"id": "groups", "op": "project", "input": "big", "columns": ["l_group AS set_group"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN groups", "sets": ["groups"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN groups", "sets": ["groups"]},
+  {"id": "__plan_set_groups", "op": "project", "input": "big", "columns": ["l_group AS set_group"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
   {"id": "j", "op": "join", "inputs": ["o", "l"], "on": "o_id = l_order"}]}$plan$;
 
 SELECT '-- the document of a query: the server copies the condition with the `IN` to the read of the lines';
@@ -117,10 +117,10 @@ SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_jo
 
 SELECT '-- the nodes that name a set must be in one plan';
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
-  {"id": "groups", "op": "read", "table": "t_set_lines", "columns": ["l_group"], "filter": "l_qty > 5"},
-  {"id": "ids", "op": "read", "table": "t_set_lines", "columns": ["l_order"], "filter": "l_group IN groups", "sets": ["groups"]},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id"], "filter": "o_group IN groups AND o_id IN ids",
-   "sets": ["groups", "ids"]}]}$plan$; -- { serverError NOT_IMPLEMENTED }
+  {"id": "__plan_set_groups", "op": "read", "table": "t_set_lines", "columns": ["l_group"], "filter": "l_qty > 5"},
+  {"id": "__plan_set_ids", "op": "read", "table": "t_set_lines", "columns": ["l_order"], "filter": "l_group IN __plan_set_groups", "sets": ["__plan_set_groups"]},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id"], "filter": "o_group IN __plan_set_groups AND o_id IN __plan_set_ids",
+   "sets": ["__plan_set_groups", "__plan_set_ids"]}]}$plan$; -- { serverError NOT_IMPLEMENTED }
 
 -- A document with `exchange` nodes is a plan for a cluster. Here all its parts run on this server.
 SET distributed_plan_execute_locally = 1;
@@ -135,11 +135,11 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "sums", "op": "aggregate", "input": "sl", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
   {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
-  {"id": "gk", "op": "exchange", "input": "keys", "kind": "gather"},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN gk", "sets": ["gk"],
+  {"id": "__plan_set_gk", "op": "exchange", "input": "keys", "kind": "gather"},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN __plan_set_gk", "sets": ["__plan_set_gk"],
    "mode": "parallel"},
   {"id": "so", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_id"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN gk", "sets": ["gk"],
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN __plan_set_gk", "sets": ["__plan_set_gk"],
    "mode": "parallel"},
   {"id": "sj", "op": "exchange", "input": "l", "kind": "shuffle", "keys": ["l_order"]},
   {"id": "j", "op": "join", "inputs": ["so", "sj"], "on": "o_id = l_order"},
@@ -153,11 +153,11 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "g", "nodes": 
   {"id": "sums", "op": "aggregate", "input": "sl", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
   {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
   {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
-  {"id": "gk", "op": "exchange", "input": "keys", "kind": "gather"},
-  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN gk", "sets": ["gk"],
+  {"id": "__plan_set_gk", "op": "exchange", "input": "keys", "kind": "gather"},
+  {"id": "o", "op": "read", "table": "t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN __plan_set_gk", "sets": ["__plan_set_gk"],
    "mode": "parallel"},
   {"id": "so", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_id"]},
-  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN gk", "sets": ["gk"],
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN __plan_set_gk", "sets": ["__plan_set_gk"],
    "mode": "parallel"},
   {"id": "sj", "op": "exchange", "input": "l", "kind": "shuffle", "keys": ["l_order"]},
   {"id": "j", "op": "join", "inputs": ["so", "sj"], "on": "o_id = l_order"},
