@@ -20,7 +20,7 @@ static Block getBlockWithSize(const std::vector<std::string> & columns, size_t r
         auto column_ptr = ColumnUInt64::create(rows, 0);
         for (size_t j = 0; j < rows; ++j)
             column_ptr->getElement(j) = j;
-        cols.emplace_back(std::move(column_ptr), DB::make_intrusive<DataTypeUInt64>(), column);
+        cols.emplace_back(std::move(column_ptr), std::make_shared<DataTypeUInt64>(), column);
     }
     return Block(cols);
 }

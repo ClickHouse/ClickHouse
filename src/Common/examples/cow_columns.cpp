@@ -6,16 +6,11 @@
 namespace
 {
 
-class IColumn;
-void intrusive_ptr_add_ref(const IColumn * c);
-void intrusive_ptr_release(const IColumn * c);
-
 class IColumn : public COW<IColumn>
 {
 private:
     friend class COW<IColumn>;
     virtual MutablePtr clone() const = 0;
-    virtual size_t sizeOfObject() const = 0;
 
 public:
     IColumn() = default;
@@ -25,17 +20,6 @@ public:
     virtual int get() const = 0;
     virtual void set(int value) = 0;
 };
-
-void intrusive_ptr_add_ref(const IColumn * c)
-{
-    c->incrementRefCount();
-}
-
-void intrusive_ptr_release(const IColumn * c)
-{
-    if (c->decrementRefCount())
-        delete c;
-}
 
 using ColumnPtr = IColumn::Ptr;
 using MutableColumnPtr = IColumn::MutablePtr;
@@ -59,6 +43,7 @@ void print(const ColumnPtr & x, const ColPtr & y)
 {
     std::cerr << "values:    " << x->get()        << ", " << y->get()       << "\n";
     std::cerr << "refcounts: " << x->use_count()  << ", " << y->use_count() << "\n";
+    std::cerr << "addresses: " << x.get()         << ", " << y.get()        << "\n";
 }
 
 }

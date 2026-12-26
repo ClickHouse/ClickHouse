@@ -1,12 +1,9 @@
 #include <Core/UUID.h>
-#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <deque>
 #include <tuple>
 #include <utility>
 
@@ -39,16 +36,13 @@
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
-#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
@@ -72,12 +66,9 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/scope_guard_safe.h>
-#include <Common/SecretString.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
-#include <base/arithmeticOverflow.h>
 #include <Poco/RandomStream.h>
 
 
@@ -149,7 +140,6 @@ namespace FailPoints
     extern const char database_replicated_pause_after_snapshot_identity_check[];
     extern const char database_replicated_pause_after_database_name_fetch[];
     extern const char database_replicated_throw_on_stop_replication[];
-    extern const char database_replicated_restore_table_created_by_other_replica[];
 }
 
 static constexpr const char * REPLICATED_DATABASE_MARK = "DatabaseReplicated";
@@ -231,7 +221,7 @@ DatabaseReplicated::DatabaseReplicated(
     , zookeeper_path(normalizeZooKeeperPath(zookeeper_path_))
     , shard_name(shard_name_)
     , replica_name(replica_name_)
-    , replica_path(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", getFullReplicaName(shard_name, replica_name)))
+    , replica_path(fs::path(zookeeper_path) / "replicas" / getFullReplicaName(shard_name, replica_name))
     , db_settings(std::move(db_settings_))
     , tables_metadata_digest(0)
 {
@@ -245,9 +235,9 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, loading_from_existing_metadata);
 
-    replica_group_name = context_->getConfigRefSlow().getString("replica_group_name", "");
+    replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
     if (!replica_group_name.empty() && database_name.starts_with(DatabaseReplicated::ALL_GROUPS_CLUSTER_PREFIX))
     {
@@ -288,7 +278,7 @@ void DatabaseReplicated::getStatus(ReplicatedStatus & response, const bool with_
         std::vector<std::string> paths;
 
         paths.push_back(zookeeper_path + "/max_log_ptr");
-        paths.push_back(zkutil::joinZooKeeperPath(replica_path, "log_ptr"));
+        paths.push_back(fs::path(replica_path) / "log_ptr");
 
         auto get_result = zookeeper->tryGet(paths);
         chassert(get_result.size() == paths.size());
@@ -307,7 +297,7 @@ void DatabaseReplicated::getStatus(ReplicatedStatus & response, const bool with_
 
         paths.clear();
 
-        const Strings all_replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+        const Strings all_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
         response.total_replicas = static_cast<UInt32>(all_replicas.size());
     }
     catch (const Coordination::Exception &)
@@ -623,160 +613,95 @@ DatabaseReplicated::Shards DatabaseReplicated::fetchClusterTopology(bool all_gro
     return shards;
 }
 
-Strings DatabaseReplicated::getReplicasInfoPaths(const Cluster & cluster_) const
+ReplicasInfo DatabaseReplicated::tryGetReplicasInfo(const ClusterPtr & cluster_) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::tryGetReplicasInfo");
     Strings paths;
-    paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "max_log_ptr"));
 
-    const auto & addresses_with_failover = cluster_.getShardsAddresses();
-    const auto & shards_info = cluster_.getShardsInfo();
+    paths.emplace_back(fs::path(zookeeper_path) / "max_log_ptr");
+
+    const auto & addresses_with_failover = cluster_->getShardsAddresses();
+    const auto & shards_info = cluster_->getShardsInfo();
     for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
     {
         for (const auto & replica : addresses_with_failover[shard_index])
         {
             String full_name = getFullReplicaName(replica.database_shard_name, replica.database_replica_name);
-            paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", full_name, "active"));
-            paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", full_name, "log_ptr"));
-        }
-    }
-    return paths;
-}
-
-template <typename MultiGetResponses>
-ReplicasInfo DatabaseReplicated::parseReplicasInfo(const Cluster & cluster_, MultiGetResponses & responses) const
-{
-    const auto & max_log_ptr_zk = responses[0];
-    if (max_log_ptr_zk.error != Coordination::Error::ZOK)
-        throw Coordination::Exception(max_log_ptr_zk.error);
-
-    UInt32 max_log_ptr = parse<UInt32>(max_log_ptr_zk.data);
-
-    UInt64 local_recovery_time = 0;
-    bool unsynced_after_recovery = false;
-    {
-        /// `ddl_worker` is reset under `ddl_worker_mutex` in shutdown(), so every
-        /// access to it must hold the lock. Read both members here.
-        std::lock_guard lock(ddl_worker_mutex);
-        if (ddl_worker)
-        {
-            local_recovery_time = ddl_worker->getCurrentInitializationDurationMs();
-            unsynced_after_recovery = ddl_worker->isUnsyncedAfterRecovery();
+            paths.emplace_back(fs::path(zookeeper_path) / "replicas" / full_name / "active");
+            paths.emplace_back(fs::path(zookeeper_path) / "replicas" / full_name / "log_ptr");
         }
     }
 
-    std::vector<ReplicaInfo> replicas_info;
-    replicas_info.resize((responses.size() - 1) / 2);
-
-    const auto & addresses_with_failover = cluster_.getShardsAddresses();
-    const auto & shards_info = cluster_.getShardsInfo();
-    size_t global_replica_index = 0;
-    for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
-    {
-        for (const auto & replica : addresses_with_failover[shard_index])
-        {
-            const auto & replica_active = responses[2 * global_replica_index + 1];
-            const auto & replica_log_ptr = responses[2 * global_replica_index + 2];
-
-            replicas_info[global_replica_index] = ReplicaInfo{
-                .is_active = replica_active.error == Coordination::Error::ZOK,
-                .unsynced_after_recovery = unsynced_after_recovery,
-                .replication_lag = replica_log_ptr.error != Coordination::Error::ZNONODE ? std::optional(max_log_ptr - parse<UInt32>(replica_log_ptr.data)) : std::nullopt,
-                .recovery_time = replica.is_local ? local_recovery_time : 0,
-            };
-
-            ++global_replica_index;
-        }
-    }
-
-    return ReplicasInfo{.replicas = std::move(replicas_info), .replicas_belong_to_shared_catalog = false};
-}
-
-/// Logs the exception being handled; `code` is its `getCurrentExceptionCode`. Same rationale as in `tryGetCluster`: the caller (e.g. `system.clusters`)
-/// treats an empty `ReplicasInfo` as "skip the replica state columns for this database", and the Keeper state of a
-/// `Replicated` database can be in flux during normal lifecycle operations. Log expected coordination/connection
-/// failures at `information` so they do not leak into the client stderr at the default `send_logs_level = warning`,
-/// but keep anything unexpected at the default `error` level.
-static void logReplicasInfoFailure(const LoggerPtr & log, int code)
-{
-    if (code == ErrorCodes::KEEPER_EXCEPTION || code == ErrorCodes::ALL_CONNECTION_TRIES_FAILED)
-        tryLogCurrentException(log, "Failed to get replicas info (possibly due to concurrent database lifecycle operations)", LogsLevel::information);
-    else
-        tryLogCurrentException(log);
-}
-
-ReplicasInfo DatabaseReplicated::tryGetReplicasInfo(const ClusterPtr & cluster_) const
-{
-    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::tryGetReplicasInfo");
     try
     {
-        auto responses = getZooKeeper()->tryGet(getReplicasInfoPaths(*cluster_));
-        return parseReplicasInfo(*cluster_, responses);
+        auto current_zookeeper = getZooKeeper();
+        auto zk_res = current_zookeeper->tryGet(paths);
+
+        auto max_log_ptr_zk = zk_res[0];
+        if (max_log_ptr_zk.error != Coordination::Error::ZOK)
+            throw Coordination::Exception(max_log_ptr_zk.error);
+
+        UInt32 max_log_ptr = parse<UInt32>(max_log_ptr_zk.data);
+
+        std::vector<ReplicaInfo> replicas_info;
+        replicas_info.resize((zk_res.size() - 1) / 2);
+
+        size_t global_replica_index = 0;
+        for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
+        {
+            for (const auto & replica : addresses_with_failover[shard_index])
+            {
+                auto replica_active = zk_res[2 * global_replica_index + 1];
+                auto replica_log_ptr = zk_res[2 * global_replica_index + 2];
+
+                UInt64 recovery_time = 0;
+                bool unsynced_after_recovery = false;
+                {
+                    /// `ddl_worker` is reset under `ddl_worker_mutex` in shutdown(), so every
+                    /// access to it must hold the lock. Read both members here.
+                    std::lock_guard lock(ddl_worker_mutex);
+                    if (ddl_worker)
+                    {
+                        if (replica.is_local)
+                            recovery_time = ddl_worker->getCurrentInitializationDurationMs();
+                        unsynced_after_recovery = ddl_worker->isUnsyncedAfterRecovery();
+                    }
+                }
+
+                replicas_info[global_replica_index] = ReplicaInfo{
+                    .is_active = replica_active.error == Coordination::Error::ZOK,
+                    .unsynced_after_recovery = unsynced_after_recovery,
+                    .replication_lag = replica_log_ptr.error != Coordination::Error::ZNONODE ? std::optional(max_log_ptr - parse<UInt32>(replica_log_ptr.data)) : std::nullopt,
+                    .recovery_time = recovery_time,
+                };
+
+                ++global_replica_index;
+            }
+        }
+
+        return ReplicasInfo{.replicas = replicas_info, .replicas_belong_to_shared_catalog = false};
     }
     catch (...)
     {
-        logReplicasInfoFailure(log, getCurrentExceptionCode());
+        /// Same rationale as in `tryGetCluster` above: the caller (e.g.
+        /// `system.clusters`) treats an empty `ReplicasInfo` as "skip the
+        /// replica state columns for this database", and the Keeper state
+        /// of a Replicated database can be in flux during normal lifecycle
+        /// operations. Log expected coordination/connection failures at
+        /// `information` so they do not leak into the client stderr at the
+        /// default `send_logs_level = warning`, but keep anything
+        /// unexpected at the default `error` level.
+        const auto code = getCurrentExceptionCode();
+        if (code == ErrorCodes::KEEPER_EXCEPTION || code == ErrorCodes::ALL_CONNECTION_TRIES_FAILED)
+            tryLogCurrentException(log, "Failed to get replicas info (possibly due to concurrent database lifecycle operations)", LogsLevel::information);
+        else
+            tryLogCurrentException(log);
         return {};
     }
 }
 
-std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<const ReplicasInfoTarget> targets)
-{
-    /// The component name is the one of the method that did the whole read before, for the continuity of its metrics.
-    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::tryGetReplicasInfo");
-
-    /// The Keeper session is shared with everything else on the server (e.g. `ReplicatedMergeTree` tables), so the
-    /// requests of one query are bounded. With the MultiRead feature it is one request per target, a quarter of the
-    /// client request queue; without it, a target sends `1 + 2 * replicas` requests and the queue applies backpressure.
-    static constexpr size_t max_targets_in_flight = 256;
-
-    struct InFlight
-    {
-        size_t index;
-        zkutil::ZooKeeper::MultiTryGetResponse responses;
-    };
-
-    std::vector<ReplicasInfo> result(targets.size());
-    std::deque<InFlight> in_flight;
-
-    auto wait_oldest = [&]
-    {
-        auto oldest = std::move(in_flight.front());
-        in_flight.pop_front();
-        const auto & target = targets[oldest.index];
-        try
-        {
-            result[oldest.index] = target.database->parseReplicasInfo(*target.cluster, oldest.responses);
-        }
-        catch (...)
-        {
-            logReplicasInfoFailure(target.database->log, getCurrentExceptionCode());
-        }
-    };
-
-    for (size_t i = 0; i < targets.size(); ++i)
-    {
-        if (in_flight.size() >= max_targets_in_flight)
-            wait_oldest();
-
-        const auto & target = targets[i];
-        try
-        {
-            in_flight.push_back({i, target.database->getZooKeeper()->asyncTryGet(target.database->getReplicasInfoPaths(*target.cluster))});
-        }
-        catch (...)
-        {
-            logReplicasInfoFailure(target.database->log, getCurrentExceptionCode());
-        }
-    }
-
-    while (!in_flight.empty())
-        wait_oldest();
-
-    return result;
-}
-
 /// Makes a secret that no other server knows.
-static SecretString generateRandomClusterSecret()
+static String generateRandomClusterSecret()
 {
     static constexpr size_t num_random_bytes = 32;
 
@@ -785,19 +710,17 @@ static SecretString generateRandomClusterSecret()
     std::array<char, num_random_bytes * 2> hex{};
     for (size_t i = 0; i < num_random_bytes; ++i)
         writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
-    return SecretString(std::string_view(hex.data(), hex.size()));
+    return String(hex.data(), hex.size());
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata)
+void DatabaseReplicated::fillClusterAuthInfo(String collection_name, bool loading_from_existing_metadata)
 {
-    /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
-    const bool is_server_default = collection_name == local_context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value;
-    auto collection = NamedCollectionFactory::instance().get(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
+    auto collection = NamedCollectionFactory::instance().get(collection_name);
 
     /// A peer that knows `cluster_secret` can run a query as any user without a password.
     /// So only the server config can set it. A user must not set it with `CREATE NAMED COLLECTION`.
     /// Read the secret once, so the check and the stored value agree.
-    auto cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
+    auto cluster_secret = collection->getOrDefault<String>("cluster_secret", "");
     if (!cluster_secret.empty() && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
     {
         if (!loading_from_existing_metadata)
@@ -818,7 +741,7 @@ void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, con
     }
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
-    cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
+    cluster_auth_info.cluster_password = collection->getOrDefault<String>("cluster_password", "");
     cluster_auth_info.cluster_secret = std::move(cluster_secret);
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
@@ -833,7 +756,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
         }
 
         auto current_zookeeper = getZooKeeper();
-        if (!expectsExistingState(mode) && !current_zookeeper->exists(zookeeper_path))
+        if (mode < LoadingStrictnessLevel::ATTACH && !current_zookeeper->exists(zookeeper_path))
         {
             /// Create new database, multiple nodes can execute it concurrently
             createDatabaseNodesInZooKeeper(current_zookeeper);
@@ -843,7 +766,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
             throw;
 
         /// It's server startup, ignore error.
@@ -854,7 +777,7 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
 
 void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode)
 {
-    bool is_create_query = mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::RESTORE;
+    bool is_create_query = mode == LoadingStrictnessLevel::CREATE;
 
     String replica_host_id;
     bool replica_exists_in_zk = current_zookeeper->tryGet(replica_path, replica_host_id);
@@ -958,7 +881,7 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
 
     /// If not exist, create a node with the database name for introspection.
     /// Technically, the database may have different names on different replicas, but this is not a usual case and we only save the first one
-    const String db_name_path = zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
+    auto db_name_path = fs::path(zookeeper_path) / FIRST_REPLICA_DATABASE_NAME;
     auto error_code = current_zookeeper->trySet(db_name_path, getDatabaseName());
     if (error_code == Coordination::Error::ZNONODE)
         current_zookeeper->tryCreate(db_name_path, getDatabaseName(), zkutil::CreateMode::Persistent);
@@ -1068,7 +991,7 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
     while (true)
     {
         UInt32 our_log_ptr = worker->getLogPointer();
-        UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(zkutil::joinZooKeeperPath(zookeeper_path, "max_log_ptr")));
+        UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(fs::path(zookeeper_path) / "max_log_ptr"));
         bool became_synced = our_log_ptr + db_settings[DatabaseReplicatedSetting::max_replication_lag_to_enqueue] >= max_log_ptr;
         if (became_synced)
             return true;
@@ -1216,7 +1139,7 @@ LoadTaskPtr DatabaseReplicated::startupDatabaseAsync(AsyncLoader & async_loader,
             {
                 std::lock_guard lock{mutex};
                 for (const auto & table : tables)
-                    digest = common::addIgnoreOverflow(digest, getMetadataHash(table.first));
+                    digest += getMetadataHash(table.first);
                 LOG_DEBUG(log, "Calculated metadata digest of {} tables: {}", tables.size(), digest);
             }
 
@@ -1328,7 +1251,7 @@ void DatabaseReplicated::restoreDatabaseNodesInKeeper(const ZooKeeperPtr & zooke
             const String table_metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_name);
             add_ops({zkutil::makeCreateRequest(table_metadata_zk_path, statement, zkutil::CreateMode::Persistent)});
 
-            digest = common::addIgnoreOverflow(digest, DB::getMetadataHash(table_name, statement));
+            digest += DB::getMetadataHash(table_name, statement);
         }
 
         tables_metadata_digest = digest;
@@ -1374,11 +1297,7 @@ ASTPtr DatabaseReplicated::tryGetCreateOrAttachTableQuery(const String & name, C
     if (create.is_materialized_view_with_inner_table())
         create.attach = true;
     if (create.storage && create.storage->engine && (create.storage->engine->name == "TimeSeries"))
-    {
-        /// The stored form.
         create.attach = true;
-        removeTimeSeriesVersionIfZero(create);
-    }
     return res;
 }
 
@@ -1502,7 +1421,7 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     info.expanded_other = false;
     query_context->getMacros()->expand(maybe_replica, info);
     bool maybe_replica_macros = info.expanded_other;
-    bool enable_functional_tests_helper = getContext()->getConfigRefSlow().has("_functional_tests_helper_database_replicated_replace_args_macros");
+    bool enable_functional_tests_helper = getContext()->getConfigRef().has("_functional_tests_helper_database_replicated_replace_args_macros");
 
     if (maybe_shard_macros && maybe_replica_macros)
         return;
@@ -1604,7 +1523,7 @@ bool DatabaseReplicated::checkDigestValid(const ContextPtr & local_context) cons
     {
         std::lock_guard lock{mutex};
         for (const auto & table : tables)
-            local_digest = common::addIgnoreOverflow(local_digest, getMetadataHash(table.first));
+            local_digest += getMetadataHash(table.first);
     }
 
     if (local_digest != tables_metadata_digest)
@@ -1660,24 +1579,6 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
                     checkTableEngine(*create, *inner_table_engine, query_context);
             }
         }
-    }
-
-    if (auto * rename = query->as<ASTRenameQuery>(); rename && !rename->database)
-    {
-        for (const auto & elem : rename->getElements())
-        {
-            String from_database = elem.from.database ? elem.from.getDatabase() : query_context->getCurrentDatabase();
-            String to_database = elem.to.database ? elem.to.getDatabase() : query_context->getCurrentDatabase();
-            if (from_database != getDatabaseName())
-                throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database was renamed");
-            if (to_database != getDatabaseName())
-            {
-                DatabaseCatalog::instance().assertDatabaseExists(to_database);
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Moving tables between databases is not supported for Replicated engine");
-            }
-        }
-
-        rename->resetDatabases();
     }
 
     if (const auto * query_alter = query->as<ASTAlterQuery>())
@@ -1760,14 +1661,6 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`. A query of `RESTORE` is
-    /// internal, but it creates what the user restores, so it is checked too: here, on the database that enqueues it, after
-    /// the restore replaced what it replaces by `Null`. `RestorerFromBackup::checkAccessForObjectsFoundInBackup` checks
-    /// the same rights before the restore, but the database can be replaced by a `Replicated` one after that check.
-    /// On a host of `RESTORE ... ON CLUSTER` these are the rights that the initiator checked, given to the host for the replay.
-    if (!flags.internal || flags.distributed_backup_restore)
-        query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
-
     checkQueryValid(query, query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());
 
@@ -1778,7 +1671,6 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
-    entry.setInitiatorUserIfRequired(query_context);
     String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags);
 
     Strings hosts_to_wait;
@@ -1800,7 +1692,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     return getQueryStatus(
         zookeeper_name,
         node_path,
-        zkutil::joinZooKeeperPath(zookeeper_path, "replicas"),
+        fs::path(zookeeper_path) / "replicas",
         query_context,
         hosts_to_wait,
         std::move(database_guard));
@@ -1853,57 +1745,6 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
         LOG_WARNING(log, "Will recover replica with staled log pointer {} from log pointer {}", our_log_ptr, max_log_ptr);
 
     auto table_name_to_metadata = tryGetConsistentMetadataSnapshot(current_zookeeper, max_log_ptr, expected_max_log_ptr_czxid);
-
-    auto make_query_context = [this, current_zookeeper]()
-    {
-        auto query_context = Context::createCopy(getContext());
-        query_context->makeQueryContext();
-        query_context->setDDLOrOnClusterInternal(true);
-        query_context->setQueryKindReplicatedDatabaseInternal();
-        query_context->setCurrentDatabase(getDatabaseName());
-        query_context->setCurrentQueryId({});
-
-        /// The CREATE queries below come from metadata this database already stored, so they must be
-        /// accepted as they are: they re-derive tables that exist.
-        query_context->setRecoveryFromStoredMetadata(true);
-
-        /// We will execute some CREATE queries for recovery (not ATTACH queries),
-        /// so we need to allow experimental features that can be used in a CREATE query
-        enableAllExperimentalSettings(query_context);
-
-        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
-        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
-
-        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
-        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
-        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
-        /// Same for data_type_default_nullable.
-        query_context->setSetting("flatten_nested", false);
-        query_context->setSetting("data_type_default_nullable", false);
-
-        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
-        query_context->initZooKeeperMetadataTransaction(txn);
-        return query_context;
-    };
-
-    /// A failed `SYSTEM RESTART REPLICA` leaves its table detached, with the metadata file and data in place, so `CREATE` below
-    /// would refuse the name. Attach such tables back; they are compared with ZooKeeper below like any other local table.
-    /// A detached entry can outlive its metadata file (a table an earlier recovery moved to another database): skip it.
-    auto db_disk = getDisk();
-    for (auto detached_it = getDetachedTablesIterator(getContext(), {}, /*skip_not_loaded=*/false); detached_it->isValid(); detached_it->next())
-    {
-        if (detached_it->isPermanently() || !db_disk->existsFile(getObjectMetadataPath(detached_it->table())))
-            continue;
-
-        auto attach_query = make_intrusive<ASTCreateQuery>();
-        attach_query->attach = true;
-        attach_query->if_not_exists = true;
-        attach_query->setDatabase(getDatabaseName());
-        attach_query->setTable(detached_it->table());
-        LOG_INFO(log, "Will ATTACH TABLE {}, it is detached locally", backQuoteIfNeed(detached_it->table()));
-        auto attach_query_context = make_query_context();
-        InterpreterCreateQuery(attach_query, attach_query_context).execute();
-    }
 
     /// For ReplicatedMergeTree tables we can compare only UUIDs to ensure that it's the same table.
     /// Metadata can be different, it's handled on table replication level.
@@ -1973,6 +1814,38 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             tables_to_detach.emplace_back(std::move(name));
         }
     }
+
+    auto make_query_context = [this, current_zookeeper]()
+    {
+        auto query_context = Context::createCopy(getContext());
+        query_context->makeQueryContext();
+        query_context->setDDLOrOnClusterInternal(true);
+        query_context->setQueryKindReplicatedDatabaseInternal();
+        query_context->setCurrentDatabase(getDatabaseName());
+        query_context->setCurrentQueryId({});
+
+        /// The CREATE queries below come from metadata this database already stored, so they must be
+        /// accepted as they are: they re-derive tables that exist.
+        query_context->setRecoveryFromStoredMetadata(true);
+
+        /// We will execute some CREATE queries for recovery (not ATTACH queries),
+        /// so we need to allow experimental features that can be used in a CREATE query
+        enableAllExperimentalSettings(query_context);
+
+        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
+        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
+
+        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
+        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
+        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
+        /// Same for data_type_default_nullable.
+        query_context->setSetting("flatten_nested", false);
+        query_context->setSetting("data_type_default_nullable", false);
+
+        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
+        query_context->initZooKeeperMetadataTransaction(txn);
+        return query_context;
+    };
 
     String db_name = getDatabaseName();
     String to_db_name = getDatabaseName() + BROKEN_TABLES_SUFFIX;
@@ -2045,7 +1918,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
             std::lock_guard lock{metadata_mutex};
             UInt64 new_digest = tables_metadata_digest;
-            new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(broken_table_name));
+            new_digest -= getMetadataHash(broken_table_name);
             DatabaseAtomic::renameTable(make_query_context(), broken_table_name, *to_db_ptr, to_name, /* exchange */ false, /* dictionary */ false);
             tables_metadata_digest = new_digest;
             assertDigest(getContext());
@@ -2072,7 +1945,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
             std::lock_guard lock{metadata_mutex};
             UInt64 new_digest = tables_metadata_digest;
-            new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
+            new_digest -= getMetadataHash(table_name);
 
             DatabaseAtomic::dropTableImpl(make_query_context(), table_name, /* sync */ true);
 
@@ -2098,7 +1971,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     /// 1) RENAME TABLE. There could be multiple pairs of tables (e.g. RENAME b TO c, a TO b, c TO d)
     /// But it is equal to multiple subsequent RENAMEs each of which operates only with two tables
     /// 2) EXCHANGE TABLE. This query swaps two names atomically and could not be represented with two separate RENAMEs
-    auto rename_table = [&](const String & from, const String & to)
+    auto rename_table = [&](String from, String to)
     {
         LOG_DEBUG(log, "Will RENAME TABLE {} TO {}", backQuoteIfNeed(from), backQuoteIfNeed(to));
         DDLGuardPtr table_guard = DatabaseCatalog::instance().getDDLGuard(db_name, std::min(from, to), this);
@@ -2107,8 +1980,8 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
         std::lock_guard lock{metadata_mutex};
         UInt64 new_digest = tables_metadata_digest;
         String statement = readMetadataFile(from);
-        new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(from, statement));
-        new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(to, statement));
+        new_digest -= DB::getMetadataHash(from, statement);
+        new_digest += DB::getMetadataHash(to, statement);
 
         DatabaseAtomic::renameTable(make_query_context(), from, *this, to, false, false);
 
@@ -2134,11 +2007,6 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
     for (const auto & id : dropped_tables)
         DatabaseCatalog::instance().waitTableFinallyDropped(id);
-
-    /// The tables are created with the UUIDs stored in ZooKeeper, so a table can get the data path and part names
-    /// of a dropped table with the same UUID, and the caches keyed by them must not serve the dropped table's data.
-    if (std::ranges::any_of(table_name_to_metadata, [&](const auto & table) { return !isTableExist(table.first, getContext()); }))
-        getContext()->clearCaches();
 
     /// Create all needed tables in a proper order
     TablesDependencyGraph tables_dependencies("DatabaseReplicated (" + getDatabaseName() + ")");
@@ -2239,7 +2107,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     if (first_entry_to_mark_finished)
     {
         /// Skip non-existing entries that were removed a long time ago (if the replica was offline for a long time)
-        Strings all_nodes = current_zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "log"));
+        Strings all_nodes = current_zookeeper->getChildren(fs::path(zookeeper_path) / "log");
         std::erase_if(all_nodes, [] (const String & s) { return !startsWith(s, "query-"); });
         auto oldest_node = std::min_element(all_nodes.begin(), all_nodes.end());
         if (oldest_node != all_nodes.end())
@@ -2255,9 +2123,8 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
         {
             auto entry_name = DDLTaskBase::getLogEntryName(ptr);
 
-            const String log_entry_path = zkutil::joinZooKeeperPath(zookeeper_path, "log", entry_name);
-            const String finished = zkutil::joinZooKeeperPath(log_entry_path, "finished", getFullReplicaName());
-            const String synced = zkutil::joinZooKeeperPath(log_entry_path, "synced", getFullReplicaName());
+            auto finished = fs::path(zookeeper_path) / "log" / entry_name / "finished" / getFullReplicaName();
+            auto synced = fs::path(zookeeper_path) / "log" / entry_name / "synced" / getFullReplicaName();
 
             auto status = ExecutionStatus(0).serializeText();
             auto res_finished = current_zookeeper->tryCreate(finished, status, zkutil::CreateMode::Persistent);
@@ -2667,7 +2534,7 @@ void DatabaseReplicated::dropReplica(
     if (database_mark != REPLICATED_DATABASE_MARK)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path {} does not look like a path of Replicated database", database_zookeeper_path);
 
-    String database_replica_path = zkutil::joinZooKeeperPath(database_zookeeper_path, "replicas", full_replica_name);
+    String database_replica_path = fs::path(database_zookeeper_path) / "replicas" / full_replica_name;
     if (!zookeeper->exists(database_replica_path))
     {
         if (!throw_if_noop)
@@ -2791,13 +2658,7 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then
-    if (current_zookeeper->trySet(replica_path, DROPPED_MARK, -1) == Coordination::Error::ZNONODE)
-    {
-        LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper, dropping the database only locally", replica_path, getDatabaseName());
-        DatabaseAtomic::drop(context_);
-        return;
-    }
+    current_zookeeper->set(replica_path, DROPPED_MARK, -1);
     createEmptyLogEntry(current_zookeeper);
 
     DatabaseAtomic::drop(context_);
@@ -2825,7 +2686,8 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::renameDatabase");
     DatabaseAtomic::renameDatabase(query_context, new_name);
-    getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+    auto db_name_path = fs::path(zookeeper_path) / FIRST_REPLICA_DATABASE_NAME;
+    getZooKeeper()->set(db_name_path, getDatabaseName());
 }
 
 void DatabaseReplicated::onDatabaseRenamed()
@@ -2915,7 +2777,7 @@ void DatabaseReplicated::dropTable(ContextPtr local_context, const String & tabl
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
+    new_digest -= getMetadataHash(table_name);
     if (txn && !txn->isCreateOrReplaceQuery() && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -2985,12 +2847,12 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
     }
 
     UInt64 new_digest = tables_metadata_digest;
-    new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(table_name, statement));
-    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(to_table_name, statement));
+    new_digest -= DB::getMetadataHash(table_name, statement);
+    new_digest += DB::getMetadataHash(to_table_name, statement);
     if (exchange)
     {
-        new_digest = common::subIgnoreOverflow(new_digest, DB::getMetadataHash(to_table_name, statement_to));
-        new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(table_name, statement_to));
+        new_digest -= DB::getMetadataHash(to_table_name, statement_to);
+        new_digest += DB::getMetadataHash(table_name, statement_to);
     }
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
@@ -3003,10 +2865,12 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
 
 void DatabaseReplicated::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
                        const String & table_metadata_tmp_path, const String & table_metadata_path,
-                       const String & statement, ContextPtr query_context)
+                       ContextPtr query_context)
 {
     auto txn = query_context->getZooKeeperMetadataTransaction();
     chassert(txn || !isDDLWorkerCurrentlyActive());
+
+    String statement = getObjectDefinitionFromCreateQuery(query.clone());
 
     /// For CREATE OR REPLACE, the metadata node for the temporary table is intentionally omitted
     /// from the transaction because renameTable will create it under the final name atomically.
@@ -3025,11 +2889,11 @@ void DatabaseReplicated::commitCreateTable(const ASTCreateQuery & query, const S
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(query.getTable(), statement));
+    new_digest += DB::getMetadataHash(query.getTable(), statement);
     if (txn && !txn->isCreateOrReplaceQuery() && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
-    DatabaseAtomic::commitCreateTable(query, table, table_metadata_tmp_path, table_metadata_path, statement, query_context);
+    DatabaseAtomic::commitCreateTable(query, table, table_metadata_tmp_path, table_metadata_path, query_context);
     tables_metadata_digest = new_digest;
 
     /// commitCreateTable() commits the txn, so no need to try to attach it to txn
@@ -3050,8 +2914,8 @@ void DatabaseReplicated::commitAlterTable(const StorageID & table_id,
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_id.table_name));
-    new_digest = common::addIgnoreOverflow(new_digest, DB::getMetadataHash(table_id.table_name, statement));
+    new_digest -= getMetadataHash(table_id.table_name);
+    new_digest += DB::getMetadataHash(table_id.table_name, statement);
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
@@ -3092,17 +2956,13 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
 
     std::lock_guard lock{metadata_mutex};
     UInt64 new_digest = tables_metadata_digest;
-    new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
+    new_digest -= getMetadataHash(table_name);
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
-    if (txn && !local_context->isInternalSubquery())
-        txn->commit();      /// Commit point (a sort of) for Replicated database
-    /// Before the local detach: writing the detached flag can fail after the table has left the tables map.
-    tables_metadata_digest = new_digest;
-
     DatabaseAtomic::detachTablePermanently(local_context, table_name);
-    assertDigest(local_context);
+    tables_metadata_digest = new_digest;
+    assertDigestInTransactionOrInline(local_context, txn);
 }
 
 void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context, const String & table_name, const String & table_metadata_path, bool attach)
@@ -3122,7 +2982,7 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
     UInt64 new_digest = tables_metadata_digest;
     if (attach)
     {
-        new_digest = common::addIgnoreOverflow(new_digest, getMetadataHash(table_name));
+        new_digest += getMetadataHash(table_name);
         if (txn && !is_recovering)
             txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
     }
@@ -3140,7 +3000,7 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
 void DatabaseReplicated::adjustDigestOnTableLostFromRestart(const String & table_name)
 {
     std::lock_guard lock{metadata_mutex};
-    tables_metadata_digest = common::subIgnoreOverflow(tables_metadata_digest, getMetadataHash(table_name));
+    tables_metadata_digest -= getMetadataHash(table_name);
     LOG_WARNING(log, "Table {} was lost from in-memory tables map due to failed SYSTEM RESTART REPLICA. "
                      "Adjusted in-memory digest to {}. The table will be restored on server restart or recovery.",
                 table_name, tables_metadata_digest);
@@ -3262,10 +3122,7 @@ void DatabaseReplicated::createTableRestoredFromBackup(
     /// IRestoreCoordination::acquireCreatingTableInReplicatedDatabase() and then for other nodes this function returns false which means
     /// this table is already being created by some other node.
     String table_name = create_table_query->as<const ASTCreateQuery &>().getTable();
-    bool acquired = restore_coordination->acquireCreatingTableInReplicatedDatabase(getZooKeeperPath(), table_name);
-    /// Pretend that another replica has acquired the creation of the table but has not created it (yet).
-    fiu_do_on(FailPoints::database_replicated_restore_table_created_by_other_replica, { acquired = false; });
-    if (acquired)
+    if (restore_coordination->acquireCreatingTableInReplicatedDatabase(getZooKeeperPath(), table_name))
     {
         DatabaseAtomic::createTableRestoredFromBackup(create_table_query, local_context, restore_coordination, timeout_ms);
     }
@@ -3275,14 +3132,8 @@ void DatabaseReplicated::createTableRestoredFromBackup(
     /// TODO: The following code doesn't look very reliable, probably we need to rewrite it somehow.
     auto timeout = std::chrono::milliseconds{timeout_ms};
     auto start_time = std::chrono::steady_clock::now();
-    /// Check for cancellation (`KILL QUERY`, or the cancellation of all backups and restores on shutdown)
-    /// as `RestorerFromBackup` does: otherwise a cancelled restore keeps waiting here for the whole timeout.
-    auto process_list_element = local_context->getProcessListElementSafe();
     while (!isTableExist(table_name, local_context))
     {
-        if (process_list_element)
-            process_list_element->checkTimeLimit();
-
         waitForReplicaToProcessAllEntries(50);
 
         auto elapsed = std::chrono::steady_clock::now() - start_time;
@@ -3386,7 +3237,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         ASTFunction * engine = engine_define->engine;
 
         /// Fill in default parameters
-        if (!args.create_query.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        if (!args.create_query.attach)
         {
             if (!engine->arguments)
             {
@@ -3422,7 +3273,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         const bool is_on_cluster = args.context->isDDLOrOnClusterInternal();
         /// Allow implicit {uuid} macros only for zookeeper_path in ON CLUSTER queries
         /// and if UUID was explicitly passed in CREATE DATABASE (like for ATTACH)
-        bool allow_uuid_macro = is_on_cluster || args.create_query.attach || args.create_query.has_uuid; // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        bool allow_uuid_macro = is_on_cluster || args.create_query.attach || args.create_query.has_uuid;
         if (allow_uuid_macro)
             info.table_id.uuid = args.uuid;
         zookeeper_path = args.context->getMacros()->expand(zookeeper_path, info);
