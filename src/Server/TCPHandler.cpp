@@ -17,6 +17,8 @@
 #include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Common/StringUtils.h>
@@ -1231,7 +1233,8 @@ void TCPHandler::runImpl()
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
 
-                /// See the comment above.
+                /// Send the remaining counters together with those added by `onFinish`. For short queries
+                /// with no interactive updates this is the only `ProfileEvents` packet.
                 std::lock_guard lock(*callback_mutex);
                 sendSelectProfileEvents(*query_state);
             }
@@ -2171,7 +2174,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
-        sendSelectProfileEvents(state);
 
         /// The empty block marks the end of the result in `Native` blocks. The end of the formatted result is `EndOfStream`.
         if (!formatted_result)
@@ -3484,7 +3486,11 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
-    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
+    /// Other servers send plans as secondary queries, also without a `secret`, so a step header mismatch in them stays
+    /// `LOGICAL_ERROR`. `query_kind` is declared by the client and is used here only to choose the error code.
+    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context),
+        /* skip_data */ false,
+        /* external_data */ !is_interserver_authenticated && query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
     state.at_packet_boundary = true;
     LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 

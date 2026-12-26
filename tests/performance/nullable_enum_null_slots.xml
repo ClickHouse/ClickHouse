@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: the setup asserts one part per table, and Iceberg stores an Enum as String. -->
     <!-- A `Nullable(Enum)` argument that holds a NULL is copied with the enum's default in the null
          slots before a function with the default implementation for NULLs runs on it (`patchNullSlots`
          in IFunction.cpp). `enum_string_operation.xml` runs the same function family on a non-Nullable
@@ -15,6 +16,12 @@
     <fill_query>INSERT INTO nullable_enum8_no_nulls SELECT if(number % 2 = 0, 'a', 'b') FROM numbers_mt(50000000) SETTINGS max_insert_threads = 8</fill_query>
     <fill_query>INSERT INTO nullable_enum8_dense_nulls SELECT if(number % 2 = 0, NULL, 'a') FROM numbers_mt(50000000) SETTINGS max_insert_threads = 8</fill_query>
     <fill_query>INSERT INTO nullable_enum16_sparse_nulls SELECT if(number % 1000 = 0, NULL, if(number % 2 = 0, 'a', 'b')) FROM numbers_mt(50000000) SETTINGS max_insert_threads = 8</fill_query>
+    <!-- One part per table on both servers: the background merges of the INSERTs stop at a different point on each. -->
+    <fill_query>OPTIMIZE TABLE nullable_enum8_sparse_nulls FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE nullable_enum8_no_nulls FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE nullable_enum8_dense_nulls FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE nullable_enum16_sparse_nulls FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>SELECT throwIf(count() != 4, 'nullable_enum_null_slots: expected 1 active part per table') FROM system.parts WHERE database = currentDatabase() AND table IN ('nullable_enum8_sparse_nulls', 'nullable_enum8_no_nulls', 'nullable_enum8_dense_nulls', 'nullable_enum16_sparse_nulls') AND active</fill_query>
 
     <!-- `c = <enum constant>` takes the all-numeric fast path, `c = 'a'` and `LIKE` the general path. -->
     <query>SELECT count() FROM nullable_enum8_sparse_nulls WHERE c = CAST('a' AS Enum8('a' = 1, 'b' = 2)) SETTINGS max_threads = 1</query>
