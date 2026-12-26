@@ -1053,7 +1053,8 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                     /*is_short_circuit_argument_=*/ true,
                     action.node->is_function_compiled,
                     /*recursively_convert_result_to_full_column_if_low_cardinality_=*/ false,
-                    /*allow_lazy_replicated_captures_=*/ false,
+                    /// Let the short-circuit mask filter replication indexes before copying large `ARRAY JOIN` inputs.
+                    /*allow_lazy_replicated_captures_=*/ enable_lazy_columns_replication,
                     action.short_circuit_argument_statistics,
                     action.short_circuit_eager_argument,
                     action.is_shared_lazy_executed ? action.node : nullptr);

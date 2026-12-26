@@ -1,5 +1,6 @@
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
+#include <algorithm>
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -314,6 +315,123 @@ bool ArrayJoinResultIterator::hasNext() const
 }
 
 
+namespace
+{
+/// Downstream functions may materialize lazy arguments even when the element filter does
+/// not read them, e.g. for a lambda capturing a full column or mixed replication indexes.
+std::vector<const ColumnWithTypeAndName *> getWindowColumns(
+    const Block & block, const NameSet & joined, std::vector<const ColumnWithTypeAndName *> columns = {})
+{
+    for (const auto & column : block)
+    {
+        if (!joined.contains(column.name)
+            && (column.column->isReplicated() || isLazyReplicationUseful(column.column))
+            && std::ranges::find(columns, &column) == columns.end())
+            columns.push_back(&column);
+    }
+    return columns;
+}
+
+/// Functions may evaluate every nested value of a replicated column. Exclude
+/// rows with no output, sharing the filter and indexes across lazy columns.
+struct LazyReplication
+{
+    IColumn::Filter keep;
+    ColumnPtr indexes;
+    size_t kept_rows = 0;
+
+    ColumnPtr apply(ColumnPtr column, IColumn::OffsetsView offsets, bool enable_lazy)
+    {
+        /// A preceding ARRAY JOIN may have already replicated this column.
+        /// Replicate only its indexes and remove nested values no longer referenced
+        /// after cutting the window, dropping empty arrays or filtering elements.
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+        {
+            ColumnIndex expanded(replicated->getIndexesColumn()->replicate(offsets));
+            auto compact = expanded.buildCompactIndexedColumns({replicated->getNestedColumn()});
+            return ColumnReplicated::create(compact.compact_indexed_columns.front(), compact.compact_indexes);
+        }
+        if (!enable_lazy || !isLazyReplicationUseful(column))
+            return column->replicate(offsets);
+
+        if (!indexes)
+        {
+            IColumn::Offsets compact;
+            if (!offsets.front() || std::adjacent_find(offsets.begin(), offsets.end()) != offsets.end())
+            {
+                keep.resize(offsets.size());
+                for (size_t row = 0; row < offsets.size(); ++row)
+                {
+                    keep[row] = offsets[row] != offsets[static_cast<ssize_t>(row) - 1];
+                    if (keep[row])
+                        compact.push_back(offsets[row]);
+                }
+                kept_rows = compact.size();
+            }
+            /// All-zero offsets also produce empty indexes.
+            indexes = compact.empty() ? convertOffsetsToIndexes(offsets) : convertOffsetsToIndexes(compact);
+        }
+        if (!keep.empty())
+            column = column->filter(keep, kept_rows);
+        return ColumnReplicated::create(column, indexes);
+    }
+};
+
+struct ArrayJoinWindow
+{
+    size_t next_row;
+    size_t slice_size;
+    size_t next_offset;
+};
+
+ArrayJoinWindow getArrayJoinWindow(
+    IColumn::OffsetsView offsets,
+    size_t current_row,
+    size_t element_offset,
+    size_t total_rows,
+    size_t max_block_size,
+    const std::vector<const ColumnWithTypeAndName *> & broadcast_columns)
+{
+    /// Limit eager broadcast even when one row alone exceeds the budget. Keep
+    /// evaluation after `ARRAY JOIN` so empty rows and guarded branches stay safe.
+    constexpr size_t broadcast_budget = 8 * 1024 * 1024;
+    size_t remaining = broadcast_budget;
+    size_t next_row = current_row;
+    size_t slice_size = 0;
+    size_t next_offset = 0;
+    for (; next_row < total_rows; ++next_row)
+    {
+        if (next_row != current_row && offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+            break;
+
+        const size_t count = offsets[next_row] - offsets[static_cast<ssize_t>(next_row) - 1];
+        if (!count || broadcast_columns.empty())
+            continue;
+
+        size_t width = 0;
+        for (const auto * column : broadcast_columns)
+            width += std::min(column->column->byteSizeAt(next_row), broadcast_budget + 1 - width);
+
+        if (element_offset || (width && count > remaining / width))
+        {
+            /// Finish any preceding whole rows before splitting this one.
+            if (next_row != current_row)
+                break;
+
+            const size_t capacity = std::max<size_t>(1, broadcast_budget / std::max<size_t>(1, width));
+            slice_size = std::min(count - element_offset, capacity);
+            if (element_offset + slice_size < count)
+                next_offset = element_offset + slice_size;
+            else
+                ++next_row;
+            break;
+        }
+        remaining -= count * width;
+    }
+    return {next_row, slice_size, next_offset};
+}
+}
+
 Block ArrayJoinResultIterator::next()
 {
     if (!hasNext())
@@ -325,24 +443,27 @@ Block ArrayJoinResultIterator::next()
     size_t max_block_size = array_join->max_block_size;
     const auto & offsets = anyOffsets();
 
-    /// Make sure output block rows do not exceed max_block_size.
-    size_t next_row = current_row;
-    for (; next_row < total_rows; ++next_row)
-    {
-        if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
-            break;
-    }
-    if (next_row == current_row)
-        ++next_row;
+    /// Even a lone array can be materialized when a lambda captures a value
+    /// computed from that array after the join (e.g. arrayMax).
+    const auto window_columns = getWindowColumns(block, array_join->columns);
+    const auto [next_row, slice_size, next_offset]
+        = getArrayJoinWindow(offsets, current_row, element_offset, total_rows, max_block_size, window_columns);
 
     Block res;
     size_t num_columns = block.columns();
     const auto & columns = array_join->columns;
     bool is_unaligned = array_join->is_unaligned;
-    const size_t window_rows = next_row - current_row;
+    const size_t window_rows = slice_size ? 1 : next_row - current_row;
     auto cut_any_col = cutAnyArray(current_row, window_rows);
     const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
-    ColumnPtr indexes_for_lazy_replication;
+    IColumn::Offsets slice_offsets;
+    IColumn::OffsetsView win_offsets = cut_any_array->getOffsets();
+    if (slice_size)
+    {
+        slice_offsets.push_back(slice_size);
+        win_offsets = slice_offsets;
+    }
+    LazyReplication lazy;
 
     for (size_t i = 0; i < num_columns; ++i)
     {
@@ -362,24 +483,19 @@ Block ArrayJoinResultIterator::next()
             if (array_join->only_sizes_columns.contains(current.name))
                 continue;
 
-            current.column = array.getDataPtr();
+            current.column = slice_size ? array.getDataPtr()->cut(element_offset, slice_size) : array.getDataPtr();
             current.type = type->getNestedType();
         }
-        else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
-        {
-            if (!indexes_for_lazy_replication)
-                indexes_for_lazy_replication = convertOffsetsToIndexes(cut_any_array->getOffsets());
-            current.column = ColumnReplicated::create(current.column->cut(current_row, window_rows), indexes_for_lazy_replication);
-        }
         else
-            current.column = current.column->cut(current_row, window_rows)->replicate(cut_any_array->getOffsets());
+            current.column = lazy.apply(current.column->cut(current_row, window_rows), win_offsets, enable_lazy_columns_replication);
 
         res.insert(std::move(current));
     }
 
     current_row = next_row;
+    element_offset = next_offset;
     if (!res.columns())
-        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
+        res.setRowsWithoutColumns(win_offsets.back());
     return res;
 }
 
@@ -390,21 +506,29 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
     const auto & columns = array_join->columns;
     const bool is_unaligned = array_join->is_unaligned;
 
+    std::vector<const ColumnWithTypeAndName *> broadcast_columns;
+    for (const auto & required : array_join->element_filter->getRequiredColumnsWithTypes())
+        if (!columns.contains(required.name))
+            broadcast_columns.push_back(&block.getByName(required.name));
+
+    const auto window_columns = getWindowColumns(block, columns, broadcast_columns);
+
     /// Skip fully-dead windows here, the inflating transform would push each empty chunk otherwise
     while (current_row < total_rows)
     {
-        size_t next_row = current_row;
-        for (; next_row < total_rows; ++next_row)
-            if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
-                break;
-        if (next_row == current_row)
-            ++next_row;
-
-        const size_t window_rows = next_row - current_row;
+        const auto [next_row, slice_size, next_offset]
+            = getArrayJoinWindow(offsets, current_row, element_offset, total_rows, max_block_size, window_columns);
+        const size_t window_rows = slice_size ? 1 : next_row - current_row;
         auto cut_any_col = cutAnyArray(current_row, window_rows);
         const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
-        const auto & win_offsets = cut_any_array->getOffsets();
-        size_t num_elements = cut_any_array->getData().size();
+        IColumn::Offsets slice_offsets;
+        IColumn::OffsetsView win_offsets = cut_any_array->getOffsets();
+        if (slice_size)
+        {
+            slice_offsets.push_back(slice_size);
+            win_offsets = slice_offsets;
+        }
+        size_t num_elements = slice_size ? slice_size : cut_any_array->getData().size();
 
         /// Element block, the nested element column of each joined column, keyed by name
         Block element_block;
@@ -420,17 +544,17 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
-            element_block.insert({array.getDataPtr(), type->getNestedType(), name});
+            auto data = array.getDataPtr();
+            if (slice_size)
+                data = data->cut(element_offset, slice_size);
+            element_block.insert({data, type->getNestedType(), name});
         }
 
         /// Row columns the filter reads are broadcast to the row's elements.
-        for (const auto & required : array_join->element_filter->getRequiredColumnsWithTypes())
+        for (const auto * src : broadcast_columns)
         {
-            if (columns.contains(required.name))
-                continue;
-            const auto & src = block.getByName(required.name);
-            auto cut_col = src.column->cut(current_row, window_rows)->convertToFullColumnIfReplicated();
-            element_block.insert({cut_col->replicate(win_offsets), src.type, required.name});
+            auto cut_col = src->column->cut(current_row, window_rows)->convertToFullColumnIfReplicated();
+            element_block.insert({cut_col->replicate(win_offsets), src->type, src->name});
         }
         array_join->element_filter->execute(element_block, num_elements);
         auto filter_column = element_block.getByName(array_join->element_filter_column_name).column;
@@ -458,6 +582,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         }
         IColumn::FilterView mask = *mask_data;
 
+        element_offset = next_offset;
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
         if (survivors == 0 && next_row < total_rows)
@@ -469,8 +594,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Fast path: the filter dropped nothing, so this window expands exactly like the unfiltered next()
         const bool all_survive = survivors == num_elements;
 
-        /// Per-row survivor counts, cumulative - offsets for the non-lazy replicate path. Built lazily on
-        /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
+        /// Build cumulative survivor counts only if a non-joined column needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
         auto get_result_offsets = [&]() -> IColumn::OffsetsView
@@ -493,7 +617,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         };
 
         Block res;
-        ColumnPtr indexes;
+        LazyReplication lazy;
         size_t num_columns = block.columns();
         for (size_t i = 0; i != num_columns; ++i)
         {
@@ -504,18 +628,8 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
                 current.column = all_survive ? element.column : element.column->filter(mask, survivors);
                 current.type = element.type;
             }
-            else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
-            {
-                if (!indexes)
-                {
-                    indexes = convertOffsetsToIndexes(win_offsets);
-                    if (!all_survive)
-                        indexes = indexes->filter(mask, survivors);
-                }
-                current.column = ColumnReplicated::create(current.column->cut(current_row, window_rows), indexes);
-            }
             else
-                current.column = current.column->cut(current_row, window_rows)->replicate(get_result_offsets());
+                current.column = lazy.apply(current.column->cut(current_row, window_rows), get_result_offsets(), enable_lazy_columns_replication);
             res.insert(std::move(current));
         }
 

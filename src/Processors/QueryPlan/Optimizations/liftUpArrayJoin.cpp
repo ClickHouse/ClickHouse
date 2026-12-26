@@ -1,12 +1,87 @@
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnArray.h>
+#include <DataTypes/DataTypeArray.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ArrayJoinAction.h>
 
 namespace DB::QueryPlanOptimizations
 {
+
+using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
+
+static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
+{
+    if (step.getElementFilter() || step.getColumns().size() != 1)
+        return false;
+
+    const auto & name = step.getColumns().front();
+    const auto & input = step.getInputHeaders().front()->getByName(name);
+    const auto * constant = input.column ? typeid_cast<const ColumnConst *>(input.column.get()) : nullptr;
+    const auto * array = constant ? typeid_cast<const ColumnArray *>(&constant->getDataColumn()) : nullptr;
+    const bool needs_filter = !array || array->getData().empty();
+    if (needs_filter)
+    {
+        /// Pay for an extra filter only for expensive sorts. A LEFT join keeps
+        /// empty rows, and a constant empty array needs no projection at all.
+        if (constant || step.isLeft() || !isArray(input.type) || dag.hasNonDeterministic())
+            return false;
+        if (std::ranges::none_of(dag.getNodes(), [](const auto & node)
+            { return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "arraySort"; }))
+            return false;
+    }
+
+    if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dagContainsNonDeterministicFunction(dag))
+        return false;
+
+    /// Leave short-circuit dependencies intact when the whole projection can move.
+    const bool mixed = std::ranges::any_of(dag.getNodes(), [&](const auto & node)
+    {
+        return std::ranges::any_of(node.children, [&](const auto * child)
+            { return child->type == ActionsDAG::ActionType::INPUT && child->result_name == name; });
+    });
+    if (!mixed)
+    {
+        for (const auto & node : dag.getNodes())
+            if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != name)
+                split_nodes.insert(&node);
+        filter_empty = needs_filter;
+        return true;
+    }
+
+    /// In a mixed projection only lift eager paths. A joined element may guard
+    /// a throwing sort, and extracting a shared branch can force its evaluation.
+    NodeSet independent;
+    auto is_short_circuit = [](const ActionsDAG::Node * node)
+    {
+        IFunctionBase::ShortCircuitSettings settings;
+        return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->isShortCircuit(settings, node->children.size());
+    };
+    visitNodesPostOrder(dag.getOutputs(), [&](const ActionsDAG::Node * node)
+    {
+        if ((node->type == ActionsDAG::ActionType::INPUT && node->result_name == name)
+            || !std::ranges::all_of(node->children, [&](const auto * child) { return independent.contains(child); }))
+            return;
+
+        independent.insert(node);
+        /// Include scalar consumers like arraySort(...)[1] to avoid replicating the sorted array.
+        if ((node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "arraySort")
+            || std::ranges::any_of(node->children, [&](const auto * child) { return split_nodes.contains(child); }))
+            split_nodes.insert(node);
+    }, is_short_circuit);
+
+    if (split_nodes.empty())
+        return false;
+    filter_empty = needs_filter;
+    return true;
+}
 
 size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
@@ -32,7 +107,15 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     const auto & expression = expression_step ? expression_step->getExpression()
                                               : filter_step->getExpression();
 
-    auto split_actions = expression.splitActionsBeforeArrayJoin(pinned_columns);
+    bool filter_empty = false;
+    auto split_actions = [&]
+    {
+        NodeSet split_nodes;
+        if (!expression_step || !findProjectionToLift(*array_join_step, expression, split_nodes, filter_empty))
+            return expression.splitActionsBeforeArrayJoin(pinned_columns);
+
+        return expression.split(split_nodes, /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
+    }();
 
     /// No actions can be moved before ARRAY JOIN.
     if (split_actions.first.trivial())
@@ -44,6 +127,24 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     node.children.swap(child_node->children);
     child_node->children.emplace_back(&node);
     /// Expression/Filter -> ArrayJoin -> node -> Something
+
+    if (filter_empty)
+    {
+        /// Keep this as a separate step so even throwing lambda bodies see
+        /// only rows that survive the inner ARRAY JOIN.
+        auto & filter = nodes.emplace_back();
+        filter.children.swap(node.children);
+        node.children.emplace_back(&filter);
+        const auto & header = filter.children.front()->step->getOutputHeader();
+        ActionsDAG actions(header->getColumnsWithTypeAndName());
+        String filter_name = "__array_join_not_empty";
+        while (header->has(filter_name))
+            filter_name += '_';
+        const auto & predicate = actions.addFunction(
+            FunctionFactory::instance().get("notEmpty", nullptr), {&actions.findInOutputs(pinned_columns.front())}, filter_name);
+        actions.getOutputs().push_back(&predicate);
+        filter.step = std::make_unique<FilterStep>(header, std::move(actions), filter_name, /*remove_filter_column=*/ true);
+    }
 
     node.step = std::make_unique<ExpressionStep>(node.children.at(0)->step->getOutputHeader(),
                                                  std::move(split_actions.first));
@@ -63,7 +164,7 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 
     new_step->setStepDescription(fmt::format("{} [split]", parent->getStepDescription()), settings.max_step_description_length);
     parent = std::move(new_step);
-    return 3;
+    return filter_empty ? 4 : 3;
 }
 
 }

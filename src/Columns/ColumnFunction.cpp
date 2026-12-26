@@ -1,5 +1,7 @@
 #include <Interpreters/ExpressionActions.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
@@ -11,9 +13,12 @@
 #include <Common/assert_cast.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+
+#include <algorithm>
 
 
 namespace ProfileEvents
@@ -566,6 +571,144 @@ struct ColumnFunction::ReplacedColumns
     UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> columns;
 };
 
+/// Match the direct gather in FunctionArrayElement::executeReplicated. Check every
+/// use of this input: a second consumer (including a nested lambda) may expand it.
+static bool onlyUsedForArrayLookup(
+    const FunctionExpression & expression, size_t position, const ColumnPtr & column, const ColumnsWithTypeAndName & arguments)
+{
+    const auto * array = typeid_cast<const ColumnArray *>(column.get());
+    if (!array || array->getData().lowCardinality() || typeid_cast<const ColumnMap *>(&array->getData()))
+        return false;
+
+    const auto & capture = expression.getCapture();
+    if (position >= capture.captured_names.size() || arguments.size() != 1 || capture.lambda_arguments.size() != 1
+        || !isNativeInteger(arguments.front().type) || !arguments.front().column->isNumeric())
+        return false;
+
+    const auto & dag = expression.getAcionsDAG();
+    auto is_capture = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && node->result_name == capture.captured_names[position];
+    };
+    if (std::ranges::any_of(dag.getOutputs(), is_capture))
+        return false;
+
+    bool found = false;
+    for (const auto & node : dag.getNodes())
+    {
+        /// A short-circuit branch can defer execution and filter its arguments.
+        IFunctionBase::ShortCircuitSettings settings;
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->isShortCircuit(settings, node.children.size()))
+            return false;
+        if (!std::ranges::any_of(node.children, is_capture))
+            continue;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !is_capture(node.children[0])
+            || node.children[1]->type != ActionsDAG::ActionType::INPUT || node.children[1]->result_name != capture.lambda_arguments.front().name)
+            return false;
+        const auto name = node.function_base->getName();
+        if (name != "arrayElement" && name != "arrayElementOrNull")
+            return false;
+        found = true;
+    }
+    return found;
+}
+
+ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
+    OffsetsView offsets, const ColumnsWithTypeAndName & arguments, bool dry_run) const
+{
+    auto evaluate = [dry_run](const ColumnFunction & lambda, OffsetsView batch_offsets, const ColumnsWithTypeAndName & data)
+    {
+        auto replicated = IColumn::mutate(lambda.replicate(batch_offsets));
+        auto & mapped = assert_cast<ColumnFunction &>(*replicated);
+        mapped.appendArguments(data);
+        return mapped.reduce(dry_run);
+    };
+
+    /// A mixed call inside the lambda can materialize even lazy captures. Only
+    /// here do we know the actual fan-out, including generated and nested arrays.
+    if (dry_run || offsets.size() != size() || offsets.empty() || !offsets.back() || captured_columns.empty())
+        return evaluate(*this, offsets, arguments);
+
+    const auto * expression = allow_lazy_replicated_captures ? typeid_cast<const FunctionExpression *>(function.get()) : nullptr;
+    std::vector<const IColumn *> charged;
+    for (size_t i = 0; i < captured_columns.size(); ++i)
+    {
+        const auto & column = captured_columns[i].column;
+        if (column->isConst() || (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, column, arguments)))
+            continue;
+        charged.push_back(column.get());
+    }
+    if (charged.empty())
+        return evaluate(*this, offsets, arguments);
+
+    constexpr size_t budget = 8 * 1024 * 1024;
+    MutableColumnPtr result;
+    Offsets local_offsets;
+    size_t row = 0;
+    size_t begin = 0;
+    size_t width = 0;
+    while (begin < offsets.back())
+    {
+        const size_t first_row = row;
+        size_t rows = 0;
+        size_t end = begin;
+        size_t remaining = budget;
+        while (row < offsets.size())
+        {
+            const size_t count = offsets[row] - end;
+            if (count)
+            {
+                /// A split row retains its width until all its elements are consumed.
+                if (!width)
+                    for (const auto * column : charged)
+                        width += std::min(column->byteSizeAt(row), budget + 1 - width);
+
+                if (width && count > remaining / width)
+                {
+                    /// A single array can span several batches. Only split the
+                    /// element-wise evaluation, never the sort or reduction.
+                    if (end == begin)
+                    {
+                        end += std::max<size_t>(1, budget / width);
+                        ++rows;
+                    }
+                    break;
+                }
+                remaining -= count * width;
+                end = offsets[row];
+            }
+            width = 0;
+            ++row;
+            ++rows;
+        }
+
+        /// Check the lambda body only if we actually need a second batch.
+        /// Preserve a single invocation for functions that can observe batching.
+        if (!begin)
+        {
+            if (end == offsets.back() || !function->isDeterministic() || !function->isDeterministicInScopeOfQuery()
+                || function->isStateful() || function->hasObservableSideEffects())
+                return evaluate(*this, offsets, arguments);
+        }
+
+        local_offsets.resize(rows);
+        for (size_t i = 0; i < rows; ++i)
+            local_offsets[i] = std::min<size_t>(offsets[first_row + i], end) - begin;
+
+        auto captures = cut(first_row, rows);
+        auto data = arguments;
+        for (auto & arg : data)
+            arg.column = arg.column->cut(begin, end - begin);
+
+        auto part = evaluate(assert_cast<const ColumnFunction &>(*captures), local_offsets, data);
+        if (!result)
+            result = part.type->createColumn();
+        result->insertRangeFrom(*part.column->convertToFullColumnIfConst(), 0, end - begin);
+        begin = end;
+    }
+    return {std::move(result), function->getResultType(), {}};
+}
+
 ColumnWithTypeAndName ColumnFunction::reduce(bool dry_run) const
 {
     ReducedColumns reduced;
@@ -601,6 +744,8 @@ ColumnFunction::Replacements ColumnFunction::getReplacements(
                     /*is_function_compiled_=*/ false,
                     /*recursively_convert_result_to_full_column_if_low_cardinality_=*/ false,
                     column_function->allow_lazy_replicated_captures);
+            else if (is_short_circuit)
+                replacement.column = replacement.column->convertToFullColumnIfReplicated();
             res.emplace_back(i, std::move(replacement));
             continue;
         }
@@ -644,12 +789,15 @@ void ColumnFunction::applyReplacements(ColumnsWithTypeAndName & columns, Replace
     }
 }
 
-ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & reduced) const
+ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & reduced, bool keep_replicated) const
 {
     if (const auto * reduced_column = reduced.find(*this))
     {
         chassert(reduced_column->column->size() == elements_size);
-        return *reduced_column;
+        auto result = *reduced_column;
+        if (!keep_replicated)
+            result.column = result.column->convertToFullColumnIfReplicated();
+        return result;
     }
 
     auto args = function->getArgumentTypes().size();
@@ -692,7 +840,7 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
             for (auto & col : columns)
             {
                 if (const ColumnFunction * arg = checkAndGetShortCircuitArgument(col.column))
-                    col = arg->reduceImpl(dry_run, reduced);
+                    col = arg->reduceImpl(dry_run, reduced, /*keep_replicated=*/ true);
             }
         }
     }
@@ -705,11 +853,50 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
     if (is_function_compiled)
         ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
+    /// Sibling lazy arguments can independently filter or compact the same indexes.
+    /// Restore sharing only when the complete row mappings and nested sizes agree.
+    if (is_short_circuit_argument && columns.size() > 1)
+    {
+        const ColumnReplicated * first = nullptr;
+        for (auto & argument : columns)
+        {
+            const auto * replicated = typeid_cast<const ColumnReplicated *>(argument.column.get());
+            if (!replicated)
+                continue;
+            if (!first)
+            {
+                first = replicated;
+                continue;
+            }
+            const auto & indexes = replicated->getIndexesColumn();
+            const auto & common = first->getIndexesColumn();
+            if (indexes != common && replicated->getNestedColumn()->size() == first->getNestedColumn()->size()
+                && indexes->getDataType() == common->getDataType() && indexes->getRawData() == common->getRawData())
+                argument.column = ColumnReplicated::create(replicated->getNestedColumn(), common);
+        }
+    }
+
+    /// Filtering a lazy branch removes indexes, but its nested values may still
+    /// contain invalid arguments from rows skipped by the short-circuit mask.
+    if (is_short_circuit_argument && std::ranges::any_of(columns, [](const auto & arg) { return arg.column->isReplicated(); }))
+    {
+        Columns compact;
+        compact.reserve(columns.size());
+        for (const auto & arg : columns)
+            compact.push_back(arg.column);
+        compactReplicatedColumns(compact);
+        for (size_t i = 0; i < columns.size(); ++i)
+            columns[i].column = std::move(compact[i]);
+    }
+
     res.column = function->execute(columns, res.type, elements_size, dry_run);
-    /// The result can be lazily replicated (ColumnReplicated), e.g. when the lambda just returns a captured column. Materialize it here so
-    /// consumers of reduce don't have to handle ColumnReplicated.
-    res.column = res.column->convertToFullColumnIfReplicated();
-    if (!columnMatchesType(*res.column, *res.type))
+    /// A nested ordinary function can execute on the distinct rows before replication.
+    /// Materialize only for consumers that need a full column, including on cache hits.
+    if (!keep_replicated || recursively_convert_result_to_full_column_if_low_cardinality)
+        res.column = res.column->convertToFullColumnIfReplicated();
+
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(res.column.get());
+    if (!columnMatchesType(replicated ? *replicated->getNestedColumn() : *res.column, *res.type))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Unexpected return type from {}. Expected {}. Got {}",

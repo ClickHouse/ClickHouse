@@ -131,6 +131,21 @@ static T multiplyDecimalValues(T x, T y)
 template<AggregateOperation aggregate_operation>
 struct ArrayAggregateImpl
 {
+    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments)
+    {
+        /// Only the direct native sum. Lambdas can throw and decimal addition can overflow.
+        if constexpr (aggregate_operation == AggregateOperation::sum)
+        {
+            if (arguments.size() == 1)
+            {
+                const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+                if (array_type && isNativeNumber(array_type->getNestedType()))
+                    return false;
+            }
+        }
+        return {};
+    }
+
     /// Authoritative declarative signature — reduces the array (optionally transformed by a
     /// lambda) with the aggregate operation. `min` / `max` preserve the (possibly lambda-mapped)
     /// element type for any orderable type; `average` / `product` always widen to `Float64`

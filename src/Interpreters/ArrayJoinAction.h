@@ -92,5 +92,6 @@ private:
 
     size_t total_rows;
     size_t current_row;
+    size_t element_offset = 0; /// Elements already emitted or rejected in a split row.
 };
 }

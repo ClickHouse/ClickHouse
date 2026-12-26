@@ -640,6 +640,23 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (std::is_same_v<ConcreteAction, HasAction> || std::is_same_v<ConcreteAction, IndexOfAction>)
+        {
+            /// Nonconstant arrays compare native numbers directly. The null map is handled separately.
+            if (arguments.size() == 2 && !arguments[0].is_const)
+            {
+                const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+                if (array_type
+                    && ((isString(array_type->getNestedType()) && isString(arguments[1].type))
+                        || (isNativeNumber(removeNullable(array_type->getNestedType())) && isNativeNumber(arguments[1].type))))
+                    return false;
+            }
+        }
+        return {};
+    }
+
     [[nodiscard]] bool isBooleanValued() const override
     {
         if constexpr (requires { ConcreteAction::is_boolean_valued; })

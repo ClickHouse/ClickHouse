@@ -166,10 +166,20 @@ SETTINGS enable_lazy_columns_replication = {{ i }}, max_threads = 1, enable_para
 DROP TABLE t04628_qbit;
 DROP TABLE t04628_qbit_nullable;
 
-SELECT '-- large array is not materialized per joined row';
+-- Exercise the original multi-window workload under a fixed memory limit.
 {% for i in range(2) -%}
 SELECT sum(length(arraySlice(big, x, 2))) + sum(length(big[x]))
 FROM (SELECT arrayMap(i -> repeat('a', 100) || toString(i + number), range(1000)) AS big, range(50) AS r FROM numbers(100)) ARRAY JOIN r AS x
+SETTINGS enable_lazy_columns_replication = {{ i }}, max_threads = 1, max_block_size = 65536, max_memory_usage = '100Mi'
+FORMAT Null;
+{% endfor %}
+
+-- Keep the eager expansion below the 8 MiB window so both modes process
+-- the same single batch (2 rows x 32 copies x roughly 112 KiB).
+SELECT '-- large array is not materialized per joined row';
+{% for i in range(2) -%}
+SELECT sum(length(arraySlice(big, x, 2))) + sum(length(big[x]))
+FROM (SELECT arrayMap(i -> repeat('a', 100) || toString(i + number), range(1000)) AS big, range(32) AS r FROM numbers(2)) ARRAY JOIN r AS x
 SETTINGS enable_lazy_columns_replication = {{ i }}, max_threads = 1, max_block_size = 65536, log_queries = 1, log_comment = '04628_replicated_{{ ['eager', 'lazy'][i] }}'
 FORMAT Null;
 {% endfor %}

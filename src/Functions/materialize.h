@@ -43,6 +43,14 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
 
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        /// Expanding a native number only copies its value without conversion.
+        if (arguments.size() == 1 && isNativeNumber(arguments[0].type))
+            return false;
+        return {};
+    }
+
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
