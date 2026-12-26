@@ -63,7 +63,8 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
     if (nullable)
     {
         values = nullable->getNestedColumnPtr();
-        own_nulls = nullable->getNullMapData();
+        /// A column without a null map has no NULLs.
+        own_nulls = nullable->tryGetNullMapData();
     }
 
     const size_t rows = values->size();
@@ -121,7 +122,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             }
             if (!nullable)
                 return result;
-            return ColumnNullable::create(std::move(result), nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(std::move(result), nullable->tryGetNullMapColumnPtr());
         }
         case BigQueryField::Type::Record:
         {
@@ -136,10 +137,10 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             if (!nullable)
                 return result;
             if (declared_type->isNullable())
-                return ColumnNullable::create(result, nullable->getNullMapColumnPtr());
+                return ColumnNullable::create(result, nullable->tryGetNullMapColumnPtr());
 
             /// The record is NULLABLE, and the column is declared without `Nullable`: a NULL is a record of defaults.
-            if (memoryIsZero(own_nulls->data(), 0, own_nulls->size()))
+            if (!own_nulls || memoryIsZero(own_nulls->data(), 0, own_nulls->size()))
                 return result;
             auto with_defaults = result->cloneEmpty();
             with_defaults->reserve(rows);
@@ -413,7 +414,7 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
     DataTypePtr base;
     if (field.type == BigQueryField::Type::Geography)
     {
-        base = std::make_shared<DataTypeString>();
+        base = make_intrusive<DataTypeString>();
     }
     else if (field.type == BigQueryField::Type::DateTime)
     {
@@ -432,11 +433,11 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
             elements.push_back(bigQueryArrowReadType(field.children[i], declared_tuple.getElement(i)));
             names.push_back(field.children[i].name);
         }
-        base = std::make_shared<DataTypeTuple>(elements, names);
+        base = make_intrusive<DataTypeTuple>(elements, names);
     }
 
     if (field.repeated)
-        return std::make_shared<DataTypeArray>(base);
+        return make_intrusive<DataTypeArray>(base);
     /// The NULLs are kept, whatever the column is declared as, to tell a row without a value from an empty one.
     if (!field.required)
         return makeNullable(base);

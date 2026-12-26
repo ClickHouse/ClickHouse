@@ -5,6 +5,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -265,6 +266,11 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// In this case we return Nullable of this type (because Dynamic can contain NULLs).
         if (!isDynamic(result_type))
         {
+            /// LowCardinality cannot be inside Nullable, so without this the null-mask would not be applied
+            /// and the rows with NULLs would get default values.
+            nested_result = nested_result->convertToFullColumnIfLowCardinality();
+            nested_result_type = removeLowCardinality(nested_result_type);
+
             /// Expand filtered result. If it's already Nullable, it will be filled with NULLs.
             nested_result = expandColumnByFilter(std::move(nested_result), filter);
             /// If result wasn't Nullable, create null-mask from filter and make it Nullable.
@@ -285,9 +291,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return nested_result;
         }
 
-        /// If the result of nested function is Variant type, we cannot use it as single variant inside Dynamic.
-        /// In this case we cast the result to Dynamic result type.
-        if (isVariant(nested_result_type))
+        /// Cast types that cannot be stored directly as variants inside Dynamic.
+        if (isVariant(nested_result_type) || nested_result_type->isLowCardinalityNullable())
         {
             nested_result = castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
             nested_result_type = result_type;
@@ -307,9 +312,15 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         std::optional<NullMapView> null_map_ptr;
         /// If the result of nested function is Nullable, we create a null-mask and use it during Dynamic column creation,
         /// also the nested column inside Nullable will be filtered by this mask (inside Dynamic we don't store default values in rows with NULLs).
-        if (const auto & column_nullable = typeid_cast<const ColumnNullable *>(variant.get()))
+        const auto * column_nullable = typeid_cast<const ColumnNullable *>(variant.get());
+        if (column_nullable && !column_nullable->hasNullMap())
         {
-            const auto & null_map = column_nullable->getNullMapData();
+            variant = column_nullable->getNestedColumnPtr();
+            variant_type = removeNullable(nested_result_type);
+        }
+        else if (column_nullable)
+        {
+            NullMapView null_map = *column_nullable->tryGetNullMapData();
             /// Create filter for nested column from null-map and calculate result size hint.
             PaddedPODArray<UInt8> nested_filter;
             nested_filter.reserve(null_map.size());
@@ -545,7 +556,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeDryRunImpl(const ColumnsWithT
 
 FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_, size_t dynamic_argument_index_)
-    : function_overload_resolver(function_overload_resolver_), arguments(arguments_), dynamic_argument_index(dynamic_argument_index_)
+    : function_overload_resolver(function_overload_resolver_), arguments(std::move(arguments_)), dynamic_argument_index(dynamic_argument_index_)
 {
     /// For resulting Dynamic type use the maximum max_dynamic_types from all Dynamic arguments.
     size_t result_max_dynamic_type = 0;
@@ -558,7 +569,7 @@ FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
     if (auto type = function_overload_resolver->getReturnTypeForDefaultImplementationForDynamic(arguments))
         return_type = makeNullableSafe(type);
     else
-        return_type = std::make_shared<DataTypeDynamic>(result_max_dynamic_type);
+        return_type = make_intrusive<DataTypeDynamic>(result_max_dynamic_type);
 }
 
 }

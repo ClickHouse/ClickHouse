@@ -59,6 +59,9 @@ public:
     /// The function returns nullptr if there is no filter to apply.
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
 
+    /// Whether a row policy filter of the specified type restricts the rows of some table.
+    bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const;
+
 #if CLICKHOUSE_CLOUD
     std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const;
 #endif
@@ -171,6 +174,10 @@ public:
     /// at all, without disclosing through the error message what it would have seen).
     bool isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view filter) const;
 
+    /// Whether SELECT on the columns of a table of the `system` database is granted other than by `always_accessible_tables`.
+    /// For a table that everyone can read but that shows some rows only to the users granted it.
+    bool isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const;
+
     static AccessRights addImplicitAccessRights(
         const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants = false);
 
@@ -187,6 +194,8 @@ private:
     void findRowPoliciesOfInitialUserImpl(
         std::shared_ptr<const EnabledRowPolicies> & row_policies, std::vector<String> & unknown_current_roles) const TSA_REQUIRES(mutex);
     void calculateAccessRights() const TSA_REQUIRES(mutex);
+    /// Throws if the row policies of the initial user of a distributed query are not known on this node.
+    void checkRowPoliciesAreKnown() const TSA_REQUIRES(mutex);
 
     template <bool throw_if_denied, bool grant_option, bool wildcard>
     bool checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags) const;
@@ -291,6 +300,7 @@ public:
     /// Returns the row policy filter for a specified table.
     /// The function returns nullptr if there is no filter to apply.
     ALWAYS_INLINE RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const { return access->getRowPolicyFilter(database, table_name, filter_type); }
+    ALWAYS_INLINE bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const { return access->hasRestrictingRowPolicyFilter(filter_type); }
 
 #if CLICKHOUSE_CLOUD
     ALWAYS_INLINE std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const { return access->getEnabledMaskingPolicies(); }
@@ -318,6 +328,10 @@ public:
     ALWAYS_INLINE void checkAccess(const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { access->checkAccess(context, flags, database, table, columns); }
     ALWAYS_INLINE void checkAccess(const AccessRightsElement & element) const { access->checkAccess(context, element); }
     ALWAYS_INLINE void checkAccess(const AccessRightsElements & elements) const { access->checkAccess(context, elements); }
+
+    /// Throws the `SELECT` denial unless there is a grant on the table or on one of its columns (any of them implies `SHOW TABLES`).
+    /// Needs no table structure, so it can run before the table is resolved. Adds nothing to `used_privileges`.
+    void checkAnyAccessToTable(std::string_view database, std::string_view table) const;
 
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags) const { access->checkGrantOption(context, flags); }
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags, std::string_view database) const { access->checkGrantOption(context, flags, database); }
@@ -379,6 +393,7 @@ public:
 
     /// Checks access of grants with parameter where a filter can be applied, without throwing.
     ALWAYS_INLINE bool isGrantedWithFilter(const AccessFlags & flags, std::string_view parameter, std::string_view filter) const { return access->isGrantedWithFilter(context, flags, parameter, filter); }
+    ALWAYS_INLINE bool isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const { return access->isSelectGrantedWithoutPublicSystemTables(table, columns); }
 
 private:
     ContextAccessPtr access;
