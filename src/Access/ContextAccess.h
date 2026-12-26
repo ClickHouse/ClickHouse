@@ -59,6 +59,11 @@ public:
     /// The function returns nullptr if there is no filter to apply.
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
 
+    /// Returns whether a row policy can have an effect on reading a specified table:
+    /// whether `getRowPolicyFilter` returns a filter or throws an exception for it.
+    /// Unlike `getRowPolicyFilter`, it only looks: it does not throw if the policies deny the access.
+    bool mayHaveRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
+
     /// Whether a row policy filter of the specified type restricts the rows of some table.
     bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const;
 
@@ -301,6 +306,9 @@ public:
     /// The function returns nullptr if there is no filter to apply.
     ALWAYS_INLINE RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const { return access->getRowPolicyFilter(database, table_name, filter_type); }
     ALWAYS_INLINE bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const { return access->hasRestrictingRowPolicyFilter(filter_type); }
+
+    /// Returns whether a row policy can have an effect on reading a specified table. It does not throw if the policies deny the access.
+    ALWAYS_INLINE bool mayHaveRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const { return access->mayHaveRowPolicyFilter(database, table_name, filter_type); }
 
 #if CLICKHOUSE_CLOUD
     ALWAYS_INLINE std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const { return access->getEnabledMaskingPolicies(); }
