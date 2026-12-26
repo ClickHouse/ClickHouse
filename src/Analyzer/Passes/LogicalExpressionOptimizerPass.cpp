@@ -3436,6 +3436,15 @@ private:
                 continue;
             }
 
+            /// A tuple comparison is NULL where a `Nullable` element is NULL, while `in` and `nullIn` give 0 there,
+            /// so `NOT` makes them differ.
+            if (const auto nested_type = removeNullable(expression.node->getResultType());
+                isTuple(nested_type) && anyInTypeTree(*nested_type, [](const IDataType & type) { return type.isNullable(); }))
+            {
+                std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
+                continue;
+            }
+
             /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
             const auto in_function_name
                 = getInFunctionNameForPassCreatedNode("in", expression.node->getResultType(), getContext());
