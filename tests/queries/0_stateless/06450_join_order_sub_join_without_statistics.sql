@@ -112,7 +112,8 @@ FROM t_g AS g
 INNER JOIN (SELECT t.c1 AS c1, any(v.c13) AS a6, max(t.c12) AS a7 FROM t_p1 AS t INNER JOIN t_p2 AS v ON v.c1 = t.c1 GROUP BY t.c1) AS p ON p.c1 = g.c1
 INNER JOIN (SELECT c2, c6, c7, c8, c9, c10 FROM t_w WHERE c2 IN (SELECT toInt32(c2) FROM t_g)) AS w ON w.c2 = toInt32(g.c2) AND (w.c7 = g.c4 OR w.c7 = g.c5) AND w.c6 <= p.a7 AND w.c6 + 6 >= p.a6
 INNER JOIN (SELECT c2, c3, c6, c11, c9, c10 FROM t_s WHERE c2 IN (SELECT toInt32(c2) FROM t_g)) AS s ON s.c2 = w.c2 AND s.c6 = w.c6 AND s.c9 = w.c9 AND s.c10 = w.c10
-INNER JOIN t_x AS x ON x.c1 = g.c1 AND x.c2 = g.c2 AND x.c3 = toInt64(s.c3);
+INNER JOIN t_x AS x ON x.c1 = g.c1 AND x.c2 = g.c2 AND x.c3 = toInt64(s.c3)
+WHERE g.c2 < 100 AND w.c2 < 100 AND s.c2 < 100 AND x.c2 < 100; -- on all the rows it is too slow for CI
 SELECT count(), sum(cityHash64(a.v, b.v, c.v)) FROM (
 SELECT a.v, b.v, c.v
     FROM t_m AS a
