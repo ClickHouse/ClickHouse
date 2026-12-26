@@ -4,8 +4,8 @@
 #include <cstring>
 
 #include <snappy.h>
-#include <crc32c/crc32c.h>
 
+#include <IO/Deflate/Checksums.h>
 #include <IO/SnappyFramedReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Common/Exception.h>
@@ -39,7 +39,7 @@ constexpr size_t MAX_UNCOMPRESSED_CHUNK_SIZE = 65536;
 /// Compute masked CRC-32C as defined by snappy framing format.
 uint32_t maskedCrc32c(const char * data, size_t size)
 {
-    uint32_t crc = crc32c::Crc32c(data, size);
+    uint32_t crc = Deflate::crc32c(0, data, size);
     return common::addIgnoreOverflow(std::rotr(crc, 15), 0xa282ead8u);
 }
 
