@@ -1,0 +1,23 @@
+query of the projection
+0	0	1	10
+1	0	2	50
+only the condition which is true
+3
+60
+functions without the combinator
+0	1	10
+1	2	50
+1	1
+condition which is false
+0	3
+nullable argument
+2	4
+0	1	1
+1	1	3
+turned off
+nullable when written
+3	60
+3	60
+1	2
+3	60
+1	1
