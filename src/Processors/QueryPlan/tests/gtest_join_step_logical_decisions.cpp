@@ -46,14 +46,16 @@ std::unique_ptr<JoinStepLogical> makeStep(const JoinSettings & join_settings)
 {
     auto left_header = makeHeader("l");
     auto right_header = makeHeader("r");
+    auto expression_actions = makeExpressionActions(*left_header, *right_header);
+    auto actions_after_join = expression_actions.getActionsDAG()->getOutputs();
     QueryPlanSerializationSettings settings;
 
     return std::make_unique<JoinStepLogical>(
         left_header,
         right_header,
         JoinOperator{},
-        makeExpressionActions(*left_header, *right_header),
-        ActionsDAG::NodeRawConstPtrs{},
+        std::move(expression_actions),
+        std::move(actions_after_join),
         join_settings,
         SortingStep::Settings(settings));
 }

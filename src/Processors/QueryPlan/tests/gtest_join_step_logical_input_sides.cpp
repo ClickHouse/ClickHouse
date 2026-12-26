@@ -52,10 +52,11 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
     dag.addInput(right_name, type);
     dag.getOutputs().push_back(&dag.addInput(left_name, type));
     JoinExpressionActions actions(*left_header, *right_header, std::move(dag), {JoinTableSide::Right, JoinTableSide::Left});
+    auto actions_after_join = actions.getActionsDAG()->getOutputs();
 
     QueryPlanSerializationSettings plan_settings;
     return std::make_unique<JoinStepLogical>(
-        left_header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+        left_header, right_header, JoinOperator{}, std::move(actions), std::move(actions_after_join),
         JoinSettings(plan_settings, current_version), SortingStep::Settings(plan_settings));
 }
 
