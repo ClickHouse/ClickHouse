@@ -1,0 +1,67 @@
+-- Tags: shard
+-- A shard gets a one-condition `multiIf` as `if` and folds it when the condition is a constant, so the initiator has to fold it too.
+
+SET optimize_multiif_to_if = 1;
+
+SELECT '-- empty set';
+{% for source in ["numbers(5, 1)", "remote('127.0.0.2', numbers(5, 1))"] -%}
+SELECT number, number IN (SELECT a FROM (SELECT multiIf(1, 5, number) AS a, count() AS b FROM numbers(0) GROUP BY a) WHERE b >= 0)
+FROM {{ source }} SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT number, number IN (SELECT a FROM (SELECT multiIf(1, 5, number) AS a, count() AS b FROM numbers(0) GROUP BY GROUPING SETS ((a), ()) HAVING count() >= 0))
+FROM {{ source }} SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+{% endfor -%}
+
+{% for empty_result in [0, 1] -%}
+SELECT '-- multiIf and if, empty_result_for_aggregation_by_constant_keys_on_empty_set = {{ empty_result }}';
+SET empty_result_for_aggregation_by_constant_keys_on_empty_set = {{ empty_result }};
+{% for function in ["multiIf", "if"] -%}
+SELECT '{{ function }}', {{ function }}(1, 5, number) AS a, count() FROM numbers(0) GROUP BY a;
+SELECT '{{ function }}', {{ function }}(1, 5, number) AS a, count() AS b FROM numbers(0) GROUP BY GROUPING SETS ((a), ()) HAVING count() >= 0;
+{% endfor -%}
+{% endfor -%}
+
+DROP TABLE IF EXISTS t_two_columns;
+CREATE TABLE t_two_columns (a UInt8, c Int32) ENGINE = Memory;
+INSERT INTO t_two_columns VALUES (0, 1), (0, 2), (1, 3);
+
+{% for prefer_localhost_replica in [0, 1] -%}
+SELECT '-- two shards, prefer_localhost_replica = {{ prefer_localhost_replica }}';
+SET prefer_localhost_replica = {{ prefer_localhost_replica }};
+SELECT DISTINCT multiIf(1, 5, c) FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns);
+SELECT multiIf(0 > 1, c, 5) AS k FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k;
+SELECT multiIf(1, 5, c) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k;
+SELECT a, multiIf(1, 5, c) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY a, k ORDER BY a;
+SELECT a, multiIf(1, 5, c) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY ROLLUP(a, k) ORDER BY ALL;
+SELECT multiIf(1, 5, c) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k WITH TOTALS;
+SELECT a FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) ORDER BY multiIf(1, 5, c), a;
+SELECT multiIf(1, 5, c) AS k FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) LIMIT 1 BY k;
+SELECT DISTINCT count() OVER (PARTITION BY multiIf(1, 5, c)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns);
+SELECT NOT multiIf(1, 5::Int32, c) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k;
+SELECT toString(multiIf(1, 5, c)) AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k;
+SELECT max(multiIf(1, 5, c)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns);
+SELECT CASE WHEN 1 THEN 5 ELSE c END AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_two_columns) GROUP BY k;
+{% endfor -%}
+
+DROP TABLE t_two_columns;
+
+SELECT '-- stored definitions are not folded';
+DROP TABLE IF EXISTS t_stored_multiif;
+CREATE TABLE t_stored_multiif
+(
+    b Int32,
+    c Int64 DEFAULT multiIf(1, 5, b),
+    INDEX i multiIf(1, 5, b) TYPE minmax,
+    PROJECTION p (SELECT multiIf(1, 5, b) AS x, count() GROUP BY x)
+)
+ENGINE = MergeTree PARTITION BY multiIf(1, 5, b) ORDER BY (b, multiIf(1, 5, b));
+INSERT INTO t_stored_multiif (b) VALUES (1), (2);
+DETACH TABLE t_stored_multiif;
+ATTACH TABLE t_stored_multiif;
+SELECT b, c, _partition_value FROM t_stored_multiif WHERE multiIf(1, 5, b) = 5 ORDER BY b;
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_stored_multiif';
+DROP TABLE t_stored_multiif;
+
+DROP TABLE IF EXISTS t_default_multiif;
+CREATE TABLE t_default_multiif (a Int32, b Int32, c Int64 DEFAULT multiIf(1, 5, b)) ENGINE = MergeTree ORDER BY a;
+ALTER TABLE t_default_multiif DROP COLUMN b; -- { serverError ILLEGAL_COLUMN }
+DROP TABLE t_default_multiif;

@@ -1,4 +1,5 @@
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/Passes/MultiIfToIfPass.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
@@ -3781,6 +3782,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             else
             {
                 column = function_base->getConstantResultForNonConstArguments(argument_columns, result_type);
+
+                /// A shard gets the `if` that `MultiIfToIfPass` makes from this `multiIf`, and folds it: fold it here in the same way.
+                if (!column && argument_columns.size() == 3 && argument_columns[0].column && function_base->getName() == "multiIf")
+                {
+                    if (auto if_function = tryGetIfForMultiIf(argument_columns, result_type, scope.context->getSettingsRef()))
+                        column = if_function->getConstantResultForNonConstArguments(argument_columns, result_type);
+                }
             }
 
             if (column && !columnMatchesType(*column, *result_type))

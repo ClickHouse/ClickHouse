@@ -1,9 +1,19 @@
 #pragma once
 
 #include <Analyzer/IQueryTreePass.h>
+#include <Core/ColumnsWithTypeAndName.h>
 
 namespace DB
 {
+
+struct Settings;
+
+class IFunctionBase;
+using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
+
+/// The `if` that `MultiIfToIfPass` puts in place of a `multiIf` with these arguments and result type,
+/// or nullptr if the pass keeps the `multiIf`.
+FunctionBasePtr tryGetIfForMultiIf(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const Settings & settings);
 
 /** Convert `multiIf` with single condition into `if`.
   *

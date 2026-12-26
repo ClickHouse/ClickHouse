@@ -2702,6 +2702,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
+                        /// Do not fold a `multiIf`: `MaterializedColumnDependencies` needs every column that a `MATERIALIZED` expression names.
+                        execution_context->setSetting("optimize_multiif_to_if", false);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)

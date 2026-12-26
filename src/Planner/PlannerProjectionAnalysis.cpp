@@ -275,6 +275,8 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     auto query_context = Context::createCopy(context);
     query_context->setSetting("enable_positional_arguments", false);
     query_context->setSetting("rewrite_in_to_join", false);
+    /// a constant condition of `multiIf` must not turn a stored key into a constant
+    query_context->setSetting("optimize_multiif_to_if", false);
     query_context->setSetting("optimize_redundant_distinct_in_aggregate_functions", false);
     /// The parts store the states of the aggregate functions as they are written in the stored query, so the meaning of
     /// a function must not depend on the settings of an insert, a merge or a query: a state passed to a function of the
