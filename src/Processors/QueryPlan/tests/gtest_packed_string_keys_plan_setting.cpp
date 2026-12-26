@@ -18,6 +18,7 @@ namespace
 {
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+constexpr UInt64 pre_hash_version_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION - 1;
 
 Aggregator::Params makeParams(const Names & keys, bool enable_packed_string_keys, size_t group_by_two_level_threshold = 100000)
 {
@@ -108,17 +109,25 @@ TEST(PackedStringKeysPlanSetting, NotEmittedByDefault)
     EXPECT_FALSE(mergingAggregatedStepCarriesSetting(string_key, {"k"}, true, current_version));
 }
 
-TEST(PackedStringKeysPlanSetting, AlwaysEmittedWhenDisabledTowardsCurrentPeers)
+TEST(PackedStringKeysPlanSetting, AlwaysEmittedWhenDisabledTowardsPeersBelowTheHashVersion)
 {
     const Block string_key = headerWithKey(DB::make_intrusive<DataTypeString>());
 
-    /// A peer at the current version knows the name, so the value is written whenever the legacy method is
+    /// A supported peer below the hash version knows the name, so the value is written whenever the legacy method is
     /// requested - even for plans where it changes nothing - and the setting always takes effect remotely.
-    EXPECT_TRUE(aggregatingStepCarriesSetting(string_key, {"k"}, false, current_version));
-    EXPECT_TRUE(mergingAggregatedStepCarriesSetting(string_key, {"k"}, false, current_version));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(string_key, {"k"}, false, pre_hash_version_version));
+    EXPECT_TRUE(mergingAggregatedStepCarriesSetting(string_key, {"k"}, false, pre_hash_version_version));
 
     /// In particular with both two-level thresholds at `0`, where the setting cannot change anything.
-    EXPECT_TRUE(aggregatingStepCarriesSetting(string_key, {"k"}, false, current_version, /*group_by_two_level_threshold=*/0));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(string_key, {"k"}, false, pre_hash_version_version, /*group_by_two_level_threshold=*/0));
     EXPECT_TRUE(aggregatingStepCarriesSetting(
-        headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"k"}, false, current_version));
+        headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"k"}, false, pre_hash_version_version));
+}
+
+TEST(PackedStringKeysPlanSetting, NotEmittedTowardsCurrentPeers)
+{
+    /// The bytes of the steps carry the choice (see `serializeAggregationMethods`).
+    const Block string_key = headerWithKey(DB::make_intrusive<DataTypeString>());
+    EXPECT_FALSE(aggregatingStepCarriesSetting(string_key, {"k"}, false, current_version));
+    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(string_key, {"k"}, false, current_version));
 }
