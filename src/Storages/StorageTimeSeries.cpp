@@ -143,8 +143,7 @@ namespace
                 "Setting '{}' of storage {} cannot be changed after the table is created", setting_name, storage_name);
     }
 
-    /// Finds a column of `identifying_columns` whose stored values are changed by a mutation of `changed_columns`,
-    /// directly or because a mutation recalculates the MATERIALIZED columns which read a changed column.
+    /// A mutation also recalculates the MATERIALIZED columns which read a changed column.
     std::optional<String> findChangedIdentifyingColumn(
         const NameSet & identifying_columns, const NameSet & changed_columns, const MaterializedColumnDependencies & dependencies)
     {

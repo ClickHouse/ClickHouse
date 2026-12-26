@@ -88,13 +88,12 @@ public:
     /// a `TimeSeries` table, its target, or a table behind that target.
     static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
 
-    /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER changes or removes the `DEFAULT` of its
-    /// column `id`, or clears, drops, renames, recalculates or changes the type of a column which identifies a time series:
-    /// the stored identifiers were calculated with that expression from these columns.
+    /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER would change how identifiers are calculated
+    /// (the `DEFAULT` of `id`) or the columns which identify a time series.
     static void checkAlterOfInnerTableIsPossible(
         const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
 
-    /// The same for mutations: throws if they update, materialize or recalculate a column which identifies a time series.
+    /// The same for mutations.
     static void checkMutationOfInnerTableIsPossible(
         const StoragePtr & table, const MutationCommands & commands, const ContextPtr & local_context);
 
@@ -182,8 +181,7 @@ private:
     void registerInnerTargets();
     void unregisterInnerTargets();
 
-    /// The columns which identify a time series in the inner tags table of a `TimeSeries` table of this server, whatever the name of
-    /// the inner table is now. Returns nullopt if the table isn't such an inner table.
+    /// Returns nullopt if the table isn't the inner tags table of a `TimeSeries` table of this server. The inner table can be renamed.
     static std::optional<NameSet> tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context);
     NameSet getIdentifyingColumnsOfTagsTable() const;
 
