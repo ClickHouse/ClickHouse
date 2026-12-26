@@ -83,7 +83,7 @@ function exception_code()
 }
 
 # The holders run until they are killed: one holds the only query slot of `wl`, the other the whole memory of `wl_memory`.
-$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}'" > /dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', priority = 2" > /dev/null 2>&1 &
 $CLICKHOUSE_CLIENT --query_id "${prefix}_memory_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl_memory}', reserve_memory = '10Mi'" > /dev/null 2>&1 &
 wait_for_state "${prefix}_slot_holder" Admitted
 wait_for_state "${prefix}_memory_holder" Admitted
@@ -141,6 +141,22 @@ wait_for_state "${prefix}_not_counted" WaitingForQuerySlot
 # Running now: the two holders. The query below is the third one, so it passes a limit of 3.
 $CLICKHOUSE_CLIENT -q "SELECT 'passed' SETTINGS max_concurrent_queries_for_all_users = 3"
 $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '${prefix}_not_counted' SYNC FORMAT Null"
+wait "$waiter_pid"
+
+echo "--- a waiting query does not preempt running queries of a lower priority"
+start_query priority.out "${prefix}_priority" "SELECT 1 SETTINGS workload = '${wl}', priority = 1"
+waiter_pid=$!
+wait_for_state "${prefix}_priority" WaitingForQuerySlot
+# A running query checks for queries of a higher priority when it reports progress: wait until the holder has done it
+rows_before=$($CLICKHOUSE_CLIENT -q "SELECT read_rows FROM system.processes WHERE query_id = '${prefix}_slot_holder'")
+for _ in {1..600}
+do
+    rows=$($CLICKHOUSE_CLIENT -q "SELECT read_rows FROM system.processes WHERE query_id = '${prefix}_slot_holder'")
+    [[ "$rows" -gt "$rows_before" ]] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "SELECT read_rows > ${rows_before}, ProfileEvents['QueryPreempted'] FROM system.processes WHERE query_id = '${prefix}_slot_holder'"
+$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '${prefix}_priority' SYNC FORMAT Null"
 wait "$waiter_pid"
 
 echo "--- client cancel over TCP"

@@ -357,11 +357,9 @@ ProcessList::EntryPtr ProcessList::insert(
             normalized_query_hash,
             client_info,
             user_id,
-            priorities.insert(
-                settings[Setting::priority],
-                saturatedMilliseconds(settings[Setting::low_priority_query_wait_time_ms].totalMilliseconds())),
-            nullptr,
-            nullptr,
+            /*priority_handle_=*/ nullptr,
+            /*query_slot_=*/ nullptr,
+            /*memory_reservation_=*/ nullptr,
             std::move(thread_group),
             query_kind,
             settings,
@@ -476,6 +474,11 @@ ProcessList::EntryPtr ProcessList::insert(
                 user_process_list.non_internal_queries,
                 settings[Setting::max_concurrent_queries_for_user].toString());
 
+        /// Not at registration: a waiting query would pause the running queries of a lower priority, which it may be waiting for.
+        query->priority_handle = priorities.insert(
+            settings[Setting::priority],
+            saturatedMilliseconds(settings[Setting::low_priority_query_wait_time_ms].totalMilliseconds()));
+
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
         {
@@ -570,8 +573,9 @@ void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, co
         clock_gettime_ns(CLOCK_MONOTONIC) - query.admission_wait_start_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
     query.admission_state.store(AdmissionState::Admitted, std::memory_order_relaxed);
 
-    /// Cancelled when the wait was already over: do not count the query only to cancel it afterwards.
+    /// Cancelled at the moment of admission. A `Cancel` packet is reported only once, so it must not be lost here.
     query.throwIfKilled();
+    query.admission_cancellation.throwIfCancelled();
 }
 
 ProcessListEntry::~ProcessListEntry()

@@ -63,7 +63,7 @@ QuerySlot::QuerySlot(
     {
         // A failed allocation is already removed by the scheduler, so it is safe to throw from the constructor.
         if (result == AdmissionCancellation::WaitResult::Cancelled)
-            std::rethrow_exception(copyMutableException(cancellation->getReason()));
+            cancellation->throwIfCancelled();
         if (result == AdmissionCancellation::WaitResult::TimedOut)
             throw Exception(ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT,
                 "Timed out waiting to acquire a query slot for workload scheduling (exceeded workload_admission_timeout_ms)");

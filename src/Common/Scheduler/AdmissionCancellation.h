@@ -9,6 +9,7 @@
 
 #include <base/defines.h>
 #include <base/scope_guard.h>
+#include <Common/Exception.h>
 #include <boost/core/noncopyable.hpp>
 
 
@@ -18,7 +19,7 @@ namespace DB
 /// Lets a query's workload admission wait (`QuerySlot`, `MemoryReservation`) be stopped before it is admitted:
 /// by `KILL QUERY` or server shutdown from another thread (`cancel`), or by a check of the client connection that the
 /// waiting thread runs periodically (`setPeriodicCheck`). A query owns one object and passes it to every allocation it
-/// waits for. A stopped wait cancels its pending allocation the same way as on timeout and throws `getReason`.
+/// waits for. A stopped wait cancels its pending allocation the same way as on timeout and throws the reason.
 ///
 /// `cancel` sets the flag and then notifies under the waiter's mutex, so a wait that has checked the flag cannot
 /// miss the notification. Lock order: `AdmissionCancellation::mutex` -> the waiter's mutex.
@@ -48,11 +49,18 @@ public:
 
     bool isCancelled() const { return cancelled.load(std::memory_order_acquire); }
 
-    /// Valid after `isCancelled` returned true.
-    std::exception_ptr getReason() const
+    /// Throws the reason if cancelled.
+    void throwIfCancelled() const
     {
-        std::lock_guard lock(mutex);
-        return cancel_reason;
+        if (!isCancelled())
+            return;
+        std::exception_ptr reason;
+        {
+            std::lock_guard lock(mutex);
+            reason = cancel_reason;
+        }
+        /// A private copy: `catch (Exception &)` handlers up the stack decorate what they catch.
+        std::rethrow_exception(copyMutableException(reason));
     }
 
     /// `check` is run by the waiting thread every `period`, without any lock held. An exception it throws cancels

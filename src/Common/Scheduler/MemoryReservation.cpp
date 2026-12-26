@@ -93,7 +93,7 @@ MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, Reso
             // the failure.
             detachFromQueue();
             if (result == AdmissionCancellation::WaitResult::Cancelled)
-                std::rethrow_exception(copyMutableException(cancellation->getReason()));
+                cancellation->throwIfCancelled();
             std::unique_lock lock(mutex);
             // A timeout takes precedence over the generic failure. Cancelling a still-pending
             // reservation in `detachFromQueue` routes through `AllocationQueue::processActivation`,
