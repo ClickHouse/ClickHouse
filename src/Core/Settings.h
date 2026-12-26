@@ -218,7 +218,7 @@ struct Settings
     static void insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column);
 
     void write(WriteBuffer & out) const;
-    void read(ReadBuffer & in, bool skip_invalid_values = false);
+    size_t read(ReadBuffer & in, bool skip_invalid_values = false, Strings * unknown_names = nullptr);
     /// Equivalent to Settings().write(out) but faster.
     static void writeEmpty(WriteBuffer & out);
 

@@ -133,8 +133,6 @@ void BaseSettingsHelpers::warningSettingNotFound(std::string_view name)
 
     if (!unknown_settings_warning_logged)
     {
-        static size_t MAX_UNKNOWN_SETTINGS_FOR_LOGGING = 3;
-
         if (unknown_settings.size() > MAX_UNKNOWN_SETTINGS_FOR_LOGGING)
         {
             Strings first_few(unknown_settings.begin(), unknown_settings.begin() + MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
