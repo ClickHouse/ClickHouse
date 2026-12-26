@@ -1,3 +1,5 @@
+#if !defined(OS_WINDOWS)
+
 #include <Processors/Sources/ShellCommandSharedMemorySource.h>
 
 #include <climits>
@@ -2331,3 +2333,5 @@ Pipe createShellCommandSharedMemoryPipe(
 }
 
 }
+
+#endif

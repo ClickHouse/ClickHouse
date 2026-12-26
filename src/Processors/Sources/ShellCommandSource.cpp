@@ -1,13 +1,47 @@
+#include <Processors/Sources/ShellCommandSource.h>
+
+#include <Common/Exception.h>
+#include <Poco/Util/AbstractConfiguration.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int UNSUPPORTED_METHOD;
+}
+
+std::optional<std::string_view> findSharedMemoryConfigurationKey(
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, bool except_the_switch)
+{
+    for (const auto & shared_memory_key : SHARED_MEMORY_CONFIGURATION_KEYS)
+    {
+        if (except_the_switch && shared_memory_key == SHARED_MEMORY_CONFIGURATION_KEYS.front())
+            continue;
+        if (config.has(config_prefix + "." + std::string(shared_memory_key)))
+            return shared_memory_key;
+    }
+    return std::nullopt;
+}
+
+void checkSharedMemoryIsNotConfigured(
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const std::string & surface)
+{
+    if (const auto shared_memory_key = findSharedMemoryConfigurationKey(config, config_prefix, /*except_the_switch=*/ false))
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "{}: `{}` is not supported here - the shared-memory transport is available for executable "
+            "user defined functions only",
+            surface, *shared_memory_key);
+}
+
+}
+
 /// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
 /// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
 /// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
 /// can reach this. The two out-of-line members are defined so that the executable table function
 /// and dictionaries, which do get built, still link.
 #if defined(OS_WINDOWS)
-
-#include <Processors/Sources/ShellCommandSource.h>
-
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -38,8 +72,6 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
 #else
 
-#include <Processors/Sources/ShellCommandSource.h>
-
 #include <Processors/Sources/ShellCommandHolder.h>
 #include <Processors/Sources/ShellCommandSourceHelpers.h>
 #include <Processors/Sources/TimeoutPipeBuffers.h>
@@ -49,7 +81,6 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <poll.h>
 
 #include <Common/CurrentThread.h>
-#include <Common/Exception.h>
 #include <Common/Stopwatch.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -71,7 +102,6 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <Processors/ISimpleTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <Core/Block.h>
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Core/Field.h>
 
 #include <atomic>
@@ -88,7 +118,6 @@ namespace ErrorCodes
 {
     extern const int TIMEOUT_EXCEEDED;
     extern const int UDF_EXECUTION_FAILED;
-    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace
@@ -923,29 +952,6 @@ namespace
     private:
         WriteBuffer & buffer;
     };
-}
-
-std::optional<std::string_view> findSharedMemoryConfigurationKey(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, bool except_the_switch)
-{
-    for (const auto & shared_memory_key : SHARED_MEMORY_CONFIGURATION_KEYS)
-    {
-        if (except_the_switch && shared_memory_key == SHARED_MEMORY_CONFIGURATION_KEYS.front())
-            continue;
-        if (config.has(config_prefix + "." + std::string(shared_memory_key)))
-            return shared_memory_key;
-    }
-    return std::nullopt;
-}
-
-void checkSharedMemoryIsNotConfigured(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const std::string & surface)
-{
-    if (const auto shared_memory_key = findSharedMemoryConfigurationKey(config, config_prefix, /*except_the_switch=*/ false))
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "{}: `{}` is not supported here - the shared-memory transport is available for executable "
-            "user defined functions only",
-            surface, *shared_memory_key);
 }
 
 ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)

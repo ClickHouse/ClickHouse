@@ -1,7 +1,9 @@
 #include <Common/logger_useful.h>
-#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/ShellCommandsHolder.h>
+
+#if !defined(OS_WINDOWS)
+#include <Common/ErrnoException.h>
 #include <Common/UDFProcessRegistry.h>
 #include <Common/setThreadName.h>
 
@@ -12,43 +14,17 @@
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <utility>
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int CANNOT_POLL;
-}
-
-namespace
-{
-
-void closePidFd(int pidfd)
-{
-    if (pidfd < 0)
-        return;
-    [[maybe_unused]] int err = ::close(pidfd);
-    chassert(!err || errno == EINTR);
-}
-
-}
-
 ShellCommandsHolder & ShellCommandsHolder::instance()
 {
     static ShellCommandsHolder instance;
     return instance;
-}
-
-ShellCommandsHolder::ShellCommandsHolder()
-{
-    /// The reaper removes the children it reaps from `UDFProcessRegistry`, and runs until this
-    /// holder's destructor stops it. Both are function-local statics, destroyed in the reverse order
-    /// of their construction: the registry is created here, before this holder is complete, so that
-    /// it is destroyed after it, whichever of the two the process asked for first.
-    UDFProcessRegistry::instance();
 }
 
 /// A command taken out of `shell_commands` - or one that was never put there - is destroyed only
@@ -105,6 +81,35 @@ void ShellCommandsHolder::addCommand(std::unique_ptr<ShellCommand> command)
 
     iterator->second->setDoNotTerminate();
     discarded = std::exchange(iterator->second, std::move(command));
+}
+
+#if !defined(OS_WINDOWS)
+
+namespace ErrorCodes
+{
+    extern const int CANNOT_POLL;
+}
+
+namespace
+{
+
+void closePidFd(int pidfd)
+{
+    if (pidfd < 0)
+        return;
+    [[maybe_unused]] int err = ::close(pidfd);
+    chassert(!err || errno == EINTR);
+}
+
+}
+
+ShellCommandsHolder::ShellCommandsHolder()
+{
+    /// The reaper removes the children it reaps from `UDFProcessRegistry`, and runs until this
+    /// holder's destructor stops it. Both are function-local statics, destroyed in the reverse order
+    /// of their construction: the registry is created here, before this holder is complete, so that
+    /// it is destroyed after it, whichever of the two the process asked for first.
+    UDFProcessRegistry::instance();
 }
 
 void ShellCommandsHolder::addSignalledChild(pid_t pid, std::optional<UInt64> udf_registry_generation)
@@ -366,4 +371,7 @@ void ShellCommandsHolder::runReaper()
         }
     }
 }
+
+#endif
+
 }

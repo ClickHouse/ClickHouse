@@ -25,6 +25,7 @@ public:
     void removeCommand(pid_t pid);
     void addCommand(std::unique_ptr<ShellCommand> command);
 
+#if !defined(OS_WINDOWS)
     /// A child that `ShellCommand` signalled to terminate, or killed and could not reap, and that
     /// nobody waits for any more: reaped as soon as it exits, by a thread of this holder, so that it
     /// does not stay a zombie for as long as the process runs - and without whoever signalled it
@@ -35,8 +36,15 @@ public:
 
     ShellCommandsHolder();
     ~ShellCommandsHolder();
+#endif
 
 private:
+    using ShellCommands = std::unordered_map<pid_t, std::unique_ptr<ShellCommand>>;
+
+    std::mutex mutex;
+    ShellCommands shell_commands TSA_GUARDED_BY(mutex);
+
+#if !defined(OS_WINDOWS)
     struct SignalledChild
     {
         std::optional<UInt64> udf_registry_generation;
@@ -64,10 +72,6 @@ private:
     /// wake-up, which is all this is, so a write that does not fit is not an error.
     void wakeReaper() noexcept;
 
-    using ShellCommands = std::unordered_map<pid_t, std::unique_ptr<ShellCommand>>;
-
-    std::mutex mutex;
-    ShellCommands shell_commands TSA_GUARDED_BY(mutex);
     /// The children `addSignalledChild` took over, with their `UDFProcessRegistry` generations.
     SignalledChildren signalled_children TSA_GUARDED_BY(mutex);
     /// The `pidfd`s of entries replaced while the reaper may be polling them: closed by the reaper
@@ -78,6 +82,7 @@ private:
     /// without the lock.
     LazyPipeFDs reaper_wakeup;
     bool reaper_shutdown TSA_GUARDED_BY(mutex) = false;
+#endif
 
     LoggerPtr log = getLogger("ShellCommandsHolder");
 };

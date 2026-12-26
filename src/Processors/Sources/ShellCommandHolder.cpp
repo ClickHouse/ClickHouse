@@ -1,3 +1,5 @@
+#if !defined(OS_WINDOWS)
+
 #include <Processors/Sources/ShellCommandHolder.h>
 
 #include <Common/CurrentMemoryTracker.h>
@@ -168,3 +170,5 @@ void ShellCommandHolder::unchargePersistentMemory(size_t bytes) noexcept
 }
 
 }
+
+#endif

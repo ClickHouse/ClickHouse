@@ -1,3 +1,5 @@
+#if !defined(OS_WINDOWS)
+
 #include <Processors/Sources/ShellCommandSourceHelpers.h>
 
 #include <Common/CurrentThread.h>
@@ -262,3 +264,5 @@ void reportUnfitReusedWorker(
 }
 
 }
+
+#endif

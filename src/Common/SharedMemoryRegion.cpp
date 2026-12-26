@@ -15,15 +15,14 @@
 #include <mutex>
 #include <vector>
 
+#if defined(OS_LINUX)
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <unistd.h>
-
-#if defined(OS_LINUX)
 #include <sys/sysmacros.h>
+#include <unistd.h>
 #endif
 
 #include <IO/ReadBufferFromFile.h>

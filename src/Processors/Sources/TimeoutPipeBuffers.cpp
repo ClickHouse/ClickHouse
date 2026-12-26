@@ -1,3 +1,5 @@
+#if !defined(OS_WINDOWS)
+
 #include <Processors/Sources/TimeoutPipeBuffers.h>
 
 #include <Common/CurrentThread.h>
@@ -691,3 +693,5 @@ void TimeoutWriteBufferFromFileDescriptor::reset() const
 }
 
 }
+
+#endif

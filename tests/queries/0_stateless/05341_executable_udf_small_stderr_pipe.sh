@@ -28,13 +28,25 @@ shm_functions <<EOF
 </function>
 EOF
 
-# The next statement starts only once the previous invocation's stderr writer is blocked.
-# Finishing the burst must let the same worker answer the next request.
+# Borrow the worker while it is blocked writing to stderr. Under `log_last` the pool may
+# replace it if the burst outlasts the drain budget. The next borrow is clean and must
+# reuse whichever worker answered the second request.
 shm_local "
-    CREATE TABLE pids (pid UInt64) ENGINE = Memory;
-    INSERT INTO pids SELECT small_stderr_pipe(0);
+    CREATE TABLE pids (request UInt8, pid UInt64) ENGINE = Memory;
+    INSERT INTO pids SELECT 0, small_stderr_pipe(0);
     SELECT * FROM executable('shm_wait.sh touch $GO', TSV, 'ok UInt8', (SELECT 0));
     SELECT * FROM executable('shm_wait.sh blocked', TSV, 'ok UInt8', (SELECT any(pid) FROM pids));
-    INSERT INTO pids SELECT small_stderr_pipe(1);
-    SELECT count(), uniqExact(pid) FROM pids;
+    INSERT INTO pids SELECT 1, small_stderr_pipe(1);
+    INSERT INTO pids SELECT 2, small_stderr_pipe(2);
+    SELECT count(), uniqExact(pid) FROM pids WHERE request > 0;
+    SELECT anyIf(pid, request = 0), anyIf(pid, request = 1) FROM pids
+        INTO OUTFILE '$SHM_UDF_WORK/pids.tsv' FORMAT TSV;
 "
+shm_log_contains "had unread output on its stderr when it was borrowed, so it was written after the response"
+
+read -r first second < "$SHM_UDF_WORK/pids.tsv" || exit 1
+discarded=$(shm_log_contains "(pid $first) had unread output on its stderr when it was borrowed under stderr_reaction 'log_last'")
+if (( (first != second) != discarded )); then
+    echo "Unexpected worker change: first=$first second=$second discarded=$discarded"
+    exit 1
+fi
