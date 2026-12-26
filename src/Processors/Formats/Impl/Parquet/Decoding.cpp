@@ -1124,15 +1124,10 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
 
     void skip(size_t num_values) override
     {
-        /// Temporary buffer for decoding deltas (needed for updating current_value, can't skip).
-        size_t num_u64s = converter->input_size == 4 ? (num_values + 1) / 2 : num_values;
-        temp_values.resize(num_u64s);
-        char * to = reinterpret_cast<char *>(temp_values.data());
-
         switch (converter->input_size)
         {
-            case 4: decodeImpl<UInt32>(num_values, to, identity<UInt32>); break;
-            case 8: decodeImpl<UInt64>(num_values, to, identity<UInt64>); break;
+            case 4: decodeImpl<UInt32, true>(num_values, nullptr, identity<UInt32>); break;
+            case 8: decodeImpl<UInt64, true>(num_values, nullptr, identity<UInt64>); break;
             default: chassert(false);
         }
     }
@@ -1208,7 +1203,7 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
             converter->convertColumn(std::span(to, num_values * converter->input_size), num_values, col);
     }
 
-    template <typename T, typename F>
+    template <typename T, bool skip_values = false, typename F>
     NO_SANITIZE_UNSIGNED_OVERFLOW
     void decodeImpl(size_t num_values, char * out_bytes, F func)
     {
@@ -1225,8 +1220,11 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
         /// The very first value needs special treatment because it has no corresponding delta.
         if (!miniblock_bit_widths && miniblock_values_remaining)
         {
-            *out_values = func(T(current_value));
-            ++out_values;
+            if constexpr (!skip_values)
+            {
+                *out_values = func(T(current_value));
+                ++out_values;
+            }
             num_values -= 1;
             miniblock_values_remaining -= 1;
         }
@@ -1243,20 +1241,48 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
             size_t bits_per_delta = miniblock_bit_widths[miniblock_idx];
             if (bits_per_delta > sizeof(T) * 8)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "DELTA_BINARY_PACKED bit width {} is too big for {}-byte values", bits_per_delta, sizeof(T));
-            /// `nextMiniblock` made sure that all `miniblock_values_remaining` values fit in the miniblock.
-            unpackBits(miniblock_data, miniblock_end, miniblock_bit_offset, bits_per_delta, out_values, n);
-            miniblock_bit_offset += n * bits_per_delta;
 
-            /// Locals, because `out_values` may alias the members.
-            UInt64 value = current_value;
-            const UInt64 delta_base = min_delta;
-            for (size_t i = 0; i < n; ++i)
+            if constexpr (skip_values)
             {
-                value += delta_base + UInt64(*out_values);
-                *out_values = func(T(value));
-                ++out_values;
+                /// Only the final value is needed: sum residuals instead of reconstructing every value.
+                /// Unsigned arithmetic preserves the wrapping semantics of `DELTA_BINARY_PACKED`.
+                current_value += UInt64(n) * min_delta;
+                if (bits_per_delta != 0)
+                {
+                    /// Bound scratch space even when the file uses unusually large miniblocks.
+                    T residuals[128];
+                    while (n)
+                    {
+                        size_t batch_size = std::min(n, std::size(residuals));
+                        /// `nextMiniblock` made sure that all `miniblock_values_remaining` values fit in the miniblock.
+                        unpackBits(miniblock_data, miniblock_end, miniblock_bit_offset, bits_per_delta, residuals, batch_size);
+                        miniblock_bit_offset += batch_size * bits_per_delta;
+
+                        UInt64 residual_sum = 0;
+                        for (size_t i = 0; i < batch_size; ++i)
+                            residual_sum += UInt64(residuals[i]);
+                        current_value += residual_sum;
+                        n -= batch_size;
+                    }
+                }
             }
-            current_value = value;
+            else
+            {
+                /// `nextMiniblock` made sure that all `miniblock_values_remaining` values fit in the miniblock.
+                unpackBits(miniblock_data, miniblock_end, miniblock_bit_offset, bits_per_delta, out_values, n);
+                miniblock_bit_offset += n * bits_per_delta;
+
+                /// Locals, because `out_values` may alias the members.
+                UInt64 value = current_value;
+                const UInt64 delta_base = min_delta;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    value += delta_base + UInt64(*out_values);
+                    *out_values = func(T(value));
+                    ++out_values;
+                }
+                current_value = value;
+            }
         }
     }
 };
