@@ -80,6 +80,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -178,6 +179,7 @@ namespace ProfileEvents
     extern const Event MergeTreeReadTaskRequestsSentElapsedMicroseconds;
     extern const Event MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds;
     extern const Event FileProgressCallbackInvocations;
+    extern const Event AutoParallelReplicasStatisticsReceived;
 }
 
 namespace DB::ErrorCodes
@@ -1466,6 +1468,11 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
             case Protocol::Client::QueryPlan:
                 return receiveQueryPlan(state);
+
+            case Protocol::Client::DataflowStatistics:
+                /// Not data: the caller must not take it for a block.
+                receiveDataflowStatistics(state);
+                continue;
 
             case Protocol::Client::Ping:
                 /// The result is being sent concurrently by another thread, so we cannot write to `out` here.
@@ -3126,6 +3133,21 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
+}
+
+void TCPHandler::receiveDataflowStatistics(QueryState & state)
+{
+    /// Only the initiator of a parallel replicas query sends it, between the query and the end of the external tables.
+    if (state.read_all_data || !state.query_context || !state.query_context->getClientInfo().collaborate_with_initiator
+        || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        throwUnexpectedPacket(Protocol::Client::DataflowStatistics);
+
+    ParallelReplicasDataflowStatistics statistics;
+    statistics.deserialize(*in);
+    state.at_packet_boundary = true;
+
+    if (getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
+        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
 bool TCPHandler::processData(QueryState & state, bool scalar)
