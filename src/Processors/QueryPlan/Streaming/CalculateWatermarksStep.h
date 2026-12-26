@@ -16,7 +16,7 @@ class CalculateWatermarksStep : public ITransformingStep
     void updateOutputHeader() override;
 
 public:
-    CalculateWatermarksStep(SharedHeader input_header_, WatermarkSettingsPtr watermark_settings_, Field initial_watermark_, ContextPtr context_);
+    CalculateWatermarksStep(SharedHeader input_header_, TimeAttributeSettingsPtr time_attribute_settings_, Field initial_watermark_, ContextPtr context_);
 
     [[nodiscard]] String getName() const override { return "CalculateWatermarks"; }
 
@@ -24,7 +24,7 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
 private:
-    const WatermarkSettingsPtr watermark_settings;
+    const TimeAttributeSettingsPtr time_attribute_settings;
     const Field initial_watermark;
     const ContextPtr context;
 };
