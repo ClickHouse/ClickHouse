@@ -17,6 +17,17 @@ using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
 using MaterializedCTESet = UnorderedSetWithMemoryTracking<MaterializedCTEPtr>;
 
+/// The right of one plan to write a materialized CTE (`is_materialization_planned`), kept in the resources of that
+/// plan and then of its pipeline. Given back if they are destroyed before the CTE is built.
+struct MaterializedCTEClaim final : public ICustomResourceHolder
+{
+    /// Takes the claim if no other plan holds it.
+    explicit MaterializedCTEClaim(MaterializedCTEPtr cte_);
+    ~MaterializedCTEClaim() override;
+
+    const MaterializedCTEPtr cte;
+    const bool is_taken;
+};
 
 class MaterializingCTEStep : public ITransformingStep
 {
@@ -95,6 +106,7 @@ public:
     {
         MaterializedCTEPtr cte;
         std::unique_ptr<QueryPlan> plan;
+        std::shared_ptr<MaterializedCTEClaim> claim;
     };
 
     /// Returns the subset of pre-built CTE plans that still need to be executed,
