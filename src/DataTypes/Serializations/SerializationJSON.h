@@ -73,6 +73,7 @@ private:
     void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty = false, size_t indent = 0) const;
 
     std::unique_ptr<JSONExtractTreeNode<Parser>> json_extract_tree;
+    bool keep_number_text;
     /// Pool of parser objects to make SerializationJSON thread safe.
     mutable SimpleObjectPool<Parser> parsers_pool;
 };
