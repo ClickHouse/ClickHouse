@@ -40,7 +40,6 @@ def clone_submodules():
         "contrib/magic_enum",
         "contrib/abseil-cpp",
         "contrib/boost",
-        "contrib/libxml2",
         "contrib/fmtlib",
         "contrib/cctz",
         "contrib/libdivide",
@@ -53,14 +52,10 @@ def clone_submodules():
         "contrib/re2",
         "contrib/sparsehash-c11",
         "contrib/croaring",
-        "contrib/miniselect",
-        "contrib/xz",
         "contrib/zmij",
         "contrib/fast_float",
         "contrib/NuRaft",
         "contrib/jemalloc",
-        "contrib/replxx",
-        "contrib/wyhash",
         "contrib/c-ares",
         "contrib/morton-nd",
         "contrib/xxHash",
@@ -80,13 +75,12 @@ def clone_submodules():
         # builds with it as every other build does.
         "contrib/openssl",
         # Parquet: the native reader and writer need the Thrift-generated structures from Arrow's
-        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy (with crc32c,
-        # which it requires) is the default compression of Parquet files written by other tools.
+        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy is the default
+        # compression of Parquet files written by other tools.
         "contrib/arrow",
         "contrib/thrift",
         "contrib/flatbuffers",
         "contrib/snappy",
-        "contrib/crc32c",
     ]
 
     res = Shell.check("git submodule sync", verbose=True, strict=True)
@@ -266,7 +260,6 @@ def main():
     os.environ["SCCACHE_S3_KEY_PREFIX"] = "ccache/sccache"
     os.environ["SCCACHE_ERROR_LOG"] = f"{build_dir}/sccache.log"
     os.environ["SCCACHE_LOG"] = "info"
-    os.environ["SCCACHE_BASEDIRS"] = repo_path_normalized
     info = Info()
     # PR builds must not pollute the shared sccache bucket; only master/release
     # builds (pr_number == 0) are allowed to write entries.
@@ -323,7 +316,7 @@ def main():
                 -DENABLE_LEXER_TEST=1 \
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
-                -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
+                -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_SILK=0 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
                 -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,

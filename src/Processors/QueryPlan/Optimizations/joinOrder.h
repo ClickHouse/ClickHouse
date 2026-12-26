@@ -45,6 +45,7 @@ struct DPJoinEntry
     double selectivity = 0.0;
     std::optional<UInt64> estimated_rows = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
+    bool selectivity_assumes_unique_key = false;
 
     /// For join nodes
     JoinOperator join_operator;
@@ -119,7 +120,7 @@ struct QueryGraph
     bool semi_anti_flattened = false;
 
     /// `query_plan_join_swap_table`: empty when the planner may pick the build side itself, set when
-    /// the query pinned it. Only when it is empty may a join's inputs be put round the cheaper way.
+    /// the query or `chooseJoinOrder` pins it. Only when it is empty may a join's inputs be put round the cheaper way.
     std::optional<bool> join_swap_table;
 
     /// The strictness `chooseJoinOrder` stamps onto every join of this graph (unless a conflict
@@ -193,6 +194,9 @@ struct QueryGraph
     };
     /// Per relation. Called by DPsub only when it uses interesting orders, since it probes the storage order of every input.
     std::function<VectorWithMemoryTracking<ReadInOrder>(const VectorWithMemoryTracking<NameSet> & candidates)> find_read_in_order_prefixes;
+
+    /// Whether `columns` of a relation include all the columns of the sorting key of the table it reads.
+    std::function<bool(size_t relation, const NameSet & columns)> covers_sorting_key;
 
     /// Whether `edge` is a condition of a join with `ALL` strictness (see `join_strictness` and `edge_conflict_ops`).
     bool isConditionOfAllJoin(const JoinActionRef & edge) const;

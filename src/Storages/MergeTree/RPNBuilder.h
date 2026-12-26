@@ -14,6 +14,31 @@ using FutureSetPtr = std::shared_ptr<FutureSet>;
 
 class RPNBuilderFunctionTreeNode;
 
+/** The name of a constant for index analysis, which matches key and index subexpressions by name. `constant` holds the value in row 0.
+  * It is the literal spelling of the constant if a literal with this spelling has the type of the constant, e.g. `1` for `1_UInt8`.
+  * Otherwise the spelling alone does not identify the constant: `toUInt128(1)` is spelled `'1'`, like the `String`, and `toInt64(-1)`
+  * is spelled `-1`, like the `Int8`. A function such as `cityHash64` returns another value for each of them, so such a constant is
+  * named `_CAST(<spelling>, '<type>')`. An array or tuple literal has the type derived from its elements, e.g. `[0, 1, 2]` for `Array(UInt8)`.
+  * A map, and an array or tuple with more than 100 elements, is named `_CAST(__hash_<high>_<low>, '<type>')` by the hash of its column.
+  * A type with a custom name, e.g. `SimpleAggregateFunction(any, Bool)`, is not a literal type even if it is equal to one.
+  * A `DateTime` or `DateTime64` type without an explicit time zone adds its time zone, e.g. `_CAST(0, 'DateTime', 'UTC')`,
+  * because `toString` writes the value in it, and `session_timezone` can differ between the key and the query.
+  * The literal spelling is what the key and index column names have, as they are formatted from the AST.
+  * With `remove_nullable_and_low_cardinality`, `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name,
+  * e.g. `toNullable(19)` is named `19`. Otherwise it is named `_CAST(19, 'Nullable(UInt8)')`. The removal is correct only where the
+  * function that reads the constant gives the same value for both, see `RPNBuilderTreeNode::getColumnName`.
+  */
+String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type, bool remove_nullable_and_low_cardinality);
+
+/** The names of the nodes of `dag` that compute a function which depends on the names of its arguments
+  * (see `IFunctionBase::dependsOnArgumentNames`), or that have such a node in their arguments.
+  * Index analysis must not match them by name: the same name does not give the same value,
+  * e.g. `formatRow('TabSeparatedWithNames', x, toUInt8(1))` and `formatRow('TabSeparatedWithNames', x, 1)`.
+  * Also the nodes with the name prefix that the predicate side gives to such a function, e.g. a column with that name, and the
+  * nodes that read them.
+  */
+NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
+
 /** RPNBuilderTreeNode is wrapper around an ActionsDAG node.
   * It defines unified interface for index analysis.
   */
@@ -26,7 +51,9 @@ public:
     /// Get DAG node
     [[nodiscard]] const ActionsDAG::Node * getDAGNode() const { return dag_node; }
 
-    /// Get column name
+    /// Get column name. A `Nullable` constant that is not NULL, and a `LowCardinality` constant, are named like the plain constant
+    /// if all functions between it and this node are transparent for them (`IExecutableFunction::isResultIndependentOfNullability`),
+    /// e.g. `t % toNullable(19)` is named `modulo(t, 19)`.
     [[nodiscard]] std::string getColumnName() const;
 
     /** Get column name.
@@ -98,14 +125,12 @@ public:
 /// a non-NULL value: `LowCardinality` or `Nullable` added or dropped, at any depth of `Array`.
 /// Dropping `Nullable` throws on NULL, but an index may skip such granules and the query will not throw.
 /// Pass `allow_drop_nullable = false` when the predicate is replaced and must still throw, e.g. by direct read from a text index.
-/// `allow_conversion_functions` also accepts a built-in one-argument conversion to the argument's own type, e.g. `toFloat64`
-/// of a `Float64`. Index conditions must not pass it: they match the unwrapped key, so an index on `toString(s)` would be missed.
-bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop_nullable = true, bool allow_conversion_functions = false);
+bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop_nullable = true);
 
 /// Strips lossless conversions (see above) from the node. Indexes are analyzed on the expression under them.
 /// Also strips `CAST(CAST(x, 'Dynamic'), T)` when `x` converts to `T` without dropping `Nullable` and is not
 /// a top-level `String` or `FixedString`, which `Dynamic` may parse into another type.
-RPNBuilderTreeNode unwrapLosslessConversion(const RPNBuilderTreeNode & node, bool allow_drop_nullable = true, bool allow_conversion_functions = false);
+RPNBuilderTreeNode unwrapLosslessConversion(const RPNBuilderTreeNode & node, bool allow_drop_nullable = true);
 const ActionsDAG::Node * unwrapLosslessConversion(const ActionsDAG::Node * node, bool allow_drop_nullable = true);
 
 /** RPN Builder build stack of reverse polish notation elements (RPNElements) required for index analysis.

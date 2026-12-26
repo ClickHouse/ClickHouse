@@ -4,7 +4,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -95,7 +95,7 @@ ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bo
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, grouping_set_number), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.insert(outputs.begin(), grouping_node);
@@ -139,15 +139,13 @@ void CubeStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt
     /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
     settings[QueryPlanSerializationSetting::max_block_size] = params.max_block_size;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
     /// Every version that can read a `Cube` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
-    /// A later name: a peer that knows it merges with the method of the aggregation that feeds this
-    /// step. A peer below the setting's version uses the serialized method for both (see
-    /// `AggregatingStep::serializeSettings`). The plan default `false` is that method too, so the name goes
-    /// on the wire only when the setting is on and the keys can take the method: a peer at the setting's
-    /// version that predates the name throws on it, because the setting is `IMPORTANT`.
+    /// A later name. The plan default `false` is the serialized method, so the name goes on the wire only when the
+    /// setting is on and the keys can take the method.
     if (params.enable_fixed_and_packed_string_keys
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, {}))
@@ -180,7 +178,7 @@ void CubeStep::serialize(Serialization & ctx) const
     /// The planner builds the cube aggregates without argument names (the transform only merges
     /// states, so the argument columns do not exist in its input), which the generic
     /// `serializeAggregateDescriptions` rejects.
-    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
@@ -221,7 +219,6 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
         query_settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
@@ -230,6 +227,9 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
+    /// The step does not give two-level buckets to another process, so its own aggregation can use the latest hash
+    /// version (see `AggregationHashVersion`).
+    params.hash_version = AggregationHashVersion::Latest;
 
     return std::make_unique<CubeStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
 }
