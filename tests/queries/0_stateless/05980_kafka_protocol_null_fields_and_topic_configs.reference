@@ -1,0 +1,11 @@
+NULL key into LowCardinality(Nullable(String)): 0
+NULL value into String: 87
+NULL key into String: 87
+NULL value into Nullable(String): 0
+a header without a value: 87
+cleanup.policy = compact: 40
+max.message.bytes: 40
+cleanup.policy = delete: 0
+1	v1
+k1	1	{'h':'x'}
+delete

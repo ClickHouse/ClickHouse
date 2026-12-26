@@ -1,0 +1,6 @@
+u8, partition 255: 0
+u8, partition 256: True
+i8, partition 127: 0
+i8, partition 128: True
+u8	255	x
+i8	127	x
