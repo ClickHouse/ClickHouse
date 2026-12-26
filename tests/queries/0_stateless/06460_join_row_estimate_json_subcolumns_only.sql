@@ -78,7 +78,7 @@ FROM
 );
 
 -- The same when the table declares statistics, but its parts were written before that.
-ALTER TABLE t2 ADD STATISTICS id TYPE minmax;
+ALTER TABLE t2 ADD STATISTICS id TYPE basic;
 
 SELECT 'statistics are declared but not in the parts';
 SELECT countIf(explain LIKE '%t2[no_stats%') AS sides_without_estimate
