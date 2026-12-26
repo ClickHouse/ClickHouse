@@ -3114,9 +3114,9 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
 
     /// The snapshot is not compressed, so its bytes can be changed. Its format does not depend on the storage
     /// implementation: write it from the in-memory one, and load it into the tested one.
-    const auto serialize_storage = [&](DB::KeeperStorage & storage)
+    const auto serialize_storage = [&](DB::KeeperStorage & storage, DB::SnapshotVersion version = DB::SnapshotVersion::V9)
     {
-        const DB::KeeperStorageSnapshot snapshot(&storage, 0, nullptr, DB::SnapshotVersion::V9);
+        const DB::KeeperStorageSnapshot snapshot(&storage, 0, nullptr, version);
         DB::WriteBufferFromOwnString out;
         DB::KeeperStorageSnapshot::serialize(snapshot, out, this->keeper_context);
         return out.str();
@@ -3274,6 +3274,117 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
     Stats root_stats;
     ASSERT_TRUE(storage->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
     EXPECT_EQ(root_stats.getNumChildren(), 0);
+
+    const auto fixed = [](auto value) { return std::string(reinterpret_cast<const char *>(&value), sizeof(value)); };
+    const auto var_uint = [](UInt64 value)
+    {
+        DB::WriteBufferFromOwnString out;
+        DB::writeVarUInt(value, out);
+        return out.str();
+    };
+    static constexpr UInt64 max_size = std::numeric_limits<int32_t>::max();
+    const std::string valid_snapshot = write_snapshot([&](auto & nodes) { add_node(nodes, "/node"); });
+
+    /// Keeper writes `/keeper` without data and with default stats, and does not write its children.
+    /// The size of the data follows the path, then the ACL id, `czxid` and `mzxid`.
+    const std::string system_node = "\x07/keeper" + var_uint(0);
+    expect_corrupted(
+        replace_bytes(valid_snapshot, system_node, "\x07/keeper" + var_uint(2) + "ab"),
+        "Snapshot contains system root node /keeper with unexpected data (2 bytes) or stats (mzxid=0)");
+    const std::string acl_id_and_czxid = fixed(DB::ACLId{0}) + fixed(int64_t{0});
+    expect_corrupted(
+        replace_bytes(valid_snapshot, system_node + acl_id_and_czxid + fixed(int64_t{0}), system_node + acl_id_and_czxid + fixed(int64_t{1})),
+        "Snapshot contains system root node /keeper with unexpected data (0 bytes) or stats (mzxid=1)");
+    expect_corrupted(snapshot_with_path({"/keeperZa"}, "\x09/keeperZa", "\x09/keeper/a"), "Snapshot contains system node: /keeper/a");
+
+    expect_corrupted(
+        replace_bytes(valid_snapshot, "\x05/node" + var_uint(0), "\x05/node" + var_uint(max_size + 1)),
+        fmt::format("Node data size in snapshot is too big: {}", max_size + 1));
+    for (UInt64 size : {max_size + 1, std::numeric_limits<UInt64>::max()})
+        expect_corrupted(
+            replace_bytes(valid_snapshot, "\x05/node", var_uint(size) + "/node"),
+            fmt::format("Node path size in snapshot is too big: {}", size));
+
+    /// The number of nodes is before the first node, the root.
+    for (UInt64 node_count : {(1ULL << 57) + 2, (1ULL << 62) + 2})
+        expect_corrupted(
+            replace_bytes(valid_snapshot, fixed(UInt64{3}) + "\x01/", fixed(node_count) + "\x01/"),
+            fmt::format("Node count in snapshot is too big: {}", node_count));
+
+    /// `size + 16` of the allocation of the buffer wraps around. The size of the metadata follows the version of the
+    /// snapshot, and an optional cluster config is at the end.
+    static constexpr UInt64 wrapping_size = std::numeric_limits<UInt64>::max() - 7;
+    expect_corrupted(
+        std::string(valid_snapshot).replace(1, 1, var_uint(wrapping_size)), fmt::format("Snapshot metadata size is too big: {}", wrapping_size));
+    expect_corrupted(
+        valid_snapshot + var_uint(wrapping_size) + std::string(64, 'a'),
+        fmt::format("Cluster config size in snapshot is too big: {}", wrapping_size));
+
+    /// Snapshots before V7 have 8 bytes for an ACL id.
+    const auto snapshot_with_acl_ids = [&](uint64_t id_in_map, uint64_t id_in_node)
+    {
+        const auto written_storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+        Stats stats;
+        stats.acl_id = written_storage->acl_map.convertACLs({{Coordination::ACL::All, "world", "anyone"}});
+        add_node(*written_storage->nodes_storage, "/node", stats);
+        const uint64_t written_id = stats.acl_id;
+        const std::string acl = fixed(uint64_t{1}) + fixed(int32_t{Coordination::ACL::All}) + "\x05world";
+        const std::string node = "\x05/node" + var_uint(0);
+        return replace_bytes(
+            replace_bytes(serialize_storage(*written_storage, DB::SnapshotVersion::V6), fixed(written_id) + acl, fixed(id_in_map) + acl),
+            node + fixed(written_id),
+            node + fixed(id_in_node));
+    };
+    static constexpr uint64_t max_acl_id = std::numeric_limits<DB::ACLId>::max();
+    EXPECT_TRUE(load_snapshot(snapshot_with_acl_ids(max_acl_id, max_acl_id)));
+    expect_corrupted(snapshot_with_acl_ids(max_acl_id + 1, 0), fmt::format("ACL ID in snapshot is too large: {}", max_acl_id + 1));
+    expect_corrupted(snapshot_with_acl_ids(1, max_acl_id + 1), fmt::format("ACL ID in snapshot is too large: {}", max_acl_id + 1));
+    /// From a ZooKeeper snapshot, it means no ACL.
+    EXPECT_TRUE(load_snapshot(snapshot_with_acl_ids(1, std::numeric_limits<uint64_t>::max())));
+
+    /// A release build can write a wrong number of children, so it only logs it. The in-memory storage reserves memory for
+    /// the children, but not for more of them than the snapshot has nodes.
+#ifdef NDEBUG
+    static constexpr bool num_children_is_checked = false;
+#else
+    static constexpr bool num_children_is_checked = true;
+#endif
+    for (int32_t num_children : {1, std::numeric_limits<int32_t>::max() - 1})
+    {
+        const std::string snapshot = write_snapshot([&](auto & nodes)
+        {
+            Stats stats;
+            stats.num_children = num_children;
+            add_node(nodes, "/node", stats);
+        });
+        if (num_children_is_checked && !use_lsmt_storage)
+            expect_corrupted(
+                snapshot,
+                fmt::format("Children counter in stat.numChildren {} is different from actual children size 0 for node /node", num_children));
+        else
+            EXPECT_TRUE(load_snapshot(snapshot));
+    }
+
+    /// Without `/keeper` in the snapshot, the loader adds it to the children of the root.
+    expect_corrupted(
+        write_snapshot([&](auto & nodes)
+        {
+            nodes.removeCommittedNode(DB::keeper_system_path);
+            Stats stats;
+            stats.num_children = std::numeric_limits<int32_t>::max();
+            nodes.updateCommittedNode("/", &stats, /*new_data=*/std::nullopt, /*out_digest=*/nullptr);
+        }),
+        "Node / of the snapshot has too many children: 2147483647");
+
+    static constexpr int64_t max_session_timeout_ms = std::numeric_limits<int64_t>::max() / 1000;
+    const auto storage_with_session = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+    storage_with_session->addSessionID(/*session_id=*/7, max_session_timeout_ms);
+    const std::string snapshot_with_session = serialize_storage(*storage_with_session);
+    EXPECT_TRUE(load_snapshot(snapshot_with_session));
+    for (int64_t timeout_ms : {max_session_timeout_ms + 1, std::numeric_limits<int64_t>::max()})
+        expect_corrupted(
+            replace_bytes(snapshot_with_session, fixed(int64_t{7}) + fixed(max_session_timeout_ms), fixed(int64_t{7}) + fixed(timeout_ms)),
+            fmt::format("Session 7 of the snapshot has timeout {} ms, which is too big", timeout_ms));
 }
 
 /// Test that ephemeral tracking is cleaned up when orphaned ephemeral nodes are removed.
