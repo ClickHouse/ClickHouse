@@ -562,6 +562,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"FuzzJSON", "TABLE"},
     {"FuzzQuery", "TABLE"},
     {"Obfuscate", "TABLE"},
+    {"PropertyGraph", "TABLE"},
 };
 
 const static std::string & getTableTypeMap()

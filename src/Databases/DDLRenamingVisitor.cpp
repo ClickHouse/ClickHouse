@@ -297,6 +297,28 @@ namespace
         literal->value = new_database_name;
     }
 
+    /// A `GRAPH_TABLE` reference and each `PropertyGraph` element start with two string literals.
+    /// The element alias and label are independent of the source table name.
+    void renameGraphReference(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
+    {
+        if (!function.arguments || function.arguments->children.size() < 2)
+            return;
+        auto & args = function.arguments->children;
+        const auto * database = args[0]->as<ASTLiteral>();
+        const auto * table = args[1]->as<ASTLiteral>();
+        if (!database || !table || database->value.getType() != Field::Types::String || table->value.getType() != Field::Types::String)
+            return;
+        QualifiedTableName name{database->value.safeGet<String>(), table->value.safeGet<String>()};
+        if (name.database.empty() || name.table.empty())
+            return;
+        auto renamed = data.renaming_map.getNewTableName(name);
+        if (renamed != name)
+        {
+            args[0] = make_intrusive<ASTLiteral>(renamed.database);
+            args[1] = make_intrusive<ASTLiteral>(renamed.table);
+        }
+    }
+
     void visitTableEngine(ASTStorage & storage, const DDLRenamingVisitor::Data & data)
     {
         if (!storage.engine)
@@ -313,6 +335,12 @@ namespace
             /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp)
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
             replaceDatabaseNameInArguments(*storage.engine, data, 0);
+        }
+        else if (storage.engine->name == "PropertyGraph" && storage.engine->arguments)
+        {
+            for (const auto & arg : storage.engine->arguments->children)
+                if (const auto * element = arg->as<ASTFunction>(); element && (element->name == "vertex" || element->name == "edge"))
+                    renameGraphReference(*element, data);
         }
         else if (storage.engine->name == "Overlay" && storage.engine->arguments)
         {
@@ -336,6 +364,10 @@ namespace
         if (functionIsJoinGet(function.name) || functionIsDictGet(function.name))
         {
             replaceTableNameInArgument(function, data, 0);
+        }
+        else if (function.getKind() == ASTFunction::Kind::TABLE_FUNCTION && function.name == "GRAPH_TABLE")
+        {
+            renameGraphReference(function, data);
         }
         else if (Poco::toLower(function.name) == "in")
         {
