@@ -51,6 +51,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <algorithm>
 #include <ranges>
@@ -662,6 +663,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     /// `partition_key` is the parent's, and a read through this projection materializes the parent's
     /// partition values, so the produced key is derived from the parent's columns.
