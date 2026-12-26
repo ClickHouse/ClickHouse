@@ -10,3 +10,5 @@ Unknown command `/hepl`. Maybe you meant: ['/help'].
 The `/clear` command does not accept an argument
 -- the diagnostics do not affect the SQL of a script
 1
+-- /watch is interactive-only
+The `/watch` command is available in interactive mode only

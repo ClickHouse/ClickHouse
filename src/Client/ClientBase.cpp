@@ -116,6 +116,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -135,6 +136,7 @@
 #include <Common/XDGBaseDirectories.h>
 #include <Common/DateLUTImpl.h>
 #include <base/find_symbols.h>
+#include <base/sleep.h>
 
 #if defined(OS_WINDOWS)
 #include <Poco/UnWindows.h>
@@ -2287,6 +2289,9 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         {
             query_interrupt_handler.start(signals_before_stop);
             SCOPE_EXIT({ query_interrupt_handler.stop(); });
+            /// A Ctrl+C of a `/watch` that came before the counter was armed cancels this statement too.
+            if (watch_in_progress && watch_interrupted)
+                query_interrupt_handler.stop();
 
             /// Allow cancellation during query analysis (e.g. scalar subqueries).
             /// For TCP connections this is handled by receivePacketsExpectCancel;
@@ -3086,6 +3091,9 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
 
     query_interrupt_handler.start();
     SCOPE_EXIT({ query_interrupt_handler.stop(); });
+    /// A Ctrl+C of a `/watch` that came before the counter was armed cancels this statement too.
+    if (watch_in_progress && watch_interrupted)
+        query_interrupt_handler.stop();
 
     /// `query` may have been rewritten from JSON to SQL above; pin the transport dialect to match
     /// before sending so the server parses it the same way the client did.
@@ -4436,6 +4444,9 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
             }
             case MultiQueryProcessingStage::EXECUTE_QUERY:
             {
+                if (watch_in_progress && watch_interrupted)
+                    return true;
+
                 is_first = false;
 
                 // Save query without trailing comment
@@ -4826,6 +4837,24 @@ bool ClientBase::processQueryText(const String & text)
         }
     }
 
+    /// `/watch [<seconds>] [<query>]`, also `\watch` as in `psql`. Keep it in sync with `clientSlashCommands`.
+    if (is_interactive)
+    {
+        for (const std::string_view prefix : {"/watch", "\\watch"})
+        {
+            if (boost::iequals(trimmed_input, prefix))
+                return processWatchCommand({});
+            if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)
+                && isWhitespaceASCII(trimmed_input[prefix.size()]))
+            {
+                /// The arguments keep the trailing bytes of `text`: they can be the inline data of an `INSERT`.
+                const size_t input_begin = std::find_if(text.begin(), text.end(),
+                    [](char c) { return !isWhitespaceASCII(c) && c != ';'; }) - text.begin();
+                return processWatchCommand(text.substr(input_begin + prefix.size()));
+            }
+        }
+    }
+
 
 #if USE_CLIENT_AI
     /// Handle the AI chat command: "? <free text>".
@@ -4848,6 +4877,9 @@ bool ClientBase::processQueryText(const String & text)
         if (auto slash_command_error = diagnoseClientSlashCommand(trimmed_input, is_interactive))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *slash_command_error);
     }
+
+    if (is_interactive && !reading_queries_file)
+        last_query_text = text;
 
     /// With the AST fuzzer `executeMultiQuery` fuzzes each statement and returns false when the server is gone.
     return executeMultiQuery(text);
@@ -7513,6 +7545,64 @@ bool ClientBase::processHelpCommand(const String & word_arg)
     return true;
 }
 
+bool ClientBase::processWatchCommand(const String & arguments)
+{
+    /// An embedded client gets Ctrl+C only from its keystroke interceptor during a query: nothing could end the wait.
+    if (isEmbeeddedClient())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The `/watch` command is not supported for an embedded client");
+
+    const auto is_whitespace = [](char c) { return isWhitespaceASCII(c); };
+    const auto is_whitespace_or_semicolon = [](char c) { return isWhitespaceASCII(c) || c == ';'; };
+    /// Only the leading whitespace is removed: the trailing bytes can be the inline data of an `INSERT`.
+    String query(std::find_if_not(arguments.begin(), arguments.end(), is_whitespace), arguments.end());
+
+    Float64 interval_seconds = 2;
+    const auto first_word_end = std::find_if(query.begin(), query.end(), is_whitespace_or_semicolon);
+    const String first_word(query.begin(), first_word_end);
+    if (Float64 interval = 0; !first_word.empty() && tryParse(interval, first_word))
+    {
+        if (!std::isfinite(interval) || interval <= 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The interval of the `/watch` command must be a positive number of seconds, got `{}`", first_word);
+        interval_seconds = interval;
+        query = String(std::find_if_not(first_word_end, query.end(), is_whitespace), query.end());
+    }
+
+    if (std::all_of(query.begin(), query.end(), is_whitespace_or_semicolon))
+        query = last_query_text;
+    if (query.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "There is no query for the `/watch` command to run: give one after it, or run it first");
+    last_query_text = query;
+
+    watch_interrupted = false;
+    watch_in_progress = true;
+    SCOPE_EXIT({ watch_in_progress = false; });
+
+    while (true)
+    {
+        if (!executeMultiQuery(query))
+            return false;
+
+#if USE_CLIENT_AI
+        if (ai_query_context)
+            ai_query_context->closeEntry();
+#endif
+
+        Stopwatch wait;
+        while (!watch_interrupted)
+        {
+            const double left_seconds = interval_seconds - wait.elapsedSeconds();
+            if (left_seconds <= 0)
+                break;
+            sleepForMilliseconds(static_cast<UInt64>(std::min(left_seconds, 0.05) * 1000) + 1);
+        }
+
+        if (watch_interrupted)
+            return true;
+    }
+}
+
 #if USE_CLIENT_AI
 bool ClientBase::checkAIProviderAcknowledgment()
 {
@@ -8489,6 +8579,8 @@ void ClientBase::runInteractive()
     };
 #endif
 
+    /// A query-less `/watch` reruns only queries typed at the prompt, not `--query` or the input table of `clickhouse-local`.
+    last_query_text.clear();
     String last_input;
 
     do
@@ -8743,7 +8835,12 @@ bool ClientBase::processMultiQueryFromFile(const String & file_name)
     /// `--queries-file` does not apply `exit_strings` and other text-level metas (avoids silent
     /// behavior changes for batch automation).
     if (supportsLocalMetaCommands())
+    {
+        const bool was_reading_queries_file = reading_queries_file;
+        reading_queries_file = true;
+        SCOPE_EXIT({ reading_queries_file = was_reading_queries_file; });
         return processQueryText(queries_from_file);
+    }
     return executeMultiQuery(queries_from_file);
 }
 
