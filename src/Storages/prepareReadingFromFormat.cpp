@@ -715,20 +715,31 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), placeholder});
         }
 
-        auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        /// Building a default may throw, e.g. if a function of it is not allowed, while the read itself may not need it.
+        std::optional<ActionsDAG> dag;
+        try
+        {
+            dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        }
+        catch (const Exception &)
+        {
+            return true;
+        }
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
             return true;
     }
     return false;
 }
 
-std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const
+std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(
+    const std::shared_ptr<const ActionsDAG> & filter_actions_dag, const ContextPtr & context) const
 {
     if (!filter_actions_dag
         || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()
             && !columns_description.hasDefaults()))
         return filter_actions_dag;
-    if (formatReadsHivePartitionColumns())
+    /// A default like `rowNumberInBlock()` is computed on the rows the format returns, so the format must not drop rows before it.
+    if (formatReadsHivePartitionColumns() || defaultsDependOnTheirBlock(context))
         return nullptr;
 
     /// The format compares its own placeholders for missing values (the type default for a `NULL`) against the filter, but
