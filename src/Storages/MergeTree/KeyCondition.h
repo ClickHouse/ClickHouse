@@ -389,6 +389,10 @@ public:
         /// Whether to relax the key condition (e.g., for LIKE queries without a perfect prefix).
         bool relaxed = false;
 
+        /// The predicate of the atom is false, not NULL, for a NULL key, as `key <=> c` is. A reader that
+        /// evaluates the atom with three-valued logic, such as ORC, must keep its negation true for a NULL key.
+        bool null_safe = false;
+
         /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
         bool under_not = false;
 
