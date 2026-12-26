@@ -147,6 +147,9 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// which lets startup metadata loading avoid a `stat` per file.
     std::string getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const;
 
+    /// Deletes the file and drops its `OpenedFileCache` entries. Does not throw: a failure is logged.
+    void removeFileOfFileSegment(const FileSegment & file_segment, bool can_be_broken) const;
+
     bool checkAccess(const UserID & user_id_) const;
 
     void assertAccess(const UserID & user_id_) const;
@@ -440,6 +443,9 @@ struct LockedKey : private boost::noncopyable
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
 
+    /// Removes a file segment whose file its evictor has deleted already.
+    void detachAndEraseFileSegment(const FileSegment & file_segment);
+
     bool addToDownloadQueue(size_t offset, const FileSegmentGuard::Lock &);
 
     [[nodiscard]] bool isLastOwnerOfFileSegment(size_t offset) const;
@@ -460,6 +466,8 @@ private:
         const FileSegmentGuard::Lock &,
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
+
+    void detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock &) const;
 
     const std::shared_ptr<KeyMetadata> key_metadata;
     KeyGuard::Lock lock; /// `lock` must be destructed before `key_metadata`.
