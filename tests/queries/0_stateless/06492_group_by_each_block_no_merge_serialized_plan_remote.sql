@@ -2,6 +2,11 @@
 -- each of the ten input blocks emits both keys, so there are 20 rows, not 2.
 
 SET enable_analyzer = 1;
+-- The single remote shard must run the whole query (stage `Complete`), so the per-block result is not merged by the
+-- initiator. Parallel replicas multiply the shard count by `max_parallel_replicas` and turn this into a two-stage
+-- aggregation, which is fully merged on the initiator (see 04322).
+SET enable_parallel_replicas = 0;
+SET distributed_aggregation_memory_efficient = 0;
 
 SELECT count()
 FROM
