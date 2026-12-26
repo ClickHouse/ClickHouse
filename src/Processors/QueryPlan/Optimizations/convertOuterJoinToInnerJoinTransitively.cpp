@@ -188,6 +188,8 @@ void collectNullRejectedColumnsFromFilter(const FilterStep & filter, NameSet & n
         null_rejected_columns.insert(input->result_name);
 }
 
+}
+
 void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, NameSet & left, NameSet & right)
 {
     const auto & actions = join.getActionsDAG();
@@ -230,11 +232,49 @@ void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, 
         }
     };
 
-    for (const auto & expression : join_operator.expression)
+    /// An equality compared in a `Variant`/`Dynamic`/`JSON` common type matches a NULL key to a NULL key.
+    auto matches_null_key = [](const JoinActionRef & operand)
+    { return operand && (isVariant(operand.getType()) || isDynamic(operand.getType()) || isObject(operand.getType())); };
+
+    auto collect = [&](this const auto & self, const JoinActionRef & predicate, NameSet & to_left, NameSet & to_right) -> void
     {
-        auto [op, lhs, rhs] = expression.asBinaryPredicate();
+        if (predicate.isFunction(JoinConditionOperator::And))
+        {
+            for (const auto & argument : predicate.getArguments())
+                self(argument, to_left, to_right);
+            return;
+        }
+
+        if (predicate.isFunction(JoinConditionOperator::Or))
+        {
+            /// A NULL rejects a disjunction only in the columns it rejects in every branch.
+            auto arguments = predicate.getArguments();
+            NameSet common_left;
+            NameSet common_right;
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                NameSet branch_left;
+                NameSet branch_right;
+                self(arguments[i], branch_left, branch_right);
+                if (i == 0)
+                {
+                    common_left = std::move(branch_left);
+                    common_right = std::move(branch_right);
+                    continue;
+                }
+                std::erase_if(common_left, [&](const auto & name) { return !branch_left.contains(name); });
+                std::erase_if(common_right, [&](const auto & name) { return !branch_right.contains(name); });
+            }
+            to_left.insert(common_left.begin(), common_left.end());
+            to_right.insert(common_right.begin(), common_right.end());
+            return;
+        }
+
+        auto [op, lhs, rhs] = predicate.asBinaryPredicate();
         if (!is_null_rejecting_operator(op))
-            continue;
+            return;
+        if (op == JoinConditionOperator::Equals && (matches_null_key(lhs) || matches_null_key(rhs)))
+            return;
 
         for (const auto & operand : {lhs, rhs})
         {
@@ -243,9 +283,9 @@ void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, 
 
             NameSet * side = nullptr;
             if (discards_left && operand.fromLeft())
-                side = &left;
+                side = &to_left;
             else if (discards_right && operand.fromRight())
-                side = &right;
+                side = &to_right;
 
             if (!side)
                 continue;
@@ -253,8 +293,14 @@ void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, 
             for (const auto * input : collectNullPropagatingInputs(operand.getNode()))
                 side->insert(input->result_name);
         }
-    }
+    };
+
+    for (const auto & expression : join_operator.expression)
+        collect(expression, left, right);
 }
+
+namespace
+{
 
 /// Split a constraint on the join's output header between its two inputs.
 std::pair<NameSet, NameSet> splitNullRejectedColumnsOnJoin(const JoinStepLogical & join, const NameSet & null_rejected_columns)
