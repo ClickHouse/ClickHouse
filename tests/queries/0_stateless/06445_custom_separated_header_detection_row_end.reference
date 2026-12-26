@@ -1,0 +1,58 @@
+Escaped, row delimiter that does not start with a tab or a line feed
+1	0
+0	7
+1	7
+2
+0	7
+1	7
+2
+['p>q']
+['p>q']
+2
+['p>q']	1
+0	7
+1	7
+2
+Escaped, header rows and schema inference
+x>\n\\y	0	7
+x>\n\\y	1	7
+0
+1
+2
+x>\n\\y	0	7
+x>\n\\y	1	7
+x>\n\\y	0	7	Nullable(String)	Nullable(Int64)
+x>\n\\y	1	7	Nullable(String)	Nullable(Int64)
+0	7
+1	7
+7
+7
+0	7
+1	7
+1	0
+2	3
+1	0
+CSV, a Tuple is written as several values
+1	('fe80::1','')
+1	('x','y')
+('x',1,'p\n5\tz')	0
+('x',1,'p\n5\tz')	1
+2
+0	('x','y')
+1	('x','y')
+2
+('x','y')	('z','0')
+('x','y')	('z','1')
+2
+1	('x','y')
+('x','y')
+('x','y')	1
+3
+3
+CSV, not a Tuple
+1	2
+p,"q	1
+r,"s	2
+1
+2
+2

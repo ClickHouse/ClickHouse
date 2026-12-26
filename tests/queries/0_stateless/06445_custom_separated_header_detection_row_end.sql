@@ -1,0 +1,92 @@
+-- https://github.com/ClickHouse/ClickHouse/issues/146877
+-- `CustomSeparated` must read what it has written also where a row is split into values before their types are known:
+-- in header detection, in names and types rows, in schema inference and in `count`.
+
+SET engine_file_truncate_on_insert = 1, schema_inference_use_cache_for_file = 0, use_cache_for_count_from_files = 0, optimize_count_from_files = 1;
+
+SELECT 'Escaped, row delimiter that does not start with a tab or a line feed';
+
+SELECT * FROM format(CustomSeparated, 'a UInt32, b UInt16', '1\t0>\n') SETTINGS format_custom_row_after_delimiter = '>\n';
+
+SET format_custom_row_after_delimiter = '\r\n';
+INSERT INTO FUNCTION file(currentDatabase() || '_1.txt', CustomSeparated, 'a UInt32, b UInt16') SELECT number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_1.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_1.txt', CustomSeparated, 'a UInt32, b UInt16');
+
+SET format_custom_row_after_delimiter = '>';
+INSERT INTO FUNCTION file(currentDatabase() || '_2.txt', CustomSeparated, 'a UInt32, b UInt16') SELECT number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_2.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_2.txt', CustomSeparated, 'a UInt32, b UInt16');
+
+-- The row delimiter is a part of a value.
+INSERT INTO FUNCTION file(currentDatabase() || '_3.txt', CustomSeparated, 'a Array(String)') SELECT ['p>q'] FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_3.txt', CustomSeparated, 'a Array(String)');
+SELECT count() FROM file(currentDatabase() || '_3.txt', CustomSeparated, 'a Array(String)');
+SELECT * FROM format(CustomSeparated, 'a Array(String), b UInt8', 'a\tb>[\'p>q\']\t1>');
+
+SET format_custom_row_before_delimiter = 'row(', format_custom_row_after_delimiter = ')', format_custom_row_between_delimiter = ',', format_custom_field_delimiter = ';';
+INSERT INTO FUNCTION file(currentDatabase() || '_4.txt', CustomSeparated, 'a UInt32, b UInt16') SELECT number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_4.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_4.txt', CustomSeparated, 'a UInt32, b UInt16');
+SET format_custom_row_before_delimiter = '', format_custom_row_between_delimiter = '', format_custom_field_delimiter = '\t';
+
+SELECT 'Escaped, header rows and schema inference';
+
+SET format_custom_row_after_delimiter = '>\n';
+INSERT INTO FUNCTION file(currentDatabase() || '_5.txt', CustomSeparatedWithNames, 's String, a UInt32, b UInt16') SELECT 'x>\n\\y', number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_5.txt', CustomSeparatedWithNames, 's String, a UInt32, b UInt16') ORDER BY ALL;
+SELECT a FROM file(currentDatabase() || '_5.txt', CustomSeparatedWithNames, 's String, a UInt32, b UInt16') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_5.txt', CustomSeparatedWithNames, 's String, a UInt32, b UInt16');
+SELECT * FROM file(currentDatabase() || '_5.txt', CustomSeparated, 's String, a UInt32, b UInt16') ORDER BY ALL;
+SELECT *, toTypeName(s), toTypeName(a) FROM file(currentDatabase() || '_5.txt', CustomSeparated) ORDER BY ALL;
+
+INSERT INTO FUNCTION file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTypes, 'a UInt32, b UInt16') SELECT number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTypes, 'a UInt32, b UInt16') ORDER BY ALL;
+SELECT b FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTypes, 'a UInt32, b UInt16');
+SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
+
+SELECT * FROM format(CustomSeparated, '1\t0>\n2\t3>\n');
+SELECT * FROM format(CustomSeparatedIgnoreSpaces, 'a UInt32, b UInt16', '1 ; 0 >\n') SETTINGS format_custom_field_delimiter = ';';
+SET format_custom_row_after_delimiter = '\n';
+
+SELECT 'CSV, a Tuple is written as several values';
+
+SET format_custom_escaping_rule = 'CSV';
+SELECT * FROM format(CustomSeparated, 'a UInt32, t Tuple(IPv6, String)', '1\t"fe80::1",""\n');
+SELECT * FROM format(CustomSeparated, 'a UInt32, t Tuple(String, String)', '1\t"x" , "y"\n');
+
+INSERT INTO FUNCTION file(currentDatabase() || '_7.txt', CustomSeparated, 't Tuple(String, UInt8, String), a UInt32') SELECT ('x', 1, 'p\n5\tz'), number FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_7.txt', CustomSeparated, 't Tuple(String, UInt8, String), a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_7.txt', CustomSeparated, 't Tuple(String, UInt8, String), a UInt32');
+
+SET format_custom_field_delimiter = '||', format_custom_row_after_delimiter = '>\n';
+INSERT INTO FUNCTION file(currentDatabase() || '_8.txt', CustomSeparated, 'a UInt32, t Tuple(String, String)') SELECT number, ('x', 'y') FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_8.txt', CustomSeparated, 'a UInt32, t Tuple(String, String)') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_8.txt', CustomSeparated, 'a UInt32, t Tuple(String, String)');
+
+-- The field and the row delimiter start with the delimiter of the tuple elements.
+SET format_custom_field_delimiter = ',,', format_custom_row_after_delimiter = ',\n';
+INSERT INTO FUNCTION file(currentDatabase() || '_9.txt', CustomSeparated, 't Tuple(String, String), u Tuple(String, String)') SELECT ('x', 'y'), ('z', toString(number)) FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_9.txt', CustomSeparated, 't Tuple(String, String), u Tuple(String, String)') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_9.txt', CustomSeparated, 't Tuple(String, String), u Tuple(String, String)');
+SET format_custom_field_delimiter = '\t', format_custom_row_after_delimiter = '\n';
+
+SELECT * FROM format(CustomSeparated, 'a UInt32, t Tuple(String, String)', '"a"\t"t"\n1\t"x","y"\n');
+-- A tuple with the name of the column in it is not a header.
+SELECT * FROM format(CustomSeparated, 'x Tuple(String, String)', '"x","y"\n');
+SELECT * FROM format(CustomSeparatedIgnoreSpaces, 't Tuple(String, String), a UInt32', '"x" , "y" ; 1 \n') SETTINGS format_custom_field_delimiter = ';';
+
+-- The line feed is inside the quotes of the second element.
+INSERT INTO FUNCTION file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)') SELECT (1, 'x\ny') FROM numbers(3);
+SELECT count() FROM file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)');
+SELECT count() FROM file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)') SETTINGS input_format_custom_detect_header = 0;
+
+SELECT 'CSV, not a Tuple';
+
+SELECT * FROM format(CustomSeparatedIgnoreSpaces, 'a String, b String', '"a" , "b"\n"1" , "2"\n') SETTINGS format_custom_field_delimiter = ',';
+INSERT INTO FUNCTION file(currentDatabase() || '_11.txt', LineAsString, 'line String') VALUES ('s\ta'), ('p,"q\t1'), ('r,"s\t2');
+SELECT * FROM file(currentDatabase() || '_11.txt', CustomSeparated, 's String, a UInt32') ORDER BY ALL;
+SELECT a FROM file(currentDatabase() || '_11.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_11.txt', CustomSeparatedWithNames, 's String, a UInt32');
+-- A header with a wrong field delimiter is an error, not a single column with an unknown name.
+SELECT * FROM format(CustomSeparatedWithNames, 'a UInt32, b UInt32', '"a","b"\n1,2\n'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }

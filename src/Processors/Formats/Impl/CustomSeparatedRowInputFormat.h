@@ -35,7 +35,7 @@ private:
     void syncAfterError() override;
     void readPrefix() override;
 
-    bool supportsCountRows() const override { return true; }
+    bool supportsCountRows() const override;
 
     std::unique_ptr<PeekableReadBuffer> buf;
     bool ignore_spaces;
@@ -105,8 +105,15 @@ private:
 
     void updateFormatSettings(bool is_last_column);
 
+    /// Reads an `Escaped` value that can be the last one in the row, without unescaping it.
+    String readEscapedBeforeEndOfRow();
+
+    [[nodiscard]] bool isAtCSVQuote() const;
+    void readRestOfCSVTuple(String & value);
+
     PeekableReadBuffer * buf;
     bool ignore_spaces;
+    const bool needs_row_end_lookup;
     size_t columns = 0;
     const char default_csv_delimiter;
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
