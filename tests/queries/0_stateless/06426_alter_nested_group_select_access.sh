@@ -19,6 +19,8 @@ user="user06426_${CLICKHOUSE_DATABASE}_$RANDOM"
 user_columns="${user}_columns"
 leak="leak_${CLICKHOUSE_DATABASE}"
 open="open_${CLICKHOUSE_DATABASE}"
+# `ALTER` without `RENAME COLUMN`: `GRANT` refuses to combine that one with `SELECT` on a part of the columns.
+alter="ALTER UPDATE, ALTER DELETE, ALTER ADD COLUMN, ALTER MODIFY COLUMN, ALTER DROP COLUMN, ALTER TTL"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP DATABASE IF EXISTS $db SYNC;
@@ -40,16 +42,16 @@ CREATE TABLE $same.$same (id UInt64, public String, n Nested(secret String)) ENG
 INSERT INTO $same.$same VALUES (1, 'public_1', ['hidden_1']);
 CREATE TABLE $same.operand (id UInt64, public String, \`$same\` Tuple(x String), \`$same.x\` String ALIAS 'masked') ENGINE = MergeTree ORDER BY id;
 INSERT INTO $same.operand (id, public, \`$same\`) VALUES (1, 'public_1', tuple('hidden_1'));
-GRANT SELECT, ALTER ON $db.t TO $user;
-GRANT SELECT, ALTER ON $db.gap TO $user;
-GRANT SELECT, ALTER ON $db.dots TO $user;
-GRANT SELECT, ALTER ON $same.$same TO $user;
+GRANT SELECT, $alter ON $db.t TO $user;
+GRANT SELECT, $alter ON $db.gap TO $user;
+GRANT SELECT, $alter ON $db.dots TO $user;
+GRANT SELECT, $alter ON $same.$same TO $user;
 REVOKE SELECT(\`n.secret\`) ON $db.t FROM $user;
 REVOKE SELECT(\`n.secret\`) ON $db.gap FROM $user;
 REVOKE SELECT(\`a.b.secret\`) ON $db.dots FROM $user;
 REVOKE SELECT(\`n.secret\`) ON $same.$same FROM $user;
-GRANT SELECT(id, public, n), ALTER ON $db.t TO $user_columns;
-GRANT SELECT(id, public, \`$same.x\`), ALTER ON $same.operand TO $user_columns;
+GRANT SELECT(id, public, n), $alter ON $db.t TO $user_columns;
+GRANT SELECT(id, public, \`$same.x\`), $alter ON $same.operand TO $user_columns;
 EOF
 
 echo "-- denied: the name of a Nested with a column the user cannot read"
@@ -164,29 +166,30 @@ CREATE TABLE $db.dist (id UInt64, public String) ENGINE = Distributed('test_shar
 CREATE TABLE $db.merge_gone (id UInt64) ENGINE = Merge('$same', '.*');
 CREATE TABLE $db.alias_gone ENGINE = Alias('$same', '$same');
 GRANT CLUSTER ON *.* TO $user, $user_columns;
-GRANT SELECT(id, public), ALTER ON $db.add TO $user_columns;
-GRANT SELECT(id, public), ALTER ON $db.sizes TO $user_columns;
-GRANT SELECT(id, public, n), ALTER ON $db.both TO $user_columns;
-GRANT SELECT(id, public, \`n.s\`), ALTER ON $db.shadow TO $user_columns;
-GRANT SELECT(id, public, j), ALTER ON $db.deep TO $user_columns;
-GRANT SELECT(id, public, \`tup.s\`), ALTER ON $db.sub TO $user_columns;
-GRANT SELECT(id, public), ALTER ON $db.part TO $user_columns;
-GRANT SELECT(id, public), ALTER ON $db.dist TO $user_columns;
+GRANT SELECT(id, public), $alter ON $db.add TO $user_columns;
+GRANT SELECT(id, public), $alter ON $db.sizes TO $user_columns;
+GRANT SELECT(id, public, n), $alter, ALTER RENAME COLUMN(n) ON $db.both TO $user_columns;
+GRANT SELECT(id, public, \`n.s\`), $alter, ALTER RENAME COLUMN(\`n.s\`) ON $db.shadow TO $user_columns;
+GRANT SELECT(id, public, j), $alter ON $db.deep TO $user_columns;
+GRANT SELECT(id, public, \`tup.s\`), $alter ON $db.sub TO $user_columns;
+GRANT SELECT(id, public), $alter ON $db.part TO $user_columns;
+GRANT $alter, ALTER RENAME COLUMN ON $db.part TO $user;
+GRANT SELECT(id, public), $alter ON $db.dist TO $user_columns;
 GRANT ALTER ADD COLUMN ON $db.merge_gone TO $user_columns;
-GRANT SELECT, ALTER ON $db.scalar TO $user;
+GRANT SELECT, $alter ON $db.scalar TO $user;
 REVOKE SELECT(\`n.secret\`) ON $db.scalar FROM $user;
-GRANT SELECT, ALTER ON $db.mixed TO $user;
+GRANT SELECT, $alter ON $db.mixed TO $user;
 REVOKE SELECT(\`n.secret\`) ON $db.mixed FROM $user;
-GRANT SELECT, ALTER ON $db.$db TO $user;
+GRANT SELECT, $alter ON $db.$db TO $user;
 REVOKE SELECT(\`$db.secret\`) ON $db.$db FROM $user;
-GRANT SELECT, ALTER ON $db.\`a.b\` TO $user;
+GRANT SELECT, $alter ON $db.\`a.b\` TO $user;
 REVOKE SELECT(secret) ON $db.\`a.b\` FROM $user;
-GRANT SELECT, ALTER ON $db.plain TO $user;
+GRANT SELECT, $alter ON $db.plain TO $user;
 REVOKE SELECT(secret, \`n.secret\`) ON $db.plain FROM $user;
-GRANT SELECT(id, public), ALTER ON $db.plain TO $user_columns;
-GRANT SELECT, ALTER ON $db.fn TO $user;
+GRANT SELECT(id, public), $alter ON $db.plain TO $user_columns;
+GRANT SELECT, $alter ON $db.fn TO $user;
 REVOKE SELECT(secret) ON $db.fn FROM $user;
-GRANT SELECT(id, public, tup), ALTER ON $db.fn TO $user_columns;
+GRANT SELECT(id, public, tup), $alter ON $db.fn TO $user_columns;
 GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
 GRANT TABLE ENGINE ON Memory TO $user;
 EOF
@@ -206,8 +209,11 @@ echo "-- denied: a virtual column under the name of a column that the statement 
 ${CLICKHOUSE_CLIENT} --user "$user_columns" --mutations_sync 2 --allow_reserved_column_names 1 <<EOF
 ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, UPDATE public = toString(_partition_value) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, UPDATE public = _partition_value.1 WHERE 1; -- { serverError ACCESS_DENIED }
-ALTER TABLE $db.part ADD COLUMN _partition_value String, RENAME COLUMN _partition_value TO z, UPDATE public = toString(_partition_value) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.part ADD COLUMN _partition_value String, DROP COLUMN _partition_value, DELETE WHERE toString(_partition_value) LIKE '%hidden%'; -- { serverError ACCESS_DENIED }
+EOF
+# This user can rename all columns, so it has no `SELECT` on the table.
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 --allow_reserved_column_names 1 <<EOF
+ALTER TABLE $db.part ADD COLUMN _partition_value String, RENAME COLUMN _partition_value TO z, UPDATE public = toString(_partition_value) WHERE 1; -- { serverError ACCESS_DENIED }
 EOF
 
 echo "-- denied: a name that means other columns after another command of the statement"
