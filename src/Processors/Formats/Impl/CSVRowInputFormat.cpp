@@ -1,3 +1,4 @@
+#include <optional>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/BufferWithOwnMemory.h>
@@ -644,9 +645,18 @@ bool CSVFormatReader::checkForSuffix()
 
 bool CSVFormatReader::checkForEndOfRow()
 {
+    /// Before the first field, leading whitespace can be data. Still consume it on whitespace-only lines.
+    std::optional<PeekableReadBufferCheckpoint> checkpoint;
+    if (!format_settings.csv.trim_whitespaces && !format_settings.csv.allow_whitespace_or_tab_as_delimiter
+        && !buf->eof() && (*buf->position() == ' ' || *buf->position() == '\t'))
+        checkpoint.emplace(*buf);
+
     skipWhitespacesAndTabs(*buf, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
-    return buf->eof() || *buf->position() == '\n'
+    const bool at_row_end = buf->eof() || *buf->position() == '\n'
         || (*buf->position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(*buf)));
+    if (checkpoint && !at_row_end)
+        buf->rollbackToCheckpoint();
+    return at_row_end;
 }
 
 CSVSchemaReader::CSVSchemaReader(ReadBuffer & in_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
