@@ -577,7 +577,13 @@ NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types)
 
         auto it = nested_types.find(split.first);
         if (it != nested_types.end())
-            name_type = NameAndTypePair{split.first, split.second, it->second, it->second->getSubcolumnType(split.second)};
+        {
+            /// The type of the subcolumn is the type of this entry: the element type was taken from it. Asking the `Nested`
+            /// type would build the serializations of all its elements, for every entry, only to arrive at the same type.
+            /// An entry that is itself `Nested` contributed no element, so it is left to `getSubcolumnType`, which throws.
+            auto subcolumn_type = isNested(name_type.type) ? it->second->getSubcolumnType(split.second) : name_type.type;
+            name_type = NameAndTypePair{split.first, split.second, it->second, subcolumn_type};
+        }
     }
 
     return res;
