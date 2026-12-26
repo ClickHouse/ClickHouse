@@ -119,6 +119,14 @@ public:
         return nested_func->getStateType();
     }
 
+    /// The function `merge` has no parameters: the ones of its nested function belong to the argument type.
+    [[nodiscard]] Array getStateParameters() const override
+    {
+        if (kind == Kind::Function)
+            return parameters;
+        return nested_func->getStateParameters();
+    }
+
     void create(AggregateDataPtr __restrict place) const override
     {
         nested_func->create(place);
