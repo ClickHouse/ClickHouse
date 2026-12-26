@@ -1,11 +1,13 @@
 """
-`ALTER TABLE ... DROP PARTITION` rewrites a data manifest that also lists files of other partitions without the
-dropped files. The rewrite cannot carry over the `key_metadata` of an encrypted data file, so it is rejected, but
-only if a file that stays in the manifest has it: the entries of the dropped files are not written at all.
+`ALTER TABLE ... DROP PARTITION` rewrites a data manifest that also lists files of other partitions. The rewrite copies
+the entries as they are, so an encrypted data file that stays in the manifest keeps its `key_metadata`.
 """
 import os
 import shutil
 import tempfile
+
+import avro.datafile
+import avro.io
 
 from helpers.iceberg_utils import get_uuid_str
 from test_storage_iceberg_no_spark.test_local_path_traversal import (
@@ -41,6 +43,26 @@ def _set_key_metadata(instance, table_name, table_path, partition):
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _get_live_key_metadata(instance, table_name, table_path):
+    """Returns the `key_metadata` of the files that are not deleted, by partition, from the only data manifest of the current snapshot."""
+    temp_dir = tempfile.mkdtemp()
+    try:
+        host_path = os.path.join(temp_dir, table_name)
+        os.makedirs(host_path, exist_ok=True)
+        _download_table_from_container(instance, table_path, host_path)
+        _, (manifest,) = _get_manifest_paths_from_chain(host_path, table_path, content_filter=0)
+        with open(os.path.join(host_path, manifest), "rb") as f:
+            reader = avro.datafile.DataFileReader(f, avro.io.DatumReader())
+            entries = [entry for entry in reader if entry["status"] != 2]
+            reader.close()
+        return {
+            next(iter(entry["data_file"]["partition"].values())): entry["data_file"]["key_metadata"]
+            for entry in entries
+        }
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def test_drop_partition_shared_manifest_key_metadata(started_cluster_iceberg_no_spark):
     instance = started_cluster_iceberg_no_spark.instances["node1"]
     table_name = "test_drop_partition_shared_manifest_key_metadata_" + get_uuid_str()
@@ -56,13 +78,13 @@ def test_drop_partition_shared_manifest_key_metadata(started_cluster_iceberg_no_
         settings={"iceberg_insert_single_manifest_for_all_partitions": 1, **WRITE},
     )
 
-    # The encrypted file is dropped, so the rewritten manifest lists only plain files.
+    # The encrypted file is dropped.
     _set_key_metadata(instance, table_name, table_path, partition=0)
     instance.query(f"ALTER TABLE {table_name} DROP PARTITION 0", settings=WRITE)
     assert instance.query(f"SELECT * FROM {table_name} ORDER BY p", settings=NOCACHE) == "1\tb\n2\tc\n"
 
-    # The encrypted file stays in the manifest, and the rewrite would lose its `key_metadata`.
+    # The encrypted file stays in the manifest.
     _set_key_metadata(instance, table_name, table_path, partition=1)
-    error = instance.query_and_get_error(f"ALTER TABLE {table_name} DROP PARTITION 2", settings=WRITE)
-    assert "NOT_IMPLEMENTED" in error and "encrypted data files" in error, error
-    assert instance.query(f"SELECT * FROM {table_name} ORDER BY p", settings=NOCACHE) == "1\tb\n2\tc\n"
+    instance.query(f"ALTER TABLE {table_name} DROP PARTITION 2", settings=WRITE)
+    assert instance.query(f"SELECT * FROM {table_name} ORDER BY p", settings=NOCACHE) == "1\tb\n"
+    assert _get_live_key_metadata(instance, table_name, table_path) == {1: b"key"}

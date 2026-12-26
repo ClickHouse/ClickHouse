@@ -1009,7 +1009,7 @@ static void writeDeletionVectorManifests(
         written_manifests.push_back(path_resolver.resolve(rewritten.manifest_list_entry.path));
         removed_files += rewritten.removed_files;
         removed_rows += rewritten.removed_rows;
-        snapshot.addDeleteManifest(std::move(rewritten.manifest_list_entry));
+        snapshot.addRewrittenManifest(std::move(rewritten.manifest_list_entry));
     }
 
     const Int64 replaced_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
