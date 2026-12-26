@@ -98,14 +98,19 @@ void HTTPBasicCredentials::proxyAuthenticate(HTTPRequest& request) const
 
 void HTTPBasicCredentials::parseAuthInfo(const std::string& authInfo)
 {
-	const std::string decoded = Poco::base64Decode(authInfo, Poco::BASE64_NO_PADDING | Poco::BASE64_STRICT);
+	const std::string decoded = Poco::base64Decode(authInfo, Poco::BASE64_NO_PADDING);
 
 	// The user name ends at the first colon, the rest is the password.
 	const std::string::size_type colon = decoded.find(':');
 	if (colon == std::string::npos)
-		throw Poco::DataFormatException("Missing user and password separator");
-	_username.append(decoded, 0, colon);
-	_password.append(decoded, colon + 1, std::string::npos);
+	{
+		_username.append(decoded);
+	}
+	else
+	{
+		_username.append(decoded, 0, colon);
+		_password.append(decoded, colon + 1, std::string::npos);
+	}
 }
 
 

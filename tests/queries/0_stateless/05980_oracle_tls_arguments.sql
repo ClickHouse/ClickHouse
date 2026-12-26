@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: needs SSL support, which the build of the fast test does not have.
+
 -- The settings of TLS of the `oracle` table function, which are checked without a server.
 -- Nothing listens on the port 1.
 

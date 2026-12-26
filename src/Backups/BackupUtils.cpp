@@ -4,12 +4,10 @@
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <Databases/DatabaseBackup.h>
-#include <Databases/DatabasesCommon.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -227,10 +225,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
         adjustCreateQueryForBackup(new_query, global_context);
-        resetUUIDs(*new_query);
+        new_query->resetUUIDs();
         new_query->if_not_exists = false;
-        /// A backup made by an older version can have a type that is rewritten on restore, see `getStoredDataType`.
-        rewriteStoredDataTypes(*new_query);
         return new_query;
     };
 

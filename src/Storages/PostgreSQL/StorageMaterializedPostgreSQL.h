@@ -82,12 +82,9 @@ public:
         ContextPtr context_,
         std::unique_ptr<MaterializedPostgreSQLSettings> replication_settings);
 
-    ~StorageMaterializedPostgreSQL() override;
-
     String getName() const override { return "MaterializedPostgreSQL"; }
     bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
-    void startup() override;
     void shutdown(bool is_drop) override;
 
     /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
@@ -103,10 +100,6 @@ public:
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
-
-    /// `_sign` and `_version` decide which rows `read` returns: reading `_sign` keeps the deleted rows,
-    /// and reading `_version` turns off `FINAL`. A query that needs no column must count its rows by another column.
-    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
 
     /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
     /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
@@ -183,7 +176,7 @@ public:
 
 private:
     static boost::intrusive_ptr<ASTColumnDeclaration> getMaterializedColumnsDeclaration(
-            String name, const String & type, UInt64 default_value);
+            String name, String type, UInt64 default_value);
 
     static VirtualColumnsDescription createVirtuals();
 

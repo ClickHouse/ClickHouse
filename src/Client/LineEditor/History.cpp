@@ -150,7 +150,7 @@ void History::add(const Text & line)
     {
         Entry & entry = entries.back();
         entry.timestamp = currentTimestamp();
-        entry.resetScratch();
+        entry.scratch = entry.text;
         return;
     }
 
@@ -261,19 +261,18 @@ bool History::isLast() const
     return current_entry == (entries.empty() ? entries.end() : std::prev(entries.end()));
 }
 
-void History::setCurrentScratch(const Text & line, int cursor)
+void History::setCurrentScratch(const Text & line)
 {
     if (current_entry == entries.end())
         return;
     current_entry->scratch = line;
-    current_entry->cursor = cursor;
     scratches_modified = true;
 }
 
 void History::resetCurrentScratch()
 {
     if (current_entry != entries.end())
-        current_entry->resetScratch();
+        current_entry->scratch = current_entry->text;
 }
 
 void History::resetScratches()
@@ -281,11 +280,11 @@ void History::resetScratches()
     if (!scratches_modified)
         return;
     for (Entry & entry : entries)
-        entry.resetScratch();
+        entry.scratch = entry.text;
     scratches_modified = false;
 }
 
-void History::updateLast(const Text & line, int cursor)
+void History::updateLast(const Text & line)
 {
     if (entries.empty())
         return;
@@ -296,7 +295,6 @@ void History::updateLast(const Text & line, int cursor)
     entry.timestamp = currentTimestamp();
     entry.text = line;
     entry.scratch = line;
-    entry.cursor = cursor;
 }
 
 void History::dropLast()
@@ -316,14 +314,11 @@ bool History::move(bool up)
     return recall || moveIterator(current_entry, up ? -1 : 1);
 }
 
-bool History::jump(bool to_first, bool reset_recall)
+void History::jump(bool to_first, bool reset_recall)
 {
-    const Iterator target = to_first ? entries.begin() : last();
-    const bool moved = target != current_entry;
-    current_entry = target;
+    current_entry = to_first ? entries.begin() : last();
     if (reset_recall)
         recall_most_recent = false;
-    return moved;
 }
 
 bool History::commonPrefixSearch(const Text & line, size_t prefix_size, bool backward, bool ignore_case)

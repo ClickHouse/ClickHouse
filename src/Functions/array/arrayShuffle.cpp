@@ -139,8 +139,8 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
         {
             if (arguments.size() > 1)
             {
-                /// A negative limit, clamped to Int64 and read as UInt64, is 2^63 or more: the whole array, as for a native -1.
-                return clampIntegerColumnToInt64(arguments[1].column)->getUInt(0);
+                const auto * val = arguments[1].column.get();
+                return val->getUInt(0);
             }
         }
         return 0;

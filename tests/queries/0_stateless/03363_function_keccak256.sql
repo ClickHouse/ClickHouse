@@ -1,4 +1,4 @@
--- Tags: no-openssl-fips
+-- Tags: no-fasttest, no-openssl-fips
 
 SELECT hex(keccak256(''));
 SELECT hex(keccak256(unhex('')));

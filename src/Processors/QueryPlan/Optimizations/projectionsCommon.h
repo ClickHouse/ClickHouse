@@ -27,10 +27,6 @@ namespace DB::QueryPlanOptimizations
 /// Common checks that projection can be used for this step.
 std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTree * reading);
 
-/// A projection read beats the read of the base table with fewer marks, or with as many marks when the base table
-/// reads none or `wins_tie` holds.
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie);
-
 /// Keeps only the projection named `preferred_name` when it is in the list, otherwise leaves the list as is.
 void filterProjectionCandidates(VectorWithMemoryTracking<const ProjectionDescription *> & projections, const String & preferred_name);
 
@@ -46,9 +42,6 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading);
 
 /// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
 bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal);
-
-/// Whether resolving the functions of `node` with `context` gives the types that `node` has.
-bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context);
 
 /// This is a common DAG which is a merge of DAGs from Filter and Expression steps chain.
 /// Additionally, for all the Filter steps, we collect filter conditions into filter_nodes.

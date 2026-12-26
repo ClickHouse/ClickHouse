@@ -17,7 +17,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_DATA_PART_NAME;
-    extern const int INCORRECT_DATA;
     extern const int INVALID_PARTITION_VALUE;
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_FORMAT_VERSION;
@@ -337,9 +336,6 @@ void MergeTreePartInfo::deserialize(ReadBuffer & in)
     readIntBinary(level, in);
     readIntBinary(mutation, in);
     readBoolText(use_legacy_max_level, in);
-    if (use_legacy_max_level && level != MAX_LEVEL)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Part info {}_{}_{} has the legacy max level flag with level {}, expected {}",
-            partition_id, min_block, max_block, level, MAX_LEVEL);
 }
 
 bool MergeTreePartInfo::areAllBlockNumbersCovered(const MergeTreePartInfo & blocks_range, std::vector<MergeTreePartInfo> candidates)

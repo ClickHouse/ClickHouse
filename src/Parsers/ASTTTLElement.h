@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Parsers/DataDestinationType.h>
-#include <Parsers/TTLMode.h>
+#include <Storages/DataDestinationType.h>
+#include <Storages/TTLMode.h>
 
 namespace Poco::JSON { class Object; }
 

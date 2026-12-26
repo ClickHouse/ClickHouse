@@ -56,11 +56,6 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
-    /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
-    /// It is true also for formats without names, e.g. `RowBinary`: `formatRow` is not useful in a key or an index,
-    /// and one rule for all formats is simpler than a list of formats that must be kept up to date.
-    [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
-    [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -95,7 +90,7 @@ public:
         {
             row_output_format->writePrefixIfNeeded();
             row_output_format->writeRow(columns, i);
-            row_output_format->finalizeUnlocked();
+            row_output_format->finalize();
             if (no_newline)
             {
                 /// Strip a single trailing newline, but only when this row actually emitted at least one byte.

@@ -1,6 +1,6 @@
 -- The `STREAM` grammar documented in src/Parsers/ASTStreamSettings.h is
 --   FROM t STREAM [BOUNDED] [UNORDERED] [CURSOR '{...}']
---                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT <interval>]]
+--                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL N SECOND]]
 -- This test checks that every element the WATERMARK clause makes mandatory is
 -- really required, element by element, which `parseWatermarkClause` in
 -- src/Parsers/ParserStreamSettings.cpp decides. `formatQueryOrNull` runs the
@@ -22,8 +22,11 @@ SELECT 'no AS', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts ts') 
 -- ... and it needs an expression.
 SELECT 'AS without an expression', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts AS') IS NULL;
 
--- The optional idle timeout is spelled `IDLE TIMEOUT [INTERVAL] <N> <kind>`:
--- the number of units is an unsigned integer ...
+-- The optional idle timeout is spelled `IDLE TIMEOUT INTERVAL <N> <kind>`: the
+-- `INTERVAL` keyword is not optional ...
+SELECT 'IDLE TIMEOUT without INTERVAL', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT 1 SECOND') IS NULL;
+
+-- ... the number of units is an unsigned integer ...
 SELECT 'negative number of interval units', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL -1 SECOND') IS NULL;
 
 -- ... and the unit is one of the kinds of `parseIntervalKind`

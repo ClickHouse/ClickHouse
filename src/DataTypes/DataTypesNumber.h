@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeNumberBase.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
 
 
 namespace DB
@@ -33,6 +34,11 @@ public:
     {
         using PromotedType = DataTypeNumber<NearestFieldType<T>>;
         return make_intrusive<PromotedType>();
+    }
+
+    [[nodiscard]] SerializationPtr doGetSerialization(const SerializationInfoSettings &) const override
+    {
+        return SerializationNumber<T>::create();
     }
 
     /// Special constructor for unsigned integers that can also fit into signed integer.

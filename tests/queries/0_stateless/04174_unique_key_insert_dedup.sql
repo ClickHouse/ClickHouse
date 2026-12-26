@@ -7,7 +7,7 @@
 
 SET enable_unique_key = 1;
 
--- 1. ignore: red if a declined INSERT stays in the dedup log
+-- 1. ignore: red if a declined INSERT still commits its block allocation
 -- (`after_reinsert` 0).
 DROP TABLE IF EXISTS uk_ignore_dedup;
 CREATE TABLE uk_ignore_dedup (id UInt32, v String)

@@ -1,8 +1,4 @@
 #include <Columns/IColumn.h>
-#include <Core/Settings.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>
@@ -12,11 +8,6 @@
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool lag_lead_use_nulls;
-}
 
 namespace ErrorCodes
 {
@@ -104,31 +95,12 @@ private:
     const bool in_frame;
 };
 
-DataTypes bindLagLeadArgumentTypes(DataTypes argument_types, const Settings &)
+DataTypes bindLagLeadArgumentTypes(DataTypes argument_types)
 {
     if (argument_types.size() == 3)
         argument_types[0] = argument_types[2] = getLeastSupertype(DataTypes{argument_types[0], argument_types[2]});
 
     return argument_types;
-}
-
-/// Without a default, standard `lag` and `lead` return NULL for a row outside the partition.
-/// The argument is cast to the bound type, and `WindowFunctionFactory::get` removes `LowCardinality` from it anyway, so
-/// the bound type has no `LowCardinality` at any level: a cast to `LowCardinality(Nullable(UInt32))` or to
-/// `Nullable(Tuple(LowCardinality(UInt32)))` is rejected without `allow_suspicious_low_cardinality_types`.
-/// A type that can already hold NULL is kept, so that its argument is not cast at all.
-DataTypes bindStandardLagLeadArgumentTypes(DataTypes argument_types, const Settings & settings)
-{
-    if (!argument_types.empty() && argument_types.size() < 3 && settings[Setting::lag_lead_use_nulls]
-        && !isNullableOrLowCardinalityNullable(argument_types[0]))
-    {
-        /// `SimpleAggregateFunction` cannot be inside `Nullable`, so the NULL is added to its storage type.
-        auto type_without_low_cardinality = recursiveRemoveLowCardinality(removeSimpleAggregateFunction(argument_types[0]));
-        if (type_without_low_cardinality->canBeInsideNullable())
-            argument_types[0] = makeNullable(type_without_low_cardinality);
-    }
-
-    return bindLagLeadArgumentTypes(std::move(argument_types), settings);
 }
 
 }
@@ -241,7 +213,7 @@ For more detail on window function syntax see: [Window Functions - Syntax](/refe
 
 - `x` — Column name.
 - `offset` — Offset to apply. [(U)Int*](/reference/data-types/int-uint). (Optional - `1` by default).
-- `default` — Value to return if calculated row exceeds the boundaries of the window frame. (Optional - default value of column type when omitted, or `NULL` if [`lag_lead_use_nulls`](/reference/settings/session-settings#lag_lead_use_nulls) is enabled, available since version 27.1).
+- `default` — Value to return if calculated row exceeds the boundaries of the window frame. (Optional - default value of column type when omitted).
 
 **Returned value**
 
@@ -291,7 +263,7 @@ ORDER BY date DESC
 5. │ 2024-06-03 │    115 │                115 │     0 │              0 │
    └────────────┴────────┴────────────────────┴───────┴────────────────┘
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}, bindStandardLagLeadArgumentTypes}, WindowFunctionFactory::Case::Insensitive);
+)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}, bindLagLeadArgumentTypes}, WindowFunctionFactory::Case::Insensitive);
 
     factory.registerFunction("leadInFrame", {[](const std::string & name,
             const DataTypes & argument_types, const Array & parameters, const Settings *)
@@ -389,7 +361,7 @@ For more detail on window function syntax see: [Window Functions - Syntax](/refe
 
 - `x` — Column name.
 - `offset` — Offset to apply. [(U)Int*](/reference/data-types/int-uint). (Optional - `1` by default).
-- `default` — Value to return if calculated row exceeds the boundaries of the window frame. (Optional - default value of column type when omitted, or `NULL` if [`lag_lead_use_nulls`](/reference/settings/session-settings#lag_lead_use_nulls) is enabled, available since version 27.1).
+- `default` — Value to return if calculated row exceeds the boundaries of the window frame. (Optional - default value of column type when omitted).
 
 **Returned value**
 
@@ -432,7 +404,7 @@ LIMIT 9
 9. │ Syukuro Manabe   │ 2021 │ physics  │ for the physical modelling of Earths climate quantifying variability and reliably predicting global warming                        │
    └──────────────────┴──────┴──────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}, bindStandardLagLeadArgumentTypes}, WindowFunctionFactory::Case::Insensitive);
+)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}, bindLagLeadArgumentTypes}, WindowFunctionFactory::Case::Insensitive);
 }
 
 }

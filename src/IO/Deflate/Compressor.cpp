@@ -9,9 +9,7 @@
 #include <iterator>
 #include <utility>
 
-#include <base/simd.h>
-
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
 #elif defined(__x86_64__)
 #    include <immintrin.h>
@@ -76,7 +74,7 @@ void initMatchFinderTables(MatchPos * data, size_t count)
 /// Subtract the size of the window from all the positions, with saturation.
 void rebaseMatchFinderTables(MatchPos * data, size_t count)
 {
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const int16x8_t delta = vdupq_n_s16(MATCHFINDER_INITVAL);
     for (size_t i = 0; i < count; i += 32)
     {
@@ -1923,7 +1921,7 @@ ALWAYS_INLINE void findBestLength(
     const UInt32 * length_costs, const UInt32 * cost_to_end, UInt32 offset_cost, UInt32 len, UInt32 max_len,
     UInt32 & best_cost, UInt32 & best_len)
 {
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
     for (; len + 3 <= max_len; len += 4)
     {
         const uint32x4_t costs = vaddq_u32(vld1q_u32(length_costs + len), vld1q_u32(cost_to_end + len));

@@ -313,8 +313,7 @@ SELECT * FROM executable(
     (SELECT id, comment FROM hackernews WHERE id > 0 AND comment != '' LIMIT 20)
 );
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
-        {.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; }});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }
 
 }

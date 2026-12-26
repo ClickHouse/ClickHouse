@@ -3,7 +3,6 @@
 #include <Interpreters/ClientInfo.h>
 #include <Core/UUID.h>
 #include <optional>
-#include <string_view>
 #include <vector>
 
 
@@ -85,9 +84,6 @@ public:
     friend bool operator >(const ContextAccessParams & left, const ContextAccessParams & right) { return right < left; }
     friend bool operator <=(const ContextAccessParams & left, const ContextAccessParams & right) { return !(right < left); }
     friend bool operator >=(const ContextAccessParams & left, const ContextAccessParams & right) { return !(left < right); }
-
-    /// The settings that the access rights depend on.
-    static constexpr std::string_view setting_names[] = {"readonly", "allow_ddl", "allow_introspection_functions"};
 
     static bool dependsOnSettingName(std::string_view setting_name);
 };

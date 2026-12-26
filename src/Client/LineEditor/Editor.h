@@ -7,9 +7,9 @@
 #include <Client/LineEditor/Terminal.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <IO/LinesFromFileDescriptor.h>
 
 #include <functional>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -156,8 +156,8 @@ using ModifyCallback = std::function<void(std::string & line, int & cursor_posit
 class Editor
 {
 public:
-    /// When the input is not a terminal, or the terminal cannot edit a line, the lines are read from `in_fd` as they are.
-    Editor(int in_fd, int out_fd, int err_fd);
+    /// The stream is read instead of the terminal when the input is not a terminal.
+    Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd);
     ~Editor();
 
     Editor(const Editor &) = delete;
@@ -317,8 +317,7 @@ private:
     ActionResult linePrevious(UInt32);
     ActionResult historyNext(UInt32);
     ActionResult historyPrevious(UInt32);
-    /// `through_lines`: the key has gone through the lines of the text before leaving it.
-    ActionResult historyMove(bool previous, bool through_lines = false);
+    ActionResult historyMove(bool previous);
     ActionResult historyFirst(UInt32);
     ActionResult historyLast(UInt32);
     ActionResult historyRestore(UInt32);
@@ -362,10 +361,7 @@ private:
     [[nodiscard]] std::optional<std::pair<int, bool>> findMatchingBracket() const;
 
     Terminal terminal;
-    /// For the lines that are read without editing. Created on the first of them: it reads the input in portions,
-    /// and a terminal where the lines are edited is read by `terminal`.
-    const int input_fd;
-    std::optional<LinesFromFileDescriptor> input_lines;
+    std::istream & input_stream;
 
     /// The text that is being edited, and the position of the cursor in it.
     Text data;
