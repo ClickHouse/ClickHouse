@@ -250,6 +250,15 @@ size_t ConditionTemplate<Cond>::getNumTransformations() const
     return transformers.size();
 }
 
+template <typename Cond>
+void ConditionTemplate<Cond>::disableFolding()
+{
+    std::unique_lock lock(mutex);
+
+    skip_folding = true;
+    cache.clear();
+}
+
 template class ConditionTemplate<KeyCondition>;
 template class ConditionTemplate<MergeTreeIndexConditionPtr>;
 
