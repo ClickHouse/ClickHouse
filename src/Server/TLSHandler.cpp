@@ -40,10 +40,13 @@ DB::TLSHandler::TLSHandler(
     }
 
     params.caLocation = config.getString(prefix + SSLManager::CFG_CA_LOCATION, "");
+    params.crlFile = config.getString(prefix + SSLManager::CFG_CRL_FILE, "");
     if (params.caLocation.empty())
     {
         auto ctx = SSLManager::instance().defaultServerContext();
         params.caLocation = ctx->getCAPaths().caLocation;
+        if (params.crlFile.empty())
+            params.crlFile = ctx->getCAPaths().crlFile;
     }
 
     // optional options for which we have defaults defined

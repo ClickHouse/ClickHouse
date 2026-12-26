@@ -1,0 +1,46 @@
+<clickhouse>
+    <https_port>8443</https_port>
+
+    <!-- crl.pem is overwritten by the test to revoke more certificates. -->
+    <openSSL replace="replace">
+        <server>
+            <certificateFile>/etc/clickhouse-server/config.d/crl_server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/crl_server.key</privateKeyFile>
+            <caConfig>/etc/clickhouse-server/config.d/crl_root.crt</caConfig>
+            <crlFile>/etc/clickhouse-server/config.d/crl.pem</crlFile>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <!-- A client certificate is not required, but if the client presents one it must be issued by a trusted CA. -->
+            <verificationMode>relaxed</verificationMode>
+            <!-- As in the default config.xml. The session cache stays off with `crlFile`, see test_crl_session_resumption. -->
+            <cacheSessions>true</cacheSessions>
+            <disableProtocols>sslv2,sslv3</disableProtocols>
+            <preferServerCiphers>true</preferServerCiphers>
+        </server>
+        <client>
+            <caConfig>/etc/clickhouse-server/config.d/crl_root.crt</caConfig>
+            <crlFile>/etc/clickhouse-server/config.d/crl.pem</crlFile>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>relaxed</verificationMode>
+            <cacheSessions>false</cacheSessions>
+            <disableProtocols>sslv2,sslv3</disableProtocols>
+            <invalidCertificateHandler>
+                <name>RejectCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+
+    <!-- A TLS layer with a key pair of its own and without `caConfig`: it trusts the CAs of `openSSL.server` and their CRLs. -->
+    <protocols>
+        <http_behind_tls>
+            <type>http</type>
+        </http_behind_tls>
+        <https_own_key_pair>
+            <type>tls</type>
+            <impl>http_behind_tls</impl>
+            <port>8444</port>
+            <certificateFile>/etc/clickhouse-server/config.d/crl_server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/crl_server.key</privateKeyFile>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+        </https_own_key_pair>
+    </protocols>
+</clickhouse>
