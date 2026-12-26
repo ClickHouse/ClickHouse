@@ -765,6 +765,8 @@ DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, Conte
     /// The object storages of a custom disk check unfiltered `READ` and `WRITE` on their source, because a
     /// custom disk stores data there. A query-local disk is read-only and its caller has already checked
     /// `READ` on the source, possibly filtered by the location the disk reads from, so that check is skipped.
+    /// In return, the creator of an object storage must not write to the source of such a disk
+    /// (`isCreatingTransientDisk`): the read-only wrapper of the disk is installed only after its creation.
     DiskPtr disk;
     {
         chassert(!creating_transient_disk);
@@ -776,6 +778,11 @@ DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, Conte
     disk->markDiskAsCustom(disk_settings_hash, validated.uses_server_credentials);
 
     return disk;
+}
+
+bool DiskFromAST::isCreatingTransientDisk()
+{
+    return creating_transient_disk;
 }
 
 void DiskFromAST::ensureDiskIsAllowed(const DiskPtr & disk, ContextPtr context, bool check_remote_hosts)

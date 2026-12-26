@@ -45,6 +45,11 @@ namespace DiskFromAST
     /// their source as for a custom disk, so a filtered `READ` grant checked by the caller is enough.
     DiskPtr createTransientDisk(const ASTPtr & disk_function, ContextPtr context);
 
+    /// Whether the calling thread is inside `createTransientDisk`, that is, whether the object storage being created
+    /// belongs to a query-local disk. Such a disk is read-only and its caller has only checked `READ` on its source,
+    /// so creating its object storage must not write to the source, for example create a missing container.
+    bool isCreatingTransientDisk();
+
     /// Run the validation of `createTransientDisk` without creating the disk, for queries that only
     /// need to know that the disk could be created, such as `DESCRIBE`.
     void validateTransientDisk(const ASTPtr & disk_function, ContextPtr context);

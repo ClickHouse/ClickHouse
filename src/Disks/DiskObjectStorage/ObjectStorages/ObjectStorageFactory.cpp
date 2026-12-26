@@ -338,11 +338,15 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                 "loading instead.",
                 name);
 
+        /// A client without credentials must not probe or create the container: the denied request would fail the load.
+        /// The client of a query-local disk must not create it either: the disk only reads, and the query has only
+        /// been checked for `READ` on the source, while creating a missing container is a write.
+        const bool readonly = drop_credentials || DiskFromAST::isCreatingTransientDisk();
+
         auto location = AzureObjectStorage::getObjectsLocation(params);
         return std::make_shared<AzureObjectStorage>(
             name,
-            /// A client without credentials must not probe or create the container: the denied request would fail the load.
-            AzureBlobStorage::getContainerClient(params, /*readonly=*/ drop_credentials), std::move(azure_settings),
+            AzureBlobStorage::getContainerClient(params, readonly), std::move(azure_settings),
             params, location.objects_namespace, location.description, common_key_prefix);
     };
 
