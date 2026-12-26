@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/FailPoint.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -514,6 +515,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
+    /// The projection is computed in the time zone of background merges, so its columns have this time zone, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
@@ -733,6 +736,8 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.name = MINMAX_COUNT_PROJECTION_NAME;
     result.query_ast = select_query->cloneToASTSelect();
 
+    /// The values of the partition key have the time zone of background merges, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
     result.sample_block = planner.getHeaderOfAggregateProjection();
 

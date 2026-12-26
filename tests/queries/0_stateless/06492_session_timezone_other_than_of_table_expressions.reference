@@ -17,6 +17,8 @@ sorting key	24
 i_minmax	24
 i_set	24
 i_bloom	24
+projection	0
+implicit projection	0
 Asia/Kathmandu
 partition key	24	2580
 partition key, implicit projection	24
@@ -36,3 +38,5 @@ sorting key	24
 i_minmax	24
 i_set	24
 i_bloom	24
+projection	0
+implicit projection	0

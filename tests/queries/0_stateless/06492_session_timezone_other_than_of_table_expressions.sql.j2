@@ -68,6 +68,9 @@ SELECT 'sorting key', count() FROM t_key WHERE toStartOfDay(d) = '2022-01-05 00:
 {% for index in ['i_minmax', 'i_set', 'i_bloom'] -%}
 SELECT '{{ index }}', count() FROM t_index WHERE toStartOfDay(d) = '2022-01-05 00:00:00' SETTINGS force_data_skipping_indices = '{{ index }}';
 {% endfor -%}
+-- The types of the columns of a projection have this time zone too.
+SELECT 'projection', countIf(toHour(day) != 0) FROM (SELECT toStartOfDay(d) AS day FROM t_projection GROUP BY day) SETTINGS force_optimize_projection_name = 'p_day';
+SELECT 'implicit projection', countIf(toHour(day) != 0) FROM (SELECT toStartOfDay(d) AS day FROM t_partition GROUP BY day) SETTINGS optimize_use_implicit_projections = 1, force_optimize_projection_name = '_minmax_count_projection';
 
 DROP TABLE t_partition;
 DROP TABLE t_key;

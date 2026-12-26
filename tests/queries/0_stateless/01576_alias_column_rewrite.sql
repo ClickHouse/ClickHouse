@@ -1,3 +1,5 @@
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 SET explain_query_plan_default = 'legacy';
 SET use_skip_indexes_for_top_k = 0;
 SET use_top_k_dynamic_filtering = 0;

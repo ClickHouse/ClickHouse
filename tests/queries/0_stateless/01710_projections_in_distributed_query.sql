@@ -1,5 +1,7 @@
 -- Tags: distributed
 
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 set enable_memory_bound_merging_of_aggregation_results=0;
 
 drop table if exists projection_test;
