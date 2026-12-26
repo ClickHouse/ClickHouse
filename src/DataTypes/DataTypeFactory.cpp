@@ -17,7 +17,9 @@
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/SipHash.h>
 #include <Interpreters/Context.h>
+#include <unordered_set>
 
 
 namespace DB
@@ -143,6 +145,18 @@ DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
 
 bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
 {
+    /// A name without brackets is a single identifier.
+    if (!type_name.contains('('))
+        return false;
+
+    /// The answer depends only on the name, and values of one type repeat it on every row.
+    /// Kept by the thread across queries, so it holds hashes of the names, not the names.
+    thread_local std::unordered_set<UInt128> shallow_type_name_hashes;
+    static constexpr size_t max_shallow_type_names = 256;
+    const UInt128 type_name_hash = sipHash128(type_name.data(), type_name.size());
+    if (shallow_type_name_hashes.contains(type_name_hash))
+        return false;
+
     ParserDataType parser;
     String error;
     const char * pos = type_name.data();
@@ -157,6 +171,11 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
             return true;
         throw;
     }
+
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    if (shallow_type_name_hashes.size() >= max_shallow_type_names)
+        shallow_type_name_hashes.clear();
+    shallow_type_name_hashes.insert(type_name_hash);
     return false;
 }
 

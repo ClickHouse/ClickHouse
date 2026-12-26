@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <memory>
 #include <ranges>
 #include <stack>
@@ -968,6 +969,7 @@ namespace QueryPlanOptimizations
 
 std::optional<PreformattedMessage> getReasonPlanUnsupportedForRemoteExecution(const QueryPlan::Node & root);
 bool planContainsLogicalExchange(const QueryPlan::Node & root);
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
 DistributedQueryPlan
 makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings);
 std::optional<PreformattedMessage>
@@ -1040,6 +1042,10 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
     /// It goes before the plan check because `tryMakeDistributed*` sizes exchange fan-outs and
     /// read-bucket vectors from the raw values.
     QueryPlanOptimizations::validateDistributedPlanBucketCounts(settings);
+
+    /// Only a task of a distributed plan has these steps. A plan from a client can hold them, and they cannot be distributed again.
+    if (QueryPlanOptimizations::planContainsDistributedPlanTaskStep(*root))
+        throwMissingDistributedPlanTaskLookup();
 
     const auto reason = QueryPlanOptimizations::getReasonPlanCannotBeDistributed(*root, settings);
     if (!reason.has_value())
@@ -1243,6 +1249,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         auto cancellation = std::make_shared<DistributedQueryCancellation>();
 
         /// Make plan stub that reads from the executor that executes the distributed plan
+        /// Read before the plan moves into its source.
+        const DistributedExecutionFormatsVersion result_formats = getDistributedExecutionFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
             result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, context, cancellation,
             context->getProcessListElement()));
@@ -1262,6 +1270,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             exchange_descriptions,
             task_to_host_map ? ExchangeStreamSources{task_to_host_map->getExchangeStreamSourceHosts()} : ExchangeStreamSources{},
             temporary_files,
+            result_formats,
             context,
             execute_locally,
             cancellation);

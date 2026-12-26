@@ -978,6 +978,10 @@ QueryPlan decorrelateQueryPlan(
             SortingStep::Settings(settings));
         decorrelated_join->setStepDescription("JOIN to evaluate correlated expression");
         makeInternalDecorrelationJoinUnbounded(*decorrelated_join);
+        /// `query_plan_merge_filter_into_join_condition` can turn this join into an `ALL INNER` one with keys.
+        auto & decorrelated_join_settings = decorrelated_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(decorrelated_join_settings, JoinKind::Inner, JoinStrictness::All))
+            decorrelated_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
         /// Add CROSS JOIN to combine data streams from left and right plans.
         QueryPlan result_plan;
@@ -1814,6 +1818,13 @@ QueryPlan buildLogicalJoinForLateral(
             join_algorithms = {JoinAlgorithm::HASH};
         /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
         result_join->setOptimized();
+    }
+    else
+    {
+        /// Without the buffer the user's `join_algorithm` list is kept, unless none of its algorithms can run this join.
+        auto & join_settings = result_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::All))
+            join_settings.join_algorithms = {JoinAlgorithm::HASH};
     }
 
     QueryPlan result_plan;
