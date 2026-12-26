@@ -3160,6 +3160,7 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     }
     // At this point, empty `part_values` means all parts.
 
+    KeyCondition::ChainApplicationsScope chain_applications_scope;
     size_t res = 0;
     for (const auto & part : parts)
     {
@@ -15698,6 +15699,7 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
 
     /// published only when the block is returned, otherwise the ordinary read counts the same parts
     size_t granules_dropped_by_partition_key = 0;
+    KeyCondition::ChainApplicationsScope chain_applications_scope;
     DataPartsVector real_parts;
     real_parts.reserve(rows);
     for (size_t row = 0, part_idx = 0; row < rows; ++row, ++part_idx)

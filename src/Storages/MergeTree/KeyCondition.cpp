@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/IDataTypeDummy.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/Utils.h>
@@ -34,9 +35,12 @@
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Functions/geometryConverters.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/FieldVisitorHash.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/ProfileEvents.h>
 #include <Common/RegexpUtils.h>
+#include <Common/SipHash.h>
 #include <Common/HilbertUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/MortonUtils.h>
@@ -82,6 +86,11 @@
 #include <Common/Geometry/Validity.h>
 #include <boost/smart_ptr/make_shared_object.hpp>
 
+
+namespace ProfileEvents
+{
+extern const Event IndexMonotonicFunctionChainApplications;
+}
 
 namespace DB
 {
@@ -2013,6 +2022,16 @@ KeyCondition::KeyCondition(
             for (const auto & mapping : element.set_index->getIndexesMapping())
                 next_function_number += mapping.functions.size();
     }
+
+    using ChainKey = std::pair<size_t, UInt128>;
+    std::vector<std::pair<ChainKey, RPNElement *>> chains;
+    for (auto & element : expandAtomGroups(rpn))
+        if (element.monotonic_functions_chain_identity && element.key_columns.size() == 1)
+            chains.emplace_back(ChainKey{element.key_columns[0], *element.monotonic_functions_chain_identity}, &element);
+    std::ranges::sort(chains, {}, [](const auto & chain) { return chain.first; });
+    for (size_t i = 0; i < chains.size(); ++i)
+        chains[i].second->monotonic_functions_chain_shared = (i > 0 && chains[i - 1].first == chains[i].first)
+            || (i + 1 < chains.size() && chains[i + 1].first == chains[i].first);
 
     forEachAtomWithPolarity(rpn, [](RPNElement & element, bool positive) { element.under_not = !positive; });
 }
@@ -5151,12 +5170,131 @@ public:
 
     Kind getKind() const { return kind; }
     const ColumnWithTypeAndName & getConstArg() const { return const_arg; }
+    const FunctionBasePtr & getWrappedFunction() const { return func; }
 
 private:
     FunctionBasePtr func;
     ColumnWithTypeAndName const_arg;
     Kind kind = Kind::NO_CONST;
 };
+
+/// `FieldVisitorHash` writes an `Object`'s keys without their lengths, so a key and the value that
+/// follows it can trade bytes and two different objects hash alike.
+static bool fieldHoldsObject(const Field & field)
+{
+    VectorWithMemoryTracking<const Field *> pending{&field};
+    auto push_elements = [&pending](const FieldVector & elements)
+    {
+        for (const auto & element : elements)
+            pending.push_back(&element);
+    };
+
+    while (!pending.empty())
+    {
+        const Field & current = *pending.back();
+        pending.pop_back();
+        switch (current.getType())
+        {
+            case Field::Types::Object: return true;
+            case Field::Types::Array:  push_elements(current.safeGet<Array>()); break;
+            case Field::Types::Tuple:  push_elements(current.safeGet<Tuple>()); break;
+            case Field::Types::Map:    push_elements(current.safeGet<Map>()); break;
+            default: break;
+        }
+    }
+    return false;
+}
+
+/// A `Variant`'s and a `Dynamic`'s `Field` is the value of the active alternative and does not say
+/// which alternative that is, so two values of one such type can carry the same `Field`.
+static bool typeHoldsVariantOrDynamic(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & candidate) { return isVariant(candidate) || isDynamic(candidate); });
+}
+
+/// Identifies what a chain computes: equal identities transform a range identically. Absent when an
+/// element's result is not a function of its arguments alone. Type NAMES are canonical, while
+/// `DataTypeDateTime::equals` ignores the time zone that a bare `toHour` reads from its argument.
+static std::optional<UInt128> monotonicFunctionsChainIdentity(const KeyCondition::MonotonicFunctionsChain & chain)
+{
+    if (chain.empty())
+        return {};
+
+    SipHash hash;
+    /// `SipHash::update(const std::string &)` does not feed the length, so ("a","bc") and ("ab","c")
+    /// would otherwise collide.
+    auto add = [&hash](const String & s)
+    {
+        hash.update(s.size());
+        hash.update(s.data(), s.size());
+    };
+
+    /// Two separately built instances agree only if the result depends on the arguments alone:
+    /// `isDeterministicInScopeOfQuery` admits `randConstant`, which captures a value per instance,
+    /// and a stateful function reads more than its arguments.
+    auto is_reusable = [](const IFunctionBase & function)
+    {
+        return function.isDeterministic() && !function.isStateful();
+    };
+
+    for (const auto & element : chain)
+    {
+        const IFunctionBase * function = element.get();
+        if (!function || !is_reusable(*function))
+            return {};
+
+        if (const auto * with_const_arg = typeid_cast<const FunctionWithOptionalConstArg *>(function))
+        {
+            const auto & const_arg = with_const_arg->getConstArg();
+            const auto * const_column = typeid_cast<const ColumnConst *>(const_arg.column.get());
+            if (!const_column || !const_arg.type)
+                return {};
+
+            /// A dummy type's `Field` does not identify its value: a lambda's column reports its
+            /// captures and not the expression it will run, and a set's reports an empty `Field`.
+            if (dynamic_cast<const IDataTypeDummy *>(const_arg.type.get()))
+                return {};
+
+            if (typeHoldsVariantOrDynamic(*const_arg.type))
+                return {};
+
+            const Field const_field = const_column->getField();
+            if (fieldHoldsObject(const_field))
+                return {};
+
+            hash.update(static_cast<UInt8>(with_const_arg->getKind()));
+            add(const_arg.type->getName());
+            applyVisitor(FieldVisitorHash(hash), const_field);
+
+            /// The wrapper forwards `isDeterministic` but not `isStateful`, so ask the wrapped one.
+            function = with_const_arg->getWrappedFunction().get();
+            if (!function || !is_reusable(*function))
+                return {};
+        }
+
+        add(function->getName());
+        add(String(typeid(*function).name()));
+        const auto & argument_types = function->getArgumentTypes();
+        hash.update(argument_types.size());
+        for (const auto & argument_type : argument_types)
+        {
+            if (!argument_type)
+                return {};
+            add(argument_type->getName());
+        }
+        if (!function->getResultType())
+            return {};
+        add(function->getResultType()->getName());
+    }
+
+    return hash.get128();
+}
+
+void KeyCondition::RPNElement::setMonotonicFunctionsChain(MonotonicFunctionsChain chain)
+{
+    monotonic_functions_chain_identity = monotonicFunctionsChainIdentity(chain);
+    monotonic_functions_chain = std::move(chain);
+}
 
 DataTypePtr getArgumentTypeOfMonotonicFunction(const IFunctionBase & func)
 {
@@ -6294,7 +6432,7 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
 
         RPNElement element;
         element.key_columns.push_back(key_column_num);
-        element.monotonic_functions_chain = std::move(chain);
+        element.setMonotonicFunctionsChain(std::move(chain));
         element.argument_num_of_space_filling_curve = argument_num_of_space_filling_curve;
 
         group.atoms.emplace_back(std::move(element));
@@ -6746,7 +6884,7 @@ void KeyCondition::extractIsNullAtomForNotDistinctFrom(
 
     RPNElement element;
     element.key_columns.push_back(key_column_num);
-    element.monotonic_functions_chain = std::move(chain);
+    element.setMonotonicFunctionsChain(std::move(chain));
     element.argument_num_of_space_filling_curve = argument_num_of_space_filling_curve;
 
     const auto atom_it = atom_map.find("isNull");
@@ -7275,7 +7413,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
 
     RPNElement element;
     element.key_columns.push_back(candidate.key_column_num);
-    element.monotonic_functions_chain = std::move(chain);
+    element.setMonotonicFunctionsChain(std::move(chain));
     element.argument_num_of_space_filling_curve = candidate.argument_num_of_space_filling_curve;
     element.relaxed = is_relaxed;
 
@@ -8490,12 +8628,24 @@ namespace
 {
 
 thread_local size_t num_unevaluable_chain_applications = 0;
+thread_local size_t num_chain_applications = 0;
 
 }
 
 size_t KeyCondition::getNumUnevaluableChainApplications()
 {
     return num_unevaluable_chain_applications;
+}
+
+KeyCondition::ChainApplicationsScope::ChainApplicationsScope()
+    : applications_before(num_chain_applications)
+{
+}
+
+KeyCondition::ChainApplicationsScope::~ChainApplicationsScope()
+{
+    if (const size_t applications = num_chain_applications - applications_before)
+        ProfileEvents::increment(ProfileEvents::IndexMonotonicFunctionChainApplications, applications);
 }
 
 std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
@@ -8505,8 +8655,11 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
     const DataTypePtr & key_type,
     bool single_point)
 {
+    /// An empty chain applies nothing, and `MergeTreeSetIndex::checkInRange` passes one for every `IN`.
     if (functions.empty())
         return key_range;
+
+    ++num_chain_applications;
 
     /// A bound where `isNull()` holds stands in for NULL or for an infinity, and is left untransformed below,
     /// so no transformed value would remain to compare against an atom in the function's result domain.
@@ -9052,6 +9205,51 @@ static void tupleRangeToBoundingBox(const Range & tuple_range, Float64 & x_min, 
 namespace
 {
 
+/// Ranges transformed by a monotonic function chain, reused within one hyperrectangle check. There the key column
+/// fixes the range and the type, and `first_function_number` only names cached results, so the key column and the
+/// chain identity determine the result.
+class TransformedRangeMemo
+{
+public:
+    template <typename KeyRange>
+    std::optional<Range> apply(
+        KeyRange && key_range,
+        const KeyCondition::RPNElement & element,
+        const DataTypePtr & type,
+        bool single_point)
+    {
+        auto transform = [&] {
+            return KeyCondition::applyMonotonicFunctionsChainToRange(
+                std::forward<KeyRange>(key_range), element.monotonic_functions_chain, element.first_function_number, type, single_point);
+        };
+
+        const auto & identity = element.monotonic_functions_chain_identity;
+        if (!element.monotonic_functions_chain_shared || !identity)
+            return transform();
+
+        const Key key{element.getKeyColumn(), *identity};
+        for (const auto & entry : entries)
+            if (entry.key == key)
+                return entry.result;
+
+        /// A non-monotonic outcome is stored too: another atom with this identity would get it as well.
+        std::optional<Range> result = transform();
+        entries.push_back({key, result});
+        return result;
+    }
+
+private:
+    using Key = std::pair<size_t, UInt128>;
+
+    struct Entry
+    {
+        Key key;
+        std::optional<Range> result;
+    };
+
+    InlinedVectorWithMemoryTracking<Entry, 4> entries;
+};
+
 /// Whether a value of a `Tuple` key type may carry a `NULL` or a `NaN` below its top level. Such a value
 /// compares as `NULL` or false at row level, while key order gives it a definite position, and nothing in
 /// a key range reveals it: a granule of `Tuple(Int32, Nullable(Int32))` values `(2, 1), (2, NULL), (3, 0)`
@@ -9296,6 +9494,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
     InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
+    TransformedRangeMemo transformed_range_memo;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9355,20 +9554,15 @@ BoolMask KeyCondition::checkInHyperrectangle(
             /// The case when the column is wrapped in a chain of possibly monotonic functions.
             if (!element.monotonic_functions_chain.empty())
             {
-                std::optional<Range> new_range = applyMonotonicFunctionsChainToRange(
-                    *key_range_ptr,
-                    element.monotonic_functions_chain,
-                    element.first_function_number,
-                    data_types[key_column],
-                    single_point
-                );
+                std::optional<Range> new_range = transformed_range_memo.apply(
+                    *key_range_ptr, element, data_types[key_column], single_point);
 
                 if (!new_range)
                 {
                     rpn_stack.emplace_back(true, true);
                     return false;
                 }
-                key_range_storage = *new_range;
+                key_range_storage = std::move(*new_range);
                 key_range_ptr = &*key_range_storage;
             }
 
@@ -9823,6 +10017,9 @@ BoolMask KeyCondition::checkInHyperrectangle(
         return {is_key_col_present, sparse_pos};
     };
 
+    /// The key column selects the sparse position, and that selects the range and the type.
+    TransformedRangeMemo transformed_range_memo;
+
     auto curve_type = [&](size_t key_column_pos)
     {
         for (const auto & curve : key_space_filling_curves)
@@ -9868,12 +10065,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
 
                 /// The column may be wrapped in a chain of possibly monotonic functions; for an empty chain
                 /// the helper returns the range unchanged.
-                std::optional<Range> new_range = applyMonotonicFunctionsChainToRange(
-                    std::move(sparse_key_range),
-                    element.monotonic_functions_chain,
-                    element.first_function_number,
-                    sparse_data_types[sparse_pos],
-                    single_point);
+                std::optional<Range> new_range = transformed_range_memo.apply(
+                    std::move(sparse_key_range), element, sparse_data_types[sparse_pos], single_point);
 
                 if (!new_range)
                 {
