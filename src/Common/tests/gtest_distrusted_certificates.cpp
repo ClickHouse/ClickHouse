@@ -4,15 +4,23 @@
 
 #include <gtest/gtest.h>
 
+#include <Common/Config/ConfigHelper.h>
+#include <base/scope_guard.h>
+
 #include <Poco/Net/Context.h>
 #include <Poco/Net/DistrustedCertificates.h>
+#include <Poco/Net/SSLException.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509_vfy.h>
 
+#include <fmt/format.h>
+
 #include <memory>
 #include <string_view>
+#include <utility>
 
 
 namespace
@@ -104,6 +112,9 @@ X509Ptr parseCertificate(std::string_view pem)
 /// Verifies a trusted self-signed certificate the same way a TLS connection of a Poco context does it.
 int verifyTrustedRoot(std::string_view pem)
 {
+    /// A program installs the check at its start, this test binary does not.
+    Poco::Net::installDistrustedCertificateCheck();
+
     Poco::Net::Context context(Poco::Net::Context::CLIENT_USE, Poco::Net::Context::Params{});
     X509Ptr certificate = parseCertificate(pem);
     X509_STORE * store = SSL_CTX_get_cert_store(context.sslContext());
@@ -116,6 +127,29 @@ int verifyTrustedRoot(std::string_view pem)
     if (X509_verify_cert(store_ctx.get()) == 1)
         return X509_V_OK;
     return X509_STORE_CTX_get_error(store_ctx.get());
+}
+
+/// Verifies a trusted self-signed certificate with OpenSSL alone, as a library with its own context does it.
+/// Returns the result of `X509_verify_cert` and the error.
+std::pair<int, int> verifyWithOpenSSL(std::string_view pem, X509_STORE_CTX_verify_cb callback = nullptr)
+{
+    std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store(X509_STORE_new(), X509_STORE_free);
+    X509Ptr certificate = parseCertificate(pem);
+    EXPECT_EQ(X509_STORE_add_cert(store.get(), certificate.get()), 1);
+
+    std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> store_ctx(X509_STORE_CTX_new(), X509_STORE_CTX_free);
+    EXPECT_EQ(X509_STORE_CTX_init(store_ctx.get(), store.get(), certificate.get(), nullptr), 1);
+    if (callback)
+        X509_STORE_CTX_set_verify_cb(store_ctx.get(), callback);
+
+    int result = X509_verify_cert(store_ctx.get());
+    return {result, X509_STORE_CTX_get_error(store_ctx.get())};
+}
+
+void loadConfiguredKeys(std::string_view keys)
+{
+    Poco::Net::loadDistrustedPublicKeys(*DB::ConfigHelper::createFromXMLString(
+        fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys)));
 }
 
 }
@@ -132,6 +166,102 @@ TEST(DistrustedCertificates, RejectedEvenIfTrusted)
 {
     EXPECT_EQ(verifyTrustedRoot(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
     EXPECT_EQ(verifyTrustedRoot(emsign_root_g1), X509_V_OK);
+}
+
+TEST(DistrustedCertificates, FromConfiguration)
+{
+    auto load = [](std::string_view keys, bool only_if_not_loaded = false)
+    {
+        auto config = DB::ConfigHelper::createFromXMLString(
+            fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys));
+        Poco::Net::loadDistrustedPublicKeys(*config, only_if_not_loaded);
+    };
+    auto validate = [](std::string_view keys)
+    {
+        Poco::Net::validateDistrustedPublicKeys(*DB::ConfigHelper::createFromXMLString(
+            fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys)));
+    };
+    auto check = [](std::string_view pem) { return Poco::Net::checkDistrustedCertificate(parseCertificate(pem).get()); };
+
+    load("");
+    SCOPE_EXIT(load(""));
+    EXPECT_EQ(check(emsign_root_g1), X509_V_OK);
+
+    /// The second key is the SHA-256 of the `SubjectPublicKeyInfo` of `emSign Root CA - G1`, in lowercase.
+    load(R"(
+        <sha256>0000000000000000000000000000000000000000000000000000000000000000</sha256>
+        <sha256> 376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c </sha256>)");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+    EXPECT_EQ(check(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
+
+    /// An invalid list is rejected, and the loaded one is kept.
+    for (std::string_view invalid : {
+             "<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01</sha256>",
+             "<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01g</sha256>",
+             "<sha256>37:6a:1a:70:82:a5:93:dc:cc:20:d5:61:d1:19:e9:ab:8d:30:f1:1c:c3:21:d0:a3:7f:a4:1f:0d:f2:84:e0:1c</sha256>",
+             "<sha265>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha265>",
+             /// A `from_zk` substitution that did not happen, e.g. because the node does not exist.
+             R"(<sha256 from_zk="/missing_node"/>)",
+             R"(<include from_zk="/missing_node"/>)",
+             R"(<sha256 from_zk="/missing_node" replace="1">376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>)",
+             /// Decrypted only by the server and Keeper, so it is rejected everywhere.
+             R"(<sha256 encrypted_by="AES_128_GCM_SIV">376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>)",
+             "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
+    {
+        EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;
+        EXPECT_THROW(validate(invalid), Poco::Net::SSLException) << invalid;
+        EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED) << invalid;
+    }
+
+    /// Validation does not replace the list.
+    validate("");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+
+    /// The first context of a program does not replace a list that the program has loaded itself.
+    load("", /* only_if_not_loaded = */ true);
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+
+    load("");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_OK);
+    EXPECT_EQ(check(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
+}
+
+TEST(DistrustedCertificates, RejectedWithoutCallback)
+{
+    Poco::Net::installDistrustedCertificateCheck();
+
+    EXPECT_EQ(verifyWithOpenSSL(emsign_ecc_root_g3), std::pair(0, X509_V_ERR_CERT_REVOKED));
+    EXPECT_EQ(verifyWithOpenSSL(emsign_root_g1), std::pair(1, X509_V_OK));
+
+    /// The SHA-256 of the `SubjectPublicKeyInfo` of `emSign Root CA - G1`.
+    loadConfiguredKeys("<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>");
+    SCOPE_EXIT(loadConfiguredKeys(""));
+    EXPECT_EQ(verifyWithOpenSSL(emsign_root_g1), std::pair(0, X509_V_ERR_CERT_REVOKED));
+
+    /// Like any other verification error, a callback can ignore it, and it stays the error of the verification.
+    EXPECT_EQ(verifyWithOpenSSL(emsign_root_g1, [](int, X509_STORE_CTX *) { return 1; }), std::pair(1, X509_V_ERR_CERT_REVOKED));
+}
+
+TEST(DistrustedCertificates, NotFromZooKeeper)
+{
+    auto config = [](std::string_view open_ssl)
+    { return DB::ConfigHelper::createFromXMLString(fmt::format("<clickhouse><openSSL>{}</openSSL></clickhouse>", open_ssl)); };
+    const std::string list = "<distrustedPublicKeys><sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256></distrustedPublicKeys>";
+
+    EXPECT_NO_THROW(Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(""), *config("")));
+    EXPECT_NO_THROW(Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(list), *config(list)));
+    EXPECT_THROW(
+        Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(R"(<distrustedPublicKeys from_zk="/keys"/>)"), *config(list)),
+        Poco::Net::SSLException);
+    EXPECT_THROW(
+        Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(
+            *config(R"(<distrustedPublicKeys><sha256 from_zk="/key"/></distrustedPublicKeys>)"), *config(list)),
+        Poco::Net::SSLException);
+
+    /// A container that was not substituted is rejected like a child.
+    EXPECT_THROW(
+        Poco::Net::validateDistrustedPublicKeys(*config(R"(<distrustedPublicKeys from_zk="/missing_node"/>)")),
+        Poco::Net::SSLException);
 }
 
 #endif

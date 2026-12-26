@@ -20,7 +20,6 @@
 #if USE_SSL
 #    include <Common/OpenSSLHelpers.h>
 #    include <Poco/Net/Context.h>
-#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/IPAddress.h>
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <Poco/Net/SecureStreamSocketImpl.h>
@@ -220,16 +219,6 @@ thread_local String certificate_failure;
 /// OpenSSL calls it for every certificate of the chain, with `ok` set if it has found no errors.
 int verifyCertificate(int ok, X509_STORE_CTX * store)
 {
-    if (X509 * certificate = X509_STORE_CTX_get_current_cert(store))
-    {
-        const int distrusted = Poco::Net::checkDistrustedCertificate(certificate);
-        if (distrusted != X509_V_OK)
-        {
-            X509_STORE_CTX_set_error(store, distrusted);
-            ok = 0;
-        }
-    }
-
     if (!ok && certificate_failure.empty())
         certificate_failure = X509_verify_cert_error_string(X509_STORE_CTX_get_error(store));
     return ok;

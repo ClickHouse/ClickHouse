@@ -193,6 +193,7 @@
 #endif
 
 #if USE_SSL
+#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
 #    include <Server/ACME/Client.h>
@@ -2884,6 +2885,15 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+#if USE_SSL
+            /// Before `config().replace`: an invalid entry, or a list that differs from the one of the files without ZooKeeper,
+            /// rejects the reload (and the startup, whose first load is this callback).
+            Poco::Net::validateDistrustedPublicKeys(*reload_config);
+            Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(
+                *ConfigProcessor(config_path).loadConfig(/* allow_zk_includes = */ true, /* is_config_changed = */ false).configuration,
+                *loaded_config);
+#endif
+
             /// Parsed BEFORE config().replace below, for the same reason as above.
             auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
             const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
@@ -2905,6 +2915,11 @@ try
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_elevated_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_high_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
+
+#if USE_SSL
+            /// After the last check that can reject the reload, before the first live setting.
+            Poco::Net::loadDistrustedPublicKeys(*reload_config);
+#endif
 
             DB::abort_on_logical_error.store(new_server_settings[ServerSetting::abort_on_logical_error], std::memory_order_relaxed);
 
