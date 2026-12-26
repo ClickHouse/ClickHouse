@@ -107,7 +107,7 @@ private:
         const JoinNode * join_node,
         bool & is_superset);
 
-    /// Returns the filter, and fills the projection, the sort order and the limit of the options.
+    /// Returns the filter and sets the projection and the limit in the options.
     BSON::Document buildMongoDBQuery(
         const ContextPtr & context,
         MongoDB::FindOptions & options,
