@@ -15,6 +15,7 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionLowCardinalityFastPath.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
 #include <Functions/like.h>
@@ -40,7 +41,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_lazy_columns_replication;
-    extern const SettingsTimezone session_timezone;
+    COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
 }
 
 namespace ErrorCodes
@@ -67,10 +68,17 @@ public:
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionMapToArrayAdapter>(context); }
 
-    /// Only `mapConcat` declares a result setting, `session_timezone` of the common type of its values.
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
+        /// `mapContainsKey` and `mapContainsValue` search just one of the two arrays of the map.
+        if constexpr (std::is_same_v<Impl, FunctionArrayIndex<HasAction, Name>>)
+        {
+            auto nested = arguments;
+            Adapter::extractNestedTypes(nested);
+            return impl.resultDependsOnSetting(setting, nested, result_type);
+        }
+        /// `mapConcat` converts its values to a common type.
         return setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, arguments, result_type);
     }
 
@@ -882,6 +890,21 @@ class FunctionMapRemove final : public IFunction
 {
 public:
     static constexpr auto name = "mapRemove";
+    static constexpr FunctionResultSetting result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr &) const override
+    {
+        const auto * map = arguments.size() == 2 ? checkAndGetDataType<DataTypeMap>(arguments[0].get()) : nullptr;
+        if (!map)
+            return true;
+        const auto & key = map->getKeyType();
+        if (!comparisonResultDependsOnSetting(setting, key, arguments[1]))
+            return false;
+        /// With a common type, `castColumn` can convert dates to timestamps in the session time zone.
+        /// Only the other path calls `isDistinctFrom` with the rest of the comparison settings.
+        return setting == FunctionResultSetting(Setting::session_timezone) || !tryGetLeastSupertype(DataTypes{key, arguments[1]});
+    }
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -1107,7 +1130,8 @@ Determines if a key is contained in a map.
     FunctionDocumentation::IntroducedIn introduced_in_mapContainsKey = {21, 2};
     FunctionDocumentation::Category category_mapContainsKey = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapContainsKey = {description_mapContainsKey, syntax_mapContainsKey, arguments_mapContainsKey, {}, returned_value_mapContainsKey, examples_mapContainsKey, introduced_in_mapContainsKey, category_mapContainsKey};
-    factory.registerFunction<FunctionMapContainsKey>(documentation_mapContainsKey);
+    static constexpr FunctionResultSetting map_search_settings[] = {Setting::session_timezone};
+    factory.registerFunction<FunctionMapContainsKey>(documentation_mapContainsKey, FunctionFactory::Case::Sensitive, map_search_settings);
 
     factory.registerAlias("mapContains", "mapContainsKey", FunctionFactory::Case::Sensitive);
 
@@ -1131,7 +1155,7 @@ Determines if a value is contained in a map.
     FunctionDocumentation::IntroducedIn introduced_in_mapContainsValue = {25, 6};
     FunctionDocumentation::Category category_mapContainsValue = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapContainsValue = {description_mapContainsValue, syntax_mapContainsValue, arguments_mapContainsValue, {}, returned_value_mapContainsValue, examples_mapContainsValue, introduced_in_mapContainsValue, category_mapContainsValue};
-    factory.registerFunction<FunctionMapContainsValue>(documentation_mapContainsValue);
+    factory.registerFunction<FunctionMapContainsValue>(documentation_mapContainsValue, FunctionFactory::Case::Sensitive, map_search_settings);
 
     /// mapFilter documentation
     FunctionDocumentation::Description description_mapFilter = R"(
