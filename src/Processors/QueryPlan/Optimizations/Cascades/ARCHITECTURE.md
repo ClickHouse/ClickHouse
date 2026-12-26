@@ -436,7 +436,10 @@ total_cost = work * work_weight + network * network_weight + sequential * sequen
 
 Every dimension is priced as wall-clock per node. Work divides by the parallelism of
 the expression. Network follows the same rule: a shuffle moves `1/N` of the data per
-node with all nodes concurrent, so it divides by the node count; a broadcast charges
+node with all nodes concurrent, so it divides by the node count. Rows with equal values in
+the shuffle keys are on one node, so if the keys have fewer values than there are nodes, a
+shuffle and the steps on its output divide by the count of the values; a key without a known
+count sets no limit. A broadcast charges
 its payload once (every receiver ingests all of it, in parallel); a gather or scatter
 funnels every row through one endpoint, so its transfer stays undivided and each row
 also pays `funnel_sequential_cost_per_row`. A hash-table build counts as work, not as
