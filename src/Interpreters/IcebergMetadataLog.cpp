@@ -35,9 +35,9 @@ extern const int BAD_ARGUMENTS;
 namespace
 {
 
-const DataTypePtr rowType = makeNullable(make_intrusive<DataTypeUInt64>());
+const DataTypePtr rowType = makeNullable(std::make_shared<DataTypeUInt64>());
 
-auto iceberg_pruning_status_datatype = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+auto iceberg_pruning_status_datatype = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
     {"NotPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::NOT_PRUNED)},
     {"PartitionPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::PARTITION_PRUNED)},
     {"MinMaxIndexPruned", static_cast<Int8>(Iceberg::PruningReturnStatus::MIN_MAX_INDEX_PRUNED)}});
@@ -47,7 +47,7 @@ const DataTypePtr iceberg_pruning_status_datatype_nullable = makeNullable(iceber
 
 ColumnsDescription IcebergMetadataLogElement::getColumnsDescription()
 {
-    auto iceberg_metadata_log_entry_datatype = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto iceberg_metadata_log_entry_datatype = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
         {"None", static_cast<Int8>(IcebergMetadataLogLevel::None)},
         {"Metadata", static_cast<Int8>(IcebergMetadataLogLevel::Metadata)},
         {"ManifestListMetadata", static_cast<Int8>(IcebergMetadataLogLevel::ManifestListMetadata)},
@@ -56,16 +56,16 @@ ColumnsDescription IcebergMetadataLogElement::getColumnsDescription()
         {"ManifestFileEntry", static_cast<Int8>(IcebergMetadataLogLevel::ManifestFileEntry)}});
 
     return ColumnsDescription{
-        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", make_intrusive<DataTypeDate>(), "Date of the entry."},
-        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time."},
-        {"query_id", make_intrusive<DataTypeString>(), "Query id."},
+        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", std::make_shared<DataTypeDate>(), "Date of the entry."},
+        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time."},
+        {"query_id", std::make_shared<DataTypeString>(), "Query id."},
         {"content_type", std::move(iceberg_metadata_log_entry_datatype), "Content type."},
-        {"table_path", make_intrusive<DataTypeString>(), "Table path."},
-        {"file_path", make_intrusive<DataTypeString>(), "File path."},
-        {"content", make_intrusive<DataTypeString>(), "Content in a JSON format (json file content, avro metadata or avro entry)."},
+        {"table_path", std::make_shared<DataTypeString>(), "Table path."},
+        {"file_path", std::make_shared<DataTypeString>(), "File path."},
+        {"content", std::make_shared<DataTypeString>(), "Content in a JSON format (json file content, avro metadata or avro entry)."},
         {"row_in_file", rowType, "Row in file."},
         {"pruning_status", iceberg_pruning_status_datatype_nullable, "Status of partition pruning or min-max index pruning for the file."}};
 }

@@ -633,7 +633,7 @@ fmt.Printf("col1=%v, col2=%v, col3=%v, col4=%v, col5=%v\n", col1, col2, col3, co
 
 Значение Nil в Go соответствует NULL в ClickHouse. Его можно использовать, если поле объявлено как Nullable. Во время вставки Nil можно передавать как для обычного столбца, так и для столбца типа Nullable. В первом случае будет сохранено значение по умолчанию для этого типа, например пустая строка для string. Для Nullable-варианта в ClickHouse будет сохранено значение NULL.
 
-При сканировании пользователь должен передать указатель на тип, который поддерживает nil, например *string, чтобы представить значение nil для поля Nullable. В примере ниже col1, имеющий тип Nullable(String), получает **string. Это позволяет представить nil. При сканировании NULL в приёмник, который не может представить nil (например, *int64), возвращается ошибка «converting NULL to *int64 is unsupported». Типы, реализующие `sql.Scanner`, обрабатывают NULL с помощью собственного метода `Scan(nil)`.
+При сканировании пользователь должен передать указатель на тип, который поддерживает nil, например *string, чтобы представить значение nil для поля Nullable. В примере ниже col1, имеющий тип Nullable(String), получает **string. Это позволяет представить nil.
 
 ```go
 if err = conn.Exec(ctx, `
@@ -785,12 +785,6 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
-
-### JSON и Dynamic {#json-dynamic}
-
-При использовании устаревшего формата Native версии V1 драйвер возвращает ошибку декодирования, если пути `JSON` превышают `max_dynamic_paths` и хранятся в общем хранилище или если значение `Dynamic` хранится в `SharedVariant`. Это относится и к значениям `Dynamic` внутри столбцов `JSON`. Ошибка может возникать как при транспорте Native, так и при транспорте HTTP.
-
-Чтобы читать такие значения в ClickHouse 25.6 и более поздних версиях, установите `output_format_native_use_flattened_dynamic_and_json_serialization=1` в `Options.Settings` или для конкретного запроса. Для пользователя с `readonly=1` администратор может включить эту настройку в его профиле настроек. На серверах более ранних версий используйте `CAST(json_column AS String)`, чтобы читать `JSON` как Go-тип `string`, либо приводите значения `Dynamic` к конкретному типу в запросе. Кроме того, начиная с версии 24.10, ClickHouse поддерживает `output_format_native_write_json_as_string=1` для столбцов `JSON`.
 
 ### QBit {#qbit}
 

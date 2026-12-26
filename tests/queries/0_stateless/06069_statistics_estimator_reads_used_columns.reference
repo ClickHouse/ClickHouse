@@ -2,13 +2,13 @@
 Condition group (Condition(exp:equals(a, 1_UInt8) -> 40
 Condition group (Condition(exp:greater(coalesce(b, c), 0_UInt8) -> 1320
 --- q2_in_from_size
-Condition group (Condition(exp:in(a, __set) -> 81
+Condition group (Condition(exp:in(a, __set) -> 80
 Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
 --- q3_is_null
-Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3959
 Condition group (Condition(exp:isNull(n) -> 1000
 --- q4_null_map
-Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3959
 Condition group (Condition(exp:n.null -> 1000
 --- q5_nothing_to_read
 Condition group (Condition(exp:equals(concat(d, toString(c)), 'x'_String) -> 40
