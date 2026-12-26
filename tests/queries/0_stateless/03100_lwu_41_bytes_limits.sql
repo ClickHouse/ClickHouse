@@ -1,3 +1,5 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Random settings limits: index_granularity=(100, None); index_granularity_bytes=(100000, None)
 DROP TABLE IF EXISTS t_lwu_bytes_limits;
 

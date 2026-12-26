@@ -1,0 +1,11 @@
+The parts before the merge	4
+The rows right after the merge	4000	7998000
+The parts after the merge	all_0_3_1
+The replicas that have the result	2
+The local parts of the replicas	all_0_3_1	2
+r1	4000	7998000	11560
+r2	4000	7998000	11560
+r3	4000	7998000	11560
+r4	4000	7998000	11560
+How many times the parts were merged	1
+How many times the result was fetched	1

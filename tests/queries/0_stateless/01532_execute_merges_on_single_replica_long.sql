@@ -1,4 +1,5 @@
--- Tags: long, replica, no-replicated-database, no-parallel, no-object-storage
+-- Tags: long, replica, no-replicated-database, no-parallel, no-object-storage, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- Tag no-parallel: static zk path
 

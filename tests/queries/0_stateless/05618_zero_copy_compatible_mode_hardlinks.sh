@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: zero-copy replication is not supported
 # Tag no-fasttest: needs the `s3_no_cache` storage policy
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -19,17 +19,27 @@ class StorageFromMergeTreeDataPart final : public IStorage
 {
 public:
     /// Used in part mutation.
+    /// `metadata_snapshot_` is the metadata to read the part with, if it is not the current metadata of the table:
+    /// a mutation can be executed with the metadata that the table had when the mutation was created.
     StorageFromMergeTreeDataPart(
         const MergeTreeData::DataPartPtr & part_,
-        const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot_)
+        const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot_,
+        const StorageMetadataPtr & metadata_snapshot_ = nullptr)
         : IStorage(getIDFromPart(part_))
         , parts(RangesInDataParts({part_}))
         , mutations_snapshot(mutations_snapshot_)
         , storage(part_->storage)
         , partition_id(part_->info.getPartitionId())
     {
-        auto storage_metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
-        setInMemoryMetadata(*storage_metadata_snapshot);
+        if (metadata_snapshot_)
+        {
+            setInMemoryMetadata(*metadata_snapshot_);
+        }
+        else
+        {
+            auto storage_metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+            setInMemoryMetadata(*storage_metadata_snapshot);
+        }
     }
 
     /// Used in queries with projection.

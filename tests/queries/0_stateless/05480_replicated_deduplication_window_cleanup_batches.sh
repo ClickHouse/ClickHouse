@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-fasttest, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-fasttest, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test writes to the nodes of the deduplication hashes of `ReplicatedMergeTree` in Keeper
 # no-replicated-database: the explicit ZooKeeper path is used as is
 # no-shared-merge-tree: relies on the ZooKeeper layout of ReplicatedMergeTree
 

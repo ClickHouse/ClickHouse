@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # Clone of 03100_lwu_29_concurrent_merges with the legacy patch part format (`patch_parts_version = 'v1'`).
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -1,0 +1,7 @@
+block	all_0_0_0
+block of the removed part	all_0_0_0
+the replica has the removed part	1
+block of the new part	all_2_2_0
+block after the partition is removed	all_2_2_0
+rows	1
+rows after the data is inserted once more	1

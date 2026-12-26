@@ -1447,7 +1447,7 @@ Possible values:
 Cloud default value: `0`.
 
 <Note>
-`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables. On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas at any value. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree`, `SharedMergeTree` and `SimpleReplicatedMergeTree` tables. On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas at any value. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 )", 0, replication_alter_partitions_sync) \
     DECLARE(Int64, replication_wait_for_inactive_replica_timeout, 120, R"(
@@ -5536,6 +5536,7 @@ The maximum read speed in bytes per second for particular backup on server. Zero
 )", 0) \
     DECLARE(Bool, restore_replicated_merge_tree_to_shared_merge_tree, false, R"(
 Replace table engine from Replicated*MergeTree -> Shared*MergeTree during RESTORE.
+The engines of the `SimpleReplicatedMergeTree` family are not replaced: such a table is restored with its engine.
 
 Cloud default value: `1`.
 )", 0, \
@@ -12302,6 +12303,40 @@ Enables the `SZ3` compression codec.
 Allows using the experimental `Wallaby` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `Wallaby` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, enable_simple_replicated_merge_tree, false, R"(
+Allows using the experimental `SimpleReplicatedMergeTree` family of table engines: replicated tables with a simplified coordination, where the set of data parts in ClickHouse Keeper is common for all replicas.
+
+The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
+The tables that already exist do not need the setting: they are loaded at the startup of the server, and they are attached by `ATTACH TABLE` without a definition.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
+    DECLARE(Bool, enable_distributed_merge_tree, false, R"(
+Allows using the experimental `DistributedMergeTree` family of table engines: tables whose replicas observe one common set of data parts in ClickHouse Keeper, while every part is stored only by some of the replicas.
+
+The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
+The tables that already exist do not need the setting.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable the experimental `DistributedMergeTree` table engines."}) \
+    DECLARE(Bool, distributed_merge_tree_read_with_remote_io, false, R"(
+How a query reads the data parts of a `DistributedMergeTree` table that the replica does not have.
+
+By default (`false`), the replicas that have the parts process them: the query is sent to these replicas, each with the list of the parts that it has to process, and the results are merged, as for a `Distributed` table. With `true`, the replica that has received the query processes all parts by itself, and it reads the files of the parts of other replicas from those replicas: it is for the servers that are made for query processing, while the replicas that have the parts are made for storage.
+
+The queries that cannot be split between the replicas are processed in the second way regardless of the setting: the queries with `FINAL`, and the queries that read from more than one table (joins, subqueries).
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting for the experimental `DistributedMergeTree` table engine."}) \
+    DECLARE(String, distributed_merge_tree_parts_to_read, "", R"(
+It is set by the server for the queries that a replica of a `DistributedMergeTree` table sends to the other replicas of the table: the table and the data parts of the receiving replica that the query has to process. It is not for the queries of users.
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine."}) \
+    DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
+Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
+
+A table whose engine is replaced by the setting is created without the `enable_simple_replicated_merge_tree` setting. A query that names a `SimpleReplicated*MergeTree` table engine itself (`CREATE`, `RESTORE`, or `ATTACH` with a full definition of the table) still requires `enable_simple_replicated_merge_tree`.
+
+It is intended for testing the `SimpleReplicatedMergeTree` family of table engines with the tests of `ReplicatedMergeTree`.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to create `ReplicatedMergeTree` tables with the experimental `SimpleReplicatedMergeTree` table engines, for testing."}) \
     DECLARE(Bool, enable_t64_codec_mask_variants, false, R"(
 Allows using the experimental `byte_mask` and `bit_mask` variants of the `T64` compression codec.
 )", EXPERIMENTAL, \

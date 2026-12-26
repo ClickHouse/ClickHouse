@@ -1,0 +1,10 @@
+One replica is behind
+r1: has a delay 1, has a relative delay 1, the relative delay is less than the delay 0
+r2: has a delay 0, has a relative delay 0, the relative delay is less than the delay 0
+Both replicas are behind, the first one for a longer time
+r1: has a delay 1, has a relative delay 1, the relative delay is less than the delay 1
+r2: has a delay 1, has a relative delay 0, the relative delay is less than the delay 1
+The second replica is behind
+r1: has a delay 0, has a relative delay 0, the relative delay is less than the delay 0
+r2: has a delay 1, has a relative delay 1, the relative delay is less than the delay 0
+rows	2	2

@@ -1,0 +1,13 @@
+An insert with quorum returns when the data is on both replicas
+r1	1	a
+r2	1	a
+r1	1	a
+r1	2	b
+r2	1	a
+r2	2	b
+Not enough replicas
+r1	2
+The quorum is not reached while another replica cannot fetch the data
+r1	3
+r2	2
+r2	3

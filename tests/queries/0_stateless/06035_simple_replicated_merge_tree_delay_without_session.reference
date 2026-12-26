@@ -1,0 +1,6 @@
+the replica has a session	0	0
+stale replicas are not allowed	1
+the replica has no session	1	1
+stale replicas are allowed	1
+the replica has a session again	0	0
+stale replicas are not allowed	1

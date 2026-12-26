@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: replica, zookeeper, no-shared-merge-tree, no-replicated-database, no-parallel, no-fasttest
+# Tags: replica, zookeeper, no-shared-merge-tree, no-replicated-database, no-parallel, no-fasttest, no-simple-replicated-merge-tree
 # no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path
 # no-parallel, no-fasttest: the test uses a fail point
+# no-simple-replicated-merge-tree: the test is about the replication queue of `ReplicatedMergeTree`, which `SimpleReplicatedMergeTree` does not have.
 
 # `SYSTEM STOP REPLICATION QUEUES` used to let one more entry of the queue be executed after the query had returned:
 # the background task checked that the queue was not stopped, then requested the committing blocks from Keeper,

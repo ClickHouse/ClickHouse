@@ -1,0 +1,40 @@
+DROP PARTITION
+r1	1	a	0
+r1	3	c	2
+r1	4	d	0
+r1	6	f	2
+r2	1	a	0
+r2	3	c	2
+r2	4	d	0
+r2	6	f	2
+The same data can be inserted again after it was removed
+r1	5	e	1
+DROP PART
+r2	0_0_0_0
+r2	0_3_3_0
+r1	4	d	0
+r2	4	d	0
+DETACH PARTITION: the parts are detached on all replicas
+r1	0
+r2	0
+r1	2_2_2_0
+r1	2_5_5_0
+r2	2_2_2_0
+r2	2_5_5_0
+ATTACH PARTITION: the same parts are attached only once
+r1	3	c	2
+r1	6	f	2
+r2	3	c	2
+r2	6	f	2
+DETACH PART and ATTACH PART
+r1	1_7_7_0
+r2	0
+r2	5	e	1
+TRUNCATE
+r1	0
+r2	0
+The table works after it was truncated
+r2	1	a	0
+r2	2	b	1
+r2	3	c	2
+Not supported yet

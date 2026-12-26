@@ -1,0 +1,3 @@
+columns of the lagging replica	['key']
+columns of the restored table	['key','c']
+the restored data	10	45	70
