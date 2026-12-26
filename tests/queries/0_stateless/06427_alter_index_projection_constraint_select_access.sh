@@ -90,6 +90,13 @@ ALTER TABLE $db.nested ADD COLUMN m14 String ALIAS toString(new6), ADD COLUMN IF
 ALTER TABLE $db.dotted ADD COLUMN m15 String DEFAULT toString(new7), RENAME COLUMN public TO \`new7.x\`; -- { serverError ACCESS_DENIED }
 EOF
 
+# An `INSERT` or a `SELECT` with `prefer_column_name_to_alias` takes `later` for a column that is added later.
+echo "-- denied: an alias in the default of a column"
+${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
+ALTER TABLE $db.t ADD COLUMN m16 String DEFAULT concat((public AS later), later); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN m17 String ALIAS concat((public AS later), later); -- { serverError ACCESS_DENIED }
+EOF
+
 # The server computes these without the user, when it builds the projection or checks an inserted row.
 echo "-- denied: a subquery or a table after IN"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
@@ -226,6 +233,7 @@ ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.t ADD PROJECTION g3 (SELECT * ORDER BY public);
 ALTER TABLE $db.t ADD PROJECTION g4 (SELECT id, max(id IN (SELECT id FROM $db.t)) GROUP BY id);
 ALTER TABLE $db.t MATERIALIZE PROJECTION g4;
+ALTER TABLE $db.t ADD COLUMN g5 String DEFAULT concat((public AS later), later);
 EOF
 
 ${CLICKHOUSE_CLIENT} <<EOF

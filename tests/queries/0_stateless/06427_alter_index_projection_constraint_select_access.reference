@@ -1,5 +1,6 @@
 -- denied: expressions reading columns without SELECT
 -- denied: a matcher or the name of a Nested in a projection, a constraint or a column, which also read the columns that are added later
+-- denied: an alias in the default of a column
 -- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
 -- denied: a name that can become a SQL function

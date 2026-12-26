@@ -1446,9 +1446,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             const bool stores_expression = command.type != ASTAlterCommand::UPDATE && command.type != ASTAlterCommand::DELETE;
             /// The subqueries of a projection or a constraint run without the user.
             const bool has_unchecked_subqueries = (command.projection_decl || command.constraint_decl) && readThroughSubquery(expressions);
-            /// Only a projection can have aliases. It is analyzed with the value of the server.
-            const bool prefer_column_name_to_alias
-                = command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
+            /// The default of a column is analyzed with the settings of any query that computes it, a projection with those of the server.
+            const bool prefer_column_name_to_alias = command.col_decl
+                || (command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias]);
             if (has_unchecked_subqueries
                 || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, metadata, nested_added_by_statement, other_table_names, prefer_column_name_to_alias))
                 || mayReadAnyColumn(expressions, getContext()))
