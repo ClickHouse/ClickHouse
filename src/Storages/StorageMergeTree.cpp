@@ -3173,28 +3173,41 @@ void StorageMergeTree::loadDeduplicationLog()
         /// leader may publish a log after it has lost the lease (the upload was in flight), with `ADD` records that the
         /// leaders after it have never loaded, so they have not written `DROP` records when they removed the data, and
         /// the covering empty part may have been removed too. Such a record must not deduplicate a retry of the insert.
+        ///
+        /// An active empty part is not always a covering part, though: a mutation that deletes all the rows of a part
+        /// (`ALTER TABLE ... DELETE`, or a TTL) produces one too, which is kept with `remove_empty_parts = 0`. Such data was
+        /// not dropped, and an ordinary `MergeTree` keeps its block ids, so a retry of the insert is still deduplicated
+        /// within the window. A part produced from the logged part only by mutations has the same block range and level,
+        /// with a newer mutation version. A covering part of `DROP`/`DETACH`/`TRUNCATE`/`REPLACE PARTITION` has a level
+        /// above the level of the part it covers, and a merge has a level above the levels of its sources, so neither of
+        /// them can be taken for a result of mutations of the logged part.
         if ((*settings)[MergeTreeSetting::leader_election])
         {
-            const auto active_parts = getDataPartsVectorForInternalUsage();
-            for (const auto & part : active_parts)
-                if (part->rows_count == 0)
-                    new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
-
-            std::unordered_map<String, std::vector<MergeTreePartInfo>> non_empty_parts_by_partition;
-            for (const auto & part : active_parts)
-                if (part->rows_count != 0)
-                    non_empty_parts_by_partition[part->info.getPartitionId()].push_back(part->info);
+            std::unordered_map<String, std::vector<DataPartPtr>> active_parts_by_partition;
+            for (const auto & part : getDataPartsVectorForInternalUsage())
+                active_parts_by_partition[part->info.getPartitionId()].push_back(part);
 
             for (const auto & logged_part : new_deduplication_log->getPartInfos())
             {
-                bool covered = false;
-                if (auto it = non_empty_parts_by_partition.find(logged_part.getPartitionId()); it != non_empty_parts_by_partition.end())
-                    covered = std::ranges::any_of(it->second, [&](const MergeTreePartInfo & info) { return info.contains(logged_part); });
-
-                if (!covered)
+                bool keep = false;
+                if (auto it = active_parts_by_partition.find(logged_part.getPartitionId()); it != active_parts_by_partition.end())
                 {
-                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: no active part covers it (leader_election)",
-                        logged_part.getPartNameForLogs());
+                    keep = std::ranges::any_of(it->second, [&](const DataPartPtr & part)
+                    {
+                        if (!part->info.contains(logged_part))
+                            return false;
+                        if (part->rows_count != 0)
+                            return true;
+                        return part->info.min_block == logged_part.min_block
+                            && part->info.max_block == logged_part.max_block
+                            && part->info.level == logged_part.level;
+                    });
+                }
+
+                if (!keep)
+                {
+                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: its data was dropped, "
+                        "or no active part covers it (leader_election)", logged_part.getPartNameForLogs());
                     new_deduplication_log->dropPart(logged_part, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
                 }
             }
