@@ -146,6 +146,8 @@ public:
     /// assignments of values and among the `name = DEFAULT` resets separately, so that a stored definition replayed as a
     /// new one (a refreshable materialized view, `RESTORE`) passes the check of duplicate settings and keeps its effect.
     static void removeOverriddenStorageSettings(ASTStorage & storage);
+    /// The same for the engine of the table and for the inner engines of its targets (a materialized view, `TimeSeries`).
+    static void removeOverriddenStorageSettings(ASTCreateQuery & create);
 
     /// Remove transaction metadata files (txn_version.txt and txn_version.txt.tmp) from all parts for a table.
     /// Both routes converting a table to a replicated engine call it: `ATTACH TABLE ... AS REPLICATED` and the

@@ -1504,6 +1504,16 @@ void InterpreterCreateQuery::removeOverriddenStorageSettings(ASTStorage & storag
     keep_last(storage.settings->default_settings, [](const String & name) -> std::string_view { return name; });
 }
 
+void InterpreterCreateQuery::removeOverriddenStorageSettings(ASTCreateQuery & create)
+{
+    if (create.storage)
+        removeOverriddenStorageSettings(*create.storage);
+    if (create.targets)
+        for (const auto & target : create.targets->targets)
+            if (auto * inner_engine = typeid_cast<ASTStorage *>(target.inner_engine.get()))
+                removeOverriddenStorageSettings(*inner_engine);
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {

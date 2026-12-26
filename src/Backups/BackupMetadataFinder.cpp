@@ -359,14 +359,7 @@ void BackupMetadataFinder::findTableInBackupImpl(
 
     /// Older versions accepted a setting repeated in the definition of a `MergeTree` table. The restored table is created
     /// as a new one, which must not repeat a setting, so only the effective occurrences are kept.
-    {
-        auto & create = create_table_query->as<ASTCreateQuery &>();
-        if (create.storage)
-            InterpreterCreateQuery::removeOverriddenStorageSettings(*create.storage);
-        if (create.is_materialized_view_with_inner_table())
-            if (auto * inner_engine = create.getTargetInnerEngine(ViewTarget::To))
-                InterpreterCreateQuery::removeOverriddenStorageSettings(*inner_engine);
-    }
+    InterpreterCreateQuery::removeOverriddenStorageSettings(create_table_query->as<ASTCreateQuery &>());
 
     applyCustomStoragePolicy(create_table_query);
     renameDatabaseAndTableNameInCreateQuery(create_table_query, renaming_map, context->getGlobalContext());
