@@ -18,3 +18,59 @@ Estimation:
 UNKNOWN_SETTING
 --- invalid value for empirical is rejected ---
 INVALID_SETTING_VALUE
+--- t_hypo_tok_all: s = 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_tok_all: hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_none: s = 'info-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_tok_none: hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s LIKE '%error%' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s = 'error-1' AND hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s > 'a' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_null: s = 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  50.0%
+--- t_hypo_tok_null: s > 'a' OR s IS NULL ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_null_uniq: statistics of s ---
+['Uniq']	\N
+--- t_hypo_tok_null_uniq: s = 'error-1' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_rng: (s <= 10 OR s >= 10) AND t = 'x' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_rng_null: (s <= 10 OR s >= 10) AND t = 'x' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_rng_null: t = 'x' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_rng: (s != 1 OR s != 2) AND t = 'x' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_rng_null: NOT (s = 1 AND s = 2) AND t = 'x' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_rng_null: (s != 1 OR s != 2) AND t = 'x' ---
+  status:       applicable
+  source:           applicability_only
