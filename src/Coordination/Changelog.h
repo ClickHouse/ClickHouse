@@ -11,7 +11,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
+#include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -275,6 +278,9 @@ public:
     void eraseAfter(uint64_t index);
     void clear();
 
+    /// Points the entries located in `source` at `target`, with their positions shifted by `offset`.
+    void relinkFile(const ChangelogFileDescriptionPtr & source, const ChangelogFileDescriptionPtr & target, size_t offset);
+
     /// Calls f(file) for every run that holds a located entry with index >= from, in index order.
     template <typename F>
     void forEachFile(uint64_t from, F && f) const
@@ -435,6 +441,25 @@ struct LogEntryStorage
 
     void addLogLocations(std::vector<IndexWithLogLocation> && indices_with_log_locations);
 
+    /// The S3 changelog compaction concatenated the objects of `sources` into `merged`, each source starting
+    /// at the paired byte offset. The locations pointing into the sources are switched to `merged` by the
+    /// next `refreshCache`, which runs under the exclusive changelog_lock; `applied` is set after that and
+    /// only then may the source objects be removed.
+    struct ChangelogRelink
+    {
+        std::vector<std::pair<ChangelogFileDescriptionPtr, size_t>> sources;
+        ChangelogFileDescriptionPtr merged;
+        std::atomic<bool> applied = false;
+        /// Called right after `applied` is set, so the sources can be removed without waiting for another trigger.
+        std::function<void()> on_applied;
+    };
+    using ChangelogRelinkPtr = std::shared_ptr<ChangelogRelink>;
+    /// A single-element list holding the relink: it is allocated before the merge is listed, so that
+    /// `scheduleRelink` only splices it and the registration cannot fail after the merge is published.
+    using ChangelogRelinkNode = std::list<ChangelogRelinkPtr>;
+
+    void scheduleRelink(ChangelogRelinkNode && relink_node);
+
     void refreshCache();
 
     /// Build a read plan for [start, end). Must be called under changelog_lock (shared). No disk I/O.
@@ -511,6 +536,9 @@ struct LogEntryStorage
 private:
     void updateTermInfoWithNewEntry(uint64_t index, uint64_t term);
 
+    /// Caller holds changelog_lock (exclusive).
+    void applyRelink(ChangelogRelink & relink);
+
     struct InMemoryCache
     {
         explicit InMemoryCache(size_t size_threshold_, size_t count_threshold_);
@@ -556,6 +584,7 @@ private:
 
     mutable std::mutex logs_location_mutex;
     std::vector<IndexWithLogLocation> unapplied_indices_with_log_locations;
+    ChangelogRelinkNode unapplied_relinks;
     LogLocationIndex logs_location;
 
     /// store indices of logs that contain config changes
@@ -660,6 +689,9 @@ private:
     void retireCommitReaderLocked() TSA_REQUIRES(readers_mutex);
 };
 
+class IChangelogWriter;
+
+using ChangelogWriterPtr = std::unique_ptr<IChangelogWriter>;
 /// Simplest changelog with files rotation.
 /// No compression, no metadata, just entries with headers one by one.
 /// Able to read broken files/entries and discard them. Not thread safe.
@@ -801,6 +833,7 @@ private:
 
     DiskPtr getDisk() const;
     DiskPtr getLatestLogDisk() const;
+    DiskPtr getS3LogDisk() const;
 
     /// Currently existing changelogs
     std::map<uint64_t, ChangelogFileDescriptionPtr> existing_changelogs;
@@ -876,7 +909,7 @@ private:
 
     mutable std::mutex writer_mutex;
     /// Current writer for changelog file
-    std::unique_ptr<ChangelogWriter> current_writer;
+    ChangelogWriterPtr current_writer;
     /// No live record at or after this index is on disk: set when the write thread fails to write an entry,
     /// cleared when one at or below it is written, raised past the compacted range by `compact`.
     std::optional<uint64_t> first_unwritten_index TSA_GUARDED_BY(writer_mutex);
