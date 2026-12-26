@@ -91,5 +91,14 @@ converges: sort key reading the argument
 0
 1
 1
+converges: kept function reading a function of the sibling argument
+0	0
+5	5
+12	12
+0	0
+5	5
+12	12
+0	1
+0	1
 plan: wide column removed from the sort whose key reads it
 1
