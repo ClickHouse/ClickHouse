@@ -1,0 +1,28 @@
+hasToken
+1
+4
+1
+4
+1
+4
+NOT hasToken
+3
+6
+3
+6
+3
+6
+LIKE
+1
+4
+1
+4
+1
+4
+NOT LIKE
+3
+6
+3
+6
+3
+6
