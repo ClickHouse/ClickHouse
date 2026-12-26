@@ -244,7 +244,7 @@ static AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
-static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
+static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, bool truncate, const ContextPtr & context)
 {
     auto rows = table->totalRows(context);
     if (rows > 0)
@@ -253,7 +253,8 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
     /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
     /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
     /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
-    if (!rows && table->storesDataOnDisk())
+    /// `TRUNCATE` deletes the data even when the table does not own it (e.g. `File` with an explicit path), so it always refuses.
+    if (!rows && (truncate || table->storesDataOnDisk()))
         throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
             "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
             backQuoteIfNeed(table_name), table->getName());
@@ -356,7 +357,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             else
                 context_->checkAccess(drop_storage, table_id);
 
-            checkTableIsEmpty(table, table_id.table_name, getContext());
+            checkTableIsEmpty(table, table_id.table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
         }
 
         /// Authorize before asking whether the table supports transactions: for a lazily loaded table
@@ -793,6 +794,16 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
+
+        if (query.if_empty)
+            checkTableIsEmpty(table, table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
+
+        if (query.is_view && !table->isView())
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", backQuoteIfNeed(table_name));
+
+        if (query.is_dictionary && !table->isDictionary())
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a Dictionary", backQuoteIfNeed(table_name));
+
         if (query.kind == ASTDropQuery::Kind::Truncate)
         {
             auto table_lock
@@ -803,8 +814,6 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
-            if (query.if_empty)
-                checkTableIsEmpty(table, table_name, getContext());
             context_handle->removeExternalTable(table_name);
         }
     }
@@ -913,6 +922,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
 
     getContext()->onQueryExecutionStarted();
+    /// Before `stopReplication` below, so that a refused `DETACH DATABASE` leaves the replication running.
+    if (!drop && !truncate)
+        database->assertCanBeDetached(true);
+
     if (!truncate && database->hasReplicationThread())
         stop_replication = true;
 
@@ -1015,7 +1028,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     table_context->checkAccess(getDropAccessType(*table), table_id);
                     checkStorageSupportsTransactionsIfNeeded(table, table_context);
                     if (query_for_table.kind != ASTDropQuery::Kind::Drop)
+                    {
+                        /// Also refuse a `DETACH DATABASE` before the replication is stopped and the tables are prepared.
+                        if (query_for_table.kind == ASTDropQuery::Kind::Detach && !table->isDictionary())
+                            table->checkTableCanBeDetached();
                         continue;
+                    }
                     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/ true);
                     if (!table->isDictionary() && !tables_with_checked_size.contains(resolveStorageProxy(table))
                         && !skip_size_check.contains(table_id.table_name))
