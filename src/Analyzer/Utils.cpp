@@ -2287,13 +2287,17 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
 
 ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type)
 {
-    const bool carrier_unusable = anyInTypeTree(*type, [](const IDataType & nested)
+    if (!constantNeedsExactLiteralSerialization(*column, *type))
+        return makeCastToTypeNameAST(
+            make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, /*date_time_as_numbers=*/ true)), type->getName());
+
+    const bool carrier_unusable = hasDateOrTimeOutOfRange(*column, *type) || anyInTypeTree(*type, [](const IDataType & nested)
     {
         WhichDataType which(nested);
         return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit();
     });
 
-    if (typeNeedsExactLiteralSerialization(*type) && !carrier_unusable)
+    if (!carrier_unusable)
     {
         auto carrier_type = rewriteTypeTree(type, [](const DataTypePtr & node) -> DataTypePtr
         {
@@ -2301,7 +2305,8 @@ ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t r
                 return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), *scale);
             return node;
         }, CustomizationPolicy::Keep);
-        auto carrier = castColumn({column->cut(row, 1), type, ""}, carrier_type);
+        auto value = column->cut(row, 1);
+        auto carrier = castColumn({value, type, ""}, carrier_type);
 
         /// `String -> Decimal(76, S)` rejects a value of more than 76 digits.
         const auto bound = DecimalUtils::scaleMultiplier<Int256>(DecimalUtils::max_precision<Decimal256>);
@@ -2314,7 +2319,8 @@ ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t r
         check_fits(*carrier);
         carrier->forEachSubcolumnRecursively(check_fits);
 
-        if (fits)
+        /// The cast to `DateTime64` or `Time64` saturates past the range of the type.
+        if (fits && castColumn({carrier, carrier_type, ""}, type)->compareAt(0, 0, *value, /*nan_direction_hint=*/ 1) == 0)
             return makeCastToTypeNameAST(
                 makeCastToTypeNameAST(make_intrusive<ASTLiteral>((*carrier)[0]), carrier_type->getName()), type->getName());
     }

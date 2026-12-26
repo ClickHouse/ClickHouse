@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_exact_literals_json;
 DROP TABLE IF EXISTS t_exact_literals_join;
 DROP TABLE IF EXISTS t_exact_literals_join_dst;
 DROP TABLE IF EXISTS t_exact_literals_d512;
+DROP TABLE IF EXISTS t_exact_literals_range;
 
 CREATE TABLE t_exact_literals (k UInt8, d DateTime64(3, 'UTC'), n Nullable(DateTime64(9, 'UTC')), t Time64(1), x Decimal(9, 2), y Decimal(76, 0), v UInt64 DEFAULT 0)
     ENGINE = MergeTree ORDER BY k;
@@ -76,6 +77,22 @@ ALTER TABLE t_exact_literals_d512 UPDATE v = v + 1 WHERE (x, d) = (SELECT (toDec
 SELECT k, x = toDecimal512('1', 100), y = toDecimal512(concat('1', repeat('0', 90)), 0), v FROM t_exact_literals_d512 ORDER BY k;
 SELECT countIf(command LIKE '%SELECT%') FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_d512';
 
+-- arithmetic takes a value past the range of its type, where a cast of a number or text saturates
+CREATE TABLE t_exact_literals_range (k UInt8, d DateTime64(3, 'UTC'), a Array(DateTime64(3, 'UTC')), t Time64(1), p Tuple(Date32, Decimal(9, 2)), e Array(Date32))
+    ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_exact_literals_range (k) VALUES (1);
+ALTER TABLE t_exact_literals_range UPDATE d = (SELECT toDateTime64('9999-12-31 23:59:59', 3, 'UTC') + INTERVAL 1 SECOND) WHERE k = 1;
+ALTER TABLE t_exact_literals_range UPDATE a = (SELECT [toDateTime64('9999-12-31 23:59:59', 3, 'UTC') + INTERVAL 1 SECOND, toDateTime64('1950-01-01 00:00:00', 3, 'UTC')]) WHERE k = 1;
+ALTER TABLE t_exact_literals_range UPDATE t = (SELECT toTime64('999:59:59', 1) + 1) WHERE k = 1;
+ALTER TABLE t_exact_literals_range UPDATE p = (SELECT (toDate32('9999-12-31') + 1, toDecimal32(1.5, 2))) WHERE k = 1;
+ALTER TABLE t_exact_literals_range UPDATE e = (SELECT [toDate32('1950-01-01'), toDate32('2024-01-01')]) WHERE k = 1;
+SELECT toUnixTimestamp64Milli(d), arrayMap(x -> toUnixTimestamp64Milli(x), a), t = toTime64('999:59:59', 1) + 1, toInt32(p.1) = toInt32(toDate32('9999-12-31')) + 1, p.2, e
+    FROM t_exact_literals_range ORDER BY k;
+SELECT countIf(command LIKE '%SELECT%') FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_range';
+-- an array of dates within the range is one literal
+SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_range' AND command LIKE '%UPDATE e =%';
+
+DROP TABLE t_exact_literals_range;
 DROP TABLE t_exact_literals_d512;
 DROP TABLE t_exact_literals_join_dst;
 DROP TABLE t_exact_literals_join;
