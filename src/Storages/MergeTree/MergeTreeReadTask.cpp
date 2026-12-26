@@ -47,7 +47,11 @@ String MergeTreeReadTaskColumns::dump() const
     s << "MAIN:\n" << columns.toString() << "\n";
 
     for (size_t i = 0; i < patch_columns.size(); ++i)
+    {
         s << "PATCH " << i << ":\n" << patch_columns[i].toString() << "\n";
+        if (i < patch_subcolumns_to_extract.size() && !patch_subcolumns_to_extract[i].empty())
+            s << "PATCH " << i << " EXTRACTED: " << patch_subcolumns_to_extract[i].toString() << "\n";
+    }
 
     return s.str();
 }
@@ -263,11 +267,13 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             extras.profile_callback);
     };
 
+    const auto & patch_subcolumns_to_extract = read_info->task_columns.patch_subcolumns_to_extract;
     for (size_t i = 0; i < read_info->patch_parts.size(); ++i)
     {
         new_readers.patches.push_back(getPatchReader(
             read_info->patch_parts[i],
             create_patch_reader(i),
+            i < patch_subcolumns_to_extract.size() ? patch_subcolumns_to_extract[i] : NamesAndTypesList{},
             extras.patch_join_cache));
     }
 

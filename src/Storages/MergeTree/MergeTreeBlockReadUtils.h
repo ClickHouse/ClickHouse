@@ -38,6 +38,7 @@ bool isSubcolumnMissingFromMarkerType(
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 
 void addPatchPartsColumns(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     MergeTreeReadTaskColumns & result,
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
