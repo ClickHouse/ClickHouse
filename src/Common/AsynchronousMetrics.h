@@ -177,6 +177,10 @@ private:
 #if HAS_MEMORY_STATISTICS_OS
     MemoryStatisticsOS memory_stat TSA_GUARDED_BY(data_mutex);
 #endif
+#if defined(OS_SUNOS)
+    /// Highest MemoryResident seen by update(), reported as MemoryResidentMax.
+    UInt64 max_resident TSA_GUARDED_BY(data_mutex) = 0;
+#endif
 
     [[maybe_unused]] const bool update_jemalloc_epoch;
     [[maybe_unused]] const bool update_rss;
