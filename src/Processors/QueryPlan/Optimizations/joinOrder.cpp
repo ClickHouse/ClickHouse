@@ -461,7 +461,7 @@ static bool areConnectedByPredicates(const QueryGraph & query_graph, const BitSe
         {
             if (!edge)
                 continue;
-            const auto relations = edge.getSourceRelations();
+            const auto & relations = edge.getSourceRelations();
             if (areIntersecting(relations, reached) && !isSubsetOf(relations, reached))
             {
                 reached = reached | relations;
@@ -518,7 +518,7 @@ static DPJoinEntryPtr buildWrittenJoinOrder(QueryGraph & query_graph)
             const bool connected = query_graph.areTransitivelyConnected(op.left, op.right)
                 || std::ranges::any_of(edges, [&](const auto * edge)
                 {
-                    const auto relations = edge->getSourceRelations();
+                    const auto & relations = edge->getSourceRelations();
                     return areIntersecting(relations, op.left) && areIntersecting(relations, op.right);
                 });
             /// A cross product is the most expensive join there is, whatever the row counts are.
