@@ -23,6 +23,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/addMissingDefaults.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -1339,6 +1340,14 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         id_header.getNamesAndTypesList(),
         ColumnsDescription{id_column_description},
         getContext());
+
+    /// A custom `id` expression may read a subcolumn such as `job.null`, while `makeTagsBlock`
+    /// supplies only its parent column. Extract the required subcolumns before computing `id`.
+    auto extract_subcolumns = createSubcolumnsExtractionActions(
+        tags_header_before_id, calculate_id_dag.getRequiredColumnsNames(), getContext(), &tags_target_metadata->columns);
+    if (!extract_subcolumns.getNodes().empty())
+        calculate_id_dag = ActionsDAG::merge(std::move(extract_subcolumns), std::move(calculate_id_dag));
+
     auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
     calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
 
