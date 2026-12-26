@@ -1,0 +1,7 @@
+UInt16	Float64	7	5	25	4
+UInt32	Float64	7	5	25	4
+UInt64	Float64	7	5	25	4
+Int8	Float64	7	5	25	4
+Int16	Float64	7	5	25	4
+Int64	Float64	7	5	25	4
+Int8 minimum	128	128	16384	128

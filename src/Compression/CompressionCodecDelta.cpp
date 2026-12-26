@@ -4,6 +4,7 @@
 #include <Compression/registerCompressionCodecs.h>
 #include <DataTypes/IDataType.h>
 #include <base/extended_types.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Parsers/IAST.h>
@@ -120,51 +121,35 @@ void NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UInt
   * is needed. Lanes are loaded in native byte order, so the fast path also requires a little-endian
   * build to match the little-endian on-disk format; others fall back to the scalar loop below.
   */
-#if (((defined(__x86_64__) || defined(__i386__)) && defined(__SSE2__)) || (defined(__aarch64__) && defined(__ARM_NEON))) \
+#if (CH_SIMD_X86 || CH_SIMD_ARM) \
     && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define DELTA_CODEC_SIMD_DECOMPRESS
 
 template <typename T>
-using DeltaVec [[gnu::vector_size(16)]] = T;
-
-/// Shift the lanes up by `shift` positions, filling the low lanes with zeros.
-template <size_t shift, typename T, size_t... lane>
-DeltaVec<T> shiftLanesIn(DeltaVec<T> x, std::index_sequence<lane...>)
-{
-    return __builtin_shufflevector(DeltaVec<T>{}, x, (lane < shift ? 0 : sizeof...(lane) + lane - shift)...);
-}
-
-template <typename T, size_t... lane>
-DeltaVec<T> broadcastLastLane(DeltaVec<T> x, std::index_sequence<lane...>)
-{
-    return __builtin_shufflevector(x, x, (lane * 0 + sizeof...(lane) - 1)...);
-}
-
-template <typename T>
 T decompressBlocks(const char * source, char * dest, size_t blocks)
 {
-    constexpr size_t lanes = 16 / sizeof(T);
-    constexpr auto index = std::make_index_sequence<lanes>{};
+    using Vec = VectorType<T, 16 / sizeof(T)>;
+    constexpr size_t lanes = SIMD::lanes<Vec>;
 
-    DeltaVec<T> sum{};
+    Vec sum{};
     for (size_t i = 0; i < blocks; ++i)
     {
-        DeltaVec<T> x;
-        memcpy(&x, source + i * 16, 16);
+        Vec x;
+        SIMD::load(x, source + i * 16);
         if constexpr (lanes >= 2)
-            x += shiftLanesIn<1>(x, index);
+            x += SIMD::shiftLanesUp<1>(x);
         if constexpr (lanes >= 4)
-            x += shiftLanesIn<2>(x, index);
+            x += SIMD::shiftLanesUp<2>(x);
         if constexpr (lanes >= 8)
-            x += shiftLanesIn<4>(x, index);
+            x += SIMD::shiftLanesUp<4>(x);
         if constexpr (lanes >= 16)
-            x += shiftLanesIn<8>(x, index);
+            x += SIMD::shiftLanesUp<8>(x);
         /// Update the running total from the local prefix sum, so that the broadcast stays off
         /// the loop-carried dependency chain (which is then a single addition).
-        const DeltaVec<T> carry = broadcastLastLane(x, index);
+        const Vec carry = SIMD::broadcastLane<lanes - 1>(x);
         x += sum;
         sum += carry;
-        memcpy(dest + i * 16, &x, 16);
+        SIMD::store(dest + i * 16, x);
     }
     return sum[0];
 }

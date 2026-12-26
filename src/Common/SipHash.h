@@ -221,20 +221,18 @@ inline CityHash_v1_0_2::uint128 getSipHash128AsPair(SipHash & sip_hash)
     return result;
 }
 
+/// The bytes of the hash in the little-endian order, as hexadecimal digits: the same string on every platform.
 inline String getSipHash128AsHexString(const UInt128 & hash)
 {
-    String result;
+    UInt128 little_endian_hash = hash;
+    DB::transformEndianness<std::endian::little>(little_endian_hash);
 
-    const auto * hash_data = reinterpret_cast<const UInt8 *>(&hash);
-    const auto hash_size = sizeof(hash);
-    result.resize(hash_size * 2);
-    for (size_t i = 0; i < hash_size; ++i)
-    {
-        if constexpr (std::endian::native == std::endian::big)
-            writeHexByteLowercase(hash_data[hash_size - 1 - i], &result[2 * i]);
-        else
-            writeHexByteLowercase(hash_data[i], &result[2 * i]);
-    }
+    /// The bytes are read through `uint8_t`, a character type that may alias the words of the hash. `UInt8` is `char8_t`,
+    /// which may not: the compiler is free to take the bytes read through it for something else than the hash
+    /// (for s390x it did, and the string was all zeros).
+    String result(2 * sizeof(little_endian_hash), '\0');
+    DB::encodeHexStringLower(
+        reinterpret_cast<uint8_t *>(result.data()), reinterpret_cast<const uint8_t *>(&little_endian_hash), sizeof(little_endian_hash));
     return result;
 }
 

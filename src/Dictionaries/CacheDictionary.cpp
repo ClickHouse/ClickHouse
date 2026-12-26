@@ -8,6 +8,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProfiledLocks.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/sleep.h>
 
 #include <Dictionaries/DictionarySource.h>
@@ -142,8 +143,10 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getColumn(
 
     if (is_short_circuit)
     {
-        IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
-        return getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_mask).front();
+        Filters default_masks;
+        ColumnPtr result = getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_masks).front();
+        std::get<RefFilter>(default_or_filter).get() = std::move(default_masks.front());
+        return result;
     }
 
     const ColumnPtr & default_values_column = std::get<RefDefault>(default_or_filter).get();
@@ -173,7 +176,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
     * use default value.
     */
 
-    bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
@@ -190,7 +193,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
 
     IColumn::Filter * default_mask = nullptr;
     if (is_short_circuit)
-        default_mask= &std::get<RefFilter>(defaults_or_filter).get();
+        default_mask = &std::get<RefFilters>(defaults_or_filter).get().emplace_back();
 
     {
         const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
@@ -661,6 +664,13 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
 
             Columns fetched_columns_during_update = fetch_request.makeAttributesResultColumnsNonMutable();
 
+            /// `stopAndWait` finishes the queue when the dictionary is destroyed or shut down, then the update is not needed.
+            auto check_cancellation = [this]
+            {
+                if (update_queue.isFinished())
+                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+            };
+
             io.executeWithCallbacks([&]()
             {
                 DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
@@ -669,6 +679,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
                 Block block;
                 while (executor.pull(block))
                 {
+                    check_cancellation();
+
                     Columns key_columns;
                     key_columns.reserve(skip_keys_size_offset);
 
@@ -716,7 +728,9 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
             {
                 /// Lock for cache modification
                 ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
-                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update);
+                /// The cache storage is the dictionary's memory, not the source query's.
+                ServerOwnedMemoryScope server_owned;
+                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update, check_cancellation);
                 cache_storage_ptr->insertDefaultKeys(not_found_keys_in_source);
 
                 error_count = 0;

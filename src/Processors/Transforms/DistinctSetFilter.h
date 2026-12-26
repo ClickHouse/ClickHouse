@@ -137,6 +137,8 @@ public:
     /// Normalizes input columns and initializes the set on first use, without inserting keys.
     /// Header constants stay compact because they cannot distinguish rows. The prepared chunk exposes
     /// the materialized memory of the remaining columns needed to estimate filtering copies.
+    /// The prepared chunk can have fewer rows than the input: when the keys are replicated columns,
+    /// rows that refer to the same values have equal keys, and only the first of them is kept.
     /// Requires `hasKeyColumns` to be true.
     void prepareForInsert(Chunk & chunk);
 
@@ -197,6 +199,10 @@ private:
     };
 
     FilterResult filterImpl(Chunk chunk, const InsertionCheck * can_insert);
+
+    /// The rows that refer to the same rows of the nested columns of replicated keys are equal, so only
+    /// the first of them can pass. Drops the others before the keys are materialized and hashed.
+    void dropRepeatedRows(Chunk & chunk) const;
     [[nodiscard]] HashedKeyColumns getHashedKeyColumns(const Columns & columns) const;
     void initialize(const ColumnRawPtrs & key_columns);
 

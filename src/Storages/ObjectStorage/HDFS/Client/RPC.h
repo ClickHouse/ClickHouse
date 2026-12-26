@@ -12,6 +12,11 @@
 #include <mutex>
 
 
+namespace DB
+{
+class ReadBuffer;
+}
+
 namespace DB::HDFS
 {
 
@@ -49,6 +54,23 @@ private:
     const char * name() const noexcept override { return "DB::HDFS::ConnectionException"; }
     const char * className() const noexcept override { return "DB::HDFS::ConnectionException"; }
 };
+
+/// A response of Hadoop IPC: `RpcResponseHeaderProto` of `RpcHeader.proto` and the serialized response of the method.
+struct RPCResponse
+{
+    Int32 call_id = 0;
+    bool error = false;
+    bool fatal = false;
+    String exception_class;
+    String error_message;
+    String body;
+};
+
+/// Reads the frame of a response: its size (4 bytes, big endian) and the frame itself, of at most 128 MiB.
+/// `server_address` is for the error messages.
+String readRPCResponseFrame(ReadBuffer & in, const String & server_address);
+/// Parses a frame that `readRPCResponseFrame` returned. Throws `INCORRECT_DATA` if it is malformed.
+RPCResponse parseRPCResponseFrame(std::string_view frame);
 
 /// How the client authenticates to the servers.
 struct Credentials

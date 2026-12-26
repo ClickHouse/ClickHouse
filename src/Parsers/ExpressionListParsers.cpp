@@ -6,7 +6,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <base/scope_guard.h>
 
@@ -30,6 +29,7 @@
 #include <Parsers/ParserUnionQueryElement.h>
 #include <Parsers/parseIntervalKind.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -379,7 +379,10 @@ bool ParserExpressionList::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
 {
     return ParserList(
         std::make_unique<ParserExpressionWithOptionalAlias>(allow_alias_without_as_keyword, is_table_function, allow_trailing_commas),
-        std::make_unique<ParserToken>(TokenType::Comma))
+        std::make_unique<ParserToken>(TokenType::Comma),
+        true,                  /// allow_empty
+        ',',                   /// result_separator
+        allow_trailing_commas) /// allow_trailing_separator: leave pos after ',' when element parse fails
         .parse(pos, node, expected);
 }
 
@@ -597,6 +600,12 @@ struct Operator
     std::string function_name;
 };
 
+/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
+static bool isStartingPartOfOperator(OperatorType type)
+{
+    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
+}
+
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
 {
@@ -760,9 +769,7 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (cur_op.type == OperatorType::StartIf ||
-                cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+            if (isStartingPartOfOperator(cur_op.type))
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -867,7 +874,7 @@ public:
 
         if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(operands.back().get()))
         {
-            tryGetIdentifierNameInto(node, ast_with_alias->alias);
+            setParsedAlias(*ast_with_alias, node);
             return true;
         }
 
@@ -1021,6 +1028,45 @@ struct ParserExpressionImpl
     Action tryParseOperator(Layers & layers, IParser::Pos & pos, Expected & expected);
 };
 
+/// Given test_pos already advanced past a `FROM` keyword, returns true if that
+/// FROM was a column identifier rather than the start of a FROM clause.
+/// Used by ExpressionLayer to distinguish trailing commas from column lists.
+static bool fromTokenIsColumnName(IParser::Pos test_pos, Expected test_expected)
+{
+    if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon)
+        return false;
+
+    /// Comma after FROM → FROM is a column name (e.g. `SELECT from, FROM t`)
+    if (test_pos->type == TokenType::Comma)
+        return true;
+
+    /// Second FROM → first FROM is a column name (e.g. `SELECT from FROM t`)
+    if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+        return true;
+
+    /// Explicit alias after FROM not followed by a table-ref token
+    /// → FROM is a column name (e.g. `SELECT from AS x FROM t`, but not
+    ///   `SELECT a, FROM alias_func(...)`)
+    {
+        auto alias_pos = test_pos;
+        Expected alias_expected;
+        if (ParserAlias(false).ignore(alias_pos, alias_expected))
+        {
+            const auto next = alias_pos->type;
+            if (next != TokenType::OpeningRoundBracket && next != TokenType::Dot)
+                return true;
+        }
+    }
+
+    /// Operator after FROM → FROM is a column name in an expression
+    /// (e.g. `SELECT from + 1, FROM t`)
+    for (const auto & [op_str, _] : ParserExpressionImpl::operators_table)
+        if (parseOperator(test_pos, op_str, test_expected))
+            return true;
+
+    return false;
+}
+
 class ExpressionLayer : public Layer
 {
 public:
@@ -1045,6 +1091,32 @@ public:
 
     bool parse(IParser::Pos & pos, Expected & /*expected*/, Action & /*action*/) override
     {
+        /// Aliased-column trailing-comma detection.
+        ///
+        /// When an aliased expression like `1 AS a` precedes a trailing comma,
+        /// `ParserList::parseUtil` consumes the comma as a separator and then calls
+        /// `parse_element()` starting at `FROM`.  The non-aliased path is handled
+        /// below (ExpressionLayer sees the comma itself), but for the aliased path
+        /// we must detect the pattern here — at the very first token of the new
+        /// element — and return false so that `parseUtil` treats the comma as
+        /// trailing.  This must only run when we were actually re-entered right
+        /// after such a separator (i.e. the previous token is a comma); otherwise
+        /// this is simply the first element of the whole list, where a leading
+        /// `from` is just an ordinary identifier (e.g. `WITH 1 AS from SELECT from`).
+        if (allow_trailing_commas && isCurrentElementEmpty() && elements.empty() && !pos.atBegin())
+        {
+            auto prev_pos = pos;
+            --prev_pos;
+            if (prev_pos->type == TokenType::Comma)
+            {
+                auto test_pos = pos;
+                Expected test_expected;
+                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+                    if (!fromTokenIsColumnName(test_pos, test_expected))
+                        return false;
+            }
+        }
+
         if (pos->type == TokenType::Comma)
         {
             finished = true;
@@ -1071,31 +1143,10 @@ public:
             /// so a comma in front of it is unambiguously a trailing comma.
             if (test_pos.isValid() && test_pos->type != TokenType::Semicolon && test_pos->type != TokenType::PipeOperator)
             {
-                /// If we can't parse FROM then return
                 if (!ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
                     return true;
 
-                // If there is a comma after 'from' then the first one was a name of a column
-                if (test_pos->type == TokenType::Comma)
-                    return true;
-
-                /// If we parse a second FROM then the first one was a name of a column
-                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an explicit alias to FROM, then it was a name of a column
-                if (ParserAlias(false).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an operator after FROM then it was a name of a column
-                auto cur_op = ParserExpressionImpl::operators_table.begin();
-                for (; cur_op != ParserExpressionImpl::operators_table.end(); ++cur_op)
-                {
-                    if (parseOperator(test_pos, cur_op->first, test_expected))
-                        break;
-                }
-
-                if (cur_op != ParserExpressionImpl::operators_table.end())
+                if (fromTokenIsColumnName(test_pos, test_expected))
                     return true;
             }
 
@@ -1150,7 +1201,7 @@ class FunctionLayer : public Layer
 {
 public:
     explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
-        : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
+        : function_name(std::move(function_name_)), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
@@ -1166,7 +1217,7 @@ public:
             state = 1;
 
             auto pos_after_bracket = pos;
-            auto old_expected = expected;
+            auto old_expected = expected.save();
 
             ParserKeyword all(Keyword::ALL);
             ParserKeyword distinct(Keyword::DISTINCT);
@@ -1189,7 +1240,7 @@ public:
                 if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                 {
                     pos = pos_after_bracket;
-                    expected = old_expected;
+                    expected.restore(old_expected);
                     has_all = false;
                     has_distinct = false;
                 }
@@ -1250,7 +1301,7 @@ public:
                         return false;
 
                     auto pos_after_bracket = pos;
-                    auto old_expected = expected;
+                    auto old_expected = expected.save();
 
                     ParserKeyword all(Keyword::ALL);
                     ParserKeyword distinct(Keyword::DISTINCT);
@@ -1273,7 +1324,7 @@ public:
                         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                         {
                             pos = pos_after_bracket;
-                            expected = old_expected;
+                            expected.restore(old_expected);
                             has_distinct = false;
                         }
                     }
@@ -1422,7 +1473,7 @@ public:
                 /// This keeps `1 IN (((1), (2)))` equivalent to `1 IN (1, 2)`.
                 if (auto * literal = elements[0]->as<ASTLiteral>())
                 {
-                    if (literal->value.getType() == Field::Types::Tuple && elements[0]->tryGetAlias().empty())
+                    if (literal->value.getType() == Field::Types::Tuple && !elements[0]->hasAlias())
                     {
                         /// Take the tuple value before clearing elements,
                         /// because elements.clear() destroys the ASTLiteral
@@ -1580,7 +1631,7 @@ public:
             {
                 auto old_pos = pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     as_keyword_parser.ignore(pos, expected))
                 {
                     type_text = parseDataTypeAsText(pos, expected);
@@ -1601,7 +1652,7 @@ public:
 
                 pos = old_pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     ParserToken(TokenType::Comma).ignore(pos, expected))
                 {
                     action = Action::OPERAND;
@@ -2062,7 +2113,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2108,7 +2159,7 @@ public:
 
                 state = 2;
             }
-            else if (ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2190,7 +2241,7 @@ public:
 
                 state = 1;
             }
-            else if (!comma_mode && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
+            else if (!comma_mode && action == Action::OPERATOR && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
             {
                 keyword_mode = true;
                 action = Action::OPERAND;
@@ -2213,7 +2264,7 @@ public:
 
                 state = 2;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2235,7 +2286,7 @@ public:
 
                 state = 3;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2309,7 +2360,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::IN).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::IN).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2561,7 +2612,7 @@ protected:
     {
         if (parsed_interval_kind)
         {
-            if (elements.size() < 2)
+            if (elements.size() != 2)
                 return false;
 
             elements[0] = makeASTFunction(interval_kind.toNameOfFunctionToIntervalDataType(), elements[0]);
@@ -2831,7 +2882,7 @@ public:
             state = 1;
 
             auto begin = pos;
-            auto init_expected = expected;
+            auto init_expected = expected.save();
             ASTPtr string_literal;
             String literal;
 
@@ -2862,7 +2913,7 @@ public:
                 if (!token_pos.isValid())
                 {
                     pos = begin;
-                    expected = init_expected;
+                    expected.restore(init_expected);
                     return true;
                 }
 
@@ -3190,6 +3241,7 @@ public:
             select_expected.failed_keyword_readings = nullptr;
             select_expected.failed_subquery_readings = nullptr;
             select_expected.failed_literal_readings = nullptr;
+            select_expected.failed_data_type_readings = nullptr;
 
             if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
                 && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
@@ -3198,6 +3250,7 @@ public:
                 select_expected.failed_keyword_readings = expected.failed_keyword_readings;
                 select_expected.failed_subquery_readings = expected.failed_subquery_readings;
                 select_expected.failed_literal_readings = expected.failed_literal_readings;
+                select_expected.failed_data_type_readings = expected.failed_data_type_readings;
                 expected = select_expected;
                 elements = {make_intrusive<ASTSubquery>(std::move(query))};
                 finished = true;
@@ -3685,7 +3738,12 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
+                const bool finished_keyword_layer
+                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
+                /// A keyword reading's checkpoint is valid only until its layer finishes.
+                if (finished_keyword_layer)
+                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3957,13 +4015,18 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// General form: lambda `_a -> argument OP _a` wrapped in
                     /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
                     /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references (otherwise the
-                    /// lambda parameter would shadow that identifier).
+                    /// collide with any identifier it references or alias it defines
+                    /// (otherwise the lambda parameter would shadow the identifier
+                    /// or conflict with the alias).
                     UnorderedSetWithMemoryTracking<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
                             return;
+                        /// The operand can be as deep as a chain of operators in it.
+                        checkStackSize();
+                        if (auto alias = node->tryGetAlias(); !alias.empty())
+                            used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -4308,6 +4371,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        if (isStartingPartOfOperator(layers.back()->previousType()))
+            return Action::NONE;
+
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);

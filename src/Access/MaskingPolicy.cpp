@@ -12,12 +12,6 @@ namespace ErrorCodes
 }
 
 
-String MaskingPolicyName::toString() const
-{
-    return backQuoteIfNeed(short_name) + " ON " + (database.empty() ? String() : backQuoteIfNeed(database) + ".") + backQuoteIfNeed(table_name);
-}
-
-
 void MaskingPolicy::setDatabase(const String & database)
 {
     full_name.database = database;

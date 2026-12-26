@@ -61,6 +61,19 @@ ALWAYS_INLINE inline TicksDivResult divTicks(Int64 ticks, Int64 multiplier)
     return {ticks / multiplier, ticks % multiplier};
 }
 
+/// Like `divTicks`, but rounds the whole seconds towards negative infinity, so the remainder is never negative,
+/// as for `DateTime64` everywhere else: a value before the epoch with a fractional part stays in its own second.
+ALWAYS_INLINE inline TicksDivResult divTicksRoundingDown(Int64 ticks, Int64 multiplier)
+{
+    auto res = divTicks(ticks, multiplier);
+    if (res.rem < 0)
+    {
+        --res.quot;
+        res.rem += multiplier;
+    }
+    return res;
+}
+
 /// Type of first argument of 'execute' function overload defines what INPUT DataType it is used for.
 /// Return type defines what is the OUTPUT (return) type of the CH function.
 /// Corresponding types:
@@ -382,7 +395,7 @@ struct AddDaysImpl
             if (time_zone.dayShiftStaysWithinLUT(t, delta, multiplier))
                 return t + delta * DATE_SECONDS_PER_DAY * multiplier;
         }
-        auto d = divTicks(t, multiplier);
+        auto d = divTicksRoundingDown(t, multiplier);
         return rescaleWholeToTicks(time_zone.addDays(d.quot, delta), multiplier, d.rem);
     }
     template <bool fixed_offset>
@@ -482,7 +495,7 @@ struct AddWeeksImpl
         }
         else
             weeksToDays(delta, days);
-        auto d = divTicks(t, multiplier);
+        auto d = divTicksRoundingDown(t, multiplier);
         /// `days` (= delta * 7) is computed via weeksToDays in the wrapping (UInt64-equivalent) domain
         /// above; rescaleWholeToTicks keeps the final whole * multiplier well-defined for large scales.
         /// WITH FILL passes deltas from the whole Int64 range, so both steps must avoid signed overflow.
@@ -574,7 +587,7 @@ struct AddMonthsImpl
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
         auto multiplier = DecimalUtils::scaleMultiplier<DateTime64>(scale);
-        auto d = divTicks(t, multiplier);
+        auto d = divTicksRoundingDown(t, multiplier);
         return rescaleWholeToTicks(time_zone.addMonths(d.quot, delta), multiplier, d.rem);
     }
     static NO_SANITIZE_UNDEFINED Time64 execute(Time64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
@@ -619,7 +632,7 @@ struct AddQuartersImpl
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
         auto multiplier = DecimalUtils::scaleMultiplier<DateTime64>(scale);
-        auto d = divTicks(t, multiplier);
+        auto d = divTicksRoundingDown(t, multiplier);
         return rescaleWholeToTicks(time_zone.addQuarters(d.quot, delta), multiplier, d.rem);
     }
     static NO_SANITIZE_UNDEFINED Time64 execute(Time64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
@@ -664,7 +677,7 @@ struct AddYearsImpl
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
         auto multiplier = DecimalUtils::scaleMultiplier<DateTime64>(scale);
-        auto d = divTicks(t, multiplier);
+        auto d = divTicksRoundingDown(t, multiplier);
         return rescaleWholeToTicks(time_zone.addYears(d.quot, delta), multiplier, d.rem);
     }
     static NO_SANITIZE_UNDEFINED Time64 execute(Time64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)

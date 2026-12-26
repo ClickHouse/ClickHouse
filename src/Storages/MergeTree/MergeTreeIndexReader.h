@@ -45,9 +45,19 @@ public:
         const MarkRanges * readable_ranges,
         const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
+
+    /// Read up to `max_granules` consecutive granules starting from the index mark `mark_begin` using bulk
+    /// deserialization, and append them to `granules` under the numbers starting from `first_granule_num`.
+    /// Returns the number of granules read. It is less than `max_granules` when the granules hold enough
+    /// values for one batch, see `IMergeTreeIndexBulkGranules::deserializeBinaryBulk`.
+    [[nodiscard]] size_t readRange(size_t mark_begin, size_t max_granules, size_t first_granule_num, IMergeTreeIndexBulkGranules & granules);
+
     void adjustRightMark(size_t right_mark);
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
     const StreamMap & getStreams() { return streams; }
+    /// The granule the last read of a kept reader deserialized into, reused by the next task of the part instead of creating
+    /// one per task. Every read deserializes into it before it is used, as the marks of one call already did.
+    MergeTreeIndexGranulePtr & getReusableGranule() { return reusable_granule; }
 
 private:
     MergeTreeIndexPtr index;
@@ -60,6 +70,7 @@ private:
     SkippingIndexCache * skipping_index_cache;
     MergeTreeReaderSettings settings;
     const bool interruptible_marks_read;
+    const bool is_vector_similarity_index;
 
     /// Empty if the part is not Active: such parts are removed soon, so their granules are not cached.
     String cache_key_prefix;
@@ -72,6 +83,7 @@ private:
 
     uint8_t version = 0;
     size_t stream_mark = 0;
+    MergeTreeIndexGranulePtr reusable_granule;
 
     void initStreamIfNeeded();
     void loadGranule(

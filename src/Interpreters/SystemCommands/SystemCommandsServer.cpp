@@ -7,6 +7,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/InstrumentationManager.h>
 #include <Interpreters/executeQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>

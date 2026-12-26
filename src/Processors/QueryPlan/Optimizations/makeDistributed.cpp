@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #if CLICKHOUSE_CLOUD
 #include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -28,6 +30,8 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
+#include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -47,18 +51,28 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageProxy.h>
 #include <fmt/ranges.h>
+#include <Poco/Util/AbstractConfiguration.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString distributed_plan_worker_cluster;
+}
 
 namespace ErrorCodes
 {
@@ -186,6 +200,30 @@ bool planContainsLogicalExchange(const QueryPlan::Node & root)
     return false;
 }
 
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
+
+/// True if any step in the plan is one that only a task of a distributed plan can execute: it needs the
+/// exchanges or the task parameters of that task.
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack = {&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (isExchangeEndpointStep(*step) || typeid_cast<const MergeRuntimeFiltersStep *>(step))
+            return true;
+        if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(step); build && build->hasFilterExchanges())
+            return true;
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step); read && read->getDistributedReadBucketCount() > 0)
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
 /// A bucket count sizes the exchange fan-out: each bucket becomes a separate task and a scatter
 /// output port. The cap limits memory consumption.
 constexpr UInt64 MAX_DISTRIBUTED_PLAN_BUCKET_COUNT = ReadFromMergeTree::max_distributed_read_buckets;
@@ -270,6 +308,11 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
+    /// The transaction is not shipped with the tasks, so a worker would read the parts its snapshot does not see.
+    if (read->getContext()->getCurrentTransaction())
+        return std::make_optional(
+            PreformattedMessage::create("make_distributed_plan does not support a distributed read inside a transaction"));
+
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
@@ -280,6 +323,22 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
             return std::make_optional(
                 PreformattedMessage::create(
                     "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
+
+    /// A worker rebuilds the read from the table name alone (`ReadFromMergeTree::deserialize`), so the read must be of that
+    /// table, and the name must resolve to it in a non-internal context, as in a worker's copy of the global context.
+    const auto & data = read->getMergeTreeData();
+    const auto table_id = data.getStorageID();
+    bool resolves_to_read = &read->getStorageSnapshot()->storage == static_cast<const IStorage *>(&data);
+    if (resolves_to_read)
+    {
+        const auto table = DatabaseCatalog::instance().tryGetTable(
+            StorageID(table_id.database_name, table_id.table_name), read->getContext()->getGlobalContext());
+        resolves_to_read = castStorage<MergeTreeData>(table, DeferredTable::Load).get() == &data;
+    }
+    if (!resolves_to_read)
+        return std::make_optional(PreformattedMessage::create(
+            "make_distributed_plan does not support a distributed read of table {}: its name does not resolve to the table being read",
+            table_id.getNameForLogs()));
 
     return std::nullopt;
 }
@@ -441,6 +500,19 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// A plan built outside of a query runs locally.
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
+    /// A process without an enabled stateless worker client (e.g. `clickhouse-client`) has no workers for the default cluster.
+    /// An explicitly named cluster is refused later, when its workers are resolved.
+    if (!optimization_settings.distributed_plan_execute_locally
+        && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
+        && !query_context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
+        return PreformattedMessage::create(
+            "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
+
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
     /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
@@ -448,6 +520,14 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     if (optimization_settings.force_use_projection || !optimization_settings.force_projection_name.empty())
         return PreformattedMessage::create(
             "make_distributed_plan cannot use a forced projection: a distributed read is bucketed and cannot be served from a projection");
+
+    /// The tasks of a distributed plan wait for CPU slots in the workload of this query. On a lease that cannot be
+    /// parked, this thread would keep its slot while it waits for them.
+    if (const auto * lease = getCurrentCPUSlot(); lease && !lease->isParkingEnabled())
+        return PreformattedMessage::create(
+            "make_distributed_plan does not support a query planned on a thread that holds a CPU slot it cannot park "
+            "(`cpu_slot_parking` is disabled, or MASTER THREAD and WORKER THREAD are not one resource): "
+            "the tasks of the plan would wait for that slot");
 
     /// One walk over the main tree, stopping at the first reason. The order of the checks inside
     /// `getReasonNodeCannotBeDistributed` decides which reason a plan with several defects reports.
@@ -803,6 +883,26 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     return merge_step;
 }
 
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
+static bool hasSortedInput(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * current = &node;
+    while (true)
+    {
+        const IQueryPlanStep * step = current->step.get();
+        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
+        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
+            return false;
+
+        current = current->children.front();
+        step = current->step.get();
+        if (typeid_cast<const SortingStep *>(step))
+            return true;
+        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+            return false;
+    }
+}
+
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this an aggregating step?
@@ -814,6 +914,10 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (node.children.size() != 1)
         return;
     QueryPlan::Node * source = node.children[0];
+
+    /// The sorted gather below merges the sorted streams into one, so the aggregation stays above it and reads its input in order.
+    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
+        return;
 
     Names aggregation_keys = aggregating_step->getParams().keys;
 
@@ -1034,6 +1138,10 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     auto & new_sorting_node = nodes.emplace_back();
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
+
+    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
+    if (sorting_step->hasPartitions())
+        sorting_step->setPartitionByDescription({});
 
     QueryPlan::Node * gather_input = &new_sorting_node;
 
@@ -1289,6 +1397,8 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
+
+    sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);
@@ -1558,6 +1668,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedExecutionFormatsVersion(optimization_settings.distributed_execution_formats_version);
+    const DistributedExecutionFormatsVersion formats = getDistributedExecutionFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;
@@ -1845,7 +1957,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 {
                     /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
                     /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets();
+                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
                     String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
 
                     auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
@@ -1867,7 +1979,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     String read_bucket_param_name;
                     if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets();
+                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
                         read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
                     }
 

@@ -5,7 +5,8 @@ queries with `generate.py`, and links it again with the traced order. See README
 
 Usage: link.py <order file> <link command>
 The link command reads the order file with `--symbol-ordering-file`, so the second link differs from the first only by
-the content of the file. The order file is a byproduct of the link for the build system.
+the content of the file, and by the debug sections, which the first link leaves out. The order file is a byproduct of
+the link for the build system.
 """
 
 import os
@@ -31,7 +32,8 @@ private_cache = None
 if any(arg.startswith("-flto") for arg in command) and not any("--thinlto-cache-dir" in arg for arg in command):
     private_cache = f"{order_file}.thinlto-cache"
     command = command + [f"-Wl,--thinlto-cache-dir={private_cache}"]
-first_command = list(command)
+# The trace needs only the symbol table, which `--strip-debug` keeps.
+first_command = list(command) + ["-Wl,--strip-debug"]
 first_command[output_index] = unordered
 
 # lld writes the time trace of `--time-trace` next to the output. The first link does the work of ThinLTO, so its trace

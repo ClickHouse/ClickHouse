@@ -528,7 +528,8 @@ if (SANITIZE STREQUAL "memory")
         # started from a signal handler needs (musl-cmake pairs the two flags the same way).
         -fasynchronous-unwind-tables
     )
-    target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
+    # MSan puts an origin stack into the depot on every allocation, free and destructor; a larger table keeps its chains short in a long-running server.
+    target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS} SANITIZER_STACK_DEPOT_TAB_SIZE_LOG=22)
     set_target_properties(clang_rt_msan PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     _register_compiler_rt_target(clang_rt_msan)
@@ -871,7 +872,11 @@ if (USE_MUSL AND _interceptor_runtime)
             sed -e 's/.*/& __real_&/' names.txt > ${_musl_renames};\
             { echo '.section .rodata.musl_real_refs,\"a\"'; sed -e 's/.*/.quad __real_&/' names.txt; echo '.quad __real_sincos'; } > musl_real_refs.s;\
             ${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET} -c musl_real_refs.s -o ${_musl_real_refs}"
-        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} $<TARGET_FILE:musl> ${_musl_intercepted}
+        # llvm-objcopy writes the members of a thin archive back to the files they point to, so it renames a regular copy.
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
+        COMMAND ${CMAKE_AR} qcL musl_regular.a $<TARGET_FILE:musl>
+        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} musl_regular.a ${_musl_intercepted}
+        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
         DEPENDS musl ${_interceptor_runtime}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         COMMENT "Renaming intercepted libc functions to __real_* in the musl archive"
