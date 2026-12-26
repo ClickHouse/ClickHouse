@@ -177,7 +177,8 @@ void StorageObjectStorageConfiguration::initialize(
     ASTs & engine_args,
     ContextPtr local_context,
     bool with_table_structure,
-    const StorageID * table_id)
+    const StorageID * table_id,
+    String * used_named_collection_name)
 {
     std::string disk_name;
     if (configuration_to_initialize.isDataLakeConfiguration())
@@ -209,6 +210,7 @@ void StorageObjectStorageConfiguration::initialize(
                  nullptr,
                  table_id,
                  /* settings= */ nullptr,
+                 used_named_collection_name,
                  configuration_to_initialize.is_replayed_definition))
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);

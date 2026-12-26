@@ -1290,6 +1290,7 @@ void registerStoragePulsar(StorageFactory & factory)
         pulsarSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_named_collections = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .named_collection_argument = true,

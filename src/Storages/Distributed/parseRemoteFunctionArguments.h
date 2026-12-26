@@ -69,7 +69,8 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const PreformattedMessage & help_message,
     const StorageID * dependent_table_id = nullptr,
     const RemoteDescriptionCaller & caller = {},
-    bool limit_total_addresses = true);
+    bool limit_total_addresses = true,
+    String * used_named_collection_name = nullptr);
 
 /// Whether a `Remote`/`RemoteSecure` engine argument is the sharding key or the table function, kept as expressions.
 bool isRemoteExpressionArgument(const ASTs & arguments, size_t position);
