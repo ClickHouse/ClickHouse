@@ -17,6 +17,8 @@
 namespace DB
 {
 
+using RaftAppendResult = nuraft::ptr<nuraft::cmd_result<nuraft::ptr<nuraft::buffer>>>;
+
 struct KeeperConfiguration;
 using KeeperConfigurationPtr = std::shared_ptr<KeeperConfiguration>;
 
@@ -127,9 +129,6 @@ private:
 
     std::atomic<uint64_t> last_log_idx_on_disk = 0;
 
-    /// Whether a Raft event loop thread is currently waiting for the local logs to be preprocessed.
-    std::atomic<bool> thread_waiting_for_local_logs_preprocessing = false;
-
     nuraft::ptr<nuraft::cluster_config> last_local_config;
 
     LoggerPtr log;
@@ -137,8 +136,6 @@ private:
     /// Callback func which is called by NuRaft on all internal events.
     /// Used to determine the moment when raft is ready to server new requests
     nuraft::cb_func::ReturnCode callbackFunc(nuraft::cb_func::Type type, nuraft::cb_func::Param * param);
-
-    void waitForLocalLogsPreprocessing();
 
     /// Almost copy-paste from nuraft::launcher, but with separated server init and start
     /// Allows to avoid race conditions.
@@ -185,6 +182,10 @@ public:
 
     bool isRecovering() const { return is_recovering; }
     bool reconfigEnabled() const { return enable_reconfiguration; }
+
+    /// Put batch of requests into Raft and get result of put. Responses will be sent separately
+    /// through response_callback.
+    RaftAppendResult putRequestBatch(const KeeperRequestsForSessions & requests);
 
     /// Return set of the non-active sessions
     std::vector<int64_t> getDeadSessions();
@@ -249,13 +250,6 @@ public:
     bool requestLeader();
 
     void yieldLeadership();
-
-    /// Ask the leader to start, or stop, waiting for replicas that cannot keep
-    /// up. Can be sent to any node and is forwarded to the leader.
-    bool requestSlowMemberBackpressure(bool enable);
-
-    /// Whether that is on according to the local Raft parameters.
-    bool isSlowMemberBackpressure() const;
 
     void recalculateStorageStats();
 

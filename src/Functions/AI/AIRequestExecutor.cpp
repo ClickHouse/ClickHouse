@@ -7,7 +7,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
-#include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <IO/HTTPCommon.h>
@@ -169,13 +168,8 @@ std::optional<Response> runRequest(const AIRequestPolicy & policy, AIQuotaTracke
 
             if (attempt < policy.max_retries && isRetriableProviderError(std::current_exception()))
             {
-                static const LoggerPtr log = getLogger("AIRequestExecutor");
-                LOG_WARNING(LogFrequencyLimiter(log, 10), "Retrying AI provider request (attempt {}/{}) after: {}",
-                    attempt + 1, policy.max_retries, getCurrentExceptionMessage(false));
-
                 ProfileEvents::increment(ProfileEvents::AIAPICallsRetried);
                 ProfileEventTimeIncrement<Microseconds> backoff_time(ProfileEvents::AIRetryBackoffMicroseconds);
-
                 /// Exponential backoff. `makeRequestPolicy` bounds both settings, so the longest sleep is 160 seconds.
                 /// Sleep in short steps, so the retry of a cancelled query does not hold the worker.
                 using Clock = std::chrono::steady_clock;
@@ -204,13 +198,13 @@ std::optional<Response> runRequest(const AIRequestPolicy & policy, AIQuotaTracke
 
 void runAttempt(IAIProvider & provider, const AIChatRequest & request, const ConnectionTimeouts & timeouts, AIResponse & response)
 {
-    provider.call(request, timeouts, response);
+    response = provider.call(request, timeouts);
     checkResponseIsComplete(response);
 }
 
 void runAttempt(IAIProvider & provider, const AIEmbeddingRequest & request, const ConnectionTimeouts & timeouts, AIEmbeddingResponse & response)
 {
-    provider.embed(request, timeouts, response);
+    response = provider.embed(request, timeouts);
 }
 
 template <typename Response, typename Request>
@@ -226,8 +220,7 @@ std::future<std::optional<Response>> submit(
         {
             Response response;
 
-            /// The provider fills the token counts before it validates the payload, so a request that
-            /// ends in an exception still reports the usage the provider billed for.
+            /// A response rejected by `checkResponseIsComplete` still reports the usage the provider billed for.
             SCOPE_EXIT({
                 my_quota->recordTokens(response.input_tokens, response.output_tokens);
                 ProfileEvents::increment(ProfileEvents::AIInputTokens, response.input_tokens);

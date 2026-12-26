@@ -1,7 +1,6 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
+#include <deque>
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
@@ -49,18 +48,15 @@ private:
         bool is_input_port_finished = false;
     };
 
-    VectorWithMemoryTracking<PortsData> ports_data;
+    std::vector<PortsData> ports_data;
     size_t num_finished_input_ports = 0;
-
-    /// Inputs are not requested before an output asks for data.
-    bool was_output_needed = false;
 
     UInt64 rows_cnt = 0;
     UInt64 evicted_rows_cnt = 0;
 
     size_t next_output_port = 0;
 
-    DequeWithMemoryTracking<Chunk> chunks_cache;
+    std::deque<Chunk> chunks_cache;
 
     /// Compute remaining integral offset once total rows_cnt is known.
     void finalizeOffset();

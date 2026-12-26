@@ -14,7 +14,6 @@ formatOptions.useInt64Timestamp=true.
 
 import base64
 import datetime
-import decimal
 import http.server
 import json
 import re
@@ -327,51 +326,6 @@ DRIFT_ROWS = [
     row("1", "s0", {"f": [v("n0")]}),
 ]
 
-# A table for the conditions that are pushed down to the Storage Read API: every type that is compared there,
-# with NULLs, the special values of a floating-point number, strings that need escaping, and a string with a
-# collation, which BigQuery compares case-insensitively (`ci` holds 'Abc' and 'abc').
-FILTERS_SCHEMA = [
-    f("i", "INTEGER", "REQUIRED"),
-    f("ni", "INTEGER"),
-    f("fl", "FLOAT"),
-    f("flag", "BOOLEAN"),
-    f("s", "STRING"),
-    f("d", "DATE"),
-    f("dt", "DATETIME"),
-    f("ts", "TIMESTAMP"),
-    f("num", "NUMERIC"),
-    f("bignum", "BIGNUMERIC"),
-    f("From", "STRING"),
-    f("To", "INTEGER"),
-    dict(f("ci", "STRING"), collation="und:ci"),
-]
-
-
-def filters_row(n):
-    k = n - 60
-    floats = {0: "NaN", 1: "Infinity", 2: "-Infinity", 3: "-0.0", 4: "0.0"}
-    strings = ["", "it's", "a\\b", "привет", "line\nbreak", "Abc", "abc"]
-    start = datetime.datetime(2024, 1, 1)
-    return row(
-        str(n),
-        None if n % 7 == 0 else str(k),
-        None if n % 11 == 0 else floats.get(n % 13, repr(k / 8)),
-        None if n % 5 == 0 else ("true" if n % 2 == 0 else "false"),
-        None if n % 9 == 0 else (strings[n % 10] if n % 10 < len(strings) else f"value{n}"),
-        None if n % 8 == 0 else (start + datetime.timedelta(days=k)).date().isoformat(),
-        None if n % 6 == 0 else (start + datetime.timedelta(hours=k, microseconds=n)).isoformat(),
-        # Microseconds since the epoch; 1704067200 is 2024-01-01 00:00:00 UTC.
-        None if n % 6 == 1 else str(1704067200 * 1000000 + k * 3600 * 1000000 + n),
-        None if n % 4 == 0 else str(decimal.Decimal(k) / 8),
-        None if n % 4 == 1 else str(decimal.Decimal(k) / 16),
-        f"v{n % 3}",
-        str(n % 4),
-        "Abc" if n % 2 == 0 else "abc",
-    )
-
-
-FILTERS_ROWS = [filters_row(n) for n in range(120)]
-
 # A REQUIRED field with a defaultValueExpression: a table definition omitting `val` stays writable,
 # because streaming inserts fill the default in for the omitted column.
 REQUIRED_DEFAULT_SCHEMA = [
@@ -385,36 +339,6 @@ REQUIRED_DEFAULT_SCHEMA = [
 BAD_MODE_SCHEMA = [
     f("i", "INTEGER", "REQUIRED"),
     f("s", "STRING", "OPTIONAL"),
-]
-
-# DATETIME at the top level, in an array and in a record (a NULL record too), with the local times that
-# America/New_York skips (2024-03-10 02:30) and repeats (2024-11-03 01:30).
-DATETIME_SCHEMA = [
-    f("i", "INTEGER", "REQUIRED"),
-    f("dt", "DATETIME"),
-    f("dts", "DATETIME", "REPEATED"),
-    f(
-        "rec",
-        "RECORD",
-        "NULLABLE",
-        fields=[f("dt", "DATETIME"), f("req", "DATETIME", "REQUIRED")],
-    ),
-]
-
-DATETIME_ROWS = [
-    row(
-        "1",
-        "2024-03-10T02:30:00.250000",
-        [v("2024-11-03T01:30:00"), v("1960-06-15T12:00:00.500000")],
-        {"f": [v("2024-01-01T05:00:00.000065"), v("2024-03-10T03:30:00")]},
-    ),
-    row("2", "2024-11-03T01:30:00", None, None),
-    row(
-        "3",
-        None,
-        [v("2024-01-01T00:00:00")],
-        {"f": [v(None), v("2024-11-03T02:00:00")]},
-    ),
 ]
 
 TABLES = {}
@@ -485,11 +409,6 @@ def reset_tables():
             "schema": json.loads(json.dumps(DRIFT_SCHEMA)),
             "rows": [json.loads(json.dumps(r)) for r in DRIFT_ROWS],
         },
-        "test_filters": {
-            "type": "TABLE",
-            "schema": FILTERS_SCHEMA,
-            "rows": [json.loads(json.dumps(r)) for r in FILTERS_ROWS],
-        },
         "test_required_default": {
             "type": "TABLE",
             "schema": REQUIRED_DEFAULT_SCHEMA,
@@ -499,11 +418,6 @@ def reset_tables():
             "type": "TABLE",
             "schema": BAD_MODE_SCHEMA,
             "rows": [],
-        },
-        "test_datetime": {
-            "type": "TABLE",
-            "schema": DATETIME_SCHEMA,
-            "rows": [json.loads(json.dumps(r)) for r in DATETIME_ROWS],
         },
     }
 
@@ -543,11 +457,6 @@ SCHEMA_GET_COUNT = {}
 # because how many `tables.get` requests a query issues before execution is an implementation detail; the
 # test pins the snapshot by creating a `BigQuery` engine table before applying the change.
 RETYPE_SCHEMA = {}
-
-# Maps a table name to a pair (column, collation) applied to every subsequent `tables.get`: a collation that a
-# STRING column has got after a schema snapshot was taken. It changes neither the type nor the data of the
-# column, only what its comparisons mean in BigQuery.
-COLLATE_SCHEMA = {}
 
 
 def google_error(code, status, message):
@@ -702,7 +611,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             LONG_PAGE_TOKEN[0] = None
             SWAP_SCHEMA_AFTER_FIRST_GET.clear()
             RETYPE_SCHEMA.clear()
-            COLLATE_SCHEMA.clear()
             SCHEMA_GET_COUNT.clear()
             self.send_json(200, {})
             return
@@ -721,14 +629,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             new_type = params.get("type")
             if table_name and column and new_type:
                 RETYPE_SCHEMA[table_name] = (column, new_type)
-            self.send_json(200, {})
-            return
-        if parsed.path == "/__collate_schema__":
-            table_name = params.get("table")
-            column = params.get("column")
-            collation = params.get("collation")
-            if table_name and column and collation:
-                COLLATE_SCHEMA[table_name] = (column, collation)
             self.send_json(200, {})
             return
         if parsed.path == "/__long_page_token__":
@@ -784,12 +684,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for field in level:
                     if field["name"] == path.split(".")[-1]:
                         field["type"] = new_type
-            collate = COLLATE_SCHEMA.get(table_name)
-            if collate is not None:
-                fields = json.loads(json.dumps(fields))
-                for field in fields:
-                    if field["name"] == collate[0]:
-                        field["collation"] = collate[1]
             self.send_json(
                 200,
                 {
