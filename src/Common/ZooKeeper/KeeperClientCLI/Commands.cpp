@@ -283,6 +283,69 @@ void TouchCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * clie
     client->zookeeper->createIfNotExists(client->getAbsolutePath(query->args[0].safeGet<String>()), "");
 }
 
+bool IncrementCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
+{
+    String path;
+    if (!parseKeeperPath(pos, expected, path))
+        return false;
+    node->args.push_back(std::move(path));
+
+    ASTPtr delta;
+    if (ParserUnsignedInteger{}.parse(pos, delta, expected))
+    {
+        node->args.push_back(delta->as<ASTLiteral &>().value);
+        /// The whitespace is a token of this parser, and the parser of a number leaves it.
+        ParserToken{TokenType::Whitespace}.ignore(pos);
+    }
+    else
+        node->args.push_back(UInt64(1));
+
+    String placeholder;
+    if (!parseKeeperArg(pos, expected, placeholder))
+        return true;
+    node->args.push_back(std::move(placeholder));
+
+    String path_to_create;
+    if (!parseKeeperPath(pos, expected, path_to_create))
+        return false;
+    node->args.push_back(std::move(path_to_create));
+
+    String value;
+    if (parseKeeperValue(pos, expected, value))
+        node->args.push_back(std::move(value));
+
+    return true;
+}
+
+void IncrementCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
+{
+    const auto path = client->getAbsolutePath(query->args[0].safeGet<String>());
+    const auto delta = static_cast<Int64>(query->args[1].safeGet<UInt64>());
+
+    if (query->args.size() == 2)
+    {
+        client->cout << client->zookeeper->increment(path, delta) << "\n";
+        return;
+    }
+
+    /// Keeper closes the session of a request that it does not support, so it is checked here.
+    if (!client->zookeeper->isFeatureEnabled(KeeperFeatureFlag::INCREMENT))
+        throw Coordination::Exception::fromMessage(
+            Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
+
+    /// The node is created by the same transaction, and Keeper puts the new value into its path and into its value.
+    const auto & placeholder = query->args[2].safeGet<String>();
+    const auto path_to_create = client->getAbsolutePath(query->args[3].safeGet<String>());
+    const auto value = query->args.size() > 4 ? query->args[4].safeGet<String>() : String{};
+
+    Coordination::Requests requests;
+    requests.push_back(zkutil::makeIncrementRequest(path, placeholder, delta));
+    requests.push_back(zkutil::makeCreateRequest(path_to_create, value, zkutil::CreateMode::Persistent));
+
+    const auto responses = client->zookeeper->multi(requests);
+    client->cout << dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value << "\n";
+}
+
 bool GetCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
 {
     String path;

@@ -169,10 +169,75 @@ const char * skipPosixNamedClass(const char * pos, const char * end, const char 
     return pos + 1;
 }
 
+/// Returns the `]` that ends the class whose body starts at `pos`, or `end`. As in re2's `ParseCharClass`, a `]` first
+/// in the body is a member and a range's upper bound is one character: the `[` in `[!-[:]` is not a named class.
+/// `last_close` is as in `skipPosixNamedClass`.
+const char * findCharacterClassEnd(const char * pos, const char * end, bool is_utf8, const char * last_close)
+{
+    auto skip_character = [end, is_utf8](const char * p)
+    {
+        if (*p == '\\')
+            return skipUnsupportedEscape(p + 1, end);
+        ++p;
+        while (is_utf8 && p != end && DB::UTF8::isContinuationOctet(static_cast<UInt8>(*p)))
+            ++p;
+        return p;
+    };
+
+    if (pos != end && *pos == '^')
+        ++pos;
+
+    for (bool first = true; pos != end && (*pos != ']' || first); first = false)
+    {
+        if (*pos == '[')
+        {
+            const char * named_class_end = skipPosixNamedClass(pos, end, last_close);
+            if (named_class_end != pos + 1)
+            {
+                pos = named_class_end;
+                continue;
+            }
+        }
+
+        /// `\d`, `\pL` or `\p{Greek}` is a set of characters, which cannot start a range.
+        if (*pos == '\\' && end - pos >= 2 && std::string_view("dDsSwWpP").contains(pos[1]))
+        {
+            pos = skipUnsupportedEscape(pos + 1, end);
+            continue;
+        }
+
+        pos = skip_character(pos);
+        if (end - pos >= 2 && pos[0] == '-' && pos[1] != ']')
+            pos = skip_character(pos + 1);
+    }
+
+    return pos;
+}
+
 /// re2 resolves `\<non-alphanumeric>` to that character itself, unlike a sequence such as `\d` or `\x41`.
 bool isEscapedLiteral(char c)
 {
     return isASCII(c) && !isAlphaNumericASCII(c);
+}
+
+/// Whether re2 reads `regexp` as UTF-8. The constructor retries a pattern that re2 rejects as ill-formed UTF-8 in
+/// Latin-1, where every byte is a character. re2 also accepts an encoded surrogate, unlike `UTF8::isLegalSequence`.
+bool isReadAsUTF8(std::string_view regexp)
+{
+    const auto * pos = reinterpret_cast<const UInt8 *>(regexp.data());
+    const auto * end = pos + regexp.size();
+    while (pos != end)
+    {
+        const size_t length = DB::UTF8::seqLength(*pos);
+        if (length > static_cast<size_t>(end - pos))
+            return false;
+        const bool is_surrogate = length == 3 && pos[0] == 0xED && DB::UTF8::isContinuationOctet(pos[1])
+            && DB::UTF8::isContinuationOctet(pos[2]);
+        if (!DB::UTF8::isLegalSequence(pos, length) && !is_surrogate)
+            return false;
+        pos += length;
+    }
+    return true;
 }
 
 /// Recognizes `^literal`, `literal$` and `^literal$`: `^` and `$` are anchors only at the ends.
@@ -250,6 +315,7 @@ const char * analyzeImpl(
     bool & is_trivial,
     bool & has_capture,
     Literals & global_alternatives,
+    bool is_utf8,
     const char * last_posix_close,
     bool has_case_insensitive_flag = false)
 {
@@ -371,9 +437,7 @@ const char * analyzeImpl(
 
     bool in_curly_braces = false;
     bool in_square_braces = false;
-    /// The first position of the body of the open character class, so that a `]` written there can be
-    /// recognized as a literal member of the class.
-    const char * square_braces_body_begin = nullptr;
+    const char * square_braces_end = nullptr;
 
     while (pos != end)
     {
@@ -433,7 +497,7 @@ const char * analyzeImpl(
                         return x == '-' || x == 'i' || x == 'm' || x == 's' || x == 'U' || x == 'u';
                     };
                     /// A flag group, `(?flags)` or `(?flags:regex)`. re2 also accepts an empty flag list, `(?)`.
-                    if (pos + 2 < end && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
+                    if (end - pos > 2 && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
                     {
                         size_t offset = 2;
                         bool seen_i = false;
@@ -471,12 +535,12 @@ const char * analyzeImpl(
                         }
                     }
                     /// (?:regex) means non-capturing parentheses group
-                    else if (pos + 2 < end && pos[1] == '?' && pos[2] == ':')
+                    else if (end - pos > 2 && pos[1] == '?' && pos[2] == ':')
                     {
                         is_non_capturing_group = true;
                         pos += 2;
                     }
-                    else if (pos + 3 < end && pos[1] == '?' && (pos[2] == '<' || pos[2] == '\'' || (pos[2] == 'P' && pos[3] == '<')))
+                    else if (end - pos > 3 && pos[1] == '?' && (pos[2] == '<' || pos[2] == '\'' || (pos[2] == 'P' && pos[3] == '<')))
                     {
                         has_capture = true;
                         pos = skipNameCapturingGroup(pos, pos[2] == 'P' ? 3: 2, end);
@@ -492,6 +556,7 @@ const char * analyzeImpl(
                         group_is_trival,
                         group_has_capture,
                         group_alters,
+                        is_utf8,
                         last_posix_close,
                         group_has_case_insensitive_flag);
                     /// pos should be ')', if not, then it is not a valid regular expression
@@ -516,21 +581,16 @@ const char * analyzeImpl(
                 break;
 
             case '[':
-                /// RE2 reads a `[` inside an already-open character class as a literal member of that
-                /// class, so it neither opens a class nor nests. Taking it as another class left the
-                /// tracker one level deep after the class had closed, and a top-level `|` after
-                /// `[[]` was then not seen as an alternative at all.
-                /// The one exception is a POSIX named class such as `[[:alpha:]]`, whose inner
-                /// `[:...:]` belongs to the enclosing class and has to be consumed as a whole.
+                /// Inside an open class a `[` neither opens nor nests a class: where the class ends was found when it opened.
                 if (in_square_braces)
                 {
-                    pos = skipPosixNamedClass(pos, end, last_posix_close);
+                    ++pos;
                     break;
                 }
 
                 in_square_braces = true;
                 ++depth;
-                square_braces_body_begin = pos + 1;
+                square_braces_end = findCharacterClassEnd(pos + 1, end, is_utf8, last_posix_close);
                 finish_non_trivial_char();
                 ++pos;
                 break;
@@ -539,13 +599,7 @@ const char * analyzeImpl(
                 if (!in_square_braces)
                     goto ordinary;
 
-                /// RE2 follows the convention that a `]` written first in a class - right after `[`
-                /// or after `[^` - is a literal member of it rather than its end: `[]a]` is the class
-                /// of `]` and `a`. Closing the class here instead left the rest of its body to be
-                /// analyzed as a top-level literal run, and the prefilter then required a substring
-                /// that the pattern does not.
-                if (pos == square_braces_body_begin
-                    || (pos == square_braces_body_begin + 1 && *square_braces_body_begin == '^'))
+                if (pos != square_braces_end)
                 {
                     ++pos;
                     break;
@@ -670,7 +724,7 @@ finish:
         bool next_is_trivial = true;
         bool next_has_capture = false;
         pos = analyzeImpl(
-            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, last_posix_close, has_case_insensitive_flag);
+            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, is_utf8, last_posix_close, has_case_insensitive_flag);
 
         /// has_capture is true when all alternatives have captures
         has_capture &= next_has_capture;
@@ -717,7 +771,7 @@ try
     const char * begin = regexp_.data(); // NOLINT(bugprone-suspicious-stringview-data-usage)
     const size_t last_posix_close = regexp_.rfind(":]");
     const char * last_close = last_posix_close == std::string_view::npos ? nullptr : begin + last_posix_close;
-    analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, last_close);
+    analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close);
     r.required_substring = std::move(required_literal.literal);
     r.required_substring_is_prefix = required_literal.prefix;
     for (auto & lit : alternative_literals)
