@@ -56,6 +56,10 @@ public:
     IAllocationQueue & queue; /// Queue that manages this allocation.
     String const id; /// ID of this allocation for introspection purposes.
 
+    /// The allocation is admitted regardless of the admission threshold (`AllocationLimit::admission_limit`),
+    /// e.g. a part of a distributed query whose initial query holds memory elsewhere. Set before insertion.
+    bool exempt_from_admission_threshold = false;
+
 private:
     friend class AllocationQueue;
 
