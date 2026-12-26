@@ -2,13 +2,9 @@ primary key	1
 set	1
 tokenbf_v1	1
 text	1
-ARRAY JOIN, text, IN	2
-lambda, the same columns	1
-captured column, primary key	1
-constant, text	0
-constant, set	1
+text, direct read	['WORLD']
+the index is still used	1
 map element, tokenbf_v1	1
 map element, text	1
-normalized name	1
-the column and not the expression	['WORLD']
-multi-column index, IN	1
+ARRAY JOIN	1
+lambda	1
