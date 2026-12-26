@@ -1,0 +1,54 @@
+EXCHANGE DATABASES a AND b ON CLUSTER c
+Syntax error
+-- before
+db_a	was a
+db_b	was b
+db_a	d
+db_a	only_a
+db_a	t
+db_b	only_b
+db_b	t
+t	['a']	['b']
+-- errors
+db_a	was a
+db_b	was b
+db_a	d
+db_a	only_a
+db_a	t
+db_b	only_b
+db_b	t
+t	['a']	['b']
+-- exchanged
+db_a	was b
+db_b	was a
+db_a	only_b
+db_a	t
+db_b	d
+db_b	only_a
+db_b	t
+t	['b']	['a']
+only	b	a
+detached in b
+dictionary	b
+dictionary	b
+insert	2
+uuids follow the objects
+-- reattached
+db_a	was b
+db_b	was a
+db_a	only_b
+db_a	t
+db_b	d
+db_b	only_a
+db_b	t
+t	['b','b2']	['a']
+-- exchanged back
+db_a	was a
+db_b	was b
+db_a	d
+db_a	only_a
+db_a	t
+db_b	only_b
+db_b	t
+t	['a']	['b','b2']
+uuids are the same as before

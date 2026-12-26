@@ -39,6 +39,7 @@ public:
     UUID getUUID() const override { return db_uuid; }
 
     void renameDatabase(ContextPtr query_context, const String & new_name) override;
+    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     void renameTable(
             ContextPtr context,
@@ -97,6 +98,15 @@ protected:
     void createDirectoriesUnlocked() TSA_REQUIRES(mutex);
 
     void tryCreateMetadataSymlink();
+    void tryRemoveMetadataSymlink();
+
+    /// Checks that the tables can get `new_database_name` as the database name. `exchanged_table_names` are
+    /// the sorted names of the tables that take the old database name in `EXCHANGE DATABASES`.
+    void checkTablesBeforeRenamingDatabaseUnlocked(
+        ContextPtr query_context, const String & new_database_name, const Strings & exchanged_table_names = {}) const TSA_REQUIRES(mutex);
+    /// The names of the tables in sorted order.
+    Strings getTableNamesUnlocked() const TSA_REQUIRES(mutex);
+    void renameInMemoryUnlocked(const String & new_name) TSA_REQUIRES(mutex);
 
     virtual bool allowMoveTableToOtherDatabaseEngine(IDatabase & /*to_database*/) const { return false; }
 
