@@ -419,7 +419,7 @@ void performAtomicRename(const DB::ASTPtr & parsed_query, const String & out_fil
 /// A current server substitutes the query parameters itself, but the client reads the file name of `INTO OUTFILE`
 /// and `FROM INFILE`. So when it is a parameter, they are substituted in the client's AST too, while the query text
 /// sent to the server keeps its placeholders and its comments.
-void replaceQueryParametersInFileName(DB::ASTPtr & parsed_query, const DB::NameToNameMap & query_parameters)
+void replaceQueryParametersIfFileNameIsParameter(DB::ASTPtr & parsed_query, const DB::NameToNameMap & query_parameters)
 {
     DB::ASTPtr file_name;
     if (const auto * query_with_output = dynamic_cast<const DB::ASTQueryWithOutput *>(parsed_query.get()))
@@ -2113,7 +2113,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         chassert(!query.empty());
     }
 
-    replaceQueryParametersInFileName(parsed_query, query_parameters);
+    replaceQueryParametersIfFileNameIsParameter(parsed_query, query_parameters);
 
     if (allow_merge_tree_settings && parsed_query->as<ASTCreateQuery>())
     {
@@ -3035,7 +3035,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
         chassert(!query.empty());
     }
 
-    replaceQueryParametersInFileName(parsed_query, query_parameters);
+    replaceQueryParametersIfFileNameIsParameter(parsed_query, query_parameters);
 
     /// Process the query that requires transferring data blocks to the server.
     const auto & parsed_insert_query = parsed_query->as<ASTInsertQuery &>();

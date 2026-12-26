@@ -30,6 +30,9 @@ UNKNOWN_TYPE
 9
 9
 10
+--- local: a parameterized view keeps its parameters, the file name is substituted
+11
+BAD_QUERY_PARAMETER
 --- local: errors
 UNKNOWN_QUERY_PARAMETER
 BAD_QUERY_PARAMETER

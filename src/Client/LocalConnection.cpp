@@ -553,11 +553,12 @@ void LocalConnection::sendQuery(
                     state->max_parser_backtracks);
         }
 
+        const auto * insert = parsed_query->as<ASTInsertQuery>();
+
         /// `executeQuery` substituted the query parameters in its own AST, not in this one.
-        if (const auto * insert = parsed_query->as<ASTInsertQuery>(); insert && insert->infile && insert->infile->as<ASTQueryParameter>())
+        if (insert && insert->infile && insert->infile->as<ASTQueryParameter>())
             ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(parsed_query);
 
-        const auto * insert = parsed_query->as<ASTInsertQuery>();
         if (insert && !insert->format.empty())
             current_format = insert->format;
         else if (insert && insert->infile)

@@ -40,6 +40,34 @@ namespace ErrorCodes
     extern const int BAD_QUERY_PARAMETER;
 }
 
+namespace
+{
+
+void replaceFileName(IAST & ast, const IAST * old_ptr, const ASTPtr & new_ptr)
+{
+    /// `ASTQueryWithOutput` does not list `out_file` in `forEachPointerToChild`, so it is updated here.
+    ASTPtr * file_name = nullptr;
+    if (auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&ast))
+        file_name = &query_with_output->out_file;
+    else if (auto * insert_query = ast.as<ASTInsertQuery>())
+        file_name = &insert_query->infile;
+    if (!file_name || file_name->get() != old_ptr)
+        return;
+
+    /// The file name is read as a string literal. A parameter of any type but `String` becomes a cast, not a literal.
+    const auto * literal = new_ptr->as<ASTLiteral>();
+    if (!literal || literal->value.getType() != Field::Types::String)
+    {
+        const auto & parameter = typeid_cast<const ASTQueryParameter &>(*old_ptr);
+        throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
+            "Query parameter {{{}:{}}} is a file name, so its type must be String", parameter.name, parameter.type);
+    }
+
+    *file_name = new_ptr;
+}
+
+}
+
 /// It is important to keep in mind that in the case of ASTIdentifier, we are changing the shared object itself,
 /// and all shared_ptr's that pointed to the original object will now point to the new replaced value.
 /// However, with ASTQueryParameter, we are only assigning a new value to the passed shared_ptr, while
@@ -134,7 +162,10 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                     IAST * old_ptr = child.get();
                     visit(child);
                     if (child.get() != old_ptr)
+                    {
+                        replaceFileName(*create_query, old_ptr, child);
                         create_query->updatePointerToChild(old_ptr, child);
+                    }
                 }
             }
             else if (create_query->targets && create_query->targets->hasTableASTWithQueryParams(ViewTarget::To))
@@ -165,34 +196,6 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
     }
 }
 
-
-namespace
-{
-
-void replaceFileName(IAST & ast, const IAST * old_ptr, const ASTPtr & new_ptr)
-{
-    /// `ASTQueryWithOutput` does not list `out_file` in `forEachPointerToChild`, so it is updated here.
-    ASTPtr * file_name = nullptr;
-    if (auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&ast))
-        file_name = &query_with_output->out_file;
-    else if (auto * insert_query = ast.as<ASTInsertQuery>())
-        file_name = &insert_query->infile;
-    if (!file_name || file_name->get() != old_ptr)
-        return;
-
-    /// The file name is read as a string literal. A parameter of any type but `String` becomes a cast, not a literal.
-    const auto * literal = new_ptr->as<ASTLiteral>();
-    if (!literal || literal->value.getType() != Field::Types::String)
-    {
-        const auto & parameter = typeid_cast<const ASTQueryParameter &>(*old_ptr);
-        throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
-            "Query parameter {{{}:{}}} is a file name, so its type must be String", parameter.name, parameter.type);
-    }
-
-    *file_name = new_ptr;
-}
-
-}
 
 void ReplaceQueryParameterVisitor::visitChildren(ASTPtr & ast)
 {

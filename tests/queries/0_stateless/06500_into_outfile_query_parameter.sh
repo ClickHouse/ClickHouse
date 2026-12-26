@@ -60,6 +60,10 @@ cat "${prefix}_h.tsv"
 ${CLICKHOUSE_LOCAL} -q "SET param_f = '${prefix}_h.tsv'; SELECT 10 INTO OUTFILE {f:String} APPEND"
 cat "${prefix}_h.tsv"
 
+echo "--- local: a parameterized view keeps its parameters, the file name is substituted"
+${CLICKHOUSE_LOCAL} --param_f "${prefix}_i.tsv" -q "CREATE VIEW v AS SELECT {p:UInt8} AS x INTO OUTFILE {f:String}; SELECT * FROM v(p = 11)"
+${CLICKHOUSE_LOCAL} --param_f "1" -q "CREATE VIEW v AS SELECT {p:UInt8} AS x INTO OUTFILE {f:UInt8}" 2>&1 | grep -o -m1 'BAD_QUERY_PARAMETER' | head -n1
+
 echo "--- local: errors"
 ${CLICKHOUSE_LOCAL} -q "SELECT 1 INTO OUTFILE {f:String}" 2>&1 | grep -o -m1 'UNKNOWN_QUERY_PARAMETER' | head -n1
 ${CLICKHOUSE_LOCAL} --param_f "1" -q "SELECT 1 INTO OUTFILE {f:Int32}" 2>&1 | grep -o -m1 'BAD_QUERY_PARAMETER' | head -n1
