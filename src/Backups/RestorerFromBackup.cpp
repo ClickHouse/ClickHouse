@@ -28,6 +28,10 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -652,6 +656,20 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
                 if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
                     required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+
+                /// Check the functions of the definition here: the hosts of `RESTORE ... ON CLUSTER` build it without the user.
+                /// Expand UDFs in a copy first, as the hosts do. `Mode::RESTORE` runs the check in `InterpreterCreateQuery::createTable`.
+                if (mode == Mode::CHECK_ACCESS_ONLY)
+                {
+                    ASTPtr expanded = create.clone();
+                    if (!UserDefinedSQLFunctionFactory::instance().empty())
+                        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+                    const auto & expanded_create = expanded->as<const ASTCreateQuery &>();
+                    checkQueryFunctionsAccess(expanded_create, context);
+                    /// Check the query of a materialized view too, which the local restore analyzes as the user.
+                    if (expanded_create.is_materialized_view && expanded_create.select)
+                        checkQueryFunctionsAccess(*expanded_create.select, context);
+                }
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the
