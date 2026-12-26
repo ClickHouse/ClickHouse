@@ -3,15 +3,19 @@
 #include <Core/DistributedExecutionFormats.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <IO/WriteBufferFromString.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <base/scope_guard.h>
 #include <base/unit.h>
@@ -46,6 +50,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
 extern const int MEMORY_LIMIT_EXCEEDED;
@@ -154,6 +159,64 @@ TEST(RuntimeFilterLookup, ExactContainsQueriesSet)
     expectMask(filter.find(makeUInt64ColumnWithType({1, 2, 5, 7}, type)), {1, 0, 1, 0});
     EXPECT_EQ(filter.getStats().rows_checked.load(), 4);
     EXPECT_EQ(filter.getStats().rows_passed.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, FindRejectsProbeOfAnotherType)
+{
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(0, makeRuntimeFilterConfig(), RuntimeFilter::ExactContains(type, 1_MiB, 100));
+    filter.insert(makeUInt64Column({1}));
+    filter.finishInsert();
+
+    const auto tuple_type = make_intrusive<DataTypeTuple>(DataTypes{type});
+    const ColumnWithTypeAndName tuple_probe(ColumnTuple::create(Columns{makeUInt64Column({1, 2})}), tuple_type, "k");
+    try
+    {
+        filter.find(tuple_probe);
+        FAIL() << "Expected an exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT);
+    }
+
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(string_type);
+    RuntimeFilter low_cardinality_filter(0, makeRuntimeFilterConfig(), RuntimeFilter::ExactContains(low_cardinality_type, 1_MiB, 100));
+    auto build_values = low_cardinality_type->createColumn();
+    build_values->insert(Field("a"));
+    low_cardinality_filter.insert(std::move(build_values));
+    low_cardinality_filter.finishInsert();
+
+    auto probe_values = ColumnString::create();
+    probe_values->insertData("a", 1);
+    probe_values->insertData("b", 1);
+    expectMask(low_cardinality_filter.find(ColumnWithTypeAndName(std::move(probe_values), string_type, "k")), {1, 0});
+}
+
+TEST(RuntimeFilterLookup, PruningPredicateRejectsKeyOfAnotherType)
+{
+    auto filter = std::make_unique<RuntimeFilter>(
+        0, makeRuntimeFilterConfig(), RuntimeFilter::Adaptive(makeUInt64Type(), makeGeometry(1_MiB, 100, 3, 1.0), std::nullopt, false));
+    filter->enableIndexAnalysis();
+    filter->insert(makeUInt64Column({1, 2}));
+    auto lookup = createRuntimeFilterLookup();
+    lookup->add("runtime_filter", "runtime_filter", std::move(filter));
+
+    ActionsDAG key_dag;
+    key_dag.getOutputs().push_back(&key_dag.addInput("k", make_intrusive<DataTypeUInt8>()));
+    const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> descriptors{
+        RuntimeFilterIndexAnalysisDescriptor("runtime_filter", std::move(key_dag))};
+    ActionsDAG dag;
+    try
+    {
+        buildRuntimeRangePredicate(*lookup, descriptors, dag, getContext().context);
+        FAIL() << "Expected an exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT);
+    }
 }
 
 TEST(RuntimeFilterLookup, ExactNotContainsQueriesSet)
