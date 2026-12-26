@@ -1,0 +1,8 @@
+-- non-ASCII ilike needle
+1
+1
+-- plain ASCII ilike needle still uses the index
+1
+-- multiMatchAny pattern with NUL
+1
+1

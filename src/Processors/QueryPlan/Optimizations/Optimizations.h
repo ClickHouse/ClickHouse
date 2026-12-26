@@ -377,12 +377,13 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 /// Call after the runtime filters are pushed down and before `optimizePrewhere` moves them into the reading steps.
 void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node);
 /// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
-/// index injection and the direct read). The steps above them are rewritten either way.
+/// index injection, the direct read and the `bloom_sliced` hint). The steps above them are rewritten either way.
 /// With `stream_reads`, rewrites only above `StreamFromMergeTree` scans; it runs after PREWHERE optimization.
-void processAndOptimizeTextIndexFunctions(
+void processAndOptimizeIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool direct_read_from_bloom_sliced_index,
     bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings,

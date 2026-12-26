@@ -16,6 +16,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexBloomSliced.h>
 #include <Columns/ColumnConst.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -135,7 +136,7 @@ bool injectRequiredColumnsRecursively(
             add_column(column_in_storage->getNameInStorage());
             return true;
         }
-        else if (isTextIndexVirtualColumn(column_name_in_part)
+        else if ((isTextIndexVirtualColumn(column_name_in_part) || isBloomSlicedVirtualColumn(column_name_in_part))
             && canReadTextIndexVirtualColumnInPart(storage_snapshot, index_read_tasks, data_part_info_for_reader, column_name_in_part))
         {
             /// If there is a materialized text index in the part, use the virtual column directly.

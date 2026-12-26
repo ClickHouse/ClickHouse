@@ -417,6 +417,7 @@ struct IMergeTreeIndex
 
     [[nodiscard]] virtual bool isVectorSimilarityIndex() const { return false; }
     [[nodiscard]] virtual bool isTextIndex() const { return false; }
+    [[nodiscard]] virtual bool isBloomSlicedIndex() const { return false; }
 
     /// An inert index holds no on-disk data and cannot be (re)computed. It exists only so old
     /// tables that still reference a removed index type stay attachable. Merge and mutation must
@@ -539,6 +540,10 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
 void textIndexCheckProperties(
     const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
+
+MergeTreeIndexPtr bloomSlicedIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
+void bloomSlicedIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+MergeTreeIndexSubstreams bloomSlicedIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

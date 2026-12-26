@@ -1,0 +1,13 @@
+-- two conjuncts on the same column: both hints, in any order
+2
+2
+-- PREWHERE hint on one column, WHERE hint on another: both hints
+1	1
+-- results
+18
+18
+3
+3
+-- the same predicate in PREWHERE and WHERE is read once
+3
+3

@@ -1,0 +1,7 @@
+-- results
+10
+10
+945
+-- both the text index virtual column and the bloom_sliced hint are used
+1
+1
