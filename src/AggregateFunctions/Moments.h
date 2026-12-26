@@ -11,7 +11,6 @@
 #include <boost/math/distributions/students_t.hpp>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
 #include <Common/NaNUtils.h>
 
@@ -22,7 +21,6 @@ struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
@@ -900,34 +898,8 @@ struct AnalysisOfVarianceMoments
         ns[group] += 1;
     }
 
-    [[nodiscard]] size_t getTotalCount() const
-    {
-        size_t total = 0;
-        for (const size_t n : ns)
-        {
-            if (common::addOverflow(total, n, total))
-                throw Exception(
-                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "The total number of rows in a state of aggregate function analysisOfVariance does not fit into UInt64");
-        }
-        return total;
-    }
-
     void merge(const AnalysisOfVarianceMoments & rhs)
     {
-        for (size_t i = 0; i < rhs.ns.size(); ++i)
-        {
-            const size_t count = i < ns.size() ? ns[i] : 0;
-            size_t merged_count = 0;
-            if (common::addOverflow(count, rhs.ns[i], merged_count))
-                throw Exception(
-                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Cannot merge states of aggregate function analysisOfVariance: the number of rows in group {} ({} + {}) does not fit into UInt64",
-                    i,
-                    count,
-                    rhs.ns[i]);
-        }
-
         resizeIfNeeded(rhs.xs1.size());
         for (size_t i = 0; i < rhs.xs1.size(); ++i)
         {
@@ -967,7 +939,7 @@ struct AnalysisOfVarianceMoments
 
     [[nodiscard]] Float64 getMeanAll() const
     {
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
         if (n == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are no observations to calculate mean value");
 
@@ -1009,7 +981,7 @@ struct AnalysisOfVarianceMoments
     [[nodiscard]] Float64 getFStatistic() const
     {
         const auto k = xs1.size();
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
 
         if (k == 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There should be more than one group to calculate f-statistics");
@@ -1026,7 +998,7 @@ struct AnalysisOfVarianceMoments
             return std::numeric_limits<Float64>::quiet_NaN();
 
         const auto k = xs1.size();
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
 
         if (k == 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There should be more than one group to calculate f-statistics");

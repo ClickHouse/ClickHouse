@@ -18,6 +18,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseURI.h>
+#include <sstream>
 #include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
@@ -444,13 +445,15 @@ void UnityV2Catalog::createTable(
 
     LOG_DEBUG(log, "Creating table {}.{}.{} at `{}` in Unity catalog", warehouse, namespace_name, table_name, table_location);
 
-    String body_str = body->stringify();
+    std::ostringstream body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    body_str.exceptions(std::ios::failbit);
+    body->stringify(body_str);
 
     try
     {
         auto response = postJSONRequest(
             TABLES_ENDPOINT,
-            [body_serialized = std::move(body_str)](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
+            [body_serialized = body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
         LOG_TEST(log, "Unity createTable response: {}", response.second);
     }
     catch (...)
@@ -788,7 +791,11 @@ std::shared_ptr<IStorageCredentials> UnityV2Catalog::getDeltaCredentials(
     request_body.set("table_id", table_id);
     request_body.set("operation", operation);
 
-    auto callback = [body_serialized = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); };
+    std::ostringstream request_body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    request_body_str.exceptions(std::ios::failbit);
+    request_body.stringify(request_body_str);
+
+    auto callback = [body_serialized = request_body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); };
 
     auto [json, _] = postJSONRequest(TEMPORARY_CREDENTIALS_ENDPOINT, callback);
     const Poco::JSON::Object::Ptr & response = json.extract<Poco::JSON::Object::Ptr>();

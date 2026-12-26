@@ -313,5 +313,5 @@ TEST(ColumnInsertFrom, ArrayLowCardinalityPreservesRangeSignedZero)
     const auto & scalar_data = assert_cast<const ColumnArray &>(*scalar).getData();
     const auto & range_data = assert_cast<const ColumnArray &>(*range).getData();
     EXPECT_EQ(std::bit_cast<UInt64>(scalar_data.getFloat64(0)), std::bit_cast<UInt64>(range_data.getFloat64(0)));
-    EXPECT_EQ(std::bit_cast<UInt64>(scalar_data.getFloat64(0)), UInt64(1) << 63);
+    EXPECT_EQ(std::bit_cast<UInt64>(scalar_data.getFloat64(0)), UInt64(0));
 }

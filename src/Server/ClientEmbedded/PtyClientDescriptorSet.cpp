@@ -1,13 +1,13 @@
-#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
-
-#include <Common/Exception.h>
-
 /// A pseudo-terminal pair for the embedded client, from `posix_openpt`. Windows has ConPTY, which
 /// is a different interface - `CreatePseudoConsole`, handles rather than descriptors - and the
 /// embedded client it serves is server-side, so this reports that it was not ported. The class is
 /// still declared and its members still defined, because the web terminal and the SSH handler
 /// reference it and are compiled.
 #if defined(OS_WINDOWS)
+
+#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
+
+#include <Common/Exception.h>
 
 namespace DB
 {
@@ -41,6 +41,8 @@ PtyClientDescriptorSet::~PtyClientDescriptorSet() = default;
 
 #else
 
+#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
+#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/logger_useful.h>
 
@@ -102,6 +104,8 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     }
     pty_master.capture(pty_master_raw);
     pty_slave.capture(pty_slave_raw);
+    fd_source.open(pty_slave.get(), boost::iostreams::never_close_handle);
+    fd_sink.open(pty_slave.get(), boost::iostreams::never_close_handle);
 
     // disable signals from tty
     struct termios tios{};
@@ -114,6 +118,9 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     {
         throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set termios to tty via tcsetattr");
     }
+    input_stream.open(fd_source);
+    output_stream.open(fd_sink);
+    output_stream << std::unitbuf;
 }
 
 

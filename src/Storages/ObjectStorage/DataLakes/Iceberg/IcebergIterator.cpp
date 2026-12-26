@@ -291,7 +291,6 @@ IcebergIterator::IcebergIterator(
     , data_snapshot(data_snapshot_)
     , persistent_components(persistent_components_)
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
-    , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
 {
     chassert(local_context);
@@ -518,8 +517,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
-        data_snapshot ? data_snapshot->name_mapping : nullptr,
-        shared_file_pruners);
+        data_snapshot ? data_snapshot->name_mapping : nullptr);
 }
 
 struct IcebergIterator::PuffinFooterOnce
@@ -561,22 +559,13 @@ void IcebergIterator::checkDeletionVectorBlob(
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
 {
-    /// The threads calling `next` share the data manifests: a thread continues an idle partially read
-    /// manifest, or else parses the next one, until the file of its call is produced. The n-th call gets
-    /// the n-th file produced, so with one thread the files come in the manifests' order.
+    /// The threads calling `next` share the data manifests: each one continues an idle partially read
+    /// manifest, or else parses the next one, so with one thread the files come in the manifests' order.
     UniqueLock lock(data_files_mutex);
-    const size_t request = data_file_requests++;
     while (true)
     {
         if (data_files_exception)
             std::rethrow_exception(copyMutableException(data_files_exception));
-
-        if (auto it = produced_data_files.find(request); it != produced_data_files.end())
-        {
-            auto entry = std::move(it->second);
-            produced_data_files.erase(it);
-            return entry;
-        }
 
         Iceberg::ManifestIteratorPtr manifest;
         Iceberg::ManifestFilesPrefetcher::FetchPtr fetch;
@@ -608,48 +597,30 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         }
 
         ++data_manifests_in_use;
+        lock.unlock();
+
+        Iceberg::ProcessedManifestFileEntryPtr entry;
         std::exception_ptr error;
-        while (true)
+        try
         {
-            lock.unlock();
-            Iceberg::ProcessedManifestFileEntryPtr entry;
-            try
+            if (fetch)
             {
-                if (fetch)
-                {
-                    manifest = createManifestIterator(fetch->key(), fetch->get());
-                    fetch.reset();
-                }
-                entry = manifest->next();
+                manifest = createManifestIterator(fetch->key(), fetch->get());
+                fetch.reset();
             }
-            catch (...)
-            {
-                error = std::current_exception();
-            }
-            fetch.reset();
-            if (!entry)
-                manifest.reset();
-
-            lock.lock();
-            if (!error && entry)
-            {
-                try
-                {
-                    produced_data_files.emplace(produced_data_files_count, std::move(entry));
-                    ++produced_data_files_count;
-                }
-                catch (...)
-                {
-                    error = std::current_exception();
-                }
-            }
-            if (error || !manifest || produced_data_files_count > request)
-                break;
-            data_manifest_released.notify_all();
+            entry = manifest->next();
         }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+        fetch.reset();
+        if (!entry)
+            manifest.reset();
 
+        lock.lock();
         --data_manifests_in_use;
-        if (!error && manifest)
+        if (!error && entry)
         {
             try
             {
@@ -663,6 +634,9 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         if (error && !data_files_exception)
             data_files_exception = error;
         data_manifest_released.notify_all();
+
+        if (!error && entry)
+            return entry;
     }
 }
 

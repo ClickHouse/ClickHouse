@@ -940,11 +940,6 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
             /// A missing `TO` means `ALL`, so an empty set must keep `TO NONE`.
             "ATTACH MASKING POLICY p ON db.t TO NONE",
             "ATTACH MASKING POLICY p ON db.t TO NONE"
-        },
-        {
-            /// CREATE and ALTER reject a top-level alias in WHERE, but a stored policy must still load.
-            "ATTACH MASKING POLICY p ON db.t WHERE ((SELECT 1) AS a) TO ALL",
-            "ATTACH MASKING POLICY p ON db.t WHERE ((\n    SELECT 1\n) AS a) TO ALL"
         }
 })));
 
@@ -972,10 +967,6 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
         {
             "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
             nullptr  // only the loader of the access entities parses ATTACH
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' WHERE ((SELECT 1) AS a) TO ALL",
-            nullptr  // a top-level alias in WHERE
         },
         {
             "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",

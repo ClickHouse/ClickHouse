@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/ASTViewTargets.h>
 
 #include <base/UUID.h>

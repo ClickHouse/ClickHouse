@@ -798,7 +798,9 @@ static bool writeConsolidatedManifestFile(
 
         // Commit: write metadata file with If-None-Match + ETag-based CAS version hint; returns false if another writer claimed this version, so the caller retries.
         {
-            std::string json_representation = stringifyJSON(metadata_object, 4);
+            std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            Poco::JSON::Stringifier::stringify(metadata_object, oss, 4);
+            std::string json_representation = removeEscapedSlashes(oss.str());
 
             auto hint_path = generator.generateVersionHint();
             LOG_INFO(log, "Committing metadata file: {}",

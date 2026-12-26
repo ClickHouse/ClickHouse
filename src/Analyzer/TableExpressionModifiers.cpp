@@ -51,7 +51,6 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
     {
         hash_state.update(stream_settings->subscribe_for_updates);
         hash_state.update(stream_settings->unordered);
-        hash_state.update(stream_settings->tail);
 
         if (stream_settings->cursor)
         {

@@ -4,7 +4,7 @@
 #include <functional>
 
 #include <boost/noncopyable.hpp>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Common/Priority.h>
 
 namespace DB

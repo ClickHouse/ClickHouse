@@ -54,11 +54,6 @@ public:
     /// Adds the headers of the response: the token a client authenticated with a password uses afterwards.
     void sendingHeaders(grpc::ServerContext & context) const;
 
-    /// Defers the teardown of the named session to `callCompleted`, the same path as `x-clickhouse-session-close`.
-    /// Closing in the middle of `doAction` would let `callCompleted` refresh prepared-statement TTLs
-    /// for a session recreated under the same id before this call finishes.
-    void requestCloseSession();
-
     /// Called once the call is handled, whatever its outcome.
     void callCompleted();
 
@@ -68,7 +63,7 @@ private:
     std::string username;
     ArrowFlight::CallsData & calls_data;
     const std::string session_id;
-    bool session_close;
+    const bool session_close;
     const std::chrono::steady_clock::duration session_timeout;
 };
 

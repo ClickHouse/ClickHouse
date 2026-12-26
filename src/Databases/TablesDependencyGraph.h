@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 #include <unordered_map>
 #include <unordered_set>

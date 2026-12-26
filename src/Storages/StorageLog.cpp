@@ -57,7 +57,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <ranges>
+#include <boost/range/adaptor/map.hpp>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -531,7 +531,7 @@ void LogSink::consume(Chunk & chunk)
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -548,7 +548,7 @@ void LogSink::onFinish()
     if (done)
         return;
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -564,7 +564,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.finalize();
     streams.clear();
 

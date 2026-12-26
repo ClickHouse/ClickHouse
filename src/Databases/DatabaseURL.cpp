@@ -352,9 +352,6 @@ StoragePtr DatabaseURL::getTableImpl(const String & name, ContextPtr context_, b
         return {};
     }
 
-    /// Resolving fetches with the credentials of this database, so it requires a grant on the table first.
-    context_->getAccess()->checkAnyAccessToTable(getDatabaseName(), name);
-
     if (!checkFileURLExists(url, context_, throw_on_error))
         return {};
 

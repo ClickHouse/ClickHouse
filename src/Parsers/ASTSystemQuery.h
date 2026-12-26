@@ -6,13 +6,13 @@
 
 namespace Poco::JSON { class Object; }
 #include <Parsers/SyncReplicaMode.h>
-#include <Common/ServerType.h>
+#include <Server/ServerType.h>
 #include <base/EnumReflection.h>
 
 #include "config.h"
 
 #if USE_XRAY
-#include <Parsers/InstrumentationTypes.h>
+#include <Interpreters/InstrumentationManager.h>
 #include <variant>
 #include <Common/VectorWithMemoryTracking.h>
 #endif

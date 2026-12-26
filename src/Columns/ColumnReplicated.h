@@ -238,22 +238,6 @@ private:
     /// copying the value on the first request.
     size_t getOrInsertSourceRow(const ColumnReplicated & src, size_t src_row);
 
-    /// Sorts the rows by sorting the rows of the nested column and placing next to each of them the rows that refer
-    /// to it, so a value that many rows repeat takes part in the comparisons once, and the comparisons are those of
-    /// the nested column, without the indexes in between. If a large part of the nested column is not referred to,
-    /// only the referenced rows of it are sorted. `collator` is null for a sort without a collation,
-    /// `limit` is less than the number of rows. If `equal_ranges` is not null, it gets the ranges of two or more
-    /// equal rows of the result. Returns false, and leaves `res` as it was, when the rows have to be sorted themselves:
-    /// for a stable sort, and when this is not going to be cheaper.
-    [[nodiscard]] bool getPermutationByNestedRows(
-        const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
-        size_t limit, int nan_direction_hint, Permutation & res, EqualRanges * equal_ranges) const;
-
-    /// The same for the first key of a sort by several keys. Returns false for the other keys.
-    [[nodiscard]] bool updatePermutationByNestedRows(
-        const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
-        size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const;
-
     WrappedPtr nested_column;
     ColumnIndex indexes;
 

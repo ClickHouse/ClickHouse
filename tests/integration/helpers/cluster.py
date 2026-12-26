@@ -289,13 +289,6 @@ CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
-# The default image tags of `docker_compose_kafka.yml` have no ARM build.
-KAFKA_ARM_IMAGE_TAGS = {
-    "KAFKA_IMAGE_TAG": "7.9.0",
-    "KAFKA_SCHEMA_REGISTRY_IMAGE_TAG": "7.9.0",
-    "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
-}
-
 NET_LOCK_PATH = "/tmp/docker_net.lock"
 try:
     os.remove(NET_LOCK_PATH)
@@ -480,24 +473,6 @@ def subprocess_check_call(
     # Uncomment for debugging
     # logging.info('run:' + ' '.join(args))
     return run_and_check(args, detach=detach, nothrow=nothrow, **kwargs)
-
-
-# dockerd fails a `stop` or `kill` with one of these when the container has not exited 10 s after
-# its SIGKILL; the signal was delivered.
-DOCKER_EXIT_TIMEOUT_ERRORS = (
-    "is zombie and can not be killed",
-    "tried to kill container, but did not receive an exit event",
-)
-
-
-def run_compose_stop_or_kill(args) -> None:
-    # The caller waits with `wait_integration_nodes_stopped`, which decides whether such a container stopped.
-    try:
-        subprocess_check_call(args)
-    except Exception as e:
-        if not any(error in str(e) for error in DOCKER_EXIT_TIMEOUT_ERRORS):
-            raise
-        logging.warning("A container has not exited yet, waiting for it: %s", e)
 
 
 def get_docker_compose_path():
@@ -909,7 +884,6 @@ class ClickHouseCluster:
         self.base_azurite_cmd = []
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
-        self.base_sftp_cmd = []
         self.base_hdfs_cmd = []
         self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
@@ -951,7 +925,6 @@ class ClickHouseCluster:
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
-        self.with_sftp = False
         self.with_hive = False
         self.with_coredns = False
         self.with_ytsaurus = False
@@ -1111,15 +1084,6 @@ class ClickHouseCluster:
         self.nginx_ip = None
         self._nginx_port = None
         self.nginx_id = self.get_instance_docker_id(self.nginx_host)
-
-        # available when with_sftp == True: an OpenSSH server, the files of `sftp_user` are in `sftp_home`
-        self.sftp_host = "sftp1"
-        self.sftp_port = 2222
-        # The same as in `compose/docker_compose_sftp.yml`, where they are fixed.
-        self.sftp_user = "clickhouse"
-        self.sftp_password = "p@ss:w/rd"
-        self.sftp_home = "/config"
-        self.sftp_ip = None
 
         # available when with_redis == True
         self.redis_host = "redis1"
@@ -1934,7 +1898,9 @@ class ClickHouseCluster:
             self.schema_registry_auth_port
         )
         if is_arm():
-            env_variables.update(KAFKA_ARM_IMAGE_TAGS)
+            env_variables["KAFKA_IMAGE_TAG"] = "7.9.0"
+            env_variables["KAFKA_SCHEMA_REGISTRY_IMAGE_TAG"] = "7.9.0"
+            env_variables["KAFKA_ZOOKEEPER_IMAGE_TAG"] = "3.8"
             # The `zookeeper:3.4.9` image put `clientPort=2181` into zoo.cfg itself,
             # but starting from 3.5 the only way to set it is the `;<port>` suffix in
             # ZOO_SERVERS. Without it the client port is not bound and Kafka cannot
@@ -2392,19 +2358,6 @@ class ClickHouseCluster:
         )
         return self.base_hdfs3_cmd
 
-    def setup_sftp_cmd(self, instance, env_variables, docker_compose_yml_dir):
-        self.with_sftp = True
-        self.base_cmd.extend(
-            ["--file", p.join(docker_compose_yml_dir, "docker_compose_sftp.yml")]
-        )
-        self.base_sftp_cmd = self.compose_cmd(
-            "--env-file",
-            instance.env_file,
-            "--file",
-            p.join(docker_compose_yml_dir, "docker_compose_sftp.yml"),
-        )
-        return self.base_sftp_cmd
-
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2544,7 +2497,6 @@ class ClickHouseCluster:
         with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
-        with_sftp=False,
         with_redis=False,
         with_elasticsearch=False,
         with_mssql=False,
@@ -2928,11 +2880,6 @@ class ClickHouseCluster:
         if with_nginx and not self.with_nginx:
             cmds.append(
                 self.setup_nginx_cmd(instance, env_variables, docker_compose_yml_dir)
-            )
-
-        if with_sftp and not self.with_sftp:
-            cmds.append(
-                self.setup_sftp_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_mongo and not self.with_mongo:
@@ -3798,11 +3745,8 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 180,
+        timeout: float = 60,
     ) -> None:
-        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
-        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
-        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -4257,26 +4201,6 @@ class ClickHouseCluster:
                 time.sleep(1)
 
         raise Exception("Can't wait Cassandra to start")
-
-    def wait_sftp_to_start(self, timeout=120, port=None):
-        self.sftp_ip = self.get_instance_ip(self.sftp_host)
-        port = port or self.sftp_port
-        start = time.time()
-        while time.time() - start < timeout:
-            try:
-                # An SSH server introduces itself first.
-                with socket.create_connection(
-                    (self.sftp_ip, port), timeout=5
-                ) as sock:
-                    sock.settimeout(5)
-                    if sock.recv(4) == b"SSH-":
-                        logging.debug("SFTP server is up")
-                        return
-            except Exception as ex:
-                logging.debug("Can't connect to SFTP server: %s", str(ex))
-            time.sleep(0.5)
-
-        raise Exception("Can't wait SFTP server to start")
 
     def run_oracle_sql(self, sql, timeout=120, as_sysdba=False):
         """Runs a script with `sqlplus` inside the Oracle container and returns its output. The script is run
@@ -4853,12 +4777,6 @@ class ClickHouseCluster:
                 )
                 self.up_called = True
                 self.nginx_docker_id = self.get_instance_docker_id("nginx")
-
-            if self.with_sftp and self.base_sftp_cmd:
-                logging.debug("Setup SFTP")
-                subprocess_check_call(self.base_sftp_cmd + common_opts)
-                self.up_called = True
-                self.wait_sftp_to_start()
 
             if self.with_mongo and self.base_mongo_cmd:
                 logging.debug("Setup Mongo")
@@ -5696,7 +5614,7 @@ class ClickHouseCluster:
     def stop_zookeeper_nodes(self, zk_nodes):
         for n in zk_nodes:
             logging.info("Stopping zookeeper node: %s", n)
-            run_compose_stop_or_kill(self.base_zookeeper_cmd + ["stop", n])
+            subprocess_check_call(self.base_zookeeper_cmd + ["stop", n])
         self.wait_integration_nodes_stopped(zk_nodes)
 
     def process_integration_nodes(self, integration: str, nodes: list, action: str):
@@ -5705,11 +5623,9 @@ class ClickHouseCluster:
         # the same project race on shared project state and can silently drop a node's
         # action. compose parallelizes the services internally.
         logging.info("%sing %s nodes: %s", action.capitalize(), integration, nodes)
+        subprocess_check_call(base_cmd + [action] + list(nodes))
         if action in ("stop", "kill"):
-            run_compose_stop_or_kill(base_cmd + [action] + list(nodes))
             self.wait_integration_nodes_stopped(nodes)
-        else:
-            subprocess_check_call(base_cmd + [action] + list(nodes))
         logging.info("%sed %s nodes: %s", action.capitalize(), integration, nodes)
 
     # Faster than waiting for clean stop

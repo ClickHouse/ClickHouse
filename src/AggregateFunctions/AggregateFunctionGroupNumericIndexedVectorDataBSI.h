@@ -880,7 +880,7 @@ public:
                 if (types[col] == ARRAY_CONTAINER_TYPE)
                 {
                     auto * ctn = reinterpret_cast<roaring::internal::array_container_t *>(ctns[col]);
-                    ctn->array[ctn->cardinality] = static_cast<UInt16>(index);
+                    memcpy(ctn->array + ctn->cardinality, &index, sizeof(UInt16));
                     ctn->cardinality += 1;
                     continue;
                 }
@@ -1695,10 +1695,13 @@ public:
 
     /** The first half of `toIndexValueMap` of `BSINumericIndexedVector`: the fixed-point value of every index, ordered by the index.
      * The values of a signed type are extended with the sign to 64 bits.
+     * Returns false if the vector has no bit slices, and so no indexes.
      */
-    void toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
+    [[nodiscard]] bool toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
     {
         const UInt32 total_bit_num = getTotalBitNum();
+        if (total_bit_num == 0)
+            return false;
         WhichDataType which(value_type_id);
         if ((which.isUInt() or which.isInt()) and fraction_bit_num > 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "fraction_bit_num should be zero when value type is Int/UInt");
@@ -1741,12 +1744,13 @@ public:
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value type for toIndexValueMap()");
         }
+        return true;
     }
 
     void read(DB::ReadBuffer & in)
     {
-        readBinaryLittleEndian(integer_bit_num, in);
-        readBinaryLittleEndian(fraction_bit_num, in);
+        readBinary(integer_bit_num, in);
+        readBinary(fraction_bit_num, in);
 
         zero_indexes = std::make_shared<Roaring>();
         UInt8 is_zero_indexes_empty = 0;
@@ -1777,8 +1781,8 @@ public:
 
     void write(DB::WriteBuffer & out) const
     {
-        writeBinaryLittleEndian(integer_bit_num, out);
-        writeBinaryLittleEndian(fraction_bit_num, out);
+        writeBinary(integer_bit_num, out);
+        writeBinary(fraction_bit_num, out);
 
         UInt8 is_zero_indexes_empty = 0;
         if (zero_indexes->size() == 0)
@@ -2190,7 +2194,8 @@ public:
     UInt64 toIndexValueMap(PaddedPODArray<IndexType> & indexes_pod, PaddedPODArray<ValueType> & values_pod) const
     {
         MapWithMemoryTracking<IndexType, UInt64> index2value;
-        this->toIndexScaledValueMap(index2value);
+        if (!this->toIndexScaledValueMap(index2value))
+            return 0;
 
         if (this->isValueTypeSigned())
         {

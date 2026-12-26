@@ -351,24 +351,17 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
-    auto insert = [&]<bool has_null_map>() ALWAYS_INLINE -> size_t
+    auto insert = [&]<bool has_null_map>() -> size_t
     {
-        return ColumnsHashing::withStateForAskedRows<typename Method::State>(
-            rows,
-            has_null_map,
-            [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
-            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE -> size_t
-            {
-                if (out_filter)
-                    return insertFromBlockImplCase<Method, State, has_null_map, true, false>(
-                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
-                else if (out_new_rows)
-                    return insertFromBlockImplCase<Method, State, has_null_map, false, true>(
-                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
-                else
-                    return insertFromBlockImplCase<Method, State, has_null_map, false, false>(
-                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
-            });
+        if (out_filter)
+            return insertFromBlockImplCase<Method, has_null_map, true, false>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+        else if (out_new_rows)
+            return insertFromBlockImplCase<Method, has_null_map, false, true>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+        else
+            return insertFromBlockImplCase<Method, has_null_map, false, false>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
     };
 
     if (null_map)
@@ -378,7 +371,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
 }
 
 
-template <typename Method, typename State, bool has_null_map, bool build_filter, bool collect_new_rows>
+template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
 size_t NO_INLINE Set::insertFromBlockImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -387,16 +380,11 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
-    size_t max_keys,
-    bool asks_few_rows)
+    size_t max_keys)
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    State state(
-        key_columns,
-        key_sizes,
-        nullptr,
-        {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows, .skipped_rows = has_null_map ? null_map->data() : nullptr});
+    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
@@ -762,7 +750,7 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
-ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
+ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
@@ -826,8 +814,6 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
                 result = ColumnNullable::create(values, null_map);
             else
                 result = makeNullable(values);
-            if (!compare_nulls)
-                non_member_rows = mergeNullMaps(std::move(non_member_rows), null_map);
         }
         else
         {
@@ -840,7 +826,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     return result;
 }
 
-ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls) const
+ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) const
 {
     size_t num_key_columns = columns.size();
 
@@ -877,7 +863,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bo
     ColumnPtr non_member_rows;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
-        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows, compare_nulls));
+        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows));
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
@@ -967,40 +953,25 @@ void NO_INLINE Set::executeImpl(
     size_t rows,
     std::optional<NullMapView> null_map) const
 {
-    auto execute = [&]<bool has_null_map>() ALWAYS_INLINE
-    {
-        ColumnsHashing::withStateForAskedRows<typename Method::State>(
-            rows,
-            has_null_map,
-            [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
-            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
-            { executeImplCase<Method, State, has_null_map>(method, key_columns, vec_res, negative, rows, null_map, asks_few_rows); });
-    };
-
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
-        execute.template operator()<true>();
+        executeImplCase<Method, true>(method, key_columns, vec_res, negative, rows, null_map);
     else
-        execute.template operator()<false>();
+        executeImplCase<Method, false>(method, key_columns, vec_res, negative, rows, null_map);
 }
 
 
-template <typename Method, typename State, bool has_null_map>
+template <typename Method, bool has_null_map>
 void NO_INLINE Set::executeImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    std::optional<NullMapView> null_map,
-    bool asks_few_rows) const
+    std::optional<NullMapView> null_map) const
 {
     Arena pool;
-    State state(
-        key_columns,
-        key_sizes,
-        nullptr,
-        {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows, .skipped_rows = has_null_map ? null_map->data() : nullptr});
+    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:

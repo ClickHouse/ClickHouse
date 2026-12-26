@@ -864,22 +864,10 @@ namespace
                 operator_name = ">=";
             else if (ctx->LE())
                 operator_name = "<=";
-            else if (ctx->TRIM_LOWER())
-                operator_name = ">/";
-            else if (ctx->TRIM_UPPER())
-                operator_name = "</";
             else
                 throwInconsistentSchema("CompareOp", ctx->getText());
 
             bool bool_modifier = (ctx->BOOL() != nullptr);
-
-            /// The trim operators share the grammar rule with the comparison operators, but they aren't comparisons.
-            if (bool_modifier && (ctx->TRIM_LOWER() || ctx->TRIM_UPPER()))
-            {
-                error_listener.setError("bool modifier can only be used on comparison operators", getStartPos(ctx->BOOL()));
-                return nullptr;
-            }
-
             return makeBinaryOperator(operator_name, left_argument, right_argument, ctx->grouping(), bool_modifier);
         }
 

@@ -443,7 +443,7 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `ALTER TABLE EXECUTE`
     - `ALTER VIEW`
       - `ALTER VIEW MODIFY QUERY`
-      - `ALTER VIEW MODIFY REFRESH`
+      - `ALTER VIEW REFRESH`
       - `ALTER VIEW MODIFY SQL SECURITY`
   - [`BACKUP`](#backup)
   - [`CLUSTER`](#cluster)
@@ -472,12 +472,6 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
-  - `ICEBERG WAREHOUSE ADMIN`
-    - `ALTER ICEBERG WAREHOUSE`
-    - `CREATE ICEBERG WAREHOUSE`
-    - `DROP ICEBERG WAREHOUSE`
-    - `SHOW ICEBERG WAREHOUSES`
-  - [`IMPERSONATE`](#impersonate)
   - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
@@ -524,7 +518,6 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `REDIS`
     - `REMOTE`
     - `S3`
-    - `SFTP`
     - `SQLITE`
     - `URL`
   - [`SYSTEM`](#system)
@@ -700,7 +693,7 @@ Allows executing [ALTER](/reference/statements/alter/index) queries according to
   - `ALTER FREEZE PARTITION`. Level: `TABLE`. Aliases: `FREEZE PARTITION`
   - `ALTER EXECUTE`. Level: `TABLE`. Aliases: `ALTER TABLE EXECUTE`
   - `ALTER VIEW`. Level: `GROUP`
-  - `ALTER VIEW MODIFY REFRESH`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY REFRESH` (since version 27.1)
+  - `ALTER VIEW REFRESH`. Level: `VIEW`. Aliases: `REFRESH VIEW`
   - `ALTER VIEW MODIFY QUERY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY QUERY`
   - `ALTER VIEW MODIFY SQL SECURITY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -934,7 +927,6 @@ Possible parameters:
 - `REDIS`
 - `REMOTE`
 - `S3`
-- `SFTP`
 - `SQLITE`
 - `URL`
 
@@ -1046,7 +1038,6 @@ REVOKE READ ON S3 FROM john
 - **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
-- **A filter on `SFTP` matches only the server:** The filter of an `SFTP` grant is matched against `sftp://[user@]host[:port]`, without the path, so it can restrict the servers and the users, but not the files. For example, `GRANT READ ON SFTP('sftp://reader@example\.com(:22)?')` allows to read any file that the user `reader` can read on the server `example.com`, and a filter with a path never matches.
 
 ### dictGet {#dictget}
 
@@ -1068,21 +1059,6 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
-
-### IMPERSONATE {#impersonate}
-
-Allows a user to execute queries on behalf of another user with [`EXECUTE AS`](/reference/statements/execute_as).
-A user who acts as another user gets everything that user has, including the access to its data.
-So the privilege is not a part of [`ACCESS MANAGEMENT`](#access-management), and it has to be granted on its own.
-A user of the configuration file (`users.xml`) has it if `access_management` is set for the user, or if it is granted in the `grants` of the user.
-`EXECUTE AS` is not allowed in the `readonly` mode.
-
-- `IMPERSONATE`. Level: `USER_NAME`. Aliases: `EXECUTE AS`
-
-**Examples**
-
-- `GRANT IMPERSONATE ON user1 TO john`
-- `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 
