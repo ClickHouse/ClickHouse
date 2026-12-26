@@ -1,0 +1,68 @@
+-- Removed
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1\nSETTINGS transform_null_in = 1
+SELECT count() AS `count()`\nFROM default.t AS __table1\nGROUP BY __table1.x
+-- Removed from a conjunction
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE greater(__table1.x, 10)
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE and(greater(__table1.x, 10), less(__table1.x, 50))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE and(greater(__table1.x, 10), less(__table1.x, 50))
+SELECT __table1.k AS k\nFROM default.t AS __table1
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE and(__table1.f, 1)
+-- Kept
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.n, (\n    SELECT __table1.n AS n\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.arr, (\n    SELECT __table1.arr AS arr\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k_default, (\n    SELECT __table1.k_default AS k_default\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k_alias, (\n    SELECT __table1.k_alias AS k_alias\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.x AS x\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT plus(__table1.k, 0) AS `plus(k, 0)`\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(plus(__table1.k, 0), (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t_other AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t_memory AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t_memory AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n    WHERE greater(__table1.x, 10)\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n    ORDER BY __table1.k ASC\n    LIMIT _CAST(2, \'UInt64\')\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n    GROUP BY __table1.k\n    HAVING greater(count(), 1)\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n    SAMPLE 1 / 2\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE or(greater(__table1.x, 10), in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n)))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE notIn(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nALL INNER JOIN default.t_other AS __table2 ON equals(__table1.k, __table2.k)\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n))
+SELECT __table2.k AS k\nFROM default.t AS __table2\nARRAY JOIN __table2.arr AS __array_join_exp_1\nWHERE in(__table2.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n))
+SELECT __table1.k AS k\nFROM default.t AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t AS __table1\n))\nSETTINGS optimize_redundant_in_subquery = 0
+-- Results
+1
+2
+3
+4
+5
+2
+3
+4
+5
+5
+5
+1	1
+2	1
+3	1
+4	1
+5	1
+1
+3
+5
+-- ReplacingMergeTree with FINAL
+1	11
+2	20
+SELECT\n    __table1.id AS id,\n    __table1.k AS k\nFROM default.t_replacing AS __table1\nFINAL
+1	11
+2	20
+SELECT\n    __table1.id AS id,\n    __table1.k AS k\nFROM default.t_replacing AS __table1\nFINAL\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t_replacing AS __table1\n))
+1	11
+2	20
+SELECT\n    __table1.id AS id,\n    __table1.k AS k\nFROM default.t_replacing AS __table1\nWHERE in(__table1.k, (\n    SELECT __table1.k AS k\n    FROM default.t_replacing AS __table1\n    FINAL\n))
+1	11
+2	20
+SELECT\n    __table1.id AS id,\n    __table1.k AS k\nFROM default.t_replacing AS __table1\nFINAL\nSETTINGS final = 1

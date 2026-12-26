@@ -33,7 +33,7 @@ SELECT count() FROM test_local PREWHERE value IN (SELECT 'x') SETTINGS use_index
 SELECT count() FROM test_merge PREWHERE value IN (SELECT 'x') SETTINGS use_index_for_in_with_subqueries=0;
 
 -- Case 4: Self-referencing subquery
-SELECT count() FROM test_local PREWHERE value IN (SELECT value FROM test_local);
+SELECT count() FROM test_local PREWHERE value IN (SELECT value FROM test_local) SETTINGS optimize_redundant_in_subquery = 0;
 SELECT count() FROM test_merge PREWHERE value IN (SELECT value FROM test_merge);
 
 DROP TABLE test_merge;
