@@ -1780,7 +1780,12 @@ public:
         if (!potential_const_column.column || !isColumnConst(*potential_const_column.column))
             return {};
 
-        auto result = castForIf(potential_const_column, result_type);
+        /// This function gets the arguments with `LowCardinality`, `executeImpl` without it.
+        ColumnWithTypeAndName branch = potential_const_column;
+        branch.column = recursiveRemoveLowCardinality(branch.column);
+        branch.type = recursiveRemoveLowCardinality(branch.type);
+
+        auto result = castForIf(branch, result_type);
         if (!isColumnConst(*result))
             return {};
 
