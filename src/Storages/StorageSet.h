@@ -49,10 +49,10 @@ protected:
     std::atomic<UInt64> increment = 0;    /// For the backup file names.
 
     /// Restore from backup.
-    void restore();
+    void restore(const ContextPtr & local_context);
 
 private:
-    void restoreFromFile(const String & file_path);
+    void restoreFromFile(const String & file_path, const ContextPtr & local_context);
 
     /// Insert the block into the state.
     virtual void insertBlock(const Block & block, ContextPtr context) = 0;
@@ -77,7 +77,8 @@ public:
         const ColumnsDescription & columns_,
         const ConstraintsDescription & constraints_,
         const String & comment,
-        bool persistent_);
+        bool persistent_,
+        const ContextPtr & local_context);
 
     String getName() const override { return "Set"; }
 

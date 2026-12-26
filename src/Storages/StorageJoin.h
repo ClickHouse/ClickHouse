@@ -40,7 +40,8 @@ public:
         const ConstraintsDescription & constraints_,
         const String & comment,
         bool overwrite,
-        bool persistent_);
+        bool persistent_,
+        const ContextPtr & local_context);
 
     String getName() const override { return "Join"; }
 
