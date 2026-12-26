@@ -5,7 +5,7 @@
 
 DROP TABLE IF EXISTS mv_alias, mv_direct, rmv_alias, rmv_direct, src;
 DROP TABLE IF EXISTS a_t, a_a_t, a_only, a_nested, a_check, a_dedup, a_blocks, a_blocks_m, a_threads;
-DROP TABLE IF EXISTS t, t_only, t_nested, t_check, t_dedup, t_blocks, t_blocks_direct, t_blocks_m, t_blocks_m_direct, t_threads;
+DROP TABLE IF EXISTS t, t_only, t_nested, t_check, t_dedup, t_blocks, t_blocks_direct, t_blocks_m, t_blocks_m_direct, t_threads, t_threads_direct;
 
 CREATE TABLE t (id UInt32, e String EPHEMERAL, d UInt32 DEFAULT length(e), m UInt32 MATERIALIZED length(e)) ENGINE = MergeTree ORDER BY id;
 -- `a_a_t` is created before `a_t`, because an Alias of an existing Alias is refused.
@@ -122,40 +122,16 @@ SELECT count() FROM t_blocks_m;
 SELECT 'a retry with several insert threads is deduplicated';
 CREATE TABLE t_threads (id UInt64, e String EPHEMERAL, m UInt32 MATERIALIZED length(e)) ENGINE = MergeTree ORDER BY id SETTINGS non_replicated_deduplication_window = 100;
 CREATE TABLE a_threads ENGINE = Alias('t_threads');
+CREATE TABLE t_threads_direct AS t_threads;
 SYSTEM STOP MERGES t_threads;
--- Each insert thread has its own nested INSERT, and which blocks it gets depends on scheduling. So the same INSERT is repeated many times.
+SYSTEM STOP MERGES t_threads_direct;
+-- Each insert thread has its own nested INSERT. With more blocks than threads, at least one of them gets several blocks.
 SET max_threads = 4, max_insert_threads = 4;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
-INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(4000) ORDER BY ALL;
+INSERT INTO t_threads_direct (id, e) SELECT number, repeat('x', 1000) FROM numbers(8000) ORDER BY ALL;
+INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(8000) ORDER BY ALL;
+SELECT 'parts', countIf(table = 't_threads_direct'), countIf(table = 't_threads') FROM system.parts WHERE database = currentDatabase() AND table IN ('t_threads_direct', 't_threads') AND active;
+INSERT INTO a_threads (id, e) SELECT number, repeat('x', 1000) FROM numbers(8000) ORDER BY ALL;
 SELECT count() FROM t_threads;
 
 DROP TABLE a_a_t, a_t, a_only, a_nested, a_check, a_dedup, a_blocks, a_blocks_m, a_threads;
-DROP TABLE t, t_only, t_nested, t_check, t_dedup, t_blocks, t_blocks_direct, t_blocks_m, t_blocks_m_direct, t_threads;
+DROP TABLE t, t_only, t_nested, t_check, t_dedup, t_blocks, t_blocks_direct, t_blocks_m, t_blocks_m_direct, t_threads, t_threads_direct;

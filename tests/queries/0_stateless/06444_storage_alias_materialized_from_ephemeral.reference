@@ -39,4 +39,5 @@ several blocks with another EPHEMERAL value are not duplicates
 parts	4	4
 8000
 a retry with several insert threads is deduplicated
-4000
+parts	8	8
+8000
