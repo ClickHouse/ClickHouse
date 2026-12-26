@@ -52,6 +52,8 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char file_cache_empty_key_directory_queue_memory_limit[];
+    extern const char file_cache_pause_key_removal_after_deleting_directory[];
+    extern const char file_cache_pause_cleanup_of_emptied_key[];
 }
 
 namespace
@@ -76,6 +78,14 @@ bool removeDirectoryIfEmpty(const fs::path & directory)
     ErrnoException::throwFromPathWithErrno(
         ErrorCodes::CANNOT_RMDIR, pathToString(directory), rmdir_errno, "Cannot remove directory {}", pathToString(directory));
 }
+
+/// What is needed to check the size of a file without the key lock.
+struct FileToCheck
+{
+    size_t offset;
+    std::string path;
+    size_t expected_size;
+};
 
 }
 
@@ -372,6 +382,19 @@ CacheMetadataGuard::Lock CacheMetadata::MetadataBucket::lock() const
     return guard.lock();
 }
 
+VectorWithMemoryTracking<KeyMetadataPtr> CacheMetadata::MetadataBucket::getAccessibleKeys(const UserID & user_id) const
+{
+    VectorWithMemoryTracking<KeyMetadataPtr> keys;
+    auto bucket_lock = lock();
+    keys.reserve(size());
+    for (const auto & [_, key_metadata] : *this)
+    {
+        if (key_metadata->checkAccess(user_id))
+            keys.push_back(key_metadata);
+    }
+    return keys;
+}
+
 CacheMetadata::MetadataBucket & CacheMetadata::getMetadataBucket(const Key & key)
 {
     const auto bucket = static_cast<size_t>(key.key % buckets_num);
@@ -477,184 +500,82 @@ bool CacheMetadata::isEmpty() const
     return true;
 }
 
-void CacheMetadata::iterate(IterateFunc && func, const KeyMetadata::UserID & user_id)
+void CacheMetadata::forEachLockedKey(LockedKeyFunc && func, const KeyMetadata::UserID & user_id)
 {
-    for (auto & bucket : metadata_buckets)
+    for (const auto & bucket : metadata_buckets)
     {
-        auto lk = bucket.lock();
-        for (auto & [key, key_metadata] : bucket)
+        for (const auto & key_metadata : bucket.getAccessibleKeys(user_id))
         {
-            if (!key_metadata->checkAccess(user_id))
-                continue;
-
-            auto locked_key = key_metadata->lockNoStateCheck();
-            const auto key_state = locked_key->getKeyState();
-
-            if (key_state == KeyMetadata::KeyState::ACTIVE)
-            {
+            if (auto locked_key = key_metadata->tryLock())
                 func(*locked_key);
-                continue;
-            }
-            if (key_state == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
-                continue;
-
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "Cannot lock key {}: key does not exist", key_metadata->key);
         }
     }
 }
 
-class CacheMetadata::IteratorImpl
+template <typename Func>
+void CacheMetadata::FileSegmentsVisitor::visitNextBatch(LockedKey & locked_key, Func && func)
 {
-public:
-    IteratorImpl(MetadataBuckets & metadata_buckets_, const UserID & user_id_)
-        : user_id(user_id_)
-        , metadata_buckets(metadata_buckets_)
-        , bucket_it(metadata_buckets_.begin())
+    chassert(!isFinished());
+
+    auto it = locked_key.lower_bound(*next_offset);
+    for (size_t visited = 0; visited < max_batch_size && it != locked_key.end(); ++visited)
     {
+        /// Copied, because `func` may erase the element.
+        const FileSegmentMetadataPtr file_segment_metadata = it->second;
+        ++it;
+        func(*file_segment_metadata);
     }
 
-    bool next(Iterator::OnFileSegmentFunc func)
+    if (it == locked_key.end())
+        next_offset.reset();
+    else
+        next_offset = it->first;
+}
+
+CacheMetadata::Iterator::Iterator(const UserID & user_id_, const MetadataBuckets & metadata_buckets_)
+    : user_id(user_id_)
+    , metadata_buckets(metadata_buckets_)
+{
+}
+
+bool CacheMetadata::Iterator::nextBatch(const OnFileSegmentFunc & func)
+{
+    batch.clear();
+    while (batch.empty())
     {
-        while (true)
+        if (next_key < keys.size())
         {
-            if (bucket_it == metadata_buckets.end())
-                return false;
-
-            if (!bucket_lock)
-                bucket_lock = bucket_it->lock();
-
-            if (!key_it.has_value())
-                key_it = bucket_it->begin();
-
-            if (key_it.value() == bucket_it->end())
-            {
-                ++bucket_it;
-                bucket_lock.reset();
-
-                key_it.reset();
-                key_lock.reset();
-
-                file_segment_it.reset();
-                continue;
-            }
-
-            const auto & key = key_it.value()->second;
-
-            if (!key_lock)
-            {
-                if (!key->checkAccess(user_id))
-                {
-                    ++key_it.value();
-                    continue;
-                }
-
-                /// Will lock only if key is in state ACTIVE.
-                key_lock = key->tryLock();
-                if (!key_lock)
-                {
-                    ++key_it.value();
-                    continue;
-                }
-            }
-
-            if (!file_segment_it.has_value())
-                file_segment_it = key->begin();
-
-            if (file_segment_it.value() == key->end())
-            {
-                ++key_it.value();
-                key_lock.reset();
-
-                file_segment_it.reset();
-                continue;
-            }
-
-            func(FileSegment::getInfo(file_segment_it.value()->second->file_segment));
-            ++(file_segment_it.value());
-            return true;
+            readBatchOfNextKey();
+            continue;
         }
+
+        if (next_bucket == metadata_buckets.size())
+            return false;
+        keys = metadata_buckets[next_bucket++].getAccessibleKeys(user_id);
+        next_key = 0;
     }
 
-private:
-    const UserID user_id;
-    MetadataBuckets & metadata_buckets;
-    MetadataBuckets::iterator bucket_it;
-    std::optional<MetadataBucket::iterator> key_it;
-    std::optional<KeyMetadata::iterator> file_segment_it;
+    for (const auto & info : batch)
+        func(info);
+    return true;
+}
 
-    std::optional<CacheMetadataGuard::Lock> bucket_lock;
-    LockedKeyPtr key_lock;
-};
-
-class CacheMetadata::BatchedIteratorImpl
+void CacheMetadata::Iterator::readBatchOfNextKey()
 {
-public:
-    BatchedIteratorImpl(MetadataBuckets & metadata_buckets_, const UserID & user_id_)
-        : user_id(user_id_)
-        , metadata_buckets(metadata_buckets_)
-        , bucket_it(metadata_buckets_.begin())
+    auto locked_key = keys[next_key]->tryLock();
+    if (locked_key)
     {
-    }
-
-    bool next(Iterator::OnFileSegmentFunc func)
-    {
-        bool result = false;
-        while (bucket_it != metadata_buckets.end())
+        visitor.visitNextBatch(*locked_key, [&](const FileSegmentMetadata & file_segment_metadata)
         {
-            auto bucket_lock = bucket_it->lock();
-            for (const auto & [_, key_metadata] : *bucket_it)
-            {
-                if (!key_metadata->checkAccess(user_id))
-                    continue;
-
-                /// Will lock only if key is in state ACTIVE.
-                auto key_lock = key_metadata->tryLock();
-                if (!key_lock)
-                    continue;
-
-                result |= key_metadata->size();
-                for (const auto & [_, file_segment_metadata] : *key_metadata)
-                    func(FileSegment::getInfo(file_segment_metadata->file_segment));
-            }
-            ++bucket_it;
-            if (result)
-                break;
-        }
-        return result;
+            batch.push_back(FileSegment::getInfo(file_segment_metadata.file_segment));
+        });
     }
 
-private:
-    const UserID user_id;
-    MetadataBuckets & metadata_buckets;
-    MetadataBuckets::iterator bucket_it;
-};
-
-CacheMetadata::Iterator::Iterator(const UserID & user_id_, MetadataBuckets & metadata_buckets_)
-    : user_id(user_id_), metadata_buckets(metadata_buckets_)
-{
-}
-
-bool CacheMetadata::Iterator::next(OnFileSegmentFunc func)
-{
-    if (!impl.has_value())
-        impl = std::make_shared<IteratorImpl>(metadata_buckets, user_id);
-
-    if (auto * iterator = std::get_if<CacheMetadata::IteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(std::move(func));
-
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected IteratorImplPtr");
-}
-
-bool CacheMetadata::Iterator::nextBatch(OnFileSegmentFunc func)
-{
-    if (!impl)
-        impl = std::make_shared<BatchedIteratorImpl>(metadata_buckets, user_id);
-
-    if (auto * iterator = std::get_if<CacheMetadata::BatchedIteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(std::move(func));
-
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected BatchedIteratorImplPtr");
+    if (!locked_key || visitor.isFinished())
+    {
+        ++next_key;
+        visitor = {};
+    }
 }
 
 CacheMetadata::IteratorPtr CacheMetadata::getIterator(const UserID & user_id)
@@ -666,30 +587,12 @@ bool CacheMetadata::removeAllKeys(const UserID & user_id, ThreadPool * pool)
 {
     std::atomic<bool> fully_removed = true;
 
-    auto process_bucket = [&](MetadataBucket & bucket)
+    auto process_bucket = [&](const MetadataBucket & bucket)
     {
-        auto lock = bucket.lock();
-        for (auto it = bucket.begin(); it != bucket.end();)
+        for (const auto & key_metadata : bucket.getAccessibleKeys(user_id))
         {
-            if (!it->second->checkAccess(user_id))
-            {
-                ++it;
-                continue;
-            }
-
-            auto locked_key = it->second->lockNoStateCheck();
-            if (locked_key->getKeyState() == KeyMetadata::KeyState::ACTIVE)
-            {
-                bool removed_all = locked_key->removeAllFileSegments();
-                if (removed_all)
-                {
-                    it = removeEmptyKey(bucket, it, *locked_key, lock);
-                    continue;
-                }
-                /// Non-releasable segments remain (held by some FileSegmentsHolder).
+            if (!tryRemoveKey(key_metadata))
                 fully_removed = false;
-            }
-            ++it;
         }
     };
 
@@ -732,19 +635,23 @@ bool CacheMetadata::removeAllKeys(const UserID & user_id, ThreadPool * pool)
 
 void CacheMetadata::removeKey(const Key & key, bool if_exists, const UserID & user_id)
 {
-    auto & bucket = getMetadataBucket(key);
-    auto lock = bucket.lock();
-    auto it = bucket.find(key);
-    if (it == bucket.end())
+    KeyMetadataPtr key_metadata;
+    {
+        auto & bucket = getMetadataBucket(key);
+        auto lock = bucket.lock();
+        if (auto it = bucket.find(key); it != bucket.end())
+            key_metadata = it->second;
+    }
+
+    if (!key_metadata)
     {
         if (if_exists)
             return;
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No such key: {}", key);
     }
 
-    it->second->assertAccess(user_id);
-    auto locked_key = it->second->lockNoStateCheck();
-    auto state = locked_key->getKeyState();
+    key_metadata->assertAccess(user_id);
+    const auto state = key_metadata->getState();
     if (state != KeyMetadata::KeyState::ACTIVE)
     {
         if (if_exists)
@@ -752,29 +659,86 @@ void CacheMetadata::removeKey(const Key & key, bool if_exists, const UserID & us
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No such key: {} (state: {})", key, magic_enum::enum_name(state));
     }
 
-    bool removed_all = locked_key->removeAllFileSegments();
-    if (removed_all)
-        removeEmptyKey(bucket, it, *locked_key, lock);
+    tryRemoveKey(key_metadata);
 }
 
-CacheMetadata::MetadataBucket::iterator
-CacheMetadata::removeEmptyKey(
-    MetadataBucket & bucket,
-    MetadataBucket::iterator it,
-    LockedKey & locked_key,
-    const CacheMetadataGuard::Lock &)
+bool CacheMetadata::tryRemoveKey(const KeyMetadataPtr & key_metadata)
+{
+    if (!removeReleasableFileSegments(key_metadata))
+        return false;
+    removeKeyIfQueuedForRemoval(key_metadata);
+    return true;
+}
+
+bool CacheMetadata::removeReleasableFileSegments(const KeyMetadataPtr & key_metadata)
+{
+    FileSegmentsVisitor visitor;
+    while (!visitor.isFinished())
+    {
+        LockedKey locked_key(key_metadata);
+        /// Only an active key has file segments.
+        if (locked_key.getKeyState() != KeyMetadata::KeyState::ACTIVE)
+            return true;
+
+        visitor.visitNextBatch(locked_key, [&](const FileSegmentMetadata & file_segment_metadata)
+        {
+            /// The size of an evicting file segment is already counted as released by its evictor.
+            if (!file_segment_metadata.releasable() || file_segment_metadata.isEvictingOrRemoved(locked_key))
+                return;
+
+            const auto & file_segment = *file_segment_metadata.file_segment;
+            locked_key.removeFileSegment(file_segment.offset(), file_segment.lock());
+        });
+
+        if (locked_key.empty())
+        {
+            locked_key.markForRemoval();
+            return true;
+        }
+    }
+    return false;
+}
+
+void CacheMetadata::removeKeyIfQueuedForRemoval(const KeyMetadataPtr & key_metadata)
+{
+    {
+        LockedKey locked_key(key_metadata);
+        if (locked_key.getKeyState() != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
+            return;
+        removeKeyDirectory(locked_key);
+    }
+
+    FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_key_removal_after_deleting_directory);
+
+    auto & bucket = getMetadataBucket(key_metadata->key);
+    auto lock = bucket.lock();
+
+    LockedKey locked_key(key_metadata);
+    /// The key could be used again while it was not locked. If it was also emptied again,
+    /// then it can have a new directory, and it was queued for removal once more.
+    if (locked_key.getKeyState() != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL || key_metadata->created_base_directory)
+        return;
+
+    if (!locked_key.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove non-empty key: {}", key_metadata->key);
+
+    locked_key.markAsRemoved();
+    bucket.erase(key_metadata->key);
+    CurrentMetrics::sub(CurrentMetrics::FilesystemCacheKeys);
+
+    LOG_TEST(log, "Key {} is removed from metadata", key_metadata->key);
+}
+
+void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
 {
     const auto & key = locked_key.getKey();
 
     if (!locked_key.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove non-empty key: {}", key);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove the directory of non-empty key: {}", key);
 
-    locked_key.markAsRemoved();
-    auto next_it = bucket.erase(it);
-
-    CurrentMetrics::sub(CurrentMetrics::FilesystemCacheKeys);
-
-    LOG_TEST(log, "Key {} is removed from metadata", key);
+    /// Nobody creates the directory concurrently: this is done for a file segment, and the locked key has none.
+    /// Reset even if the removal fails, creating an existing directory is not an error.
+    locked_key.getKeyMetadata()->created_base_directory = false;
 
     const fs::path key_directory = pathFromString(getKeyPath(key, *locked_key.getKeyMetadata()->origin));
     const fs::path key_prefix_directory = key_directory.parent_path();
@@ -791,7 +755,7 @@ CacheMetadata::removeEmptyKey(
     {
         LOG_ERROR(log, "Error while removing key {}: {}", key, getCurrentExceptionMessage(true));
         chassert(false);
-        return next_it;
+        return;
     }
 
     try
@@ -818,7 +782,6 @@ CacheMetadata::removeEmptyKey(
         LOG_ERROR(log, "Error while removing key {}: {}", key, getCurrentExceptionMessage(true));
         chassert(false);
     }
-    return next_it;
 }
 
 void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
@@ -976,27 +939,13 @@ private:
     bool cancelled = false;
 };
 
-void CacheMetadata::removeKeyIfStillQueuedForRemoval(const Key & key)
-{
-    auto & bucket = getMetadataBucket(key);
-    auto lock = bucket.lock();
-
-    auto it = bucket.find(key);
-    if (it == bucket.end())
-        return;
-
-    auto locked_key = it->second->lockNoStateCheck();
-    if (locked_key->getKeyState() == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
-    {
-        removeEmptyKey(bucket, it, *locked_key, lock);
-    }
-}
-
 void CacheMetadata::runCleanupTask(const CleanupTask & task)
 {
     if (!task.startup_leftover)
     {
-        removeKeyIfStillQueuedForRemoval(task.key);
+        FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_cleanup_of_emptied_key);
+        if (auto key_metadata = getKeyMetadata(task.key, KeyNotFoundPolicy::RETURN_NULL, FileCache::getInternalOrigin()))
+            removeKeyIfQueuedForRemoval(key_metadata);
         return;
     }
 
@@ -1456,6 +1405,12 @@ void LockedKey::removeFromCleanupQueue()
     key_metadata->key_state = KeyMetadata::KeyState::ACTIVE;
 }
 
+void LockedKey::markForRemoval()
+{
+    chassert(key_metadata->empty());
+    key_metadata->key_state = KeyMetadata::KeyState::QUEUED_FOR_REMOVAL;
+}
+
 void LockedKey::markAsRemoved()
 {
     key_metadata->key_state = KeyMetadata::KeyState::REMOVED;
@@ -1465,35 +1420,6 @@ bool LockedKey::isLastOwnerOfFileSegment(size_t offset) const
 {
     const auto file_segment_metadata = getByOffset(offset);
     return file_segment_metadata->file_segment.use_count() == 2;
-}
-
-bool LockedKey::removeAllFileSegments()
-{
-    bool removed_all = true;
-    for (auto it = key_metadata->begin(); it != key_metadata->end();)
-    {
-        if (!it->second->releasable())
-        {
-            ++it;
-            removed_all = false;
-            continue;
-        }
-        if (it->second->isEvictingOrRemoved(*this))
-        {
-            /// File segment is currently a removal candidate,
-            /// we do not know if it will be removed or not yet,
-            /// but its size is currently accounted as potentially removed,
-            /// so if we remove file segment now, we break the freeable_count
-            /// calculation in tryReserve.
-            ++it;
-            removed_all = false;
-            continue;
-        }
-
-        auto file_segment = it->second->file_segment;
-        it = removeFileSegment(file_segment->offset(), file_segment->lock());
-    }
-    return removed_all;
 }
 
 KeyMetadata::iterator LockedKey::removeFileSegmentIfExists(size_t offset, bool can_be_broken, bool invalidate_queue_entry)
@@ -1692,63 +1618,94 @@ std::string LockedKey::toString() const
     return result;
 }
 
-
-std::vector<FileSegment::Info> LockedKey::sync()
+std::optional<FileSegmentInfo> LockedKey::removeFileSegmentIfBroken(size_t offset)
 {
-    std::vector<FileSegment::Info> broken;
-    for (auto it = key_metadata->begin(); it != key_metadata->end();)
+    const auto file_segment_metadata = tryGetByOffset(offset);
+    if (!file_segment_metadata || !file_segment_metadata->releasable() || file_segment_metadata->isEvictingOrRemoved(*this))
+        return {};
+
+    const auto file_segment = file_segment_metadata->file_segment;
+    if (file_segment->isDetached())
     {
-        if (it->second->isEvictingOrRemoved(*this) || !it->second->releasable())
-        {
-            ++it;
-            continue;
-        }
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "File segment has unexpected state: DETACHED ({})", file_segment->getInfoForLog());
+    }
 
-        auto file_segment = it->second->file_segment;
-        if (file_segment->isDetached())
-        {
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "File segment has unexpected state: DETACHED ({})", file_segment->getInfoForLog());
-        }
+    const size_t expected_size = file_segment->getDownloadedSize();
+    if (expected_size == 0)
+        return {};
 
-        if (file_segment->getDownloadedSize() == 0)
-        {
-            ++it;
-            continue;
-        }
+    const auto actual_size = tryGetSizeFromFilePath(key_metadata->getFileSegmentPath(*file_segment));
+    if (actual_size == expected_size)
+        return {};
 
-        const fs::path path = pathFromString(key_metadata->getFileSegmentPath(*file_segment));
-        if (!fs::exists(path))
-        {
-            LOG_WARNING(
-                key_metadata->logger(),
-                "File segment has DOWNLOADED state, but file does not exist ({})",
-                file_segment->getInfoForLog());
-
-            broken.push_back(FileSegment::getInfo(file_segment));
-            it = removeFileSegment(file_segment->offset(), file_segment->lock(), /* can_be_broken */true);
-            continue;
-        }
-
-        const size_t actual_size = fs::file_size(path);
-        const size_t expected_size = file_segment->getDownloadedSize();
-
-        if (actual_size == expected_size)
-        {
-            ++it;
-            continue;
-        }
-
+    if (!actual_size)
+    {
+        LOG_WARNING(
+            key_metadata->logger(),
+            "File segment has DOWNLOADED state, but file does not exist ({})",
+            file_segment->getInfoForLog());
+    }
+    else
+    {
         LOG_WARNING(
             key_metadata->logger(),
             "File segment has unexpected size. Having {}, expected {} ({})",
-            actual_size, expected_size, file_segment->getInfoForLog());
+            *actual_size, expected_size, file_segment->getInfoForLog());
+    }
 
-        broken.push_back(FileSegment::getInfo(file_segment));
-        it = removeFileSegment(file_segment->offset(), file_segment->lock(), /* can_be_broken */true);
+    auto info = FileSegment::getInfo(file_segment);
+    removeFileSegment(offset, file_segment->lock(), /* can_be_broken */true);
+    return info;
+}
+
+std::vector<FileSegmentInfo> CacheMetadata::sync()
+{
+    std::vector<FileSegmentInfo> broken;
+    for (const auto & bucket : metadata_buckets)
+    {
+        for (const auto & key_metadata : bucket.getAccessibleKeys(FileCache::getInternalOrigin().user_id))
+            removeBrokenFileSegments(key_metadata, broken);
     }
     return broken;
+}
+
+void CacheMetadata::removeBrokenFileSegments(const KeyMetadataPtr & key_metadata, std::vector<FileSegmentInfo> & broken)
+{
+    VectorWithMemoryTracking<FileToCheck> files;
+    FileSegmentsVisitor visitor;
+    while (!visitor.isFinished())
+    {
+        files.clear();
+        {
+            auto locked_key = key_metadata->tryLock();
+            if (!locked_key)
+                return;
+
+            visitor.visitNextBatch(*locked_key, [&](const FileSegmentMetadata & file_segment_metadata)
+            {
+                const auto & file_segment = *file_segment_metadata.file_segment;
+                if (const size_t downloaded_size = file_segment.getDownloadedSize())
+                    files.emplace_back(file_segment.offset(), key_metadata->getFileSegmentPath(file_segment), downloaded_size);
+            });
+        }
+
+        std::erase_if(files, [](const auto & file) { return tryGetSizeFromFilePath(file.path) == file.expected_size; });
+        if (files.empty())
+            continue;
+
+        /// The file segments could change while the key was not locked, so the suspicious ones are checked again.
+        auto locked_key = key_metadata->tryLock();
+        if (!locked_key)
+            return;
+
+        for (const auto & file : files)
+        {
+            if (auto info = locked_key->removeFileSegmentIfBroken(file.offset))
+                broken.push_back(std::move(*info));
+        }
+    }
 }
 
 }

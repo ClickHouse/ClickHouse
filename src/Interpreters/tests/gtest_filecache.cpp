@@ -6851,3 +6851,187 @@ TEST_F(FileCacheTest, RemovedKeyDoesNotComeBackFromDuplicateFile)
     ASSERT_EQ(cache.getUsedCacheSize(), 0);
     ASSERT_EQ(countFilesInKeyDirectories(), 0);
 }
+
+namespace
+{
+
+/// More than the removal and the walks handle per key lock hold.
+constexpr size_t MANY_FILE_SEGMENTS = 2500;
+
+DB::FileCacheSettings getSettingsForManyFileSegments()
+{
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    /// All file segments are held at once, which would not fit into the probationary queue of SLRU.
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::max_size] = 2 * MANY_FILE_SEGMENTS;
+    settings[FileCacheSetting::max_elements] = 2 * MANY_FILE_SEGMENTS;
+    settings[FileCacheSetting::max_file_segment_size] = 1;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    return settings;
+}
+
+/// Drops the cache in another thread, which stops at `pause_point` until `finish` is called.
+class PausedCacheDrop
+{
+public:
+    PausedCacheDrop(DB::FileCache & cache, const std::string & pause_point_)
+        : pause_point(pause_point_)
+    {
+        FailPointInjection::enableFailPoint(pause_point);
+        thread = std::thread([&cache]
+        {
+            DB::ThreadStatus thread_status;
+            cache.removeAllReleasable(FileCache::getCommonOrigin().user_id);
+        });
+        FailPointInjection::waitForPause(pause_point);
+    }
+
+    ~PausedCacheDrop() { finish(); }
+
+    void finish()
+    {
+        FailPointInjection::disableFailPoint(pause_point);
+        if (thread.joinable())
+            thread.join();
+    }
+
+private:
+    const std::string pause_point;
+    std::thread thread;
+};
+
+/// Downloads the first file segment of a key whose directory does not exist.
+void downloadToNewKeyDirectory(DB::FileCache & cache, const FileCacheKey & key, size_t size, size_t file_size)
+{
+    auto holder = cache.getOrSet(key, 0, size, file_size, {}, 0, FileCache::getCommonOrigin());
+    auto file_segment = get(holder, 0);
+    ASSERT_EQ(file_segment->getOrSetDownloader(), FileSegment::getCallerId());
+    std::string failure_reason;
+    ASSERT_TRUE(file_segment->reserve(size, 1000, failure_reason)) << failure_reason;
+    /// The reservation creates the directory. Checked before `download`, which would create a missing one itself.
+    ASSERT_TRUE(fs::exists(getKeyDirectory(key)));
+    download(cache_base_path, *file_segment);
+}
+
+}
+
+TEST_F(FileCacheTest, DropCacheRemovesManyFileSegmentsExceptHeld)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto cache = DB::FileCache("drop_many_file_segments", getSettingsForManyFileSegments());
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key = DB::FileCacheKey::fromPath("drop_many_file_segments");
+    download(cache.getOrSet(key, 0, MANY_FILE_SEGMENTS, MANY_FILE_SEGMENTS, {}, 0, user));
+    ASSERT_EQ(cache.getFileSegmentsNum(), MANY_FILE_SEGMENTS);
+
+    const size_t held_offset = MANY_FILE_SEGMENTS / 2;
+    auto held = cache.getOrSet(key, held_offset, 1, MANY_FILE_SEGMENTS, {}, 0, user);
+    cache.removeAllReleasable(user.user_id);
+
+    assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(held_offset, held_offset) });
+    ASSERT_EQ(cache.getUsedCacheSize(), 1);
+    ASSERT_EQ(countFilesInKeyDirectories(), 1);
+
+    held = nullptr;
+    cache.removeAllReleasable(user.user_id);
+    ASSERT_EQ(cache.getUsedCacheSize(), 0);
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key)));
+}
+
+TEST_F(FileCacheTest, KeyIsUsedAgainWhileDropCacheRemovesIt)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto settings = getSettingsForManyFileSegments();
+    settings[FileCacheSetting::max_file_segment_size] = 10;
+    auto cache = DB::FileCache("reuse_key_during_drop", settings);
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = 100;
+    const auto key = DB::FileCacheKey::fromPath("reuse_key_during_drop");
+    download(cache.getOrSet(key, 0, 10, file_size, {}, 0, user));
+
+    PausedCacheDrop drop(cache, "file_cache_pause_key_removal_after_deleting_directory");
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key)));
+
+    ASSERT_NO_FATAL_FAILURE(downloadToNewKeyDirectory(cache, key, 10, file_size));
+    drop.finish();
+
+    assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(0, 9) });
+    ASSERT_EQ(countFilesInKeyDirectories(), 1);
+}
+
+TEST_F(FileCacheTest, KeyIsUsedAndEmptiedAgainWhileDropCacheRemovesIt)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto settings = getSettingsForManyFileSegments();
+    settings[FileCacheSetting::max_file_segment_size] = 10;
+    auto cache = DB::FileCache("empty_key_again_during_drop", settings);
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = 100;
+    const auto key = DB::FileCacheKey::fromPath("empty_key_again_during_drop");
+    download(cache.getOrSet(key, 0, 10, file_size, {}, 0, user));
+
+    /// Keeps the key in metadata until the drop has checked it.
+    const std::string cleanup_pause_point = "file_cache_pause_cleanup_of_emptied_key";
+    FailPointInjection::enableFailPoint(cleanup_pause_point);
+    SCOPE_EXIT({ FailPointInjection::disableFailPoint(cleanup_pause_point); });
+
+    PausedCacheDrop drop(cache, "file_cache_pause_key_removal_after_deleting_directory");
+    ASSERT_NO_FATAL_FAILURE(downloadToNewKeyDirectory(cache, key, 10, file_size));
+    cache.removeFileSegment(key, 0, user.user_id);
+    drop.finish();
+
+    /// The drop must leave the key to the cleanup thread, or nobody would remove the new directory.
+    FailPointInjection::disableFailPoint(cleanup_pause_point);
+    Stopwatch watch;
+    while (fs::exists(getKeyDirectory(key)))
+    {
+        ASSERT_LT(watch.elapsedSeconds(), 60) << "The key directory was not removed";
+        sleepForMilliseconds(10);
+    }
+}
+
+TEST_F(FileCacheTest, WalkAndSyncManyFileSegments)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto cache = DB::FileCache("walk_many_file_segments", getSettingsForManyFileSegments());
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key = DB::FileCacheKey::fromPath("walk_many_file_segments");
+    const auto other_key = DB::FileCacheKey::fromPath("walk_many_file_segments_other");
+    download(cache.getOrSet(key, 0, MANY_FILE_SEGMENTS, MANY_FILE_SEGMENTS, {}, 0, user));
+    download(cache.getOrSet(other_key, 0, 1, 1, {}, 0, user));
+
+    std::set<std::pair<FileCacheKey, size_t>> visited;
+    cache.iterate([&](const FileSegmentInfo & info) { ASSERT_TRUE(visited.emplace(info.key, info.offset).second); }, user.user_id);
+    ASSERT_EQ(visited.size(), MANY_FILE_SEGMENTS + 1);
+
+    const size_t offset_without_file = 5;
+    const size_t offset_with_wrong_size = MANY_FILE_SEGMENTS - 5;
+    fs::remove(cache.getFileSegmentPath(key, offset_without_file, FileSegmentKind::Regular, user, /* size */1));
+    fs::resize_file(cache.getFileSegmentPath(key, offset_with_wrong_size, FileSegmentKind::Regular, user, /* size */1), 3);
+
+    /// A broken file segment in use is left until it is released.
+    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
+    assertEqual(cache.sync(), { Range(offset_with_wrong_size, offset_with_wrong_size) });
+    held = nullptr;
+    assertEqual(cache.sync(), { Range(offset_without_file, offset_without_file) });
+    ASSERT_EQ(cache.getFileSegmentsNum(), MANY_FILE_SEGMENTS - 1);
+    ASSERT_TRUE(cache.sync().empty());
+}
