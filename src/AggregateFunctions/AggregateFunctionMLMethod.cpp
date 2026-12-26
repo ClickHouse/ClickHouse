@@ -743,6 +743,28 @@ void Adam::addToBatch(
     gradient_computer.compute(batch_gradient, weights, bias, l2_reg_coef, target, columns, row_num);
 }
 
+namespace
+{
+
+/// One value per feature: on the stack for up to 64 features, otherwise in a vector.
+class RowValues
+{
+public:
+    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        : heap_values(size > stack_size ? size : 0)
+    {
+    }
+
+    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
+
+private:
+    static constexpr size_t stack_size = 64;
+    std::array<Float64, stack_size> stack_values;
+    VectorWithMemoryTracking<Float64> heap_values;
+};
+
+}
+
 void Nesterov::read(ReadBuffer & buf, UInt64 expected_size)
 {
     readVectorLittleEndian(accumulated_gradient, buf, expected_size);
@@ -800,7 +822,8 @@ void Nesterov::addToBatch(
         accumulated_gradient.resize(batch_gradient.size(), Float64{0.0});
     }
 
-    VectorWithMemoryTracking<Float64> shifted_weights(weights.size());
+    RowValues row_values(weights.size());
+    const std::span<Float64> shifted_weights(row_values.data(), weights.size());
     for (size_t i = 0; i != shifted_weights.size(); ++i)
     {
         shifted_weights[i] = weights[i] + accumulated_gradient[i] * alpha;
@@ -878,28 +901,6 @@ void IWeightsUpdater::addToBatch(
 
 /// Gradient computers
 
-namespace
-{
-
-/// The feature values of one row: on the stack for up to 64 features, otherwise in a vector.
-class RowValues
-{
-public:
-    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-        : heap_values(size > stack_size ? size : 0)
-    {
-    }
-
-    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
-
-private:
-    static constexpr size_t stack_size = 64;
-    std::array<Float64, stack_size> stack_values;
-    VectorWithMemoryTracking<Float64> heap_values;
-};
-
-}
-
 void LogisticRegression::predict(
     ColumnVector<Float64>::Container & container,
     const ColumnsWithTypeAndName & arguments,
@@ -938,7 +939,7 @@ void LogisticRegression::predict(
 
 void LogisticRegression::compute(
     VectorWithMemoryTracking<Float64> & batch_gradient,
-    const VectorWithMemoryTracking<Float64> & weights,
+    std::span<const Float64> weights,
     Float64 bias,
     Float64 l2_reg_coef,
     Float64 target,
@@ -1014,7 +1015,7 @@ void LinearRegression::predict(
 
 void LinearRegression::compute(
     VectorWithMemoryTracking<Float64> & batch_gradient,
-    const VectorWithMemoryTracking<Float64> & weights,
+    std::span<const Float64> weights,
     Float64 bias,
     Float64 l2_reg_coef,
     Float64 target,
