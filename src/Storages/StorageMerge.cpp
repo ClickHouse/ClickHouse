@@ -614,6 +614,46 @@ void restrictPrewhereColumnsToChild(
         std::erase_if(supported_columns, [&](const auto & name) { return !nested_supported_columns->contains(name); });
 }
 
+/// The row policy of the `Merge` table itself reaches the read of a child as `row_level_filter`, built against the
+/// column types of the `Merge` table, and it is executed on the columns of the child before they are converted to
+/// those types. The planner decided to push it down with the metadata that the child had at the time, but a data
+/// lake child can be read with another table state, e.g. after an external writer widened a column, and then the
+/// filter would run on columns of another type and fail with `Unexpected return type from ...`. Cast the columns of
+/// the child to the types of the `Merge` table inside the filter, as the conversion after the read does, and keep
+/// passing the columns of the child through unchanged.
+void castRowLevelFilterInputsToChildTypes(FilterDAGInfo & row_level_filter, const StorageSnapshotPtr & child_snapshot, const ContextPtr & context)
+{
+    ColumnsWithTypeAndName source;
+    ColumnsWithTypeAndName result;
+    NameSet cast_names;
+    for (const auto * input : row_level_filter.actions.getInputs())
+    {
+        result.emplace_back(nullptr, input->result_type, input->result_name);
+        auto child_column = child_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), input->result_name);
+        if (child_column && !child_column->type->equals(*input->result_type) && cast_names.insert(input->result_name).second)
+            source.emplace_back(nullptr, child_column->type, input->result_name);
+        else
+            source.emplace_back(nullptr, input->result_type, input->result_name);
+    }
+
+    if (cast_names.empty())
+        return;
+
+    auto converting_dag = ActionsDAG::makeConvertingActions(source, result, ActionsDAG::MatchColumnsMode::Name, context);
+    auto dag = ActionsDAG::merge(std::move(converting_dag), std::move(row_level_filter.actions));
+
+    /// The filter passes its inputs through, and they are the converted columns now: the read keeps the child's types.
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> child_inputs;
+    for (const auto * input : dag.getInputs())
+        if (cast_names.contains(input->result_name))
+            child_inputs.emplace(input->result_name, input);
+    for (auto & output : dag.getOutputs())
+        if (auto it = child_inputs.find(output->result_name); it != child_inputs.end())
+            output = it->second;
+
+    row_level_filter.actions = std::move(dag);
+}
+
 }
 
 /// With `query_context`, a child is checked with the metadata that this query reads it with if `Merge` already keeps
@@ -2012,6 +2052,10 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     nested_storage_snapshot->metadata,
                     merge_storage_snapshot->metadata->getColumns(),
                     modified_context);
+
+            /// The same holds for the row policy of the `Merge` table pushed down to the read as `row_level_filter`.
+            if (modified_query_info.row_level_filter)
+                castRowLevelFilterInputsToChildTypes(*modified_query_info.row_level_filter, nested_storage_snapshot, modified_context);
 
             auto child = createPlanForTable(
                 nested_storage_snapshot,
