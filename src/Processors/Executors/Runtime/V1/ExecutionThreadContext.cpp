@@ -193,6 +193,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         span = std::make_unique<OpenTelemetry::SpanHolder>(processor->getUniqID());
         span->addAttribute("thread_number", thread_number);
+        span->addAttribute("processor_id", processor->processor_index);
     }
 
     std::optional<Stopwatch> execution_time_watch;
