@@ -56,7 +56,7 @@ private:
 class FunctionBaseLocalTime final : public IFunctionBase
 {
 public:
-    explicit FunctionBaseLocalTime(Int32 time_) : time_value(time_), return_type(make_intrusive<DataTypeTime>()) {}
+    explicit FunctionBaseLocalTime(Int32 time_) : time_value(time_), return_type(std::make_shared<DataTypeTime>()) {}
 
     String getName() const override { return "localtime"; }
 
@@ -100,7 +100,7 @@ public:
 
     static FunctionOverloadResolverPtr create(ContextPtr) { return std::make_unique<LocalTimeOverloadResolver>(); }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeTime>(); }
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return std::make_shared<DataTypeTime>(); }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName &, const DataTypePtr &) const override
     {

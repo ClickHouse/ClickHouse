@@ -33,7 +33,7 @@ LazyReadReplacingFinalStep::LazyReadReplacingFinalStep(
     ContextPtr query_context_,
     LazyFinalSharedStatePtr shared_state_,
     LazyFinalKeyAnalysisStep * analysis_step_)
-    : ISourceStep(std::make_shared<const Block>(Block({ColumnWithTypeAndName{make_intrusive<DataTypeUInt64>(), "__global_row_index"}})))
+    : ISourceStep(std::make_shared<const Block>(Block({ColumnWithTypeAndName{std::make_shared<DataTypeUInt64>(), "__global_row_index"}})))
     , metadata_snapshot(std::move(metadata_snapshot_))
     , data(data_)
     , query_context(std::move(query_context_))

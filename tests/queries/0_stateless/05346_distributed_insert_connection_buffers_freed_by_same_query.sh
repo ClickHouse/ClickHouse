@@ -15,8 +15,6 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE dist AS local ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), local, x);
 "
 
-dropped_before=$($CLICKHOUSE_CLIENT -q "SELECT sum(value) FROM system.events WHERE event = 'CannotWriteToWriteBufferDiscard'")
-
 for i in $(seq 1 8); do
     $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_TEST_UNIQUE_NAME}_${i}" -q "
         INSERT INTO dist SELECT number, repeat('x', 1000) FROM numbers(10000)
@@ -27,16 +25,13 @@ done
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS trace_log"
 
-dropped_after=$($CLICKHOUSE_CLIENT -q "SELECT sum(value) FROM system.events WHERE event = 'CannotWriteToWriteBufferDiscard'")
-
 # Frees, in each INSERT, of memory that the INSERT did not allocate itself. Only samples charged to the query count:
 # a sample taken under a memory tracker blocker, such as a shared system log queue regrowing, is not charged to it.
-# A sample is dropped when the trace pipe is full (`CannotWriteToWriteBufferDiscard`), so the check is skipped for a run in which any sample was dropped.
 $CLICKHOUSE_CLIENT -q "
-    SELECT uniqExact(query_id), if(${dropped_after} = ${dropped_before}, countIf(first_size < 0), 0)
+    SELECT uniqExact(query_id), countIf(first_size < 0)
     FROM
     (
-        SELECT query_id, argMin(size, (timestamp_ns, size < 0)) AS first_size
+        SELECT query_id, argMin(size, event_time_microseconds) AS first_size
         FROM system.trace_log
         WHERE event_date >= yesterday() AND trace_type = 'MemorySample' AND memory_blocked_context = 'Max'
             AND query_id LIKE '${CLICKHOUSE_TEST_UNIQUE_NAME}\\_%'

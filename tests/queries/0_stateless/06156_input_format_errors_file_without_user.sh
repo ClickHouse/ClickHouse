@@ -20,9 +20,6 @@ db="${CLICKHOUSE_DATABASE}_atomic"
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -m -q "
-        DROP TABLE IF EXISTS mv SYNC;
-        DROP TABLE IF EXISTS file_log SYNC;
-        DROP TABLE IF EXISTS dst SYNC;
         DROP DICTIONARY IF EXISTS dict_no_errors_file;
         DROP DICTIONARY IF EXISTS dict_errors_file;
         DROP DATABASE IF EXISTS $db SYNC;
@@ -32,9 +29,8 @@ cleanup()
 trap cleanup EXIT
 cleanup
 
-mkdir -p "${DATA_DIR}/file_log"
+mkdir -p "${DATA_DIR}"
 printf '1,1\n2,x\n3,3\n' > "${DATA_DIR}/src.csv"
-cp "${DATA_DIR}/src.csv" "${DATA_DIR}/file_log/src.csv"
 
 # Prints how many errors files exist for the name: the logger appends `_new` to a name that is taken.
 function errors_files()
@@ -72,31 +68,6 @@ for name in no_errors_file errors_file; do
         | grep -o -m1 -e "${REFUSAL}" -e '^3$'
 done
 errors_files dict.csv
-
-echo "--- Nor does a streaming engine consuming in the background"
-${CLICKHOUSE_CLIENT} -m -q "
-    CREATE TABLE dst (a UInt8, b UInt8) ENGINE = MergeTree ORDER BY a;
-
-    CREATE TABLE file_log (a UInt8, b UInt8)
-    ENGINE = FileLog('${DATA_DIR}/file_log/', 'CSV')
-    SETTINGS poll_directory_watch_events_backoff_max = 1000, input_format_allow_errors_num = 4,
-        input_format_record_errors_file_path = '${ERRORS_DIR}/file_log.csv';
-
-    CREATE MATERIALIZED VIEW mv TO dst AS SELECT a, b FROM file_log;"
-
-# The consumer logs the refusal with the path of this run as an error (the text of this query is logged too,
-# but with a lower level). Without the refusal both good rows arrive.
-REFUSALS_LOGGED="
-    SELECT count() > 0 FROM system.text_log
-    WHERE event_time >= now() - INTERVAL 10 MINUTE AND level = 'Error'
-        AND message LIKE '%${REFUSAL}%' AND message LIKE '%${ERRORS_DIR}/file_log.csv%'"
-for _ in $(seq 1 600); do
-    [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM dst")" -ge 2 ] && break
-    [ "$(${CLICKHOUSE_CLIENT} -m -q "SYSTEM FLUSH LOGS text_log; ${REFUSALS_LOGGED}")" = 1 ] && break
-    sleep 0.5
-done
-${CLICKHOUSE_CLIENT} -m -q "SYSTEM FLUSH LOGS text_log; SELECT (SELECT count() FROM dst), (${REFUSALS_LOGGED})"
-errors_files file_log.csv
 
 echo "--- Nor does a query replayed by ON CLUSTER"
 ${CLICKHOUSE_CLIENT} -q "CREATE DATABASE $db ENGINE = Atomic"

@@ -1,6 +1,7 @@
 ---
 description: 'System table containing information about all masking policies in the system.'
 keywords: ['system table', 'masking_policies']
+slug: /operations/system-tables/masking_policies
 title: 'system.masking_policies'
 doc_type: 'reference'
 ---
@@ -10,7 +11,7 @@ doc_type: 'reference'
 
 Contains information about all masking policies defined in the system.
 
-Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing an exception.
+Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing.
 
 ## Columns {#columns}
 

@@ -38,7 +38,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(
@@ -49,7 +49,7 @@ public:
         ColumnPtr month_column = DataTypeString().createColumnConst(arguments[0].column->size(), month_str);
         ColumnsWithTypeAndName temporary_columns
         {
-            ColumnWithTypeAndName(month_column, make_intrusive<DataTypeString>(), ""),
+            ColumnWithTypeAndName(month_column, std::make_shared<DataTypeString>(), ""),
             arguments[0]
         };
 

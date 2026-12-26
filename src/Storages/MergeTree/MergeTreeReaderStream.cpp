@@ -1,12 +1,11 @@
-#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Compression/CachedCompressedReadBuffer.h>
-#include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadPipeline.h>
 
 #include <base/getThreadId.h>
 #include <base/range.h>
+#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <algorithm>
 #include <utility>
@@ -44,8 +43,7 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     size_t file_size_,
     MergeTreeMarksLoaderPtr marks_loader_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-    clockid_t clock_type_,
-    std::optional<FileView> file_view_)
+    clockid_t clock_type_)
     : profile_callback(profile_callback_)
     , clock_type(clock_type_)
     , all_mark_ranges(all_mark_ranges_)
@@ -56,7 +54,6 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     , settings(settings_)
     , marks_count(marks_count_)
     , file_size(file_size_)
-    , file_view(std::move(file_view_))
     , marks_loader(std::move(marks_loader_))
 {
 }
@@ -88,51 +85,30 @@ void MergeTreeReaderStream::init()
     if (settings.adjust_read_buffer_size && max_mark_range_bytes != 0)
         read_settings = read_settings.adjustBufferSize(max_mark_range_bytes);
 
-    /// A view never reads past its end, so no buffer of it is larger, also not the floor of a read through the filesystem
-    /// cache: the pipeline caps the buffers by the size of the shared file, which does not bound the view.
-    if (file_view)
-    {
-        read_settings = read_settings.adjustBufferSize(file_view->end - file_view->begin);
-        read_settings.remote_fs_settings.large_buffer_size
-            = std::min(std::max<size_t>(1, file_view->end - file_view->begin), read_settings.remote_fs_settings.large_buffer_size);
-    }
-
     //// Empty buffer does not makes progress.
     if (!read_settings.local_fs_settings.buffer_size || !read_settings.remote_fs_settings.buffer_size)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read to empty buffer.");
 
-    /// A view stream reads the slice [begin, end) of the shared file; its buffer and its cache key name it by that slice.
-    const String data_file_name = path_prefix + data_file_extension;
-    const String view_file_name = file_view ? data_file_name + "#" + std::to_string(file_view->begin) : data_file_name;
-
-    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front lets
-    /// a pipeline stage that reads before the bound is set, such as the encryption header, already use it. A view bounds
-    /// its reads to its slice itself, so the pipeline only bounds the header read.
-    const size_t right_offset = file_view ? 0 : getRightOffset(getLastMark(all_mark_ranges));
-    auto set_initial_bounds = [this, right_offset](ReadPipeline & pipeline)
-    {
-        if (file_view)
-            pipeline.boundEncryptionHeaderRead();
-        else if (right_offset)
-            pipeline.setInitialReadUntilPosition(right_offset);
-    };
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front
+    /// lets a pipeline stage that reads before the bound is set, such as the encryption header, already use it.
+    const size_t right_offset = getRightOffset(getLastMark(all_mark_ranges));
 
     auto build_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         ReadPipeline pipeline;
         data_part_storage->prepareRead(
-            data_file_name,
+            path_prefix + data_file_extension,
             read_settings,
             estimated_sum_mark_range_bytes,
             pipeline);
-        set_initial_bounds(pipeline);
+        if (right_offset)
+            pipeline.setInitialReadUntilPosition(right_offset);
 
-        auto buffer = pipeline.build();
-        if (file_view)
-            return std::make_unique<ReadBufferFromFileView>(
-                std::move(buffer), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
-        return buffer;
+        return pipeline.build();
     };
+
+    /// The same for every part of the table, so that the read streams of a column share decoder statistics.
+    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / (path_prefix + data_file_extension)).string()) | 1;
 
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
@@ -149,24 +125,21 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
-            [this, estimated_sum_mark_range_bytes, read_settings, data_file_name, view_file_name, set_initial_bounds]()
+            std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
+            [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
                 auto local_component_guard = Coordination::setCurrentComponent("MergeTreeReaderStream::create_buffer");
                 ReadPipeline pipeline;
                 data_part_storage->prepareRead(
-                    data_file_name,
+                    path_prefix + data_file_extension,
                     read_settings,
                     estimated_sum_mark_range_bytes,
                     pipeline);
-                set_initial_bounds(pipeline);
+                if (right_offset)
+                    pipeline.setInitialReadUntilPosition(right_offset);
 
-                auto inner = pipeline.build();
-                if (file_view)
-                    return std::make_unique<ReadBufferFromFileView>(
-                        std::move(inner), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
-                return inner;
+                return pipeline.build();
             },
             uncompressed_cache,
             /* allow_different_codecs */ true);
@@ -176,6 +149,7 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
+        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -191,6 +165,7 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
+        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -236,25 +211,11 @@ void MergeTreeReaderStream::announceReadRequestMap()
 
 void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_position)
 {
-    if (!initialized)
-    {
-        deferred_seek.emplace(row_index, column_position);
-        return;
-    }
+    init();
 
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
     {
-        seekToMark(MarkInCompressedFile{0, 0});
-        return;
-    }
-
-    /// The prefixes read a metadata stream whole from its start, so its marks are not loaded and it is only ever
-    /// positioned at the start.
-    if (settings.is_metadata_file)
-    {
-        if (row_index != 0)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Metadata stream {} is positioned at mark {}, not at its start", path_prefix, row_index);
         seekToMark(MarkInCompressedFile{0, 0});
         return;
     }
@@ -283,7 +244,6 @@ void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_
 void MergeTreeReaderStream::seekToMark(const MarkInCompressedFile & mark)
 {
     init();
-    deferred_seek.reset();
 
     if (compressed_data_buffer)
     {
@@ -301,36 +261,19 @@ void MergeTreeReaderStream::seekToMark(const MarkInCompressedFile & mark)
 namespace
 {
 
-/// Equal mark positions form contiguous runs. Bound the run locally before binary search,
-/// avoiding distant compressed mark blocks when only a few neighboring marks are equal.
-template <typename GetPosition>
-size_t findNextDifferentPosition(size_t from, size_t marks_count, GetPosition get_position)
-{
-    const auto position = get_position(from);
-    auto same_position = [&](size_t index) { return get_position(index) == position; };
-    size_t begin = from + 1;
-    size_t end = marks_count;
-    size_t step = 1;
-    while (step < end - begin)
-    {
-        size_t probe = begin + step - 1;
-        if (!same_position(probe))
-        {
-            end = probe;
-            break;
-        }
-        begin = probe + 1;
-        step += std::min(step, end - begin);
-    }
-
-    auto indices = collections::range(begin, end);
-    auto it = std::partition_point(indices.begin(), indices.end(), same_position);
-    return begin + std::distance(indices.begin(), it);
-}
-
+/// Index of the first mark after `from` that points to a different position, or `marks_count` if
+/// there is none. Marks are non-decreasing positions in the file, so equal marks form contiguous
+/// runs and binary search is valid.
 size_t findNextDifferentMark(const MergeTreeMarksGetter & marks, size_t from, size_t marks_count)
 {
-    return findNextDifferentPosition(from, marks_count, [&](size_t index) { return marks.getMark(index, 0); });
+    auto indices = collections::range(from, marks_count);
+    auto less_mark = [&](size_t lhs, size_t rhs)
+    {
+        return marks.getMark(lhs, 0).asTuple() < marks.getMark(rhs, 0).asTuple();
+    };
+
+    auto it = std::upper_bound(indices.begin(), indices.end(), from, std::move(less_mark));
+    return it == indices.end() ? marks_count : *it;
 }
 
 }
@@ -399,46 +342,10 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
     }
 }
 
-void MergeTreeReaderStream::initAndSeek()
-{
-    init();
-    if (deferred_seek)
-    {
-        auto [row_index, column_position] = *deferred_seek;
-        deferred_seek.reset();
-        seekToMarkAndColumn(row_index, column_position);
-    }
-}
-
 ReadBuffer * MergeTreeReaderStream::getDataBuffer()
 {
-    initAndSeek();
+    init();
     return data_buffer;
-}
-
-MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t column_position)
-{
-    /// All marks of an empty file point to its beginning, so don't load them.
-    if (file_size == 0)
-        return MarkInCompressedFile{0, 0};
-
-    loadMarks();
-    return marks_getter->getMark(row_index, column_position);
-}
-
-std::optional<CompressedReadBufferBase::CompressedBlock> MergeTreeReaderStream::readCompressedBlock()
-{
-    /// A seek to a mark before the first read is deferred, and the first block is the one at the mark.
-    initAndSeek();
-
-    /// The cached buffer gives decompressed blocks of the cache, and has no compressed block to give.
-    if (!compressed_data_buffer || uncompressed_cache)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Compressed blocks are read from stream {} that is not compressed or is read through the uncompressed cache",
-            path_prefix);
-
-    return compressed_data_buffer->readCompressedBlock();
 }
 
 ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
@@ -621,20 +528,6 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     if (file_size == 0)
         return 0;
 
-    /// Special case for streams with dynamic/object structure.
-    /// It consists of 2 parts of data - during the serialization the first part is written before the data and second - after the data.
-    /// But during deserialization we read both parts before the data, so we can't use the marks and need to always return the
-    /// whole file size.
-    if (settings.is_metadata_file)
-        return file_size;
-
-    /// Special case for a stream that holds a single value for the whole part (the product quantization codebook).
-    /// The value is written after the data of all granules, so every granule's mark points at its start and no mark
-    /// delimits its end. In particular, when the value spans several compressed blocks, the final mark points into
-    /// the middle of it, and bounding the read by that mark truncates the value (`CANNOT_READ_ALL_DATA`).
-    if (settings.is_single_value_per_part)
-        return file_size;
-
     chassert(right_mark <= marks_count);
     loadMarks();
 
@@ -677,6 +570,20 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
         right_mark = next_different_mark;
     }
 
+    /// Special case for streams with dynamic/object structure.
+    /// It consists of 2 parts of data - during the serialization the first part is written before the data and second - after the data.
+    /// But during deserialization we read both parts before the data, so we can't use the marks and need to always return the
+    /// whole file size.
+    if (settings.is_metadata_file)
+        return file_size;
+
+    /// Special case for a stream that holds a single value for the whole part (the product quantization codebook).
+    /// The value is written after the data of all granules, so every granule's mark points at its start and no mark
+    /// delimits its end. In particular, when the value spans several compressed blocks, the final mark points into
+    /// the middle of it, and bounding the read by that mark truncates the value (`CANNOT_READ_ALL_DATA`).
+    if (settings.is_single_value_per_part)
+        return file_size;
+
     /// This is a good scenario. The compressed block is finished within the right mark,
     /// and previous mark was different.
     if (marks_getter->getMark(right_mark, 0).offset_in_decompressed_block == 0
@@ -696,10 +603,15 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     /// it has some data from mark 6 and we have to read
     /// compressed block  [84995; 126531 in a whole.
 
-    size_t next_different_mark = findNextDifferentPosition(right_mark, marks_count,
-        [&](size_t index) { return marks_getter->getMark(index, 0).offset_in_compressed_file; });
-    if (next_different_mark != marks_count)
-        return marks_getter->getMark(next_different_mark, 0).offset_in_compressed_file;
+    auto indices = collections::range(right_mark, marks_count);
+    auto next_different_compressed_offset = [&](auto lhs, auto rhs)
+    {
+        return marks_getter->getMark(lhs, 0).offset_in_compressed_file < marks_getter->getMark(rhs, 0).offset_in_compressed_file;
+    };
+
+    auto it = std::upper_bound(indices.begin(), indices.end(), right_mark, std::move(next_different_compressed_offset));
+    if (it != indices.end())
+        return marks_getter->getMark(*it, 0).offset_in_compressed_file;
 
     return file_size;
 }
@@ -725,10 +637,6 @@ std::pair<size_t, size_t> MergeTreeReaderStreamSingleColumn::estimateMarkRangeBy
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
         return {0, 0};
-
-    /// The prefixes read a metadata stream whole, once.
-    if (settings.is_metadata_file)
-        return {file_size, file_size};
 
     loadMarks();
 
@@ -773,14 +681,6 @@ std::pair<size_t, size_t> MergeTreeReaderStreamSingleColumnWholePart::estimateMa
 
 void MergeTreeReaderStreamSingleColumnWholePart::seekToMark(size_t row_index)
 {
-    /// A stream read through a view is also positioned at the granules that marks inside its data refer to, so it
-    /// loads its marks for that.
-    if (file_view)
-    {
-        seekToMarkAndColumn(row_index, 0);
-        return;
-    }
-
     /// The only mark of the whole part is the start of the file.
     if (row_index != 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeReaderStreamSingleColumnWholePart cannot seek to mark {}", row_index);
@@ -951,98 +851,15 @@ size_t MergeTreeReaderStreamAllOfMultipleColumns::getRightOffset(size_t right_ma
 
 std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMarkRangeBytes(const MarkRanges & mark_ranges)
 {
-    if (marks_count == 0)
-        return {0, 0};
-
-    loadMarks();
-    const size_t num_columns = marks_getter->getNumColumns();
-    if (num_columns == 1)
-        return estimateMarkRangeBytesOneColumn(mark_ranges, 0);
-
-    /// The stream reads all columns, and all columns of a stripe lie together in the file, from the mark of the first
-    /// column to the start of the next stripe. So walk whole stripes instead of estimating every column separately for
-    /// every mark: that costs the number of stripes times the number of columns, not the number of marks times the number
-    /// of columns with a search of the stripe end for each, which is slow for a part with a `JSON` column with many paths
-    /// and substream marks (thousands of columns).
-    ///
-    /// The sum is the size of the whole stripes. The maximum sizes the read buffer, and the reader seeks to every column
-    /// it reads, skipping the others, so it is the largest span of a single column, not the whole stripe: otherwise
-    /// reading one of many separately compressed columns would read the whole stripe. The span is the same as in
-    /// `estimateMarkRangeBytesOneColumn`, which estimated every column before: from the mark of the column to its end in
-    /// the stripe, or to its end in the next stripe if its mark there is in the middle of a compressed block (see
-    /// `getRightOffsetOneColumn`). The latter is not a tight bound, but a smaller buffer makes reading several columns of
-    /// a stripe slower: the reader refills the buffer more often and reads the skipped columns between them again.
-    const size_t last_column = num_columns - 1;
     size_t max_range_bytes = 0;
     size_t sum_range_bytes = 0;
 
-    /// The first mark after the stripe of `mark` is the first one whose first column starts after the last column of
-    /// `mark`, see `getStartOfNextStripeMark`.
-    auto find_next_stripe = [&](size_t mark)
+    for (size_t i = 0; i < marks_loader->getNumColumns(); ++i)
     {
-        const auto last_column_mark = marks_getter->getMark(mark, last_column);
-        size_t next_stripe = mark + 1;
-        while (next_stripe < marks_count && marks_getter->getMark(next_stripe, 0) <= last_column_mark)
-            ++next_stripe;
-        return next_stripe;
-    };
+        auto [current_max, current_sum] = estimateMarkRangeBytesOneColumn(mark_ranges, i);
 
-    auto get_stripe_offset = [&](size_t stripe_mark) -> size_t
-    {
-        return stripe_mark == marks_count ? file_size : marks_getter->getMark(stripe_mark, 0).offset_in_compressed_file;
-    };
-
-    for (const auto & mark_range : mark_ranges)
-    {
-        size_t mark = mark_range.begin;
-        size_t next_stripe = mark < mark_range.end ? find_next_stripe(mark) : 0;
-
-        while (mark < mark_range.end)
-        {
-            const size_t begin_offset = marks_getter->getMark(mark, 0).offset_in_compressed_file;
-            const size_t end_offset = get_stripe_offset(next_stripe);
-            sum_range_bytes += end_offset - begin_offset;
-
-            /// The stripe after the next one, needed only when a column continues to the next stripe.
-            std::optional<size_t> stripe_after_next;
-            const bool range_continues_to_next_stripe = next_stripe < marks_count && next_stripe <= mark_range.end;
-
-            /// A column of the stripe ends where the next column starts, the last one ends at the start of the next stripe.
-            /// If `mark` is in the middle of the stripe, the next column starts before its mark at `mark`, so this is an
-            /// upper bound of the span.
-            size_t column_begin = begin_offset;
-            for (size_t column = 0; column < num_columns; ++column)
-            {
-                const size_t next_column_offset = column == last_column
-                    ? end_offset
-                    : marks_getter->getMark(mark, column + 1).offset_in_compressed_file;
-
-                size_t column_end = next_column_offset;
-                if (range_continues_to_next_stripe
-                    && marks_getter->getMark(next_stripe, column).offset_in_decompressed_block != 0)
-                {
-                    if (column == last_column)
-                    {
-                        if (!stripe_after_next)
-                            stripe_after_next = find_next_stripe(next_stripe);
-                        column_end = get_stripe_offset(*stripe_after_next);
-                    }
-                    else
-                    {
-                        column_end = marks_getter->getMark(next_stripe, column + 1).offset_in_compressed_file;
-                    }
-                }
-
-                if (column_end > column_begin)
-                    max_range_bytes = std::max(max_range_bytes, column_end - column_begin);
-
-                column_begin = std::max(column_begin, next_column_offset);
-            }
-
-            mark = next_stripe;
-            if (mark < mark_range.end)
-                next_stripe = stripe_after_next ? *stripe_after_next : find_next_stripe(mark);
-        }
+        max_range_bytes = std::max(max_range_bytes, current_max);
+        sum_range_bytes += current_sum;
     }
 
     return {max_range_bytes, sum_range_bytes};

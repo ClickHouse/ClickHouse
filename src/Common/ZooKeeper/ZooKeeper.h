@@ -304,15 +304,6 @@ public:
     /// Does nothing if the node already exists.
     void createIfNotExists(const std::string & path, const std::string & data);
 
-    /// Increments the number in the node by `delta` and returns the new value. If the node does not exist, creates it with the value `delta`.
-    /// See `Coordination::IncrementRequest`: to use the new value in the same transaction, add `makeIncrementRequest` to a multi request.
-    /// Throws if Keeper does not support the `Increment` request: check `KeeperFeatureFlag::INCREMENT` before.
-    Int64 increment(const std::string & path, Int64 delta = 1);
-
-    /// The same, but returns the error of Keeper instead of throwing it, as `tryMultiNoThrow` does.
-    /// For example, `ZBADARGUMENTS` if the node has something else than a number, or if the new value does not fit into `Int64`.
-    Coordination::Error tryIncrement(const std::string & path, Int64 delta, Int64 & value);
-
     /// Creates all non-existent ancestors of the given path with empty contents.
     /// Does not create the node itself.
     void createAncestors(const std::string & path);
@@ -527,12 +518,7 @@ public:
     /// and will fall back to recursive removal if it gets ZNOTEMPTY for some child.
     /// Returns true if no kind of fallback happened.
     /// Node defined as RemoveException will not be deleted.
-    /// throw_if_cancelled is called before each batch of removals and stops them by throwing.
-    bool tryRemoveChildrenRecursive(
-        const std::string & path,
-        bool probably_flat = false,
-        RemoveException keep_child = RemoveException{},
-        const std::function<void()> & throw_if_cancelled = {});
+    bool tryRemoveChildrenRecursive(const std::string & path, bool probably_flat = false, RemoveException keep_child= RemoveException{});
 
     /// Remove all children nodes (non recursive).
     void removeChildren(const std::string & path);

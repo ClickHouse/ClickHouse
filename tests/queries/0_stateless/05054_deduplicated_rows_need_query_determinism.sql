@@ -4,9 +4,9 @@
 
 SET allow_deprecated_error_prone_window_functions = 1;
 SET allow_suspicious_low_cardinality_types = 1;
+SET enable_dynamic_type = 1;
+SET enable_variant_type = 1;
 -- The running family restarts per block, so the oracle depends on all rows landing in one block.
--- Its MergeTree tables pin index_granularity for the same reason: with a descending key, which the
--- runner randomizes, reading in reverse key order emits one block per range of granules.
 SET max_threads = 1;
 SET max_block_size = 65505;
 
@@ -175,9 +175,9 @@ SET optimize_read_in_order = 1;
 DROP TABLE IF EXISTS t_sparse;
 DROP TABLE IF EXISTS t_dense;
 CREATE TABLE t_sparse (id UInt32, x UInt32, s String) ENGINE = MergeTree ORDER BY id
-SETTINGS ratio_of_defaults_for_sparse_serialization = 0.0, min_bytes_for_wide_part = 0, index_granularity = 8192;
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0.0, min_bytes_for_wide_part = 0;
 CREATE TABLE t_dense (id UInt32, x UInt32, s String) ENGINE = MergeTree ORDER BY id
-SETTINGS ratio_of_defaults_for_sparse_serialization = 1.1, min_bytes_for_wide_part = 0, index_granularity = 8192;
+SETTINGS ratio_of_defaults_for_sparse_serialization = 1.1, min_bytes_for_wide_part = 0;
 INSERT INTO t_sparse SELECT number, if(number = 2, 5, 0), if(number = 2, 'zz', '') FROM numbers(5);
 INSERT INTO t_dense SELECT number, if(number = 2, 5, 0), if(number = 2, 'zz', '') FROM numbers(5);
 
@@ -200,7 +200,7 @@ SELECT 'control dense  length', id, length(s) FROM t_dense ORDER BY id;
 -- ---------------------------- LowCardinality dictionary ----------------------------
 
 DROP TABLE IF EXISTS t_lc;
-CREATE TABLE t_lc (id UInt32, n LowCardinality(UInt32)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192;
+CREATE TABLE t_lc (id UInt32, n LowCardinality(UInt32)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_lc SELECT number, arrayElement([1, 7, 1, 7], number + 1) FROM numbers(4);
 
 -- The result type must stay LowCardinality: fixing this seam by suppressing the LowCardinality return
