@@ -10404,6 +10404,16 @@ std::optional<UUID> Context::getParentTable() const
     return parent_table_uuid;
 }
 
+void Context::setIncrementalRefreshView(UUID uuid)
+{
+    incremental_refresh_view_uuid = uuid;
+}
+
+UUID Context::getIncrementalRefreshView() const
+{
+    return incremental_refresh_view_uuid;
+}
+
 void Context::setDDLQueryCancellation(StopToken cancel)
 {
     chassert(!ddl_query_cancellation.stop_possible());

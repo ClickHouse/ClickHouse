@@ -1726,8 +1726,10 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 object_storage && object_storage->isTransactionalRefreshTarget())
             {
                 cursor_persisted_by_target = true;
-                stream_cursor = object_storage->loadRefreshCursor(refresh_context);
+                stream_cursor = object_storage->loadRefreshCursor(refresh_context, view_storage_id.uuid);
             }
+
+            refresh_context->setIncrementalRefreshView(view_storage_id.uuid);
 
             query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
             query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);

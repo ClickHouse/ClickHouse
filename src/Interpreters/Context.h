@@ -877,6 +877,7 @@ protected:
                                                     /// thousands of signatures.
                                                     /// And I hope it will be replaced with more common Transaction sometime.
     ResetOnCopy<std::optional<UUID>> parent_table_uuid; /// See comment on setParentTable().
+    UUID incremental_refresh_view_uuid = UUIDHelpers::Nil; /// See comment on setIncrementalRefreshView().
     ResetOnCopy<StopToken> ddl_query_cancellation; // See comment on setDDLQueryCancellation().
     ResetOnCopy<Coordination::Requests> ddl_additional_checks_on_enqueue; // See comment on setDDLAdditionalChecksOnEnqueue().
 
@@ -2425,6 +2426,10 @@ public:
     /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
+    /// The incremental refreshable materialized view (`APPEND INCREMENTAL`) whose refresh this query is.
+    /// A transactional target stores the refresh cursor under it. Nil for other queries.
+    void setIncrementalRefreshView(UUID uuid);
+    UUID getIncrementalRefreshView() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:
     ///  1. Call this.
     ///  2. Do a query that goes through DatabaseReplicated's DDL queue (e.g. CREATE TABLE).

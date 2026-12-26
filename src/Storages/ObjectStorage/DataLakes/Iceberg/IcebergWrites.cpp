@@ -710,9 +710,9 @@ void IcebergStorageSink::finalizeBuffers()
 
 void IcebergWriteSession::commit(const QuerySnapshotPtr & snapshot)
 {
-    std::optional<String> refresh_cursor;
+    std::optional<RefreshCursorUpdate> refresh_cursor;
     if (snapshot)
-        refresh_cursor = refreshCursorToStorage(getStreamCursor(*snapshot));
+        refresh_cursor = RefreshCursorUpdate{context->getIncrementalRefreshView(), refreshCursorToStorage(getStreamCursor(*snapshot))};
 
     std::vector<PartitionWriter *> writers;
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
@@ -742,7 +742,7 @@ void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, Ic
 }
 
 void IcebergWriteSession::commitWriters(
-    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<RefreshCursorUpdate> & refresh_cursor)
 {
     if (writers.empty())
         return;
@@ -1089,7 +1089,7 @@ bool mergeManifestsOnAppend(
 
 }
 
-bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<RefreshCursorUpdate> & refresh_cursor)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();

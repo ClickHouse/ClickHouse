@@ -1,0 +1,11 @@
+=== first view ===
+5	5	0
+=== second view starts from its own beginning ===
+15	15	10
+=== first view resumes after the second one committed ===
+19	19	10
+=== second view resumes after the first one committed ===
+20	20	11
+=== nothing new ===
+20	20	11
+20	20	11

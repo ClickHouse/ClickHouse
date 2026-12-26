@@ -51,8 +51,11 @@ else:
     payload = bytes([26]) + struct.pack('<Q', 1) + bytes([18]) + struct.pack('<Q', 2) + bytes([16]) + bytes(varuint) + path + bytes([2, 2])
 
 snapshot = next(s for s in metadata['snapshots'] if s['snapshot-id'] == metadata['current-snapshot-id'])
-assert 'clickhouse.refresh-cursor' in snapshot['summary']
-snapshot['summary']['clickhouse.refresh-cursor'] = base64.b64encode(payload).decode()
+# The view reads its own `clickhouse.refresh-cursor.<view uuid>`, so forge every cursor key.
+cursor_keys = [key for key in snapshot['summary'] if key == 'clickhouse.refresh-cursor' or key.startswith('clickhouse.refresh-cursor.')]
+assert cursor_keys
+for key in cursor_keys:
+    snapshot['summary'][key] = base64.b64encode(payload).decode()
 with open(os.path.join(metadata_dir, 'v%d.metadata.json' % (last + 1)), 'w') as f:
     json.dump(metadata, f)
 EOF
