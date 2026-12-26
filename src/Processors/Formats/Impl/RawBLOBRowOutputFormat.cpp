@@ -52,6 +52,7 @@ void registerOutputFormatRawBLOB(FormatFactory & factory)
 
     /// The output is a verbatim copy of the column bytes, which are not guaranteed to be valid UTF-8 text.
     factory.markOutputFormatMayProduceRawBytes("RawBLOB");
+    factory.markOutputFormatDoesNotSupportUTF8BOM("RawBLOB");
 }
 
 }

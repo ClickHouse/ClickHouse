@@ -1,0 +1,33 @@
+-- every output format, without the setting (*.0) and with it (*.1)
+more than 60 text formats are checked	1
+CSV	1
+JSON	1
+JSONEachRow	1
+TSVWithNames	1
+Values	1
+Vertical	1
+XML	1
+Native	0
+Null	0
+RawBLOB	0
+RowBinary	0
+-- parallel formatting
+equal
+efbbbf226e756d62657222
+1
+-- an empty result
+efbbbf
+efbbbf2278220a
+-- INTO OUTFILE with APPEND, and a compressed file
+efbbbf310a320a
+1	1
+efbbbf310a
+-- HTTP
+efbbbf310a
+-- HTTP, the progress is written before the prefix
+efbbbf7b2270726f677265737322
+1
+-- the input of an executable script
+610a
+-- COPY ... TO over the PostgreSQL protocol
+610a

@@ -1,0 +1,10 @@
+the functions return values without the mark
+formatRow	300A
+formatRow	310A
+formatRowNoNewline	30
+formatRowNoNewline	31
+groupFormat	300A310A
+two inserts into a file
+EFBBBF310A320A
+s3
+EFBBBF310A

@@ -1681,6 +1681,31 @@ Write statistics about read rows, bytes, time elapsed in suitable output formats
 
 Enabled by default
 )", 0) \
+    DECLARE(Bool, output_format_write_utf8_bom, false, R"(
+Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the output of a text format.
+
+Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
+
+The setting has no effect on:
+
+- Binary formats, `RawBLOB` and `Null`.
+- Data appended to a non-empty file.
+- The results of the functions `formatRow`, `formatRowNoNewline` and `groupFormat`.
+- Messages of `Kafka` and the other message queue engines.
+- Data sent to executable and WebAssembly functions, to HTTP dictionaries and to MySQL.
+- `COPY ... TO` over the PostgreSQL protocol.
+
+RFC 8259 does not allow the mark in JSON sent over a network, so some parsers reject such JSON.
+
+ClickHouse skips the mark when it reads most text formats. The exceptions are:
+
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled and the first column is a `String`.
+- `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
+- `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, false, "New setting to write the UTF-8 byte order mark at the start of the output of text formats."}) \
     DECLARE(Bool, output_format_pretty_row_numbers, true, R"(
 Add row numbers before each row for pretty output format
 )", 0, \
