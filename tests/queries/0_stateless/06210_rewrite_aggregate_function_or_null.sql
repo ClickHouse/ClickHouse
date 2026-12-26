@@ -105,7 +105,7 @@ SELECT countIf(explain LIKE '%ReadFromMergeTree (p)%') FROM (EXPLAIN SELECT g, s
 SELECT countIf(explain LIKE '%_minmax_count_projection%') FROM (EXPLAIN SELECT min(d), max(d), count() FROM t_or_null);
 
 CREATE TABLE t_or_null_normal (k UInt32, x UInt32, PROJECTION by_x (SELECT * ORDER BY x))
-ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_or_null_normal SELECT number, 10000 - number FROM numbers(10000);
 SELECT countIf(explain LIKE '%ReadFromMergeTree (by_x)%') FROM (EXPLAIN SELECT k FROM t_or_null_normal WHERE x = 5);
 SELECT k FROM t_or_null_normal WHERE x = 5;

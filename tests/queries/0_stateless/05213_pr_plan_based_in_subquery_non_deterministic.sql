@@ -12,7 +12,7 @@
 
 DROP TABLE IF EXISTS t_nondet_in;
 
-CREATE TABLE t_nondet_in (k Int64, v Int64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_nondet_in (k Int64, v Int64) ENGINE = MergeTree ORDER BY k SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_nondet_in SELECT number, number FROM numbers(100);
 
 SET enable_parallel_replicas = 1;

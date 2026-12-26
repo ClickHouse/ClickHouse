@@ -48,6 +48,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
 #include <Databases/IDatabase.h>
+#include <Poco/String.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -1124,6 +1125,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (args.storage_def->settings)
             metadata.setSettingsChanges(args.storage_def->settings->ptr());
 
+        /// Whether the table's own stored `SETTINGS` clause states this setting. The merged
+        /// `storage_settings` cannot answer that: it starts from the server-level defaults, and
+        /// `loadFromConfig` marks every `<merge_tree>` config override as `changed`, so an inherited
+        /// value is indistinguishable from one written in the table definition.
+        const auto is_stored_in_definition = [&](std::string_view name)
+        {
+            if (!args.storage_def->settings)
+                return false;
+            for (const auto & change : args.storage_def->settings->changes)
+                if (change.name == name)
+                    return true;
+            return false;
+        };
+
 #if CLICKHOUSE_CLOUD
         /// The settings overrides of this replica's group. The definition in the metadata is set above,
         /// so they change only the runtime `storage_settings`.
@@ -1153,16 +1168,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// documented to skip all sanity checks and is left alone.
         if (args.mode != LoadingStrictnessLevel::FORCE_RESTORE)
         {
-            const auto is_stored_in_definition = [&](std::string_view name)
-            {
-                if (!args.storage_def->settings)
-                    return false;
-                for (const auto & change : args.storage_def->settings->changes)
-                    if (change.name == name)
-                        return true;
-                return false;
-            };
-
             const auto validate_codec_setting = [&](std::string_view name, const String & codec)
             {
                 if (codec.empty())
@@ -1198,20 +1203,45 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 {
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
                     /// as regular indices. Skip one identical to the index generated below, keep any other one.
+                    /// Only the policy of the indexed column's own category proves that the index was
+                    /// implicit, and only when the table's stored `SETTINGS` clause enables it: an
+                    /// inherited value may differ from the one the table was created with, and a stored
+                    /// policy of another category (or a disabled one) says nothing about this index.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
                     bool is_legacy_implicit_index = false;
+                    /// The index is a `minmax` index over the column of the same name, whatever the spelling of its type
+                    /// (`minmax`, `MINMAX` or `minmax()`) and its granularity, as an explicit declaration may have them.
+                    /// The column need not have a type that gets an implicit index: an explicit index over a
+                    /// `Nullable` or `LowCardinality` column is kept on `ATTACH` as well, and the index validation
+                    /// below rejects a type a `minmax` index cannot have.
+                    bool has_minmax_definition = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
+                        const bool is_numeric = isNumber(col_type);
+                        const bool is_string = isString(col_type);
+                        const bool is_temporal = isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type);
+                        const auto & declaration = index->as<ASTIndexDeclaration &>();
+                        const auto index_type = declaration.getType();
+                        const auto index_expression = declaration.getExpression();
+                        has_minmax_definition = index_type && Poco::toLower(index_type->name) == "minmax"
+                            && (!index_type->arguments || index_type->arguments->children.empty())
+                            && index_expression && index_expression->as<ASTIdentifier>() && getIdentifierName(index_expression) == col_name;
+                        const auto stored_and_enabled = [&](std::string_view name, bool enabled)
+                        {
+                            return enabled && is_stored_in_definition(name);
+                        };
                         is_legacy_implicit_index
-                            = ((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
-                                || (metadata.add_minmax_index_for_string_columns && isString(col_type))
-                                || (metadata.add_minmax_index_for_temporal_columns && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type)))
-                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine();
+                            = index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine()
+                            && ((is_numeric && stored_and_enabled("add_minmax_index_for_numeric_columns", metadata.add_minmax_index_for_numeric_columns))
+                                || (is_string && stored_and_enabled("add_minmax_index_for_string_columns", metadata.add_minmax_index_for_string_columns))
+                                || (is_temporal && stored_and_enabled("add_minmax_index_for_temporal_columns", metadata.add_minmax_index_for_temporal_columns)));
                     }
 
-                    /// A backup made before 25.12 has the implicit indices too.
-                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !is_legacy_implicit_index))
+                    /// A backup made before 25.12 has the implicit indices too. A table whose stored definition does
+                    /// not prove the index implicit (its policy was inherited from the config defaults) keeps the
+                    /// index as an explicit one on `ATTACH`, and so does its backup: restore it the same way.
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !has_minmax_definition))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     if (is_legacy_implicit_index)
@@ -1250,12 +1280,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.query.columns_list && args.query.columns_list->projections)
         {
+            /// A fresh definition is checked against the settings constraints of the user who issues it, as the
+            /// table settings above are. This is the first pass that knows the policy the projection inherits from
+            /// the table, so the preliminary pass in `InterpreterCreateQuery` leaves that check to it.
+            /// The expressions are still analyzed with the global context, as on `ATTACH`: the persisted definition
+            /// does not record the session settings, so analyzing it with them could give the projection types
+            /// that a reload does not reproduce.
+            const ContextPtr constraints_context = is_fresh_definition ? ContextPtr(args.getLocalContext()) : ContextPtr(context);
             for (auto & projection_ast : args.query.columns_list->projections->children)
             {
                 try
                 {
                     auto projection = ProjectionDescription::getProjectionFromAST(
-                        projection_ast, columns, &metadata.partition_key, context, args.mode);
+                        projection_ast, columns, &metadata.partition_key, context, args.mode, &metadata,
+                        constraints_context);
                     metadata.projections.add(std::move(projection));
                 }
                 catch (...)

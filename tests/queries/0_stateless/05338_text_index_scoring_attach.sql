@@ -35,7 +35,7 @@ CREATE TABLE tab_scoring_attach
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS allow_experimental_text_index_scoring = 1;
+SETTINGS allow_experimental_text_index_scoring = 1, add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO tab_scoring_attach VALUES (1, 'raft consensus raft'), (2, 'stream processing'), (3, 'raft log');
 

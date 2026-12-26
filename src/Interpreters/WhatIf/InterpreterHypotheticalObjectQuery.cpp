@@ -174,7 +174,8 @@ ProjectionDescription buildHypotheticalProjection(
     /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
     /// definition is rejected here rather than silently accepted and skipped later
     auto projection_desc = ProjectionDescription::getProjectionFromAST(
-        declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE);
+        declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE,
+        metadata.get());
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
     return projection_desc;

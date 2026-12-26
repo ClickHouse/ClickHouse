@@ -1,0 +1,6 @@
+before	auto_minmax_index__block_number
+live after disabling	0
+merged after disabling	2	3
+merged part without the index	0
+live after another schema change	0
+after reattach	0

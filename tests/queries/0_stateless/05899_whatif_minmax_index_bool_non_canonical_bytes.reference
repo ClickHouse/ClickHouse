@@ -1,0 +1,31 @@
+bytes
+1	2	2	1	5
+2	2	2	2	0
+3	0	0	0	0
+4	0	0	0	0
+Bool, converted
+status: applicable
+skip_ratio: 50.0%
+source: empirical
+empirical_status: ok
+2
+[1,2]
+Bool, stored byte
+status: applicable
+skip_ratio: 50.0%
+source: empirical
+empirical_status: ok
+2
+Nullable(Bool), converted
+status: applicable
+skip_ratio: 50.0%
+source: empirical
+empirical_status: ok
+2
+Tuple(Nullable(Bool), UInt8), converted
+status: applicable
+skip_ratio: 50.0%
+source: empirical
+empirical_status: ok
+2
+[2]

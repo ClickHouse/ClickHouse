@@ -156,7 +156,8 @@ ALTER TABLE t_clear_s DELETE WHERE id IN (SELECT id FROM t_clear_s AS src WHERE 
 ALTER TABLE t_clear_s CLEAR COLUMN b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_s' AND NOT is_done SYNC FORMAT Null;
 
-CREATE TABLE t_clear_b (id UInt32, x UInt32, b UInt32) ENGINE = MergeTree ORDER BY id;
+-- The implicit min-max index of `d` would make every mutation of a compact part compute `d` from `b`.
+CREATE TABLE t_clear_b (id UInt32, x UInt32, b UInt32) ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_clear_b VALUES (1, 1, 2222), (2, 2, 4444);
 SYSTEM STOP MERGES t_clear_b;
 
@@ -200,7 +201,8 @@ ALTER TABLE t_clear_m CLEAR COLUMN b SETTINGS alter_sync = 0; -- { serverError B
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_m' AND NOT is_done SYNC FORMAT Null;
 
 -- A mutation of a compact part stores the defaulted columns of its indexes and projections, so every mutation reads `d` and `b`, also after a later ADD INDEX or ADD PROJECTION.
-CREATE TABLE t_clear_i (id UInt32, x UInt32, b UInt32, w UInt32) ENGINE = MergeTree ORDER BY id;
+-- Opted out: the implicit min-max index of `d` would make every mutation read `b` before the explicit index is added.
+CREATE TABLE t_clear_i (id UInt32, x UInt32, b UInt32, w UInt32) ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_clear_i VALUES (1, 1, 2222, 0), (2, 2, 4444, 0);
 ALTER TABLE t_clear_i ADD COLUMN d UInt32 DEFAULT b * 2;
 SYSTEM STOP MERGES t_clear_i;
