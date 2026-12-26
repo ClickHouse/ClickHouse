@@ -76,6 +76,9 @@ public:
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
 
+    /// With `skip_stream_merging`: every stream holds at most one group, so `LIMIT BY` per stream needs no keys.
+    void oneGroupPerStream() { one_group_per_stream = true; }
+
     /// The step must return the rows in their input order, which `input_order_` describes: it runs above the
     /// `ORDER BY` sorting or the `SHUFFLE` of its query (set by the planners), or the optimizer propagates a
     /// global order through it, which the steps above may rely on (set by the `applyOrder` optimization). The
@@ -112,6 +115,7 @@ private:
     SortDescription sorted_columns_descr;
 
     bool skip_stream_merging = false;
+    bool one_group_per_stream = false;
     /// The order that the output must keep; empty when the order has no meaning.
     SortDescription input_order;
     /// The step was read at step version 0, which predates `input_order`, so its empty order does not show
