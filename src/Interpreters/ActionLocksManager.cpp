@@ -42,7 +42,9 @@ namespace
 /// loaded cannot hold a lock: taking one loads the table.
 /// An `Alias` forwards the lock to its target, and the alias object itself may be transient
 /// (an `Overlay` database creates a new `StorageAlias` on every lookup), so the key is the target.
-const IStorage * lockKey(const StoragePtr & table)
+/// The returned storage is also the owner of the entry: when it expires, `cleanExpired` drops the entry,
+/// even if the blocker it holds belongs to a longer-lived table, such as the inner table of a `MaterializedView`.
+StoragePtr lockKey(const StoragePtr & table)
 {
     StoragePtr storage = table;
     /// Bounded, because aliases may form a cycle.
@@ -58,7 +60,7 @@ const IStorage * lockKey(const StoragePtr & table)
             break;
         storage = std::move(next);
     }
-    return storage.get();
+    return storage;
 }
 
 }
@@ -73,11 +75,19 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
 {
     ActionLock action_lock = table->getActionLock(action_type);
 
+    const auto key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    /// The address of an expired owner may be reused by a new storage: discard the locks of the old one.
+    auto it = storage_locks.find(key.get());
+    if (it != storage_locks.end() && !it->second.belongsTo(key))
+        storage_locks.erase(it);
+
     if (!action_lock.expired())
     {
-        const auto * key = lockKey(table);
-        std::lock_guard lock(mutex);
-        storage_locks[key][action_type] = std::move(action_lock);
+        auto & entry = storage_locks[key.get()];
+        entry.storage = key;
+        entry.locks[action_type] = std::move(action_lock);
     }
 }
 
@@ -89,23 +99,35 @@ void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockTy
 
 void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType action_type)
 {
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    if (auto it = storage_locks.find(key); it != storage_locks.end())
-        it->second.erase(action_type);
+    auto it = storage_locks.find(key.get());
+    if (it == storage_locks.end())
+        return;
+
+    if (!it->second.belongsTo(key))
+    {
+        /// The entry belongs to an expired storage whose address was reused.
+        storage_locks.erase(it);
+        return;
+    }
+
+    it->second.locks.erase(action_type);
+    if (it->second.locks.empty())
+        storage_locks.erase(it);
 }
 
 bool ActionLocksManager::hasAny(const StoragePtr & table) const
 {
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
-    if (it == storage_locks.end())
+    auto it = storage_locks.find(key.get());
+    if (it == storage_locks.end() || !it->second.belongsTo(key))
         return false;
 
-    for (const auto & [_, action_lock] : it->second)
+    for (const auto & [_, action_lock] : it->second.locks)
         if (!action_lock.expired())
             return true;
 
@@ -115,14 +137,14 @@ bool ActionLocksManager::hasAny(const StoragePtr & table) const
 VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
 {
     VectorWithMemoryTracking<StorageActionBlockType> result;
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
-    if (it == storage_locks.end())
+    auto it = storage_locks.find(key.get());
+    if (it == storage_locks.end() || !it->second.belongsTo(key))
         return result;
 
-    for (const auto & [action_type, action_lock] : it->second)
+    for (const auto & [action_type, action_lock] : it->second.locks)
         if (!action_lock.expired())
             result.push_back(action_type);
 
@@ -133,8 +155,8 @@ bool ActionLocksManager::hasAny() const
 {
     std::lock_guard lock(mutex);
 
-    for (const auto & [_, locks] : storage_locks)
-        for (const auto & type_and_lock : locks)
+    for (const auto & [_, entry] : storage_locks)
+        for (const auto & type_and_lock : entry.locks)
             if (!type_and_lock.second.expired())
                 return true;
 
@@ -147,7 +169,13 @@ void ActionLocksManager::cleanExpired()
 
     for (auto it_storage = storage_locks.begin(); it_storage != storage_locks.end();)
     {
-        auto & locks = it_storage->second;
+        if (it_storage->second.storage.expired())
+        {
+            it_storage = storage_locks.erase(it_storage);
+            continue;
+        }
+
+        auto & locks = it_storage->second.locks;
         for (auto it_lock = locks.begin(); it_lock != locks.end();)
         {
             if (it_lock->second.expired())
