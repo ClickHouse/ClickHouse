@@ -1,6 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -8,6 +9,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <base/types.h>
+#include <unordered_map>
 #include <vector>
 
 
@@ -60,48 +62,51 @@ struct ConditionList
     }
 };
 
-/// Check if the whole subgraph that calculates the node only uses columns from the list.
-/// Also rejects subgraphs containing ARRAY_JOIN, because pushing such predicates below
-/// a JOIN would cause the array expansion to execute twice (once in the pushed-down filter
-/// and once in the original filter above the JOIN), producing duplicate rows.
-bool onlyDependsOnAvailableColumns(const ActionsDAG::Node & node, const NameSet & available_columns)
+/// What the extraction needs to know about the whole subgraph that calculates a node.
+struct SubgraphProperties
 {
-    if (node.type == ActionsDAG::ActionType::INPUT)
-    {
-        return available_columns.contains(node.result_name);
-    }
-    else if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
-    {
-        return false;
-    }
-    else
-    {
-        /// The extracted predicate runs in addition to the filter above the JOIN, so a per-row draw such as
-        /// `rand` happens twice and only a row passing both survives; a lambda body is a separate DAG.
-        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); }))
-            return false;
+    /// The subgraph only uses columns from the list.
+    /// Also false for subgraphs containing ARRAY_JOIN, because pushing such predicates below
+    /// a JOIN would cause the array expansion to execute twice (once in the pushed-down filter
+    /// and once in the original filter above the JOIN), producing duplicate rows.
+    /// Also false for subgraphs with a function that is not deterministic in the scope of the query:
+    /// the extracted predicate runs in addition to the filter above the JOIN, so a per-row draw such as
+    /// `rand` happens twice and only a row passing both survives; a lambda body is a separate DAG.
+    bool only_depends_on_available_columns = false;
+    /// The subgraph reads at least one column.
+    bool depends_on_some_column = false;
+};
 
-        for (const auto * child : node.children)
+using SubgraphPropertiesMap = std::unordered_map<const ActionsDAG::Node *, SubgraphProperties>; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the map type `computeForNodes` takes
+
+/// Each node is computed once and remembered in `properties`. A node can be reached by many paths:
+/// expressions that reuse a subexpression, such as `concat(x, x)` nested over several subqueries,
+/// have exponentially many of them, so a walk that follows every path does not finish in reasonable time.
+SubgraphProperties getSubgraphProperties(const ActionsDAG::Node & node, const NameSet & available_columns, SubgraphPropertiesMap & properties)
+{
+    computeForNodes<SubgraphProperties>({&node}, properties, [&](const ActionsDAG::Node * current)
+    {
+        SubgraphProperties result;
+        if (current->type == ActionsDAG::ActionType::INPUT)
         {
-            if (!onlyDependsOnAvailableColumns(*child, available_columns))
-                return false;
+            result.only_depends_on_available_columns = available_columns.contains(current->result_name);
+            result.depends_on_some_column = true;
+            return result;
         }
-        return true;
-    }
-}
 
-bool dependsOnSomeColumn(const ActionsDAG::Node & node)
-{
-    if (node.type == ActionsDAG::ActionType::INPUT)
-        return true;
+        result.only_depends_on_available_columns = current->type != ActionsDAG::ActionType::ARRAY_JOIN
+            && allNodeFunctions(*current, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 
-    for (const auto * child : node.children)
-    {
-        if (dependsOnSomeColumn(*child))
-            return true;
-    }
+        for (const auto * child : current->children)
+        {
+            const auto & child_properties = properties.at(child);
+            result.only_depends_on_available_columns = result.only_depends_on_available_columns && child_properties.only_depends_on_available_columns;
+            result.depends_on_some_column = result.depends_on_some_column || child_properties.depends_on_some_column;
+        }
+        return result;
+    });
 
-    return false;
+    return properties.at(&node);
 }
 
 /// A condition that reads no column is the same for every row, so pre-filtering a side with it can
@@ -119,9 +124,9 @@ bool dependsOnSomeColumn(const ActionsDAG::Node & node)
 /// queries, because the filter it lets through is the very `Filter` that hides the key-value side.
 /// For the same reason the caller does not offer a side whose push-down is disabled at all, even
 /// though a column-free conjunct passes the column check for it vacuously.
-bool isUsefulToPreFilterWith(const ActionsDAG::Node & node)
+bool isUsefulToPreFilterWith(const ActionsDAG::Node & node, bool depends_on_some_column)
 {
-    if (dependsOnSomeColumn(node))
+    if (depends_on_some_column)
         return true;
 
     if (!node.column)
@@ -137,7 +142,8 @@ ConditionList extractPartialPredicate(
     const ActionsDAG::Node & node,
     const NameSet & available_columns,
     bool only_conditions_safe_on_more_rows,
-    ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
+    ShortCircuitFunctionEvaluation short_circuit_function_evaluation,
+    SubgraphPropertiesMap & properties)
 {
     const bool is_conjunction = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "and";
     const bool is_disjunction = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "or";
@@ -147,8 +153,8 @@ ConditionList extractPartialPredicate(
         conjuction_template.condition_type = ConditionList::And;
         for (const auto * child : node.children)
         {
-            auto child_condition_template
-                = extractPartialPredicate(*child, available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation);
+            auto child_condition_template = extractPartialPredicate(
+                *child, available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation, properties);
             if (!child_condition_template.assumedTrue())
                 conjuction_template.subconditions.emplace_back(std::move(child_condition_template));
         }
@@ -160,8 +166,8 @@ ConditionList extractPartialPredicate(
         disjuction_template.condition_type = ConditionList::Or;
         for (const auto * child : node.children)
         {
-            auto child_condition_template
-                = extractPartialPredicate(*child, available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation);
+            auto child_condition_template = extractPartialPredicate(
+                *child, available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation, properties);
             if (child_condition_template.assumedTrue())
                 return ConditionList{}; /// The whole disjunction can be assumed True, so it in not included into partial predicate
 
@@ -172,11 +178,12 @@ ConditionList extractPartialPredicate(
     else if (node.type == ActionsDAG::ActionType::ALIAS)
     {
         return extractPartialPredicate(
-            *node.children.front(), available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation);
+            *node.children.front(), available_columns, only_conditions_safe_on_more_rows, short_circuit_function_evaluation, properties);
     }
     else
     {
-        if (!onlyDependsOnAvailableColumns(node, available_columns))
+        const auto node_properties = getSubgraphProperties(node, available_columns, properties);
+        if (!node_properties.only_depends_on_available_columns)
             return ConditionList{}; /// If the subtree depends on other columns then we cannot include it into partial predicate, so assume it's True
 
         /// `and` and `or` execute it only on the rows that the conditions before it pass
@@ -187,7 +194,7 @@ ConditionList extractPartialPredicate(
         if (only_conditions_safe_on_more_rows && !canBeMovedToTheFrontOfAndChain(&node))
             return ConditionList{};
 
-        if (!isUsefulToPreFilterWith(node))
+        if (!isUsefulToPreFilterWith(node, node_properties.depends_on_some_column))
             return ConditionList{}; /// Nothing to pre-filter with, so assume it's True
 
         return ConditionList{
@@ -256,11 +263,13 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
 
     const ActionsDAG::Node & predicate = full_dag.findInOutputs(filter_name);
 
+    SubgraphPropertiesMap properties;
     auto predicate_template = extractPartialPredicate(
         predicate,
         NameSet(available_columns.begin(), available_columns.end()),
         only_conditions_safe_on_more_rows,
-        short_circuit_function_evaluation);
+        short_circuit_function_evaluation,
+        properties);
 
     if (predicate_template.assumedTrue())
         return {};
@@ -278,7 +287,7 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     /// the number of rows. This can bring back INPUT nodes from the other side of the
     /// JOIN that are not available in the target stream. Since extractPartialPredicate
     /// already correctly rejects predicates depending on ARRAY_JOIN (via
-    /// onlyDependsOnAvailableColumns), any ARRAY_JOIN surviving here is an artifact
+    /// getSubgraphProperties), any ARRAY_JOIN surviving here is an artifact
     /// and pushing it below a JOIN would cause duplicate rows.
     if (full_dag.hasArrayJoin())
         return {};

@@ -20,7 +20,7 @@ namespace
 
         explicit FunctionToJSONString(ContextPtr context)
             : format_settings(getFormatSettings(context))
-            , format_settings_hash(getFormatSettingsHash(context->getSettingsRef()))
+            , format_settings_hash(format_settings.source_settings_hash.value())
         {
         }
 
@@ -38,7 +38,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
 
         [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

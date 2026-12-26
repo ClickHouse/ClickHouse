@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeSet.h>
@@ -90,7 +91,7 @@ static std::unique_ptr<FilterStep> buildFilterStepWithIn(const ColumnWithTypeAnd
 
     const auto * key_node = filter_dag.getOutputs().front();
 
-    DataTypePtr set_type = std::make_shared<DataTypeSet>();
+    DataTypePtr set_type = make_intrusive<DataTypeSet>();
     auto future_set = std::make_shared<FutureSetFromTuple>(CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{key_column}, false, SizeLimits{});
 
     auto set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
@@ -224,6 +225,10 @@ Chunk DirectJoinMergeTreeEntity::getByKeys(
             keys[0].type, found_key_column->size(), false);
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    found_key_column = replaceNegativeZeros(found_key_column);
+    const ColumnPtr lookup_key_column = replaceNegativeZeros(keys[0].column);
+
     using IndexPositions = PODArray<UInt64, 4, AlignedArenaAllocator<sizeof(UInt64)>>;
 
     /// Build a hash map from result keys to their row indices using ColumnsHashing
@@ -243,7 +248,7 @@ Chunk DirectJoinMergeTreeEntity::getByKeys(
     /// All values inserted, can release the column
     found_key_column.reset();
 
-    Method key_getter({keys[0].column.get()}, {}, nullptr);
+    Method key_getter({lookup_key_column.get()}, {}, nullptr);
 
     out_offsets.reserve(num_keys);
     out_null_map.reserve(num_keys);

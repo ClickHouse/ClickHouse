@@ -15,15 +15,15 @@ struct AutoChangelogEntry
     UInt16 version_patch;
     UInt16 release_date_day_num;
     UInt8 is_lts;
-    const char * category;
-    const char * description;
-    const char * pull_requests; /// comma-separated numbers
-    const char * authors; /// tab-separated names
-    const char * merged_by; /// tab-separated names
 };
 
 extern const AutoChangelogEntry auto_changelog[];
 extern const size_t auto_changelog_size;
+
+/// Five zero-terminated strings per entry, in the order of `auto_changelog`: category, description,
+/// pull requests (comma-separated numbers), authors and merged_by (tab-separated names).
+extern const char auto_changelog_strings[];
+extern const size_t auto_changelog_strings_size;
 
 
 /** System table "changelog" with the entries of the curated ClickHouse changelog.

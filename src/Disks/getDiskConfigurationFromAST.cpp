@@ -12,7 +12,6 @@
 #include <Disks/ReadOnlyDiskWrapper.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -30,7 +29,6 @@
 #include <optional>
 #include <unordered_set>
 #include <vector>
-#include <boost/algorithm/string/trim.hpp>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
@@ -53,9 +51,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsBool dynamic_disk_allow_from_env;
     extern const SettingsBool dynamic_disk_allow_include;
-    extern const SettingsBool dynamic_disk_allow_from_zk;
     extern const SettingsBool use_native_gcs;
 }
 
@@ -71,6 +67,28 @@ namespace ServerSetting
         ErrorCodes::BAD_ARGUMENTS,
         "Incorrect configuration{}. Example of expected configuration: `(type=s3 ...`)`",
         message.empty() ? "" : ": " + message);
+}
+
+std::optional<String> tryGetDiskFunctionArgumentValue(const ASTPtr & value)
+{
+    if (const auto * identifier = value->as<ASTIdentifier>())
+        return identifier->name();
+    if (const auto * literal = value->as<ASTLiteral>())
+        return convertFieldToString(literal->value);
+    return std::nullopt;
+}
+
+String getDiskFunctionArgumentValue(const ASTPtr & value)
+{
+    auto result = tryGetDiskFunctionArgumentValue(value);
+    if (!result)
+        throwBadConfiguration("expected values to be literals or identifiers");
+    return std::move(*result);
+}
+
+String getCacheNameOfDisk(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+{
+    return config.getString(config_prefix + ".cache_name", "");
 }
 
 /// A Boolean value of a disk setting as the disk reads it (`Poco::Util::AbstractConfiguration::parseBool`):
@@ -114,14 +132,12 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     /// environment / IMDS / instance-profile / AWS-config-file / GCP-metadata credentials.
     /// See Context::shouldRestrictUserQueryS3Credentials.
     bool is_s3_disk = false;
-    bool type_is_indirect = false;
-    /// A literal, concrete non-S3 `type` (e.g. `encrypted`, `cache`, `local`) -- but NOT `object_storage`,
+    /// A concrete non-S3 `type` (e.g. `encrypted`, `cache`, `local`) -- but NOT `object_storage`,
     /// which is only a wrapper whose backend is chosen by `object_storage_type`.
     bool has_concrete_non_s3_type = false;
     bool type_is_object_storage = false;
     bool has_explicit_non_s3_object_storage_type = false;
     bool has_include = false;
-    bool has_indirect_auth_field = false;
     bool has_access_key_id = false;
     bool has_secret_access_key = false;
     bool has_no_sign_request = false;
@@ -135,22 +151,19 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     /// A marker persisted in the stored definition when the disk was created with the credential opt-in (see
     /// the write side below); honored only on metadata load, so a user cannot self-grant on a fresh create.
     bool has_server_credentials_marker = false;
-    /// A native GCS backend selected by a literal `type = gcs`, or `type = object_storage` with a literal
-    /// `object_storage_type = gcs`.
+    /// A native GCS backend selected by `type = gcs`, or by `object_storage_type = gcs`.
     bool is_gcs_disk_via_type = false;
     bool is_gcs_disk_via_object_storage_type = false;
     bool has_service_account_key_file = false;
-    bool has_indirect_gcs_credential_field = false;
-    bool has_indirect_gcs_header = false;
-    /// A literal, concrete non-GCS backend (any concrete `type` other than `gcs` and the `object_storage`
-    /// wrapper, or `object_storage` with a literal non-GCS `object_storage_type`) -- used to decide whether an
+    /// A concrete non-GCS backend (any concrete `type` other than `gcs` and the `object_storage`
+    /// wrapper, or a non-GCS `object_storage_type`) -- used to decide whether an
     /// `include` could still resolve to a GCS backend.
     bool has_concrete_non_gcs_type = false;
     bool has_explicit_non_gcs_object_storage_type = false;
     /// `ObjectStorageFactory::create` selects the backend by `object_storage_type` whenever it is present and
     /// falls back to `type` only without it, for every disk type that uses the shared object storage creator.
     bool has_object_storage_type = false;
-    /// Native GCS credential fields the AST supplied as literal values (vouched for by the SQL definition
+    /// Native GCS credential fields of the definition (vouched for by the SQL definition
     /// itself); their values are reported through `info` for the post-`include` re-check.
     bool has_gcs_service_account_key = false;
     bool has_gcs_access_token = false;
@@ -159,13 +172,6 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     /// The number of occurrences of each `header*` key so far, to name them as `Poco::Util::XMLConfiguration` does.
     std::unordered_map<String, size_t> gcs_header_occurrences;
 
-    /// `from_env`/`from_zk` substitute the value from a server-side source (an environment variable or a
-    /// ZooKeeper node), so for credential/auth/type fields the literal placeholder must not be treated as a
-    /// user-supplied value.
-    auto is_indirect_value = [](std::string_view v)
-    {
-        return v.starts_with("from_env") || v.starts_with("from_zk");
-    };
     /// The keys that the disks read as lists (all their occurrences): the headers of S3 disks and the keys of encrypted disks.
     /// None of them is used by the checks below.
     auto is_list_key = [](const std::string & k)
@@ -173,18 +179,8 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         return k == "key" || k == "key_hex" || k == "key_aws" || k == "key_gcp" || k == "key_azure"
             || startsWith(k, "header") || startsWith(k, "access_header");
     };
-    auto is_s3_credential_or_auth_field = [](const std::string & k)
-    {
-        return k == "access_key_id" || k == "secret_access_key" || k == "session_token" || k == "role_arn"
-            || k == "role_session_name" || k == "external_id" || k == "use_environment_credentials" || k == "http_client"
-            || k == "service_account" || k == "metadata_service" || k == "request_token_path"
-            || k == "google_adc_client_id" || k == "google_adc_client_secret" || k == "google_adc_refresh_token"
-            || k == "google_service_account_key"
-            || k == "server_side_encryption_customer_key_base64" || k == "server_side_encryption_kms_key_id"
-            || k == "server_side_encryption_kms_encryption_context" || startsWith(k, "header") || startsWith(k, "access_header");
-    };
     /// The credential fields the native GCS backend reads (see gcsSettings.cpp / getGCSClient).
-    /// `service_account_key_file` is tracked separately above, since it is rejected even as a literal.
+    /// `service_account_key_file` is tracked separately above, since it is rejected outright.
     /// `google_adc_token_uri` belongs to this set even though it carries no secret: it decides *where* the
     /// refresh token is POSTed, so a server-side value would redirect the SQL-supplied credential to an
     /// endpoint the query never named.
@@ -229,176 +225,133 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         Poco::AutoPtr<Poco::XML::Element> key_element(xml_document->createElement(Poco::XML::toXMLString(key)));
         root->appendChild(key_element);
 
-        if (!function_args[1]->as<ASTLiteral>() && !function_args[1]->as<ASTIdentifier>())
-            throwBadConfiguration("expected values to be literals or identifiers");
+        const auto value = getDiskFunctionArgumentValue(function_args[1]);
+        Poco::XML::XMLString value_str(value.data(), value.size());
 
-        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(function_args[1], context);
-        auto value_str = convertFieldToString<Poco::XML::XMLString>(value->as<ASTLiteral>()->value);
-
-        const bool indirect = is_indirect_value(value_str);
-        if (indirect && is_s3_credential_or_auth_field(key))
-            has_indirect_auth_field = true;
-        if (indirect && is_gcs_credential_field(key))
-            has_indirect_gcs_credential_field = true;
-        /// Keep the first occurrence, matching how `Poco::Util::XMLConfiguration` reads duplicate siblings.
-        if (!indirect && is_gcs_credential_field(key) && !value_str.empty())
-            ast_gcs_credentials.emplace(key, value_str);
-        if (indirect && (startsWith(key, "header") || startsWith(key, "access_header")))
-            has_indirect_gcs_header = true;
-        if (startsWith(key, "header") || startsWith(key, "access_header"))
-        {
-            /// `Poco::Util::XMLConfiguration` names the repeated siblings `header`, `header[1]`, `header[2]`, ...
-            /// Every occurrence takes a position, including an indirect one, so the names match the resolved ones.
-            const size_t occurrence = gcs_header_occurrences[key]++;
-            if (!indirect)
-                ast_gcs_headers.emplace(occurrence == 0 ? key : fmt::format("{}[{}]", key, occurrence), value_str);
-        }
-
+        /// `include = 'name'` adds the elements of the section `name` of the substitutions file of the server
+        /// (`include_from`) to the configuration of the disk. The caller resolves it (see `DiskFromAST`).
         /// Every `include` is resolved, not only the first one.
         if (key == "include")
+        {
             has_include = true;
-        else if (is_repeated_key)
-        {
-            /// Not used by the disk, see above.
-        }
-        else if (key == "type" || key == "object_storage_type")
-        {
-            const bool type_indirect = indirect;
-            const bool is_s3_value = (value_str == "s3" || value_str.starts_with("s3_"));
-            is_s3_disk |= is_s3_value;
-            type_is_indirect |= type_indirect;
-
-            if (key == "type")
-            {
-                if (!type_indirect && value_str == "object_storage")
-                    type_is_object_storage = true;
-                else if (!type_indirect && !is_s3_value)
-                    has_concrete_non_s3_type = true;
-                if (!type_indirect && value_str == "gcs")
-                    is_gcs_disk_via_type = true;
-                if (!type_indirect && value_str != "gcs" && value_str != "object_storage")
-                    has_concrete_non_gcs_type = true;
-            }
-            else /// object_storage_type
-            {
-                has_object_storage_type = true;
-                if (!type_indirect && !is_s3_value)
-                    has_explicit_non_s3_object_storage_type = true;
-                if (!type_indirect && value_str == "gcs")
-                    is_gcs_disk_via_object_storage_type = true;
-                if (!type_indirect && value_str != "gcs")
-                    has_explicit_non_gcs_object_storage_type = true;
-            }
-        }
-        else if (key == "access_key_id")
-            has_access_key_id = !value_str.empty() && !indirect;
-        else if (key == "secret_access_key")
-            has_secret_access_key = !value_str.empty() && !indirect;
-        else if (key == "no_sign_request")
-            has_no_sign_request = !indirect && parseDiskConfigurationBool(value_str) == true;
-        else if (key == "http_client")
-            wants_gcp_oauth = !indirect && boost::iequals(value_str, "gcp_oauth");
-        else if (key == "google_adc_client_id")
-            has_google_adc_client_id = !value_str.empty() && !indirect;
-        else if (key == "google_adc_client_secret")
-            has_google_adc_client_secret = !value_str.empty() && !indirect;
-        else if (key == "google_adc_refresh_token")
-            has_google_adc_refresh_token = !value_str.empty() && !indirect;
-        else if (key == "google_service_account_key")
-            has_google_service_account_key = !value_str.empty() && !indirect;
-        else if (key == "use_environment_credentials")
-            use_environment_credentials_off = !indirect && parseDiskConfigurationBool(value_str) == false;
-        else if (key == "role_arn")
-            has_role_arn = !value_str.empty() && !indirect;
-        else if (key == "service_account_key_file")
-            /// Tracked regardless of `indirect`: a value supplied via `from_env`/`from_zk` still resolves to a
-            /// server-side file path that the native GCS backend opens, so it must be rejected below exactly like
-            /// a literal path (the placeholder string is itself non-empty).
-            has_service_account_key_file = !value_str.empty();
-        else if (key == "service_account_key")
-            has_gcs_service_account_key = !value_str.empty() && !indirect;
-        else if (key == "access_token")
-            has_gcs_access_token = !value_str.empty() && !indirect;
-        else if (key == S3_SERVER_CREDENTIALS_MARKER)
-            has_server_credentials_marker = !indirect && parseDiskConfigurationBool(value_str) == true;
-
-        if (key == "include")
-        {
             if (!is_loading_from_existing_metadata && !settings[Setting::dynamic_disk_allow_include])
                 throw Exception(
                     ErrorCodes::ACCESS_DENIED,
                     "Using `include` in dynamic disk configuration is disabled by the setting `dynamic_disk_allow_include`");
             key_element->setAttribute("incl", value_str);
+            continue;
         }
-        else if (value_str.starts_with("from_env"))
-        {
-            if (!is_loading_from_existing_metadata && !settings[Setting::dynamic_disk_allow_from_env])
+
+        /// `from_env` and `from_zk` were supported here up to 26.11. A definition that uses them is refused
+        /// instead of being read literally, so that a placeholder such as `from_env SECRET` is never taken for
+        /// the value itself. This applies to a definition stored by an older version as well.
+        for (const auto * substitution : {"from_env", "from_zk"})
+            if (value_str.starts_with(substitution))
                 throw Exception(
-                    ErrorCodes::ACCESS_DENIED,
-                    "Using `from_env` in dynamic disk configuration is disabled by the setting `dynamic_disk_allow_from_env`");
-            value_str = value_str.substr(std::strlen("from_env"));
-            boost::trim(value_str);
-            key_element->setAttribute("from_env", value_str);
-        }
-        else if (value_str.starts_with("from_zk"))
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the key `{}` starts with `{}`: such substitutions are not supported in the "
+                    "configuration of a dynamic disk. Specify the value itself, or define the disk in the server "
+                    "configuration",
+                    key, substitution);
+
+        /// Keep the first occurrence, matching how `Poco::Util::XMLConfiguration` reads duplicate siblings.
+        if (is_gcs_credential_field(key) && !value_str.empty())
+            ast_gcs_credentials.emplace(key, value_str);
+        if (startsWith(key, "header") || startsWith(key, "access_header"))
         {
-            if (!is_loading_from_existing_metadata && !settings[Setting::dynamic_disk_allow_from_zk])
-                throw Exception(
-                    ErrorCodes::ACCESS_DENIED,
-                    "Using `from_zk` in dynamic disk configuration is disabled by the setting `dynamic_disk_allow_from_zk`");
-            value_str = value_str.substr(std::strlen("from_zk"));
-            boost::trim(value_str);
-            key_element->setAttribute("from_zk", value_str);
+            /// `Poco::Util::XMLConfiguration` names the repeated siblings `header`, `header[1]`, `header[2]`, ...
+            const size_t occurrence = gcs_header_occurrences[key]++;
+            ast_gcs_headers.emplace(occurrence == 0 ? key : fmt::format("{}[{}]", key, occurrence), value_str);
         }
-        else
+
+        if (is_repeated_key)
         {
-            Poco::AutoPtr<Poco::XML::Text> value_element(xml_document->createTextNode(value_str));
-            key_element->appendChild(value_element);
+            /// Not used by the disk, see above.
         }
+        else if (key == "type" || key == "object_storage_type")
+        {
+            const bool is_s3_value = (value_str == "s3" || value_str.starts_with("s3_"));
+            is_s3_disk |= is_s3_value;
+
+            if (key == "type")
+            {
+                if (value_str == "object_storage")
+                    type_is_object_storage = true;
+                else if (!is_s3_value)
+                    has_concrete_non_s3_type = true;
+                if (value_str == "gcs")
+                    is_gcs_disk_via_type = true;
+                if (value_str != "gcs" && value_str != "object_storage")
+                    has_concrete_non_gcs_type = true;
+            }
+            else /// object_storage_type
+            {
+                has_object_storage_type = true;
+                if (!is_s3_value)
+                    has_explicit_non_s3_object_storage_type = true;
+                if (value_str == "gcs")
+                    is_gcs_disk_via_object_storage_type = true;
+                if (value_str != "gcs")
+                    has_explicit_non_gcs_object_storage_type = true;
+            }
+        }
+        else if (key == "access_key_id")
+            has_access_key_id = !value_str.empty();
+        else if (key == "secret_access_key")
+            has_secret_access_key = !value_str.empty();
+        else if (key == "no_sign_request")
+            has_no_sign_request = parseDiskConfigurationBool(value_str) == true;
+        else if (key == "http_client")
+            wants_gcp_oauth = boost::iequals(value_str, "gcp_oauth");
+        else if (key == "google_adc_client_id")
+            has_google_adc_client_id = !value_str.empty();
+        else if (key == "google_adc_client_secret")
+            has_google_adc_client_secret = !value_str.empty();
+        else if (key == "google_adc_refresh_token")
+            has_google_adc_refresh_token = !value_str.empty();
+        else if (key == "google_service_account_key")
+            has_google_service_account_key = !value_str.empty();
+        else if (key == "use_environment_credentials")
+            use_environment_credentials_off = parseDiskConfigurationBool(value_str) == false;
+        else if (key == "role_arn")
+            has_role_arn = !value_str.empty();
+        else if (key == "service_account_key_file")
+            has_service_account_key_file = !value_str.empty();
+        else if (key == "service_account_key")
+            has_gcs_service_account_key = !value_str.empty();
+        else if (key == "access_token")
+            has_gcs_access_token = !value_str.empty();
+        else if (key == S3_SERVER_CREDENTIALS_MARKER)
+            has_server_credentials_marker = parseDiskConfigurationBool(value_str) == true;
+
+        Poco::AutoPtr<Poco::XML::Text> value_element(xml_document->createTextNode(value_str));
+        key_element->appendChild(value_element);
     }
 
     /// A dynamic GCS disk created from user SQL must not read an arbitrary local file path supplied by the
     /// query: unlike the S3 credential checks below, this is not gated by a setting, mirroring how table
     /// functions such as `file` are confined to `user_files_path` rather than an opt-in. A `system`-database
-    /// disk is server-internal (admin-configured, not user SQL), so it is exempt like the S3 restriction above.
-    /// A backend that cannot be proven non-GCS at parse time -- the `type`, or for the `object_storage` wrapper
-    /// its `object_storage_type`, is supplied indirectly (`from_env`/`from_zk`) and could resolve to `gcs`, or
-    /// an `include` is present without a literal non-GCS type (the include could supply `type = gcs`) -- is
-    /// treated conservatively as potentially GCS, the same way `maybe_s3_disk` below treats indirect types and
-    /// `include`. The `service_account_key_file` value is likewise rejected whether it is a literal path or an
-    /// indirect one, since an indirect value still resolves to a server-side path the backend opens.
-    /// The backend is classified with the precedence of `ObjectStorageFactory::create`: a literal
+    /// disk is server-internal (admin-configured, not user SQL), so it is exempt like the S3 restriction below.
+    /// A backend that cannot be proven non-GCS at parse time -- an `include` is present without a non-GCS type
+    /// (the include could supply `type = gcs`) -- is treated conservatively as potentially GCS, the same way
+    /// `maybe_s3_disk` below treats `include`.
+    /// The backend is classified with the precedence of `ObjectStorageFactory::create`:
     /// `object_storage_type = gcs` selects native GCS under any `type` (`local_blob_storage`, `s3`, ...), and
-    /// `type` decides only when `object_storage_type` is absent. A literal `type = gcs` is still counted as GCS
+    /// `type` decides only when `object_storage_type` is absent. A `type = gcs` is still counted as GCS
     /// next to a non-GCS `object_storage_type`, which only makes the checks below stricter.
     const bool is_gcs_disk = is_gcs_disk_via_type || is_gcs_disk_via_object_storage_type;
     const bool type_explicitly_non_gcs = has_object_storage_type
         ? has_explicit_non_gcs_object_storage_type && !is_gcs_disk_via_type
         : has_concrete_non_gcs_type;
-    const bool maybe_gcs_disk = is_gcs_disk || type_is_indirect || (has_include && !type_explicitly_non_gcs);
+    const bool maybe_gcs_disk = is_gcs_disk || (has_include && !type_explicitly_non_gcs);
     if (maybe_gcs_disk && has_service_account_key_file && !for_system_database)
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "A dynamic GCS disk created from user SQL may not use `service_account_key_file`, which would make "
-            "the server read an arbitrary local file path supplied by the query (this also applies when the path, "
-            "or the backend type, is supplied indirectly via `from_env`/`from_zk`). Provide the service account "
+            "the server read an arbitrary local file path supplied by the query (this also applies when the "
+            "backend type may come from an `include`). Provide the service account "
             "key inline with `service_account_key`, or configure `service_account_key_file` on a server-managed "
             "disk in the server configuration instead.");
-
-    /// The other native GCS credential fields (`service_account_key`, `access_token`, `google_adc_*`) are
-    /// accepted as literals -- the user supplies their own credential material -- but not indirectly: a
-    /// `from_env`/`from_zk` placeholder resolves on the server, so it would authenticate the query as whatever
-    /// identity the server keeps in its environment or ZooKeeper. Fail closed like the `service_account_key_file`
-    /// check above (unconditional, not opt-in-gated), with the same `system`-database exemption.
-    if (maybe_gcs_disk && has_indirect_gcs_credential_field && !for_system_database)
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED,
-            "A dynamic GCS disk created from user SQL may not supply a credential field (`service_account_key`, "
-            "`access_token`, or `google_adc_*`, including the `google_adc_token_uri` the refresh token is sent "
-            "to) indirectly via `from_env`/`from_zk`: the value resolves "
-            "on the server, so the disk would authenticate with server-managed auth material, or present its "
-            "credential to a server-chosen endpoint (this also applies when the backend type is supplied "
-            "indirectly). Provide the value as a literal, or configure the disk in the server configuration instead.");
 
     /// Match the table-function/engine restriction for a dynamic native GCS disk. Without an explicit
     /// native credential or `NOSIGN`, the client falls back to ADC and can borrow the server identity.
@@ -409,43 +362,37 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     const bool has_explicit_gcs_adc = has_google_adc_client_id && has_google_adc_client_secret && has_google_adc_refresh_token;
     const bool has_explicit_gcs_credentials = has_gcs_service_account_key || has_gcs_access_token || has_explicit_gcs_adc
         || has_no_sign_request || use_environment_credentials_off;
-    /// A user-created S3 disk must not resolve the server's own credentials. Indirection (`from_env`/`from_zk`
-    /// on the type or auth fields, or an `include`) is treated as potentially-S3 unless the backend is an
-    /// explicit literal non-S3 type. `type = object_storage` is a wrapper: non-S3 only with a literal non-S3
-    /// `object_storage_type`.
+    /// A user-created S3 disk must not resolve the server's own credentials. A disk with an `include` is
+    /// treated as potentially-S3 unless the backend is an explicit non-S3 type. `type = object_storage` is a
+    /// wrapper: non-S3 only with a non-S3 `object_storage_type`.
     const bool type_explicitly_non_s3
         = has_concrete_non_s3_type || (type_is_object_storage && has_explicit_non_s3_object_storage_type);
-    const bool maybe_s3_disk = is_s3_disk || type_is_indirect || (has_include && !type_explicitly_non_s3);
+    const bool maybe_s3_disk = is_s3_disk || (has_include && !type_explicitly_non_s3);
 
     const bool has_explicit_credentials = has_access_key_id && has_secret_access_key;
     const bool has_explicit_gcp_adc
         = (has_google_adc_client_id && has_google_adc_client_secret && has_google_adc_refresh_token) || has_google_service_account_key;
     /// `use_environment_credentials = 0` without a `role_arn` goes unsigned, so it is a safe anonymous form.
     const bool allowed_anonymous = use_environment_credentials_off && !has_role_arn;
-    /// A safe credential form supplied by the AST itself (literal values); a substitution/`include` value does not count.
+    /// A safe credential form supplied by the AST itself; a value from an `include` does not count.
     const bool ast_has_explicit_credentials = wants_gcp_oauth
         ? has_explicit_gcp_adc
         : (has_explicit_credentials || has_no_sign_request || allowed_anonymous);
 
     /// Whether the disk relies on server-managed credentials (it would be refused under the restriction).
-    /// When an indirect backend type has explicit native GCS credentials, defer this check until substitutions
-    /// are resolved: treating it as S3 here rejects a safe native GCS disk and incorrectly persists the S3
-    /// credential opt-in. A resolved S3 backend is checked by `validateResolvedS3DiskCredentials` below.
-    const bool relies_on_server_credentials
-        = maybe_s3_disk && (has_include || has_indirect_auth_field
-            || (!ast_has_explicit_credentials && !(type_is_indirect && has_explicit_gcs_credentials)));
+    /// An S3 disk with an `include` always does: the included configuration, which the query does not show,
+    /// can supply the credentials or shadow the ones of the definition. An S3 backend that only the included
+    /// configuration selects is checked by `validateResolvedS3DiskCredentials`.
+    const bool relies_on_server_credentials = maybe_s3_disk && (has_include || !ast_has_explicit_credentials);
     /// Native GCS uses Application Default Credentials when the dynamic disk does not supply an explicit
     /// credential. This can resolve the server identity just like the S3 credential-provider chain does.
-    const bool gcs_relies_on_server_credentials
-        = maybe_gcs_disk && (has_indirect_gcs_header || !has_explicit_gcs_credentials);
-    /// With an `include` or an indirect backend type, `maybe_gcs_disk` is only a guess: the backend may resolve to
-    /// S3, HDFS or a local disk. Such a disk is re-checked against its resolved configuration by
-    /// `validateResolvedGCSDiskCredentials` (and `diskUsesServerCredentials` asks the resolved configuration too), so
-    /// the guess decides only a disk whose literal definition is the whole story. Acting on it would refuse an S3 disk
-    /// with its own literal key pair, and make a non-GCS disk created with the credential opt-in unloadable on restart:
-    /// the opt-in marker is persisted only when the resolved configuration needs it.
-    const bool gcs_literal_disk_relies_on_server_credentials
-        = gcs_relies_on_server_credentials && !has_include && !type_is_indirect;
+    const bool gcs_relies_on_server_credentials = maybe_gcs_disk && !has_explicit_gcs_credentials;
+    /// With an `include`, `maybe_gcs_disk` is only a guess: the backend may resolve to S3, HDFS or a local disk.
+    /// Such a disk is re-checked against its resolved configuration by `validateResolvedGCSDiskCredentials`
+    /// (and `diskUsesServerCredentials` asks the resolved configuration too), so the guess decides only a disk
+    /// whose definition is the whole story. Acting on it would make a non-GCS disk created with the credential
+    /// opt-in unloadable on restart: the opt-in marker is persisted only when the resolved configuration needs it.
+    const bool gcs_literal_disk_relies_on_server_credentials = gcs_relies_on_server_credentials && !has_include;
 
     /// A disk of a table in the `system` database is server-internal infrastructure (attached by the operator
     /// to ship system tables to S3 with the server's identity), exempt from the user-query restriction when the
@@ -463,7 +410,6 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     if (info)
     {
         info->has_include = has_include;
-        info->has_indirect_backend_type = type_is_indirect;
         info->ast_has_explicit_key_pair = has_explicit_credentials;
         info->ast_has_no_sign_request = has_no_sign_request;
         info->ast_has_use_environment_credentials_off = allowed_anonymous;
@@ -472,20 +418,20 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         info->for_system_database = for_system_database;
         info->ast_gcs_credentials = std::move(ast_gcs_credentials);
         info->ast_gcs_headers = std::move(ast_gcs_headers);
-        info->ast_has_indirect_gcs_header = has_indirect_gcs_header;
         /// A fresh create that the pre-resolution check reads as relying on server credentials, while the
         /// session has the opt-in, is a *candidate* for the persisted marker -- so the disk is not
         /// re-restricted on reload. It is only a candidate because the answer here is deliberately
-        /// conservative: `maybe_s3_disk` / `maybe_gcs_disk` treat an `include` or an indirect type as
-        /// potentially S3/GCS, which is right for refusing a create but would hand a durable grant to a disk
-        /// whose backend is not S3 or GCS at all. The caller confirms the candidate against the resolved
-        /// configuration with `resolvedDiskConfigReliesOnServerCredentials` before writing the marker.
-        /// An `include` or an indirect backend type is always a candidate, even when the literal root is
-        /// anonymous: the substituted configuration can add a `locations.<name>` child (or replace the root
-        /// backend) that relies on server credentials, and the post-resolution checks re-apply the restriction
-        /// to it on reload. Only the resolved configuration can tell whether the disk needs the marker.
+        /// conservative: `maybe_s3_disk` / `maybe_gcs_disk` treat an `include` as potentially S3/GCS, and a
+        /// disk as an S3 or GCS one if either its `type` or its `object_storage_type` says so, which is right
+        /// for refusing a create but would hand a durable grant to a disk whose backend is not S3 or GCS at
+        /// all. The caller confirms the candidate against the resolved configuration with
+        /// `resolvedDiskConfigReliesOnServerCredentials` before writing the marker.
+        /// An `include` is always a candidate, even when the literal root is anonymous: the included
+        /// configuration can add a `locations.<name>` child (or replace the root backend) that relies on
+        /// server credentials, and the post-resolution checks re-apply the restriction to it on reload. Only
+        /// the resolved configuration can tell whether the disk needs the marker.
         info->may_persist_server_credentials_allowance = !is_loading_from_existing_metadata
-            && (relies_on_server_credentials || gcs_relies_on_server_credentials || has_include || type_is_indirect)
+            && (relies_on_server_credentials || gcs_relies_on_server_credentials || has_include)
             && !has_server_credentials_marker && !context->shouldRestrictUserQueryS3Credentials();
         info->uses_server_credentials = relies_on_server_credentials || gcs_literal_disk_relies_on_server_credentials;
     }
@@ -524,7 +470,7 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
                 ErrorCodes::ACCESS_DENIED,
                 "A dynamic S3 disk created from user SQL must provide a complete explicit "
                 "`access_key_id`/`secret_access_key` pair, `no_sign_request`, or `use_environment_credentials = 0` "
-                "(or, for `http_client = gcp_oauth`, a complete explicit Google ADC triple or `google_service_account_key`), with literal values "
+                "(or, for `http_client = gcp_oauth`, a complete explicit Google ADC triple or `google_service_account_key`), "
                 "and no `include`. It may not fall back to the server's own credentials."
 #if !CLICKHOUSE_CLOUD
                 " Enable the setting `s3_allow_server_credentials_in_user_queries` to allow it."
@@ -533,6 +479,16 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
     }
 
     return xml_document;
+}
+
+/// The keys of an S3 backend that add authentication material to its requests besides the credentials: generic and
+/// per-request headers (either can carry an `Authorization`), and the SSE-C key / SSE-KMS configuration.
+static bool isS3RequestAuthKey(const String & key)
+{
+    return key.starts_with("header") || key.starts_with("access_header")
+        || key.starts_with("server_side_encryption_customer_key_base64")
+        || key.starts_with("server_side_encryption_kms_key_id")
+        || key.starts_with("server_side_encryption_kms_encryption_context");
 }
 
 void forceAnonymousS3DiskConfig(Poco::Util::AbstractConfiguration & config)
@@ -565,25 +521,17 @@ void forceAnonymousS3DiskConfigAtPrefix(Poco::Util::AbstractConfiguration & conf
     config.setString("skip_access_check", "1");
 
     /// An anonymous disk must not still send request-auth material inherited from the server `<s3>`/endpoint
-    /// config: generic/per-request headers (either can carry an `Authorization`) and the SSE-C key / SSE-KMS
-    /// config. Remove them from the resolved config here -- at the single point that forces a disk anonymous --
-    /// rather than in `getClient`, which cannot tell a forced-anonymous disk from an operator-configured
-    /// `no_sign_request` disk that legitimately keeps its headers and encryption keys.
+    /// config (see `isS3RequestAuthKey`). Remove it from the resolved config here -- at the single point that
+    /// forces a disk anonymous -- rather than in `getClient`, which cannot tell a forced-anonymous disk from an
+    /// operator-configured `no_sign_request` disk that legitimately keeps its headers and encryption keys.
     /// A key can be repeated (`header`, `header[1]`, ...), and removing one occurrence renumbers the next ones,
     /// so remove the keys until none is left. The number of attempts is bounded by the number of elements.
     const String enum_root = prefix.empty() ? "" : prefix.substr(0, prefix.size() - 1);
-    auto is_sensitive_key = [](const String & key)
-    {
-        return key.starts_with("header") || key.starts_with("access_header")
-            || key.starts_with("server_side_encryption_customer_key_base64")
-            || key.starts_with("server_side_encryption_kms_key_id")
-            || key.starts_with("server_side_encryption_kms_encryption_context");
-    };
     Poco::Util::AbstractConfiguration::Keys backend_keys;
     config.keys(enum_root, backend_keys);
     for (size_t attempts = backend_keys.size() + 1;; --attempts)
     {
-        auto it = std::ranges::find_if(backend_keys, is_sensitive_key);
+        auto it = std::ranges::find_if(backend_keys, isS3RequestAuthKey);
         if (it == backend_keys.end())
             break;
         if (attempts == 0)
@@ -637,6 +585,28 @@ bool resolvedS3BackendIsRestricted(
     const String resolved_type = resolvedObjectStorageType(config, prefix);
     if (resolved_type != "s3" && !resolved_type.starts_with("s3_"))
         return false;
+
+    /// The credential forms of the AST (`info.ast_has_*`) say that the definition has such keys, not that the
+    /// disk reads them: `doIncludesRecursive` inserts the included children before the `<include>` node and
+    /// duplicate siblings resolve to the first one, so the keys of an `include` written before them shadow the
+    /// ones of the definition (`include = 'creds', type = local, access_key_id = '...'` can resolve to an S3
+    /// backend with the included key pair). The included configuration can also add request headers or
+    /// encryption keys next to an endpoint the definition chose. So the root of a definition with an `include`
+    /// is never vouched for by the AST, the same as the pre-resolution check treats such an S3 disk.
+    if (is_root && info.has_include)
+        return true;
+
+    /// A `locations.<name>` child is not described by the AST at all (the definition is a flat list of keys), so
+    /// it comes from an `include` as a whole and may be used only if it sends nothing of the server. Besides
+    /// the credentials checked below, that is the request-auth material: an anonymous child with an
+    /// `Authorization` header of the operator is not anonymous.
+    if (!is_root)
+    {
+        Poco::Util::AbstractConfiguration::Keys backend_keys;
+        config.keys(prefix.substr(0, prefix.size() - 1), backend_keys);
+        if (std::ranges::any_of(backend_keys, isS3RequestAuthKey))
+            return true;
+    }
 
     const bool resolved_wants_gcp_oauth = boost::iequals(config.getString(key("http_client"), ""), "gcp_oauth");
     const bool resolved_has_role_arn = !config.getString(key("role_arn"), "").empty();
@@ -713,11 +683,6 @@ bool resolvedGCSBackendIsRestricted(
     if (resolvedObjectStorageType(config, prefix) != "gcs")
         return false;
 
-    /// A `from_env`/`from_zk` header on the root resolves on the server and can carry its auth material even next
-    /// to an anonymous form, exactly as the pre-resolution check (`has_indirect_gcs_header`) treats it.
-    if (is_root && info.ast_has_indirect_gcs_header)
-        return true;
-
     /// Both anonymous forms of the shared argument grammar send no credentials at all, so they are safe wherever
     /// they were configured -- an `include` cannot use them to borrow the server identity.
     const bool resolved_anonymous = config.getBool(key("no_sign_request"), false)
@@ -755,11 +720,11 @@ void validateResolvedS3DiskCredentials(
     Poco::Util::AbstractConfiguration & config, ContextPtr context, bool is_loading_from_existing_metadata, const DynamicS3DiskCredentialInfo & info)
 {
     /// Re-check after `include` is resolved: an `include` can inject an S3 type and credentials past the
-    /// pre-resolution check (the disk is then built with `for_disk_s3 = true`, bypassing `getClient`). An
-    /// `include`d disk or one with an indirect backend type needs this; the resolved auth mode is validated
-    /// against the form the AST itself proved.
+    /// pre-resolution check (the disk is then built with `for_disk_s3 = true`, bypassing `getClient`). Only a
+    /// disk with an `include` needs this: without one, the definition is the whole configuration, and the
+    /// pre-resolution check has decided it.
     /// `restriction_exempt` carries a pre-resolution exemption (e.g. a server-internal `system`-database disk).
-    if ((!info.has_include && !info.has_indirect_backend_type) || !context->shouldRestrictUserQueryS3Credentials() || info.restriction_exempt)
+    if (!info.has_include || !context->shouldRestrictUserQueryS3Credentials() || info.restriction_exempt)
         return;
 
     /// Check the disk root and every `locations.<name>` child: a multi-location `DiskObjectStorage` builds one
@@ -788,11 +753,10 @@ void validateResolvedS3DiskCredentials(
     else
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
-            "A dynamic S3 disk created from user SQL that uses `include` must provide its credentials explicitly "
-            "in the SQL definition (a complete `access_key_id`/`secret_access_key` pair, `no_sign_request`, or "
-            "`use_environment_credentials = 0`; or, for `http_client = gcp_oauth`, a complete explicit Google ADC "
-            "triple or `google_service_account_key`). It may not take the S3 type or credentials from the included configuration, which could "
-            "resolve the server's own credentials."
+            "A dynamic disk created from user SQL that uses `include` resolves to an S3 backend that may use the "
+            "server's own credentials: the included configuration, which the query does not show, could supply "
+            "them or replace the ones of the SQL definition. Specify the whole configuration of the disk in the "
+            "SQL definition, or define the disk in the server configuration."
 #if !CLICKHOUSE_CLOUD
             " Enable `s3_allow_server_credentials_in_user_queries` to allow it."
 #endif
@@ -802,8 +766,9 @@ void validateResolvedS3DiskCredentials(
 #if USE_GOOGLE_CLOUD
 /// Whether a disk created from user SQL, possibly behind wrappers, is a native GCS disk that relies on server-managed
 /// credentials: Application Default Credentials, which can resolve the server's identity, or anything else for which
-/// the creating session had to opt in, such as a `from_env` header, as recorded by the `_server_credentials_allowed`
-/// marker of its definition. A disk from the server configuration may use them, so the walk stops there.
+/// the creating session had to opt in, such as a backend added by an `include`, as recorded by the
+/// `_server_credentials_allowed` marker of its definition. A disk from the server configuration may use them, so
+/// the walk stops there.
 ///
 /// A disk with `read_only = 1` is a `ReadOnlyDiskWrapper` around the object storage disk built from the same
 /// definition, and only the outer wrapper is marked as custom. So the inner disk of such a wrapper belongs to the
@@ -857,7 +822,7 @@ void validateResolvedGCSDiskCredentials(
                 ErrorCodes::ACCESS_DENIED,
                 "A dynamic disk created from user SQL may not wrap the disk `{}`: it is a native GCS disk created from "
                 "user SQL that relies on server-managed credentials, such as Application Default Credentials, which "
-                "can resolve the server's identity, or a header resolved on the server."
+                "can resolve the server's identity."
 #if !CLICKHOUSE_CLOUD
                 " Enable `s3_allow_server_credentials_in_user_queries` to allow it."
 #endif
@@ -880,9 +845,10 @@ void validateResolvedGCSDiskCredentials(
         if (resolvedObjectStorageType(config, prefix) != "gcs")
             continue;
 
-        /// Resolve the experimental-feature gate after `include`, `from_env`, and `from_zk` are processed.
-        /// The AST-level approximation is intentionally retained for credential and arbitrary-file checks, but
-        /// must not reject a non-GCS backend merely because its type was supplied indirectly.
+        /// Resolve the experimental-feature gate after `include` is processed, on the backend the object
+        /// storage factory selects. The AST-level approximation is intentionally retained for credential and
+        /// arbitrary-file checks, but must not reject a non-GCS backend merely because a legacy `type = gcs`
+        /// stands next to its `object_storage_type`, or because the definition has an `include`.
         /// The gate applies to a definition the query supplies: a stored one (server startup, or a short `ATTACH`
         /// that re-reads the definition the server stored for the table) was opted in when the table was created.
         if (!is_loading_from_existing_metadata && !stored_definition && !context->getSettingsRef()[Setting::use_native_gcs])
@@ -904,10 +870,8 @@ void validateResolvedGCSDiskCredentials(
                 "the server read an arbitrary local file path. Configure `service_account_key_file` on a "
                 "server-managed disk in the server configuration instead.");
 
-        /// Without an `include`, the resolved credentials are the literal ones the pre-resolution checks saw,
-        /// unless those checks could not tell that the backend is GCS: its type is supplied by `from_env` or
-        /// `from_zk`, which only resolves here.
-        if (!info.has_include && !info.has_indirect_backend_type)
+        /// Without an `include`, the resolved credentials are the ones the pre-resolution checks saw.
+        if (!info.has_include)
             continue;
 
         /// The other credential fields are allowed only when the SQL definition itself supplied them as literal
@@ -1003,6 +967,7 @@ AzureBlobStorage::ConnectionParams getAzureDiskConnectionParams(
         .endpoint = AzureBlobStorage::processEndpoint(config, prefix),
         .auth_method = AzureBlobStorage::getAuthMethod(config, prefix),
         .client_options = {},
+        .blob_metadata = {},
         .forbid_implicit_credentials = true,
         .anonymous_fallback_for_server_credentials = anonymous_fallback,
         .follows_session_restriction = false,
@@ -1031,10 +996,10 @@ bool hasAzureServerCredentialsMarker(const Poco::Util::AbstractConfiguration & c
 }
 
 void validateResolvedAzureDiskCredentials(
-    [[maybe_unused]] Poco::Util::AbstractConfiguration & config,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] bool is_loading_from_existing_metadata,
-    [[maybe_unused]] bool for_system_database)
+    Poco::Util::AbstractConfiguration & config,
+    ContextPtr context,
+    bool is_loading_from_existing_metadata,
+    bool for_system_database)
 {
 #if USE_AZURE_BLOB_STORAGE
     /// A `system` table disk is server-internal infrastructure, exempt like an S3 one.
@@ -1060,6 +1025,8 @@ void validateResolvedAzureDiskCredentials(
         && context->getGlobalContext()->getServerSettings()[ServerSetting::s3_load_table_anonymously_if_credentials_restricted];
     for (const auto & prefix : prefixes)
         getAzureDiskConnectionParams(config, prefix, anonymous_fallback).checkOrDropServerManagedCredentials();
+#else
+    UNUSED(config, context, is_loading_from_existing_metadata, for_system_database);
 #endif
 }
 

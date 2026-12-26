@@ -354,8 +354,8 @@ public:
 
     JoinActionRef unite(JoinActionRef a, JoinActionRef b)
     {
-        JoinActionRef root_a = findOrAdd(a);
-        JoinActionRef root_b = findOrAdd(b);
+        JoinActionRef root_a = findOrAdd(std::move(a));
+        JoinActionRef root_b = findOrAdd(std::move(b));
 
         if (root_a == root_b)
             return root_a;
@@ -376,7 +376,7 @@ public:
 
     bool connected(JoinActionRef a, JoinActionRef b)
     {
-        return findOrAdd(a) == findOrAdd(b);
+        return findOrAdd(std::move(a)) == findOrAdd(std::move(b));
     }
 
     UnorderedMapWithMemoryTracking<JoinActionRef, VectorWithMemoryTracking<JoinActionRef>> getClasses()
@@ -390,7 +390,7 @@ public:
     VectorWithMemoryTracking<JoinActionRef> getClass(JoinActionRef ref)
     {
         VectorWithMemoryTracking<JoinActionRef> res;
-        JoinActionRef root = findOrAdd(ref);
+        JoinActionRef root = findOrAdd(std::move(ref));
         for (auto & [other_ref, _] : parent)
         {
             if (findOrAdd(other_ref) == root)
@@ -421,6 +421,13 @@ static bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
     return lhs.getName() == rhs.getName();
 }
 
+/// Keys that a JOIN matches can still differ: floats in the sign of zero and in NaN payloads, `Dynamic` and `JSON`
+/// in representation. A predicate can tell them apart, so such a key does not stand in for the other one.
+static bool canSubstituteJoinKey(const IDataType & key_type)
+{
+    return !anyInTypeTree(key_type, [](const IDataType & type) { return isFloat(type) || isDynamic(type) || isObject(type); });
+}
+
 /// Invokes `callback(lhs, rhs)` per Equals / NullSafeEquals predicate, `lhs` normalised to the left side.
 template <typename Callback>
 static void forEachEquiJoinKey(const JoinOperator & join_operator, Callback && callback)
@@ -443,7 +450,7 @@ static VectorWithMemoryTracking<JoinActionRefPair> getJoiningKeysForJoinStep(con
     VectorWithMemoryTracking<JoinActionRefPair> joining_keys;
     forEachEquiJoinKey(join_operator, [&](const JoinActionRef & lhs, const JoinActionRef & rhs)
     {
-        if (!areTypesIdentical(*lhs.getColumn().type, *rhs.getColumn().type))
+        if (!areTypesIdentical(*lhs.getColumn().type, *rhs.getColumn().type) || !canSubstituteJoinKey(*lhs.getColumn().type))
             return;
         joining_keys.emplace_back(lhs, rhs);
     });
@@ -847,6 +854,8 @@ static size_t tryPushDownOverJoinStep(
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_right_stream_column_to_left_stream_column;
     VectorWithMemoryTracking<JoinActionRefPair> equivalent_expressions;
+    /// a null key of a plain equality matches nothing, same for a key equivalent to it
+    NameSet null_rejecting_equivalent_columns;
 
     bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
     if (has_single_clause && !filled_join)
@@ -896,6 +905,19 @@ static size_t tryPushDownOverJoinStep(
             }
         }
         equivalent_expressions.append_range(std::move(extra_equivalent_expressions));
+
+        for (const auto & predicate : logical_join->getJoinOperator().expression)
+        {
+            auto [predicate_op, lhs, rhs] = predicate.asBinaryPredicate();
+            if (predicate_op == JoinConditionOperator::Equals)
+                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
+        }
+        for (const auto & [lhs, rhs] : equivalent_expressions)
+        {
+            if (null_rejecting_equivalent_columns.contains(lhs.getColumnName())
+                || null_rejecting_equivalent_columns.contains(rhs.getColumnName()))
+                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
+        }
     }
 
     auto get_available_columns_for_filter = [&](bool push_to_left_stream, bool filter_push_down_input_columns_available, bool require_stable_types = false)
@@ -965,6 +987,12 @@ static size_t tryPushDownOverJoinStep(
     {
         const auto & lhs_original_name = lhs.getColumnName();
         const auto & rhs_original_name = rhs.getColumnName();
+
+        /// Each direction substitutes the opposite side's key into the pushed filter, so it is that side's key
+        /// which has to survive being evaluated a second time.
+        const bool can_substitute_rhs = canComputeJoinKeyTwice(rhs);
+        const bool can_substitute_lhs = canComputeJoinKeyTwice(lhs);
+
         /* If we originally had an OUTER join with join_use_nulls, which altered the types of the inner joined side,
          * and then converted it to INNER because of WHERE conditions that filter out NULLs, we still should preserve nullability.
          *
@@ -1013,9 +1041,9 @@ static size_t tryPushDownOverJoinStep(
             equivalent_expressions_alias[rhs] = alias;
         }
 
-        if (!changes_left_type)
+        if (!changes_left_type && can_substitute_rhs)
             equivalent_left_stream_column_to_right_stream_column[lhs_original_name] = rhs_column;
-        if (!changes_right_type)
+        if (!changes_right_type && can_substitute_lhs)
             equivalent_right_stream_column_to_left_stream_column[rhs_original_name] = lhs_column;
     }
 
@@ -1081,14 +1109,10 @@ static size_t tryPushDownOverJoinStep(
                 return;
             const auto & target_type = replaced->type;
             if (!areTypesIdentical(*target_type, *supertype)
-                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(supertype)))
+                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(supertype))))
                 return;
 
-            /// A float key can be join-equal while bit-different: `-0.0` and `+0.0` are equal to the comparison a merge-based
-            /// algorithm joins on, so a bit-sensitive predicate disagrees between the two sides. The supertype is what the JOIN
-            /// compares in, and a nested float is no different. A `Dynamic` or `JSON` supertype describes neither the runtime
-            /// contents nor the representation, and a predicate can read either, so both are declined outright.
-            if (anyInTypeTree(*supertype, [](const IDataType & type) { return isFloat(type) || isDynamic(type) || isObject(type); }))
+            if (!canSubstituteJoinKey(*supertype))
                 return;
 
             if (!canComputeJoinKeyTwice(source))
@@ -1230,6 +1254,7 @@ static size_t tryPushDownOverJoinStep(
         equivalent_left_stream_column_to_right_stream_column,
         equivalent_right_stream_column_to_left_stream_column,
         cross_type_equivalent_columns,
+        null_rejecting_equivalent_columns,
         equivalent_expression_nodes,
         left_stream_only_matched,
         right_stream_only_matched,
@@ -1588,6 +1613,20 @@ static bool readsDynamicStorageLayout(const ActionsDAG & dag)
     return false;
 }
 
+/// A set operation matches `-0.` with `0.`, but a predicate such as `1 / x < 0` tells them apart.
+static bool predicateReadsFloatingPointValue(const FilterStep & filter)
+{
+    const auto * predicate = filter.getExpression().tryFindInOutputs(filter.getFilterColumnName());
+    if (!predicate)
+        return true;
+
+    return anyReachableNode({predicate}, [](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT
+            && anyInTypeTree(*node->result_type, [](const IDataType & type) { return isFloat(type); });
+    });
+}
+
 static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
 {
     auto & parent = parent_node->step;
@@ -1611,6 +1650,8 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
     if (!ActionsDAG::getInputsReadByRepresentation(filter->getExpression().getOutputs()).empty())
         return 0;
     if (readsDynamicStorageLayout(filter->getExpression()))
+        return 0;
+    if (predicateReadsFloatingPointValue(*filter))
         return 0;
 
     /// A set operation matches NULL keys whatever lies under the null map, so the cloned filter must not read it.
@@ -1857,6 +1898,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (keys.empty())
             return 0;
 
+        /// A conjunct that stays above, like `blockSize() > 1`, would see only the groups that pass the pushed ones.
+        if (dependsOnItsBlock(filter->getExpression()))
+            return 0;
+
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
             return updated_steps;
     }
@@ -1878,7 +1923,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// `step_changes_the_number_of_rows = true`: LIMIT BY drops rows, so
         /// non-deterministic key predicates must NOT be pushed.
         const auto & keys = limit_by->getColumns();
-        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0)
+        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, ActionsDAG::PushDownIndexHints::Implied))
@@ -1927,7 +1972,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// TODO:
         /// We can merge HAVING expression with current filter.
         /// Also, we can push down part of HAVING which depend only on aggregation keys.
-        if (totals_having->getActions())
+        if (totals_having->getActions() || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         /// A join runtime filter must not change the totals.
@@ -1986,6 +2031,9 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             }
         }
     }
+
+    if (typeid_cast<DistinctStep *>(child.get()) && dependsOnItsBlock(filter->getExpression()))
+        return 0;
 
     if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
         return updated_steps;

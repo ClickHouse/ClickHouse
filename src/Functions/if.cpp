@@ -11,6 +11,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/MaskOperations.h>
 #include <Core/Settings.h>
 #include <Core/callOnTypeIndex.h>
@@ -38,6 +39,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
 #include <type_traits>
 
 namespace DB
@@ -67,11 +69,16 @@ using namespace GatherUtils;
   * cond - UInt8
   * then, else - numeric types for which there is a general type, or dates, datetimes, or strings, or arrays of these types.
   * For better performance, try to use branch free code for numeric types(i.e. cond ? a : b --> !!cond * a + !cond * b)
+  * The values of 128 bits and wider (numbers, decimals, `UUID`) are chosen without a jump as well, see `selectWideValues`.
 */
 
 template <typename ResultType>
 concept is_native_int_or_decimal_v
     = std::is_integral_v<ResultType> || (is_decimal<ResultType> && sizeof(ResultType) <= 8);
+
+/// The values of the array are stored as the type of the result, so they are chosen (and copied) without a conversion.
+template <typename Array, typename ResultType>
+concept is_array_of_result_type_v = std::is_same_v<typename Array::value_type, ResultType>;
 
 // This macro performs a branch-free conditional assignment for floating point types.
 // It uses bitwise operations to avoid branching, which can be beneficial for performance.
@@ -90,10 +97,25 @@ concept is_native_int_or_decimal_v
     (vr) = *(reinterpret_cast<ResultType *>(&tmp));
 
 template <typename ArrayCond, typename ArrayA, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, ArrayResult & res)
+inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & res)
 {
 
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        if constexpr (is_array_of_result_type_v<ArrayA, ResultType> && is_array_of_result_type_v<ArrayB, ResultType>)
+        {
+            selectWideValues<ResultType, false, false>(res.data(), cond.data(), a.data(), b.data(), size);
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+                selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), static_cast<ResultType>(b[i]));
+        }
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -110,9 +132,25 @@ inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const Arr
 }
 
 template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult, typename ResultType>
-inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, ArrayResult & res)
+inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        const ResultType new_b = static_cast<ResultType>(b);
+        if constexpr (is_array_of_result_type_v<ArrayA, ResultType>)
+        {
+            selectWideValues<ResultType, false, true>(res.data(), cond.data(), a.data(), &new_b, size);
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+                selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), new_b);
+        }
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -127,9 +165,25 @@ inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, Ar
 }
 
 template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, ArrayResult & res)
+inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        const ResultType new_a = static_cast<ResultType>(a);
+        if constexpr (is_array_of_result_type_v<ArrayB, ResultType>)
+        {
+            selectWideValues<ResultType, true, false>(res.data(), cond.data(), &new_a, b.data(), size);
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+                selectWideValue(res[i], cond[i] != 0, new_a, static_cast<ResultType>(b[i]));
+        }
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -144,7 +198,7 @@ inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, Ar
 }
 
 template <typename ArrayCond, typename A, typename B, typename ArrayResult, typename ResultType>
-inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult & res)
+inline void fillConstantConstant(ArrayCond cond, A a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
 
@@ -186,13 +240,13 @@ inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult &
 template <typename A, typename B, typename ResultType>
 struct NumIfImpl
 {
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnVector<A>::Container;
-    using ArrayB = typename ColumnVector<B>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnVector<A>::ContainerView;
+    using ArrayB = typename ColumnVector<B>::ContainerView;
     using ColVecResult = ColumnVector<ResultType>;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -201,7 +255,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -210,7 +264,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -219,7 +273,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -234,14 +288,14 @@ template <typename A, typename B, typename R>
 struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
 {
     using ResultType = Decimal<R>;
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnDecimal<Decimal<A>>::Container;
-    using ArrayB = typename ColumnDecimal<Decimal<B>>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnDecimal<Decimal<A>>::ContainerView;
+    using ArrayB = typename ColumnDecimal<Decimal<B>>::ContainerView;
     using ColVecResult = ColumnDecimal<ResultType>;
     using Block = ColumnsWithTypeAndName;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -250,7 +304,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32 scale)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -259,7 +313,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -268,7 +322,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32 scale)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -388,7 +442,7 @@ private:
     ColumnPtr executeRightTypeArray(
         [[maybe_unused]] const ColumnUInt8 * cond_col,
         [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const DataTypePtr result_type,
+        [[maybe_unused]] const DataTypePtr & result_type,
         [[maybe_unused]] const ColumnArray * col_left_array,
         [[maybe_unused]] size_t input_rows_count) const
     {
@@ -557,7 +611,7 @@ private:
         const ColumnConst * col_then_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_then_untyped);
         const ColumnConst * col_else_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if (isFixedString(result_type))
@@ -646,7 +700,7 @@ private:
         const ColumnConst * col_arr_then_const = checkAndGetColumnConst<ColumnArray>(col_then_untyped);
         const ColumnConst * col_arr_else_const = checkAndGetColumnConst<ColumnArray>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if ((col_arr_then || col_arr_then_const)
@@ -687,21 +741,42 @@ private:
     {
         const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
         const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
-        const auto & then_offsets = then_array.getOffsets();
-        const auto & else_offsets = else_array.getOffsets();
+        const auto & then_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(then_array.getOffsetsColumn());
+        const auto & else_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(else_array.getOffsetsColumn());
 
         auto & res_offsets = res.getOffsets();
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
+        /// The choices in the loops follow the condition, which is data: a branch on it is mispredicted for half of
+        /// the rows of a random condition. The compiler turns a plain choice between values known before the loop into
+        /// such a branch (on AArch64 and on x86-64), and `__builtin_unpredictable` does not prevent it inside a loop.
+        /// So both sides are put in an array, and the index into it is hidden from the compiler: the choice is a load.
+        struct Side
+        {
+            const ColumnString::Offset * offsets;
+            const ColumnString::Offset * string_offsets;
+            const UInt8 * chars;
+            size_t row_mask;
+        };
+        const Side sides[2] = {
+            {else_offsets_column.getData().data(), else_strings.getOffsets().data(), else_strings.getChars().data(), else_is_const ? 0 : ~size_t(0)},
+            {then_offsets_column.getData().data(), then_strings.getOffsets().data(), then_strings.getChars().data(), then_is_const ? 0 : ~size_t(0)}};
+        auto choose_side = [&](size_t i) -> const Side &
+        {
+            size_t index = cond[i] != 0;
+            __asm__("" : "+r"(index));
+            return sides[index];
+        };
+
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto & offsets = from_then ? then_offsets : else_offsets;
-            const auto & string_offsets = from_then ? then_strings.getOffsets() : else_strings.getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
             res_offsets[i] = elements;
@@ -718,18 +793,17 @@ private:
         ColumnString::Offset out_chars_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto & offsets = from_then ? then_offsets : else_offsets;
-            const ColumnString & strings = from_then ? then_strings : else_strings;
-            const auto & string_offsets = strings.getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
 
             const ssize_t begin = offsets[row - 1];
             const size_t size = offsets[row] - offsets[row - 1];
             const size_t chars_begin = string_offsets[begin - 1];
             const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, side.chars + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
                 out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
@@ -840,14 +914,14 @@ private:
             const DataTypeMap & type = static_cast<const DataTypeMap &>(*arg.type);
             const auto & key_type = type.getKeyType();
             const auto & value_type = type.getValueType();
-            key_columns[i + 1] = {key_cols[i], std::make_shared<DataTypeArray>(key_type), {}};
-            value_columns[i + 1] = {value_cols[i], std::make_shared<DataTypeArray>(value_type), {}};
+            key_columns[i + 1] = {key_cols[i], make_intrusive<DataTypeArray>(key_type), {}};
+            value_columns[i + 1] = {value_cols[i], make_intrusive<DataTypeArray>(value_type), {}};
         }
 
         /// Calculate function corresponding keys and values in map
         const DataTypeMap & map_result_type = static_cast<const DataTypeMap &>(*result_type);
-        auto key_result_type = std::make_shared<DataTypeArray>(map_result_type.getKeyType());
-        auto value_result_type = std::make_shared<DataTypeArray>(map_result_type.getValueType());
+        auto key_result_type = make_intrusive<DataTypeArray>(map_result_type.getKeyType());
+        auto value_result_type = make_intrusive<DataTypeArray>(map_result_type.getValueType());
         ColumnPtr key_result = executeImpl(key_columns, key_result_type, input_rows_count);
         ColumnPtr value_result = executeImpl(value_columns, value_result_type, input_rows_count);
 
@@ -980,7 +1054,7 @@ private:
         ColumnPtr result = std::move(str_column);
 
         if (nullable_wrapper)
-            result = ColumnNullable::create(result, nullable_wrapper->getNullMapColumnPtr());
+            result = ColumnNullable::create(result, nullable_wrapper->tryGetNullMapColumnPtr());
         else if (result_type->isNullable())
             result = ColumnNullable::create(result, ColumnUInt8::create(rows, UInt8{0}));
 
@@ -1009,7 +1083,7 @@ private:
             {
                 data_column = const_nullable_arg->getNestedColumnPtr();
                 if (!data_column->empty())
-                    cond_is_null = cond_is_null || const_nullable_arg->getNullMapData()[0];
+                    cond_is_null = cond_is_null || const_nullable_arg->isNullAt(0);
             }
 
             if (!cond_is_null && !data_column->empty())
@@ -1034,9 +1108,13 @@ private:
 
             if (checkAndGetColumn<ColumnUInt8>(&*new_cond_column))
             {
-                auto nested_column_copy = new_cond_column->cloneResized(new_cond_column->size());
-                typeid_cast<ColumnUInt8 *>(nested_column_copy.get())->applyZeroMap(nullable->getNullMapData());
-                new_cond_column = std::move(nested_column_copy);
+                /// Without a null map the condition has no NULLs, and the nested column is used as is.
+                if (auto cond_null_map = nullable->tryGetNullMapData())
+                {
+                    auto nested_column_copy = new_cond_column->cloneResized(new_cond_column->size());
+                    typeid_cast<ColumnUInt8 *>(nested_column_copy.get())->applyZeroMap(*cond_null_map);
+                    new_cond_column = std::move(nested_column_copy);
+                }
 
                 if (cond_is_const)
                     new_cond_column = ColumnConst::create(new_cond_column, column_size);
@@ -1093,18 +1171,21 @@ private:
         return column;
     }
 
-    /// Return the null map column from a Nullable column, looking through ColumnConst, examples:
+    /// Return the null map column from a Nullable column, looking through ColumnConst, or nullptr if there are no NULLs, examples:
     /// Nullable(size = N, Int32(size = N), UInt8(size = N)) -> UInt8(size = N)
     /// Const(size = N, Nullable(size = 1, Int32(size = 1), UInt8(size = 1))) ->
     /// Const(size = N, UInt8(size = 1))
     static ColumnPtr recursiveGetNullMapFromNullable(const ColumnPtr & column)
     {
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*column))
-            return nullable->getNullMapColumnPtr();
+            return nullable->tryGetNullMapColumnPtr();
         if (const auto * column_const = checkAndGetColumn<ColumnConst>(&*column))
         {
             if (const auto * nullable_inner = checkAndGetColumn<ColumnNullable>(&column_const->getDataColumn()))
-                return ColumnConst::create(nullable_inner->getNullMapColumnPtr(), column_const->size());
+            {
+                if (ColumnPtr inner_null_map = nullable_inner->tryGetNullMapColumnPtr())
+                    return ColumnConst::create(inner_null_map, column_const->size());
+            }
         }
         return nullptr;
     }
@@ -1129,27 +1210,43 @@ private:
           */
         ColumnPtr result_null_mask;
 
+        /// A `Nullable` column without a null map has no NULLs.
+        auto has_no_null_map = [](const ColumnPtr & column)
+        {
+            const auto * nullable = checkAndGetColumn<ColumnNullable>(&*column);
+            return nullable && !nullable->hasNullMap();
+        };
+
+        ColumnPtr then_null_mask = then_is_nullable && !has_no_null_map(arg_then.column) ? recursiveGetNullMapFromNullable(arg_then.column) : nullptr;
+        ColumnPtr else_null_mask = else_is_nullable && !has_no_null_map(arg_else.column) ? recursiveGetNullMapFromNullable(arg_else.column) : nullptr;
+
+        /// If neither branch has NULLs, the result has no NULLs and does not need a null map.
+        if (then_null_mask || else_null_mask)
         {
             ColumnsWithTypeAndName temporary_columns(
             {
                 arg_cond,
                 {
-                    then_is_nullable
-                        ? recursiveGetNullMapFromNullable(arg_then.column)
-                        : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    then_null_mask ? then_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
-                    else_is_nullable
-                        ? recursiveGetNullMapFromNullable(arg_else.column)
-                        : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    else_null_mask ? else_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = executeImpl(temporary_columns, std::make_shared<DataTypeUInt8>(), input_rows_count);
+            result_null_mask = materializeColumnIfConst(executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count));
+
+            /// The NULLs of the branches may be not selected, then the result has no NULLs as well.
+            if (const auto * result_null_mask_vector = typeid_cast<const ColumnUInt8 *>(result_null_mask.get()))
+            {
+                const auto & result_null_mask_data = result_null_mask_vector->getData();
+                if (memoryIsZero(result_null_mask_data.data(), 0, result_null_mask_data.size()))
+                    result_null_mask = nullptr;
+            }
         }
 
         ColumnPtr result_nested_column;
@@ -1173,8 +1270,10 @@ private:
             result_nested_column = executeImpl(temporary_columns, removeNullable(result_type), temporary_columns.front().column->size());
         }
 
-        return ColumnNullable::create(
-            materializeColumnIfConst(result_nested_column), materializeColumnIfConst(result_null_mask));
+        if (!result_null_mask)
+            return ColumnNullable::create(materializeColumnIfConst(result_nested_column));
+
+        return ColumnNullable::create(materializeColumnIfConst(result_nested_column), result_null_mask);
     }
 
     [[nodiscard]] ColumnPtr executeForNullThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
@@ -1408,7 +1507,7 @@ public:
         auto const is_string2 = isString(arguments[2].type);
         if (is_string1 && is_string2)
         {
-            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+            result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         }
         else
         {
@@ -1427,7 +1526,7 @@ public:
             auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
             auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
             if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
-                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
         }
 
         if (!result_type)
@@ -1498,11 +1597,14 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        const NullMap * cond_null_map = nullptr;
+        /// A raw pointer rather than `std::optional<NullMapView>`: MemorySanitizer reported the uninitialized
+        /// payload of an empty `std::optional` assigned here.
+        const UInt8 * cond_null_map = nullptr;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = &cond_nullable->getNullMapData();
+            if (const auto * cond_null_map_column = cond_nullable->tryGetNullMapColumn())
+                cond_null_map = cond_null_map_column->getData().data();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1519,7 +1621,7 @@ public:
         const UInt8 * __restrict cond = cond_data_col->getData().data();
         if (cond_null_map)
         {
-            const UInt8 * __restrict null_map = cond_null_map->data();
+            const UInt8 * __restrict null_map = cond_null_map;
             for (size_t i = 0; i < input_rows_count; ++i)
                 res[i] = (cond[i] != 0) & (null_map[i] == 0);
         }
@@ -1666,12 +1768,12 @@ public:
         bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
         {
-            right_type = std::make_shared<DataTypeInt64>();
+            right_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
         {
-            left_type = std::make_shared<DataTypeInt64>();
+            left_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
 
@@ -1730,7 +1832,12 @@ public:
         if (!potential_const_column.column || !isColumnConst(*potential_const_column.column))
             return {};
 
-        auto result = castForIf(potential_const_column, result_type);
+        /// This function gets the arguments with `LowCardinality`, `executeImpl` without it.
+        ColumnWithTypeAndName branch = potential_const_column;
+        branch.column = recursiveRemoveLowCardinality(branch.column);
+        branch.type = recursiveRemoveLowCardinality(branch.type);
+
+        auto result = castForIf(branch, result_type);
         if (!isColumnConst(*result))
             return {};
 
