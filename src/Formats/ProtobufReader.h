@@ -26,6 +26,9 @@ public:
     void endNestedMessage();
 
     bool readFieldNumber(int & field_number);
+    /// Immediately after readFieldNumber(), only a zero-length delimited field ends at the cursor.
+    [[nodiscard]] bool isFieldEmpty() const { return field_end == cursor; }
+
     Int64 readInt();
     Int64 readSInt();
     UInt64 readUInt();

@@ -3124,6 +3124,10 @@ namespace
                         if (field_index == static_cast<size_t>(-1))
                             continue;
                         auto & info = field_infos[field_index];
+                        /// An empty packed occurrence contributes no elements, even for fields declared [packed = false].
+                        if (reader->isFieldEmpty() && info.field_descriptor->is_packable())
+                            continue;
+
                         /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
                         if ((info.field_read || row_exists) && info.keeps_last_occurrence)
                         {
