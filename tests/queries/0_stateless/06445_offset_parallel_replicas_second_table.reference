@@ -11,10 +11,12 @@ custom key, IN	200
 custom key, GLOBAL IN	200
 GLOBAL IN	200
 GLOBAL INNER JOIN	200
+GLOBAL LEFT JOIN, matched rows	200
 one table	2000
 number of queries sent to the two shards
 offset_pr_global_in	4
 offset_pr_global_inner_join	4
+offset_pr_global_left_join	4
 offset_pr_in	2
 offset_pr_inner_join	2
 offset_pr_one_table	4

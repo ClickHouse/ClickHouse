@@ -84,6 +84,7 @@ namespace Setting
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
+    extern const SettingsMap additional_table_filters;
 }
 
 namespace ErrorCodes
@@ -923,7 +924,7 @@ struct ShardQueryTablesMatcher
     {
         if (const auto * table = ast->as<ASTTableIdentifier>())
         {
-            if (!data.external_tables.contains(table->name()))
+            if (table->compound() || !data.external_tables.contains(table->name()))
                 ++data.tables;
         }
         else if (const auto * table_expression = ast->as<ASTTableExpression>())
@@ -943,6 +944,10 @@ struct ShardQueryTablesMatcher
 /// the result of the shard if the query reads more than one table, or if a join returns rows that are not from it.
 bool shardQueryReadsOneTable(const ASTPtr & query, const Tables & external_tables, const ContextPtr & context)
 {
+    /// These filters are sent as a setting, not in the text of the query, and they can read other tables.
+    if (!context->getSettingsRef()[Setting::additional_table_filters].value.empty())
+        return false;
+
     /// The filter by a custom key applies to external tables too.
     if (context->canUseParallelReplicasCustomKey() && !external_tables.empty())
         return false;

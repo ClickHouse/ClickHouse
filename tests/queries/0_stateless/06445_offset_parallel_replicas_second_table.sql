@@ -64,6 +64,10 @@ SELECT 'GLOBAL INNER JOIN', count() FROM remote('127.0.0.{2|3},127.0.0.{4|5}', c
 GLOBAL INNER JOIN t_offset_pr_other AS r ON l.k = r.k
 SETTINGS log_comment = 'offset_pr_global_inner_join';
 
+SELECT 'GLOBAL LEFT JOIN, matched rows', countIf(r.k != 0) FROM remote('127.0.0.{2|3},127.0.0.{4|5}', currentDatabase(), t_offset_pr_main) AS l
+GLOBAL LEFT JOIN t_offset_pr_other AS r ON l.k = r.k
+SETTINGS log_comment = 'offset_pr_global_left_join';
+
 SELECT 'one table', count() FROM remote('127.0.0.{2|3},127.0.0.{4|5}', currentDatabase(), t_offset_pr_main)
 SETTINGS log_comment = 'offset_pr_one_table';
 
@@ -76,7 +80,7 @@ INNER JOIN
 (
     SELECT query_id, log_comment FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
-        AND log_comment IN ('offset_pr_in', 'offset_pr_inner_join', 'offset_pr_global_in', 'offset_pr_global_inner_join', 'offset_pr_one_table')
+        AND log_comment IN ('offset_pr_in', 'offset_pr_inner_join', 'offset_pr_global_in', 'offset_pr_global_inner_join', 'offset_pr_global_left_join', 'offset_pr_one_table')
 ) AS initial ON secondary.initial_query_id = initial.query_id
 WHERE secondary.event_date >= yesterday() AND NOT secondary.is_initial_query AND secondary.type = 'QueryFinish'
     AND secondary.query_kind = 'Select'
