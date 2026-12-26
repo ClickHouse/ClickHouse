@@ -10,6 +10,7 @@ from helpers.postgres_utility import (
     create_postgres_schema,
     create_postgres_table_with_schema,
 )
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -617,6 +618,53 @@ def test_database_with_multiple_non_default_schemas_2(started_cluster):
         schema_name=f"schema{altered_schema}",
         postgres_database=clickhouse_postgres_db,
     )
+
+
+def test_idle_in_transaction_session_timeout(started_cluster):
+    """
+    The session that exported the snapshot stays idle in transaction while the tables are copied,
+    so it must not be terminated by `idle_in_transaction_session_timeout`, otherwise the tables
+    loaded after the timeout fail with "invalid snapshot identifier".
+    https://github.com/ClickHouse/ClickHouse/issues/80724
+    """
+    tables = ["idle_timeout_1", "idle_timeout_2"]
+
+    # The tables are loaded in an unspecified order. Each one takes longer to copy than the timeout
+    # below, so the table loaded second imports the snapshot after the timeout has expired.
+    for table in tables:
+        pg_manager.create_postgres_table(table)
+        pg_manager.execute(
+            f'INSERT INTO "{table}" SELECT i, i FROM generate_series(0, 2999999) AS i'
+        )
+
+    pg_manager.execute("ALTER SYSTEM SET idle_in_transaction_session_timeout = '200ms'")
+    pg_manager.execute("SELECT pg_reload_conf()")
+    try:
+        pg_manager.create_materialized_db(
+            ip=started_cluster.postgres_ip,
+            port=started_cluster.postgres_port,
+            settings=[
+                f"materialized_postgresql_tables_list = '{','.join(tables)}'"
+            ],
+        )
+        # Wait for the initial load while the timeout is still in effect.
+        for table in tables:
+            assert_eq_with_retry(
+                instance,
+                f"SELECT count() FROM test_database.`{table}`",
+                "3000000",
+                retry_count=120,
+                sleep_time=1,
+                ignore_error=True,
+            )
+    finally:
+        pg_manager.execute("ALTER SYSTEM RESET idle_in_transaction_session_timeout")
+        pg_manager.execute("SELECT pg_reload_conf()")
+
+    # Compare the data only after the timeout is reset: reading the expected result from PostgreSQL
+    # opens a transaction that may stay idle longer than the timeout in slow (sanitizer) builds.
+    for table in tables:
+        check_tables_are_synchronized(instance, table)
 
 
 if __name__ == "__main__":

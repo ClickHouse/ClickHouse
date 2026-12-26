@@ -16,6 +16,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSettingsDisks.h>
 #include <Storages/StorageFactory.h>
@@ -33,16 +34,14 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicated.h>
 
 #include "config.h"
-
-#include <filesystem>
-
-namespace fs = std::filesystem;
 
 #if USE_LIBPQXX
 #   include <Databases/PostgreSQL/DatabaseMaterializedPostgreSQL.h>
@@ -236,6 +235,15 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
     return res;
 }
 
+static AccessType getDropAccessType(const IStorage & table)
+{
+    if (table.isView())
+        return AccessType::DROP_VIEW;
+    if (table.isDictionary())
+        return AccessType::DROP_DICTIONARY;
+    return AccessType::DROP_TABLE;
+}
+
 static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
 {
     auto rows = table->totalRows(context);
@@ -337,14 +345,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
         if (query.if_empty)
             checkTableIsEmpty(table, table_id.table_name, getContext());
 
-        AccessFlags drop_storage;
-
-        if (table->isView())
-            drop_storage = AccessType::DROP_VIEW;
-        else if (table->isDictionary())
-            drop_storage = AccessType::DROP_DICTIONARY;
-        else
-            drop_storage = AccessType::DROP_TABLE;
+        AccessFlags drop_storage = getDropAccessType(*table);
 
         /// Authorize before asking whether the table supports transactions: for a lazily loaded table
         /// (see the `lazy_load_tables` database setting) that loads the table and reveals its engine.
@@ -559,7 +560,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
                 if (!query.is_dictionary)
                     table->checkTableCanBeDropped(context_);
             }
-            else if (!tables_with_checked_drop.contains(table))
+            else if (!tables_with_checked_size.contains(resolveStorageProxy(table)))
                 table->checkTableCanBeDropped(context_);
 
             /// Check dependencies before shutting table down
@@ -866,6 +867,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
     bool drop = query.kind == ASTDropQuery::Kind::Drop;
     bool truncate = query.kind == ASTDropQuery::Kind::Truncate;
+    /// Stopped below after `check_tables`, so that a refused drop leaves the replication running.
+    bool stop_replication = false;
 
     getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
 
@@ -898,73 +901,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
 
     getContext()->onQueryExecutionStarted();
+    /// Before `stopReplication` below, so that a refused `DETACH DATABASE` leaves the replication running.
     if (!drop && !truncate)
         database->assertCanBeDetached(true);
 
     if (!truncate && database->hasReplicationThread())
-    {
-        /// Refuse the operation before irreversibly stopping the database's replication worker.
-        auto table_context = Context::createCopy(getContext());
-        table_context->setInternalQuery(true);
-        const auto & settings = getContext()->getSettingsRef();
-        bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
-        bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
-        bool drop_tables = drop && !database->getDisk()->isReadOnly();
-        std::vector<StoragePtr> tables_to_check;
-        for (auto it = database->getTablesIterator(table_context); it->isValid(); it->next())
-        {
-            auto table = it->table();
-            if (!table)
-                continue;
-
-            auto table_id = table->getStorageID();
-            auto access = table->isView() ? AccessType::DROP_VIEW
-                : table->isDictionary() ? AccessType::DROP_DICTIONARY : AccessType::DROP_TABLE;
-            /// Check access first, as `executeToTableImpl` does, so storage checks do not run for tables the caller cannot drop.
-            table_context->checkAccess(access, table_id);
-            checkStorageSupportsTransactionsIfNeeded(table, table_context);
-            if (drop_tables)
-            {
-                DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(
-                    table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/true);
-                if (!table->isDictionary())
-                    tables_to_check.push_back(table);
-            }
-            else if (!table->isDictionary())
-                table->checkTableCanBeDetached();
-        }
-
-        /// Last, because these checks may consume `force_drop_table`.
-        const fs::path force_drop_file = fs::path(table_context->getFlagsPath()) / "force_drop_table";
-        for (const auto & table : tables_to_check)
-        {
-            bool force_drop_file_existed = fs::exists(force_drop_file);
-            table->checkTableCanBeDropped(table_context);
-            /// A table under the limit is checked again in `executeToTableImpl`, after `flushAndPrepareForShutdown`, so a
-            /// table that grows in between is still refused. The table that consumed the flag cannot be checked again.
-            if (force_drop_file_existed && !fs::exists(force_drop_file))
-                tables_with_checked_drop.insert(table);
-        }
-
-        /// A table reference held here would block a `DROP TABLE ... SYNC` the replication worker is executing, which
-        /// waits until nothing else holds the table, while `stopReplication` waits for the worker.
-        tables_to_check.clear();
-        try
-        {
-            database->stopReplication();
-        }
-        catch (Coordination::Exception & e)
-        {
-            /// A DROP does not need replication stopped cleanly: the database is going away, and the
-            /// ephemeral nodes it holds are released when the Keeper session expires. A DETACH keeps
-            /// the database on disk to be reattached, so there the error still matters.
-            if (!drop || !Coordination::isHardwareError(e.code))
-                throw;
-            tryLogCurrentException(
-                getLogger("InterpreterDropQuery"),
-                fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
-        }
-    }
+        stop_replication = true;
 
     if (database->shouldBeEmptyOnDetach())
     {
@@ -1048,19 +990,105 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 tables.clear(); // don't hold extra shared pointers
             };
 
-            collect_tables();
+            /// Preparing a table for shutdown cannot be undone, so every check that can refuse the drop runs for all tables first.
+            auto check_tables = [&](const UnorderedSetWithMemoryTracking<String> & skip_size_check)
+            {
+                const auto & settings = getContext()->getSettingsRef();
+                bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
+                bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
+                VectorWithMemoryTracking<StoragePtr> tables_to_check_size;
+                for (const auto & [table_id, _] : tables_to_drop)
+                {
+                    /// Not `DatabaseCatalog::tryGetTable`: it would pin the name to this storage for the rest of the query.
+                    auto table = database->tryGetTable(table_id.table_name, table_context);
+                    if (!table)
+                        continue;
+                    /// The checks below reveal the table's engine, dependents and size, so authorize first, as `executeToTableImpl` does.
+                    table_context->checkAccess(getDropAccessType(*table), table_id);
+                    checkStorageSupportsTransactionsIfNeeded(table, table_context);
+                    if (query_for_table.kind != ASTDropQuery::Kind::Drop)
+                    {
+                        /// Also refuse a `DETACH DATABASE` before the replication is stopped and the tables are prepared.
+                        if (query_for_table.kind == ASTDropQuery::Kind::Detach && !table->isDictionary())
+                            table->checkTableCanBeDetached();
+                        continue;
+                    }
+                    DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/ true);
+                    if (!table->isDictionary() && !tables_with_checked_size.contains(resolveStorageProxy(table))
+                        && !skip_size_check.contains(table_id.table_name))
+                        tables_to_check_size.push_back(std::move(table));
+                }
+                /// Last, because it may consume the `force_drop_table` flag.
+                for (const auto & table : tables_to_check_size)
+                {
+                    size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
+                    table->checkTableCanBeDropped(table_context);
+                    /// A table under the limit is checked again in `executeToTableImpl`, after `prepare_tables`, so that
+                    /// an `INSERT` in between cannot make it exceed the limit unnoticed. A table that consumed the flag
+                    /// cannot be checked again, because the flag is gone. The check runs on this thread and reports
+                    /// its own consumption, so a flag consumed by a concurrent query is not attributed to this table.
+                    if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+                        tables_with_checked_size.insert(resolveStorageProxy(table));
+                }
+            };
 
             /// If there are refreshable materialized views, we need to stop them before getting the
             /// final list of tables to drop.
             std::vector<StoragePtr> tables_to_prepare_early;
-            for (const StoragePtr & table_ptr : tables_to_prepare)
+            UnorderedSetWithMemoryTracking<String> running_refresh_tables;
+            auto collect_and_check_tables = [&]
             {
-                if (const auto * materialized_view = typeid_cast<const StorageMaterializedView *>(table_ptr.get()))
+                collect_tables();
+
+                tables_to_prepare_early.clear();
+                for (const StoragePtr & table_ptr : tables_to_prepare)
                 {
-                    if (materialized_view->canCreateOrDropOtherTables())
-                        tables_to_prepare_early.push_back(table_ptr);
+                    if (const auto * materialized_view = typeid_cast<const StorageMaterializedView *>(table_ptr.get()))
+                    {
+                        if (materialized_view->canCreateOrDropOtherTables())
+                            tables_to_prepare_early.push_back(table_ptr);
+                    }
                 }
+
+                /// Stopping a refreshable view drops, without a size check, the temporary table its refresh has created.
+                running_refresh_tables.clear();
+                for (const StoragePtr & view : tables_to_prepare_early)
+                {
+                    StorageID view_id = view->getStorageID();
+                    for (const auto & task : getContext()->getRefreshSet().findTasks(view_id))
+                        if (task->hasRefreshTemporaryTable())
+                            running_refresh_tables.insert(".tmp" + StorageMaterializedView::generateInnerTableName(view_id));
+                }
+                check_tables(running_refresh_tables);
+            };
+
+            collect_and_check_tables();
+
+            if (stop_replication)
+            {
+                /// The replication can create, drop and rename tables until it is stopped, and its
+                /// `DROP TABLE ... SYNC` waits for the last reference to the table, so none is held here.
+                tables_to_prepare.clear();
+                tables_to_prepare_early.clear();
+                tables_to_drop.clear();
+                try
+                {
+                    database->stopReplication();
+                }
+                catch (Coordination::Exception & e)
+                {
+                    /// A DROP does not need replication stopped cleanly: the database is going away, and the
+                    /// ephemeral nodes it holds are released when the Keeper session expires. A DETACH keeps
+                    /// the database on disk to be reattached, so there the error still matters.
+                    if (!drop || !Coordination::isHardwareError(e.code))
+                        throw;
+                    tryLogCurrentException(
+                        getLogger("InterpreterDropQuery"),
+                        fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
+                }
+                collect_and_check_tables();
             }
+
             if (!tables_to_prepare_early.empty())
             {
                 tables_to_prepare.clear();
@@ -1069,6 +1097,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 prepare_tables(tables_to_prepare_early);
 
                 collect_tables();
+                check_tables({});
             }
 
             prepare_tables(tables_to_prepare);
@@ -1173,8 +1202,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 query_for_table.sync = original_sync;
                 DatabasePtr db;
                 UUID table_to_wait = UUIDHelpers::Nil;
-                /// Note: if this throws exception, the remaining tables won't be dropped and will stay in a
-                /// limbo state where flushAndPrepareForShutdown() was called but no shutdown() followed. Not ideal.
+                /// A failure here (`KILL QUERY`, a dependent created after `check_tables`, a table that has grown over
+                /// `max_table_size_to_drop` since then, a Keeper error) leaves the remaining tables prepared for shutdown
+                /// but not shut down.
                 executeToTableImpl(table_context, query_for_table, db, table_to_wait, &tables_left_to_drop);
                 uuids_to_wait.push_back(table_to_wait);
                 tables_left_to_drop.erase(table.first.getFullTableName());
