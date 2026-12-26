@@ -636,7 +636,7 @@ TEST(BackupInfo, FreezeNamedCollectionPreservesDestinationSnapshot)
         auto drop_query = make_intrusive<ASTDropNamedCollectionQuery>();
         drop_query->collection_name = collection_name;
         drop_query->if_exists = true;
-        NamedCollectionFactory::instance().removeFromSQL(*drop_query);
+        NamedCollectionFactory::instance().removeFromSQL(*drop_query, /*check_dependencies=*/true);
     };
     SCOPE_EXIT({ drop_collection(); });
 
