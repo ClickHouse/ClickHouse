@@ -7,4 +7,5 @@
 -- Collection key allow_insecure_endpoint permits a remote http endpoint
 0
 0
+0
 -- Query setting ai_function_allow_insecure_endpoint does not permit a remote http endpoint
