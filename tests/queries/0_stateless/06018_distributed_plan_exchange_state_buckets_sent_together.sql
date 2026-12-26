@@ -11,6 +11,10 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, max_rows_to_group_b
 SET distributed_plan_default_reader_bucket_count = 2, distributed_plan_default_shuffle_join_bucket_count = 2;
 -- Shuffle the states of a partial aggregation: the table has more groups than `distributed_plan_max_rows_to_broadcast`.
 SET distributed_plan_force_shuffle_aggregation = 0, distributed_plan_partial_aggregation_before_shuffle = 1, distributed_plan_max_rows_to_broadcast = 100;
+-- The number of groups is estimated from the row count, as without statistics, not from the compressed size of `k`:
+-- with a randomized default codec `ZSTD(3)` the repeated sequence of values compresses to a few bits per row, which
+-- estimates fewer groups than `distributed_plan_max_rows_to_broadcast` and gives a partial aggregation without a shuffle.
+SET estimate_distinct_values_from_metadata = 0;
 -- The partial aggregation gives its states in 256 buckets, each in a chunk of its own. An aggregation
 -- with one input stream uses buckets only when external aggregation is allowed.
 SET enable_adaptive_aggregator = 0, group_by_two_level_threshold = 1, max_bytes_before_external_group_by = '1G';

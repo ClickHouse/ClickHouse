@@ -1,0 +1,10 @@
+The row groups
+1000	100	100
+The rows and distinct values
+100000	1000
+100000	1000
+200000	1000
+The estimated numbers of distinct values are about 1000: sorted, in random order, two sorted files
+1
+1
+1
