@@ -82,9 +82,22 @@ $CLICKHOUSE_CLIENT -q "
 echo '-- a dependent view waits for the first refresh of its dependency'
 $CLICKHOUSE_CLIENT -q "
     create table dep_target (x Int64) engine MergeTree order by x;
+    -- dep cannot refresh while its own dependency is missing.
+    create materialized view dep refresh every 100 year depends on missing append to dep_target as select x from src;
     create materialized view dependent refresh every 10 year depends on dep
-        append (c UInt64) engine MergeTree order by c as select count() as c from dep_target;
-    create materialized view dep refresh every 100 year append to dep_target as select x from src;"
+        append (c UInt64) engine MergeTree order by c as select count() as c from dep_target;"
+for _ in {1..300}
+do
+    [ "$($CLICKHOUSE_CLIENT -q "
+        select count() from system.view_refreshes
+        where database = currentDatabase() and view = 'dependent'
+            and status in ('WaitingForDependencies', 'Scheduled')")" == 1 ] && break
+    sleep 0.2
+done
+$CLICKHOUSE_CLIENT -q "
+    select status, (select count() from dependent) from system.view_refreshes
+    where database = currentDatabase() and view = 'dependent';
+    alter table dep modify refresh every 100 year append;"
 wait_until_scheduled
 $CLICKHOUSE_CLIENT -q "
     select status from system.view_refreshes where database = currentDatabase() and view = 'dependent';

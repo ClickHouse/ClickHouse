@@ -23,5 +23,6 @@ Scheduled
 Scheduled
 1
 -- a dependent view waits for the first refresh of its dependency
+WaitingForDependencies	0
 Scheduled
 1
