@@ -342,7 +342,7 @@ private:
 
     /// A case-insensitive UTF-8 match can differ from the needle in byte length, so anchor it by code points, not bytes.
     template <typename HaystackSource, typename NeedleSlice>
-    static bool matchCaseInsensitiveUTF8(const HaystackSource & haystack_source, const NeedleSlice & needle, const CaseInsensitiveComparator & const_comparator)
+    static bool matchCaseInsensitiveUTF8(const HaystackSource & haystack_source, const NeedleSlice & needle, const CaseInsensitiveComparator & const_comparator, std::optional<size_t> const_needle_code_points)
     {
         const auto & const_searcher = std::get<std::unique_ptr<UTF8CaseInsensitiveStringSearcher>>(const_comparator);
         std::optional<UTF8CaseInsensitiveStringSearcher> row_searcher;
@@ -355,7 +355,10 @@ private:
         if constexpr (Name::is_starts_with)
             return searcher.matchEnd(haystack.data, haystack_end) != nullptr;
         else
-            return searcher.matchEnd(haystack_source.getSliceFromRight(UTF8::countCodePoints(needle.data, needle.size)).data, haystack_end) == haystack_end;
+        {
+            const size_t needle_code_points = const_needle_code_points ? *const_needle_code_points : UTF8::countCodePoints(needle.data, needle.size);
+            return searcher.matchEnd(haystack_source.getSliceFromRight(needle_code_points).data, haystack_end) == haystack_end;
+        }
     }
 
     template <typename HaystackSource, typename NeedleSource>
@@ -364,6 +367,12 @@ private:
     {
         /// Pull constant needle processing out of the loop over haystack comparisons
         const CaseInsensitiveComparator const_comparator = constCaseInsensitiveComparatorOf<NeedleSource>(needle_source);
+        std::optional<size_t> const_needle_code_points;
+        if constexpr (!Name::is_starts_with && std::is_same_v<NeedleSource, ConstSource<UTF8StringSource>>)
+        {
+            auto const_needle = needle_source.getWhole();
+            const_needle_code_points = UTF8::countCodePoints(const_needle.data, const_needle.size);
+        }
 
         size_t row_num = 0;
 
@@ -373,7 +382,7 @@ private:
             auto needle = needle_source.getWhole();
 
             if constexpr (std::is_same_v<Name, NameStartsWithCaseInsensitiveUTF8> || std::is_same_v<Name, NameEndsWithCaseInsensitiveUTF8>)
-                res_data[row_num] = matchCaseInsensitiveUTF8(haystack_source, needle, const_comparator);
+                res_data[row_num] = matchCaseInsensitiveUTF8(haystack_source, needle, const_comparator, const_needle_code_points);
             else if (needle.size > haystack.size)
                 res_data[row_num] = false;
             else
