@@ -1,5 +1,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
+#include <IO/ReadBufferFromString.h>
 
 #include <Columns/IColumn.h>
 #include <Common/assert_cast.h>
@@ -87,6 +88,13 @@ void TabSeparatedRowInputFormat::resetReadBuffer()
 TabSeparatedFormatReader::TabSeparatedFormatReader(PeekableReadBuffer & in_, const FormatSettings & format_settings_, bool is_raw_)
     : FormatWithNamesAndTypesReader(in_, format_settings_), buf(&in_), is_raw(is_raw_)
 {
+    /// To remove the `\r`, a field is cut out of the row before its value is read (see `readRawFieldCRLF`).
+    /// It is not possible with every representation of `NULL`: one with `\t` or `\n` in it is longer than a field,
+    /// and the last `\r` of one that ends with `\r` can be the `\r` of the line ending.
+    /// With such a representation the fields are read as they are, and the `\r` stays in the last field of a row.
+    const String & null_representation = format_settings.tsv.null_representation;
+    remove_carriage_return_from_raw_fields = is_raw && format_settings.tsv.crlf_end_of_line_input
+        && !null_representation.contains('\t') && !null_representation.contains('\n') && !null_representation.ends_with('\r');
 }
 
 void TabSeparatedFormatReader::skipRowEndDelimiter()
@@ -108,13 +116,64 @@ void TabSeparatedFormatReader::skipRowEndDelimiter()
     assertChar('\n', *buf);
 }
 
+/// The same as `readString`, but removes the `\r` of a CRLF line ending. `readString` stops only at `\t`
+/// and `\n`, so it reads such a `\r` as a part of the field.
+/// As in `readEscapedStringCRLF`, a `\r` belongs to the line ending if it is followed by `\n` or by the end of the data,
+/// and after the call the buffer is at the `\n`.
+static void readStringCRLF(String & s, ReadBuffer & buf)
+{
+    readString(s, buf);
+    if (!s.empty() && s.back() == '\r' && (buf.eof() || *buf.position() == '\n'))
+        s.pop_back();
+}
+
+/// Reads a value of a raw format when the rows can end with `\r\n`.
+///
+/// The readers of raw values stop only at `\t` and `\n` (see `ISerialization::deserializeTextRaw`), so they would take
+/// the `\r` of a CRLF line ending as a part of the value. So the value is read from a copy of the field without that `\r`.
+/// The copy ends with the delimiter that follows the field, because the readers look at it: it tells an empty field or
+/// the representation of `NULL` from the beginning of a longer value. This way the reader of the value sees the same text
+/// as in a row that ends with `\n`.
+static bool readRawFieldCRLF(
+    ReadBuffer & istr,
+    IColumn & column,
+    const DataTypePtr & type,
+    const SerializationPtr & serialization,
+    const FormatSettings & format_settings,
+    bool as_nullable)
+{
+    String field;
+    readStringCRLF(field, istr);
+
+    const bool has_delimiter = !istr.eof();
+    if (has_delimiter)
+        field.push_back(*istr.position());
+
+    ReadBufferFromString field_buf(field);
+
+    bool is_value = true;
+    if (as_nullable)
+        is_value = SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(column, field_buf, format_settings, serialization, type.get());
+    else
+        serialization->deserializeTextRaw(column, field_buf, format_settings);
+
+    /// The field is not in `istr` anymore, so the text that the reader of the value has left unread is found here,
+    /// and not by the check of the delimiter after the field.
+    if (has_delimiter)
+        assertChar(field.back(), field_buf);
+    else
+        assertEOF(field_buf);
+
+    return is_value;
+}
+
 template <bool read_string>
 String TabSeparatedFormatReader::readFieldIntoString()
 {
     String field;
     bool support_crlf = format_settings.tsv.crlf_end_of_line_input;
     if (is_raw)
-        readString(field, *buf);
+        remove_carriage_return_from_raw_fields ? readStringCRLF(field, *buf) : readString(field, *buf);
     else
     {
         if constexpr (read_string)
@@ -186,6 +245,9 @@ ALWAYS_INLINE bool TabSeparatedFormatReader::readFieldFrom(
 
     if (is_raw)
     {
+        if (remove_carriage_return_from_raw_fields)
+            return readRawFieldCRLF(istr, column, type, serialization, format_settings, as_nullable);
+
         if (as_nullable)
             return SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(column, istr, format_settings, serialization, type.get());
 
