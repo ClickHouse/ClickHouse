@@ -205,13 +205,13 @@ public:
     {
     }
 
-    std::string getName() const override { return "ReadFromMergeTreePartsCluster"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreePartsCluster"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
 private:
     /// The parts and the mark ranges of the table that the query has to read, after the analysis of the indexes.
-    RangesInDataParts selectRangesToRead(const MergeTreeData & data, const StorageMetadataPtr & metadata) const;
+    [[nodiscard]] RangesInDataParts selectRangesToRead(const MergeTreeData & data, const StorageMetadataPtr & metadata) const;
 
     StoragePtr source_table;
     ASTPtr query_to_send;
