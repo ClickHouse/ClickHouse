@@ -3332,7 +3332,15 @@ namespace
 
         bool isNullGoogleWrapper(size_t row_num)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
+            if (!isGoogleWrapperField(parent_field_descriptor))
+                return false;
+            const auto * value_field_descriptor = parent_field_descriptor->message_type()->field(0);
+            for (const FieldInfo & info : field_infos)
+            {
+                if (info.field_descriptor == value_field_descriptor)
+                    return info.column_indices.size() == 1 && mutable_columns[info.column_indices[0]]->isNullAt(row_num);
+            }
+            return false;
         }
 
         bool isNullableGoogleWrapper(const FieldDescriptor & field_descriptor, const VectorWithMemoryTracking<size_t> & column_indices)
@@ -4307,11 +4315,13 @@ namespace
                             continue;
                         /// Skip a column which exactly matches another field, it's read from that field.
                         findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
-                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
-                                [&](const auto & other) { return other.first == field_descriptor; }))
+                        auto other_it = std::find_if(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                            [&](const auto & other) { return other.first == field_descriptor; });
+                        if (other_it == other_field_descriptors_with_suffixes.end())
                             continue;
                         nested_column_indices.push_back(j);
-                        nested_column_names.push_back(other_suffix);
+                        /// Take the suffix found for the field: a column named exactly as a Google wrapper field is its `value`.
+                        nested_column_names.push_back(other_it->second);
                     }
 
                     DataTypes nested_data_types;
