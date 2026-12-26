@@ -35,6 +35,11 @@ SET query_plan_join_order_use_interesting_orders = 0;
 SET optimize_move_to_prewhere = 1;
 SET max_rows_in_join = 0;
 SET max_bytes_in_join = 0;
+-- For the sort-merge join of the case that turns `query_plan_join_order_use_interesting_orders` on.
+SET optimize_read_in_order = 1;
+SET optimize_sorting_by_input_stream_properties = 1;
+SET max_rows_in_set_to_optimize_join = 0;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS orders;
 DROP TABLE IF EXISTS customer;
@@ -144,7 +149,43 @@ FROM (
     EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
 )
 WHERE match(explain, '⋈|⟕|⟖|×') LIMIT 1;
-SET param__internal_join_table_stat_hints = '';
+SET param__internal_join_table_stat_hints = '{}';
+
+-- The hint gives the two tables sorted by the join key the sizes at which a sort-merge join is cheaper than a hash join.
+-- This case prints all the joins, and the join algorithm under a sort-merge join.
+SELECT '-- two sorted tables with a row count and a filtered table, interesting orders: written order, a sort-merge join of the sorted tables';
+SET param__internal_join_table_stat_hints = '{"orders": {"cardinality": 5000000, "distinct_keys": {}}, "customer": {"cardinality": 5000000, "distinct_keys": {}}}';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+    SETTINGS query_plan_join_order_use_interesting_orders = 1, query_plan_join_shard_by_pk_ranges = 1
+)
+WHERE match(explain, '⋈|⟕|Algorithm: FullSortingMergeJoin');
+SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+SETTINGS query_plan_join_order_use_interesting_orders = 1, query_plan_join_shard_by_pk_ranges = 1;
+SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- the same with inner joins';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+    SETTINGS query_plan_join_order_use_interesting_orders = 1, query_plan_join_shard_by_pk_ranges = 1
+)
+WHERE match(explain, '⋈|⟕|Algorithm: FullSortingMergeJoin');
+SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+SETTINGS query_plan_join_order_use_interesting_orders = 1, query_plan_join_shard_by_pk_ranges = 1;
+SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- the same with greedy, which plans no sort-merge joins: written order, hash joins';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.customer_id), sum(c.nation_id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+    SETTINGS query_plan_join_order_use_interesting_orders = 1, query_plan_join_shard_by_pk_ranges = 1, query_plan_optimize_join_order_algorithm = 'greedy'
+)
+WHERE match(explain, '⋈|⟕|Algorithm: FullSortingMergeJoin');
+SET param__internal_join_table_stat_hints = '{}';
 
 SELECT '-- LEFT JOIN: written order';
 SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')

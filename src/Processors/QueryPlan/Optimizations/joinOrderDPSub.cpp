@@ -111,12 +111,14 @@ bool canSwap(JoinKind kind, JoinStrictness strictness)
 class DPSubJoinOrderOptimizer
 {
 public:
-    explicit DPSubJoinOrderOptimizer(QueryGraph & query_graph_)
+    explicit DPSubJoinOrderOptimizer(QueryGraph & query_graph_, bool written_order_ = false)
         : query_graph(query_graph_)
+        , written_order(written_order_)
     {
     }
 
-    DPJoinEntryPtr solve();
+    /// The plan of each of the relation sets, nullptr for a set without one.
+    VectorWithMemoryTracking<DPJoinEntryPtr> solve(const VectorWithMemoryTracking<BitSet> & relation_sets);
 
 private:
     /// `plan_index` selects a plan of `S` from `ordered`, -1 is its cheapest plan.
@@ -125,6 +127,17 @@ private:
 
     template <class TDPTable, class TOptimizer>
     friend class DB::EnumeratorCheckerWithCosts;
+
+    /// The join of the written tree with these inputs, as its index in `conflict_ops`. Puts the inputs the way round it wrote them.
+    [[nodiscard]] std::optional<size_t> findWrittenJoin(UInt32 & left_mask, UInt32 & right_mask) const;
+    /// Whether the acceptor takes the split: with `written_order`, only a join of the written tree.
+    [[nodiscard]] bool orientAsWritten(UInt32 & left_mask, UInt32 & right_mask) const
+    {
+        return !written_order || findWrittenJoin(left_mask, right_mask).has_value();
+    }
+    /// Whether each join of a plan of `S` is a join of the written tree, of its kind and with exactly the predicates of its ON clause.
+    template <typename DPTable, std::unsigned_integral TUInt>
+    [[nodiscard]] bool matchesWrittenJoins(const DPTable & dptable, TUInt S, Int32 plan_index = -1) const;
 
     [[nodiscard]] std::optional<UInt64> estimateCardinality(
         std::optional<UInt64> left_rows, std::optional<UInt64> right_rows, const SelectivityEstimate & selectivity, JoinKind join_kind,
@@ -217,6 +230,10 @@ private:
     SelectivityEstimate computeSelectivityMask(const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask);
 
     QueryGraph & query_graph;
+    /// Plan only the joins of the written tree, with their inputs as written: the search chooses their methods.
+    const bool written_order;
+    /// With `written_order`: the inputs of each of `conflict_ops`.
+    VectorWithMemoryTracking<std::pair<UInt32, UInt32>> written_joins;
     SelectivityCache expression_selectivity;
     PlanMemo dp_table;
 
@@ -633,6 +650,53 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
             break;
         }
     }
+}
+
+std::optional<size_t> DPSubJoinOrderOptimizer::findWrittenJoin(UInt32 & left_mask, UInt32 & right_mask) const
+{
+    for (size_t i = 0; i < written_joins.size(); ++i)
+    {
+        const auto & [left, right] = written_joins[i];
+        if (left == right_mask && right == left_mask)
+            std::swap(left_mask, right_mask);
+        if (left == left_mask && right == right_mask)
+            return i;
+    }
+    return std::nullopt;
+}
+
+template <typename DPTable, std::unsigned_integral TUInt>
+bool DPSubJoinOrderOptimizer::matchesWrittenJoins(const DPTable & dptable, TUInt S, Int32 plan_index) const
+{
+    const auto & table_entry = dptable[S];
+    const auto & entry = plan_index < 0 ? table_entry : table_entry.ordered.at(plan_index);
+    if (!entry.left && !entry.right)
+        return true;
+
+    UInt32 left_mask = entry.left;
+    UInt32 right_mask = entry.right;
+    const auto written_join = findWrittenJoin(left_mask, right_mask);
+    if (!written_join)
+        return false;
+
+    /// A written inner join without a condition is a cross product, and the other way round.
+    const auto & written = query_graph.conflict_ops[*written_join];
+    const bool same_kind = entry.kind == written.kind
+        || ((isInner(entry.kind) || isCrossOrComma(entry.kind)) && (isInner(written.kind) || isCrossOrComma(written.kind)));
+    if (!same_kind || entry.strictness != written.strictness)
+        return false;
+
+    size_t written_predicates = 0;
+    for (size_t i = 0; i < query_graph.edges.size(); ++i)
+        if (query_graph.edges[i] && query_graph.edge_conflict_ops[i] == *written_join)
+            ++written_predicates;
+    if (entry.edges.size() != written_predicates)
+        return false;
+    for (const auto * edge : entry.edges)
+        if (query_graph.edge_conflict_ops[edge - query_graph.edges.data()] != *written_join)
+            return false;
+
+    return matchesWrittenJoins(dptable, entry.left, entry.left_plan) && matchesWrittenJoins(dptable, entry.right, entry.right_plan);
 }
 
 std::optional<JoinKind> DPSubJoinOrderOptimizer::isValidJoinOrderMask(UInt32 left_mask, UInt32 right_mask) const
@@ -1242,8 +1306,9 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     /// Leave the sides alone when the query pins `query_plan_join_swap_table`, and in a graph whose
     /// entries do not carry the real strictness: the swap in `optimizeJoin` decides those later.
     /// A merge join keeps its sides: its result is sorted by the key of the left input, which `orderColumn` relies on.
+    /// So does a join of the written tree, `optimizeJoin` swaps it by the row counts it is left with.
     const bool can_swap = entriesCarryStrictness(query_graph) && canSwap(entry.kind, entry.strictness) && entry.method != JoinMethod::Merge;
-    if (!query_graph.join_swap_table && can_swap)
+    if (!query_graph.join_swap_table && can_swap && !written_order)
     {
         const auto & left_rows = left->estimated_rows;
         const auto & right_rows = right->estimated_rows;
@@ -1273,8 +1338,10 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     return result;
 }
 
-std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
+VectorWithMemoryTracking<DPJoinEntryPtr> DPSubJoinOrderOptimizer::solve(const VectorWithMemoryTracking<BitSet> & relation_sets)
 {
+    VectorWithMemoryTracking<DPJoinEntryPtr> plans(relation_sets.size());
+
     /// DPsub uses the generic memo only for composite-expression statistics. Clear any
     /// partial state left by an earlier algorithm in the fallback chain so this attempt
     /// has the same cost model as a standalone DPsub run.
@@ -1293,7 +1360,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
         LOG_TRACE(log,
             "Number of relations {} exceeds the DPsub threshold {}, skipping DPsub optimization and falling back to the next algorithm",
             n, DPSUB_MAX_RELATIONS);
-        return nullptr;
+        return plans;
     }
 
     struct DPPlan
@@ -1343,36 +1410,59 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
     if (dpsub_data.disconnected_graph && !query_graph.requires_conflict_detector)
     {
         LOG_TRACE(log, "Join graph is disconnected apart from cross products, leaving it to the next algorithm");
-        return nullptr;
+        return plans;
+    }
+
+    /// Without a sorted input all the joins stay hash joins, which the written tree has already.
+    if (written_order && !useInterestingOrders())
+        return plans;
+
+    written_joins.clear();
+    if (written_order)
+    {
+        for (const auto & op : query_graph.conflict_ops)
+            written_joins.emplace_back(toMask(op.left), toMask(op.right));
     }
 
     Checker checker(n, *this);
     Enumerator enumerator(n, log);
     enumerator.enumerate(checker, query_graph);
 
-    const Bitvector full_set = (static_cast<Bitvector>(1) << n) - 1;
     const auto & dptable = checker.getDPTable();
-
-    /// The full set is assembled only if the join graph is connected. When it is not e.g.
-    /// cross products, or predicates that reference a single relation or a constant and thus
-    /// create no binary edge (`... LEFT JOIN t ON t.x = 5`): DPsub cannot stitch the
-    /// disconnected components, so the full-set entry is missing (or was never given a join)
-    const bool full_built = dptable.isConnected(full_set)
-                            && (dptable[full_set].left != 0 || dptable[full_set].right != 0);
-    if (!full_built)
+    for (size_t i = 0; i < relation_sets.size(); ++i)
     {
-        LOG_TRACE(log, "DPsub: join graph is disconnected");
-        return nullptr;
-    }
+        const Bitvector subset = toMask(relation_sets[i]);
 
-    return buildPhysicalPlan(dptable, full_set);
+        /// The full set is assembled only if the join graph is connected. When it is not e.g.
+        /// cross products, or predicates that reference a single relation or a constant and thus
+        /// create no binary edge (`... LEFT JOIN t ON t.x = 5`): DPsub cannot stitch the
+        /// disconnected components, so the full-set entry is missing (or was never given a join)
+        const bool built = dptable.isConnected(subset) && (dptable[subset].left != 0 || dptable[subset].right != 0);
+        if (!built)
+        {
+            LOG_TRACE(log, "DPsub: join graph is disconnected");
+            continue;
+        }
+
+        if (written_order && !matchesWrittenJoins(dptable, subset))
+            continue;
+
+        plans[i] = buildPhysicalPlan(dptable, subset);
+    }
+    return plans;
 }
 
 }
 
 DPJoinEntryPtr solveDPSubJoinOrder(QueryGraph & query_graph)
 {
-    return DPSubJoinOrderOptimizer(query_graph).solve();
+    const VectorWithMemoryTracking<BitSet> all_relations{BitSet::allSet(query_graph.relation_stats.size())};
+    return DPSubJoinOrderOptimizer(query_graph).solve(all_relations).front();
+}
+
+VectorWithMemoryTracking<DPJoinEntryPtr> solveDPSubWrittenJoinOrder(QueryGraph & query_graph, const VectorWithMemoryTracking<BitSet> & relation_sets)
+{
+    return DPSubJoinOrderOptimizer(query_graph, /* written_order_= */ true).solve(relation_sets);
 }
 
 }

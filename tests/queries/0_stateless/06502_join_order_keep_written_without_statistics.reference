@@ -20,6 +20,21 @@ c ⋈ n ⋈ o
 c ⋈ n ⋈ o
 -- a row count hint: reordered
 o ⋈ (c ⋈ n)
+-- two sorted tables with a row count and a filtered table, interesting orders: written order, a sort-merge join of the sorted tables
+o ⋈ c ⟕ n
+o ⋈ c
+Type: inner | Strictness: all | Algorithm: FullSortingMergeJoin
+1000	499500	12000	280
+1000	499500	12000	280
+-- the same with inner joins
+o ⋈ c ⋈ n
+o ⋈ c
+Type: inner | Strictness: all | Algorithm: FullSortingMergeJoin
+40	19780	280	280
+40	19780	280	280
+-- the same with greedy, which plans no sort-merge joins: written order, hash joins
+o ⋈ c ⟕ n
+o ⋈ c
 -- LEFT JOIN: written order
 o ⋈ c ⟕ n
 50000	1249975000	24975000	14000

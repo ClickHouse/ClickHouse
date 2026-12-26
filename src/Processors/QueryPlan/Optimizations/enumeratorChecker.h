@@ -89,8 +89,11 @@ private:
 
 template <class TDPTable, class TOptimizer>
 void
-EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subset, const UInt lhs_subset, const UInt rhs_subset)
+EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subset, UInt lhs_subset, UInt rhs_subset)
 {
+    if (!optimizer.orientAsWritten(lhs_subset, rhs_subset))
+        return;
+
     auto logger = optimizer.log;
 
     /// A child is usable only if it is a base relation or a subset for which a valid join
