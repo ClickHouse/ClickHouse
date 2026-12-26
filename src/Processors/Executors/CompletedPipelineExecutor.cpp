@@ -92,7 +92,7 @@ void CompletedPipelineExecutor::execute()
 
         data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::COMPLETED_PIPELINE_EXECUTOR, std::move(func)));
 
-        /// The pipeline takes CPU slots of its own, so this thread gives its slot back while it waits.
+        /// The pipeline on the other thread takes CPU slots of its own
         CPULeaseParkGuard cpu_park;
 
         while (!data->is_finished)
