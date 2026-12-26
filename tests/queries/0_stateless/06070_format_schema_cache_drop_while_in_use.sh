@@ -79,3 +79,5 @@ resume "$FAILPOINT"
 echo "query: query that looked up the old schema succeeded: $ok"
 if ${CLICKHOUSE_CLIENT} --query "INSERT INTO dest_q_b SETTINGS async_insert = 0 VALUES (2)" 2> "$ERR"; then ok=1; else ok=0; fi
 echo "query: query after the clear uses the new schema: $ok"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE dest_i, dest_q_a, dest_q_b, schema_06070"
