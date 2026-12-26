@@ -260,7 +260,7 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
 {
 }
 
-size_t MergeTreeReadPoolBase::getSizeOfColumns(
+static size_t getSizeOfColumns(
     const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings)
 {
     /// For compact parts we don't know individual column sizes, let's use whole part size as approximation
@@ -357,10 +357,7 @@ static Names getHeaviestSetOfColumnsAmongPrewhereSteps(
     const auto it = std::ranges::max_element(
         prewhere_steps_columns,
         [&](const auto & lhs, const auto & rhs)
-        {
-            return MergeTreeReadPoolBase::getSizeOfColumns(part, lhs.getNames(), table_columns, settings)
-                < MergeTreeReadPoolBase::getSizeOfColumns(part, rhs.getNames(), table_columns, settings);
-        });
+        { return getSizeOfColumns(part, lhs.getNames(), table_columns, settings) < getSizeOfColumns(part, rhs.getNames(), table_columns, settings); });
     return it->getNames();
 }
 
@@ -389,7 +386,7 @@ calculateMinMarksPerTask(
             const auto & columns = settings[Setting::merge_tree_determine_task_size_by_prewhere_columns] && !prewhere_steps_columns.empty()
                 ? getHeaviestSetOfColumnsAmongPrewhereSteps(*part.data_part, prewhere_steps_columns, table_columns, settings)
                 : columns_to_read;
-            const size_t part_compressed_bytes = MergeTreeReadPoolBase::getSizeOfColumns(*part.data_part, columns, table_columns, settings);
+            const size_t part_compressed_bytes = getSizeOfColumns(*part.data_part, columns, table_columns, settings);
 
             avg_mark_bytes = std::max<size_t>(part_compressed_bytes / part_marks_count, 1);
             const auto & min_bytes_per_task = settings[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
@@ -411,13 +408,22 @@ calculateMinMarksPerTask(
         }
         else
         {
-            avg_mark_bytes = std::max<size_t>(
-                MergeTreeReadPoolBase::getSizeOfColumns(*part.data_part, columns_to_read, table_columns, settings) / part_marks_count, 1);
+            avg_mark_bytes = std::max<size_t>(getSizeOfColumns(*part.data_part, columns_to_read, table_columns, settings) / part_marks_count, 1);
         }
     }
 
     if (pool_settings.max_min_marks_per_task)
         min_marks_per_task = std::min(min_marks_per_task, pool_settings.max_min_marks_per_task);
+
+    if (pool_settings.min_bytes_per_task && avg_mark_bytes)
+    {
+        /// A task smaller than that costs more in requests than it gives in balance. The limit is the same as above:
+        /// two tasks for every thread of every replica at least, so that there is something to steal.
+        const size_t min_marks_by_bytes = std::min<size_t>(
+            pool_settings.sum_marks / std::max<size_t>(pool_settings.threads * pool_settings.total_query_nodes, 1) / 2,
+            pool_settings.min_bytes_per_task / avg_mark_bytes);
+        min_marks_per_task = std::max(min_marks_per_task, min_marks_by_bytes);
+    }
 
     LOG_TEST(&Poco::Logger::get("MergeTreeReadPoolBase"), "Will use min_marks_per_task={}", min_marks_per_task);
     return {min_marks_per_task, avg_mark_bytes};

@@ -977,54 +977,18 @@ static size_t minMarksPerTaskCapForParallelReplicas(
     return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
 }
 
-/// The task size in marks below which the bound above does not go: `parallel_replicas_min_bytes_per_task` bytes of the
-/// columns to read, by the average size of a mark of these columns in the parts of the read. A task smaller than that
-/// costs more in requests than it gives in balance. It is not more than a half of what one thread reads of the share of
-/// a replica, though, as a task of a part on a remote disk is not (see `calculateMinMarksPerTask`): a replica must not
-/// take more than its share at once, and a thread has two tasks at least, so that there is something to steal.
-static size_t minMarksPerTaskByBytesForParallelReplicas(
-    const RangesInDataParts & parts,
-    const Names & columns,
-    const ColumnsDescription & table_columns,
-    const MergeTreeReadPoolBase::PoolSettings & pool_settings,
-    const Settings & settings)
-{
-    const size_t min_bytes_per_task = settings[Setting::parallel_replicas_min_bytes_per_task];
-    if (!min_bytes_per_task || pool_settings.total_query_nodes <= 1)
-        return 0;
-
-    size_t bytes = 0;
-    size_t marks = 0;
-    for (const auto & part : parts)
-    {
-        bytes += MergeTreeReadPoolBase::getSizeOfColumns(*part.data_part, columns, table_columns, settings);
-        marks += part.data_part->getMarksCount();
-    }
-    if (!marks)
-        return 0;
-
-    const size_t bytes_per_mark = std::max<size_t>(bytes / marks, 1);
-    const size_t half_of_share_per_thread
-        = pool_settings.sum_marks / pool_settings.total_query_nodes / std::max<size_t>(pool_settings.threads, 1) / 2;
-    return std::min(min_bytes_per_task / bytes_per_mark, half_of_share_per_thread);
-}
-
-/// Applies the bound to the settings of a pool of such a read, in order or not. `min_marks_per_task_by_bytes` is the
-/// size that the bound does not go below (see `minMarksPerTaskByBytesForParallelReplicas`), or zero.
-static void boundTaskSizeForParallelReplicas(
-    MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings, size_t min_marks_per_task_by_bytes = 0)
+/// Applies the bound to the settings of a pool of such a read, in order or not.
+static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
     if (pool_settings.total_query_nodes <= 1)
         return;
 
-    pool_settings.max_min_marks_per_task = std::max(
-        minMarksPerTaskCapForParallelReplicas(
-            pool_settings.sum_marks,
-            pool_settings.threads,
-            pool_settings.total_query_nodes,
-            settings[Setting::parallel_replicas_batches_per_replica],
-            settings[Setting::merge_tree_min_read_task_size]),
-        min_marks_per_task_by_bytes);
+    pool_settings.max_min_marks_per_task = minMarksPerTaskCapForParallelReplicas(
+        pool_settings.sum_marks,
+        pool_settings.threads,
+        pool_settings.total_query_nodes,
+        settings[Setting::parallel_replicas_batches_per_replica],
+        settings[Setting::merge_tree_min_read_task_size]);
     pool_settings.min_marks_for_concurrent_read
         = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
 }
@@ -1055,11 +1019,10 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             total_rows = query_info.trivial_limit;
     }
 
-    boundTaskSizeForParallelReplicas(
-        pool_settings,
-        context->getSettingsRef(),
-        minMarksPerTaskByBytesForParallelReplicas(
-            parts_with_range, required_columns, storage_snapshot->metadata->getColumns(), pool_settings, context->getSettingsRef()));
+    boundTaskSizeForParallelReplicas(pool_settings, context->getSettingsRef());
+    /// The tasks of a read in order are not raised: the pool of such a read has one task size for all its parts.
+    if (pool_settings.total_query_nodes > 1)
+        pool_settings.min_bytes_per_task = context->getSettingsRef()[Setting::parallel_replicas_min_bytes_per_task];
 
     auto pool = std::make_shared<MergeTreeReadPoolParallelReplicas>(
         extension,
@@ -1876,8 +1839,8 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & 
         /// For a part on a remote disk a pool raises the task by the size of the columns it reads
         /// (`merge_tree_min_bytes_per_task_for_remote_reading`), but to no more than
         /// `sum_marks / (threads * replicas) / 2` (see `calculateMinMarksPerTask`), and with
-        /// `parallel_replicas_min_bytes_per_task` the bound does not go below a size in bytes, limited the same way.
-        /// The sizes are not looked at here.
+        /// `parallel_replicas_min_bytes_per_task` a task of a read not in order is not smaller than a size in bytes,
+        /// limited the same way. The sizes are not looked at here.
         /// A read not in order with raised tasks still has two of them for every stream of every replica, so it passes
         /// the check with either size and is counted in the smallest tasks. The pool of a read in order uses the biggest
         /// task of any of its parts for all of them, and a request of a small read is limited by the task, not by the

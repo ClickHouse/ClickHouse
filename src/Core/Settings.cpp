@@ -11082,21 +11082,21 @@ Parts virtually divided into segments to be distributed between replicas for par
         {"24.9", 128, 0, "Value for this setting now determined automatically"}, \
         {"24.1", 128, 128, "Add new setting to control segment size in new parallel replicas coordinator implementation"}) \
     DECLARE(UInt64, parallel_replicas_batches_per_replica, 32, R"(
-The number of parts in which a replica takes its share of the data in a query with parallel replicas, at most.
+The number of batches, at least, in which a replica takes its share of the data in a query with parallel replicas that has more replicas than this value.
 
-The share of a replica is the data to read divided by the number of replicas. A replica asks the coordinator for work in batches, and what it has not taken of its share yet can be read by other replicas if it is slow. A batch is not larger than the share divided by the number of replicas, or divided by the value of this setting if there are more replicas than that. So with up to this many replicas the setting changes nothing, and with more replicas the number of requests to the coordinator grows in proportion to the number of replicas instead of its square. A batch is read from an object storage by requests of its own, so the number of requests to the storage grows the same way.
+The share of a replica is the data to read divided by the number of replicas. A replica asks the coordinator for work in batches, and what it has not taken of its share yet can be read by other replicas if it is slow. A batch is not larger than the share divided by the number of replicas, or by the value of this setting if there are more replicas than that. So with up to this many replicas the setting changes nothing, and with more replicas the number of requests to the coordinator grows in proportion to the number of replicas instead of its square. A batch is read from an object storage by requests of its own, so the number of requests to the storage grows the same way.
 
 A larger value distributes the work more evenly when the replicas are not equally fast, and a smaller value makes fewer requests. `0` means that the share is always divided by the number of replicas.
 )", 0, \
         {"27.1", 0, 32, "New setting. Before it, a batch was bounded as with `0`."}) \
     DECLARE(UInt64, parallel_replicas_min_bytes_per_task, 2 * DBMS_DEFAULT_BUFFER_SIZE, R"(
-The size of a read task, in bytes of the compressed columns to read, below which the bound of a batch of a replica does not make a task in a query with parallel replicas (see [`parallel_replicas_batches_per_replica`](#parallel_replicas_batches_per_replica)).
+The minimum size of a read task in a query with parallel replicas, in bytes of the compressed columns to read.
 
-With many replicas, or with a read that is small for their number, the bound makes tasks of a few granules, and every task costs a request to the coordinator and requests to an object storage. With this setting the tasks stay as large as they are without the bound, up to this size. A task is still not made larger than a half of what one thread reads of the share of a replica. The setting does not make a task larger than it is without parallel replicas (see [`merge_tree_min_bytes_per_task_for_remote_reading`](#merge_tree_min_bytes_per_task_for_remote_reading)), and it is not applied to a read in the order of the sorting key.
+A replica asks the coordinator for one task for each of its threads at once. With many replicas, or with a read that is small for their number, the bound of a batch (see [`parallel_replicas_batches_per_replica`](#parallel_replicas_batches_per_replica)) makes tasks of a few granules, and so do the settings of the task size when the columns to read are small. Every batch costs a request to the coordinator, and every task costs requests to an object storage. With this setting a task is not smaller than this size. It is still not larger than a half of what one thread reads of the share of a replica, so a replica takes its share in two batches at least. The setting does not apply to reading in the order of the sorting key.
 
 `0` turns it off.
 )", 0, \
-        {"27.1", 0, 2097152, "New setting. Before it, the bound of a batch had no limit in bytes, as with `0`."}) \
+        {"27.1", 0, 2097152, "New setting. Before it, a task had no minimum size in bytes, as with `0`."}) \
     DECLARE(Bool, parallel_replicas_local_plan, true, R"(
 In a query with parallel replicas, the initiator executes its own part of the reading through a locally built query plan instead of sending a query to itself over the network, which avoids the overhead of the network round trip. Used only if `parallel_replicas_prefer_local_replica` is enabled.
 

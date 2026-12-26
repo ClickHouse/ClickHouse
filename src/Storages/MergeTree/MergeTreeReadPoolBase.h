@@ -38,15 +38,14 @@ public:
         bool use_const_size_tasks_for_remote_reading = false;
         /// Upper bound for `min_marks_per_task`, 0 means no bound.
         size_t max_min_marks_per_task = 0;
+        /// Lower bound for `min_marks_per_task`, in bytes of the compressed columns to read, 0 means no bound.
+        /// It is applied after the upper bound, and it does not make a task larger than a half of what a thread
+        /// reads of the share of a replica (see `calculateMinMarksPerTask`).
+        size_t min_bytes_per_task = 0;
 
         // Not the same as the similar field in `ParallelReadingExtension`. Accounts for `max_parallel_replicas`.
         const size_t total_query_nodes{};
     };
-
-    /// The compressed size of the given columns of the part. The size of a compact part stands for the size of any of its
-    /// columns, and the size of the smallest column stands for columns whose sizes are not known.
-    static size_t getSizeOfColumns(
-        const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings);
 
     MergeTreeReadPoolBase(
         RangesInDataParts && parts_,
