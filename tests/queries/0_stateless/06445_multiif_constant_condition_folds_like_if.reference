@@ -63,6 +63,26 @@ if	5	0
 5	6
 5
 5	6
+-- two keys that are the same constant
+multiIf	ROLLUP	5	5	2
+multiIf	ROLLUP	5	5	2
+multiIf	CUBE	5	5	2
+multiIf	CUBE	5	5	2
+multiIf	GROUPING SETS	5	5	2
+multiIf	GROUPING SETS	5	5	2
+multiIf	GROUPING SETS	5	5	2
+if	ROLLUP	5	5	2
+if	ROLLUP	5	5	2
+if	CUBE	5	5	2
+if	CUBE	5	5	2
+if	GROUPING SETS	5	5	2
+if	GROUPING SETS	5	5	2
+if	GROUPING SETS	5	5	2
+-- parallel replicas
+1
+5	300
+5	300
+5	300
 -- stored definitions are not folded
 1	5	(5)
 2	5	(5)

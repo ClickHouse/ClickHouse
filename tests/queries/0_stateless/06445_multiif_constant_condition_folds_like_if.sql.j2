@@ -44,6 +44,34 @@ SELECT CASE WHEN 1 THEN 5 ELSE c END AS k, count() FROM remote('127.0.0.{1,2}', 
 
 DROP TABLE t_two_columns;
 
+SELECT '-- two keys that are the same constant';
+DROP TABLE IF EXISTS t_two_keys;
+CREATE TABLE t_two_keys (c Int32, d Int32) ENGINE = Memory;
+INSERT INTO t_two_keys VALUES (1, 2), (3, 4);
+{% for function in ["multiIf", "if"] -%}
+SELECT '{{ function }}', 'ROLLUP', {{ function }}(1, 5, c) AS k1, {{ function }}(1, 5, d) AS k2, count() FROM t_two_keys GROUP BY ROLLUP(k1, k2) ORDER BY ALL;
+SELECT '{{ function }}', 'CUBE', {{ function }}(1, 5, c) AS k1, {{ function }}(1, 5, d) AS k2, count() FROM t_two_keys GROUP BY CUBE(k1, k2) ORDER BY ALL;
+SELECT '{{ function }}', 'GROUPING SETS', {{ function }}(1, 5, c) AS k1, {{ function }}(1, 5, d) AS k2, count() FROM t_two_keys GROUP BY GROUPING SETS ((k1), (k2), ()) ORDER BY ALL;
+{% endfor -%}
+DROP TABLE t_two_keys;
+
+SELECT '-- parallel replicas';
+{% set parallel_replicas = "SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1,
+    parallel_replicas_min_number_of_rows_per_replica = 0, automatic_parallel_replicas_mode = 0, parallel_replicas_plan_based = 0,
+    parallel_replicas_local_plan = 0" -%}
+DROP TABLE IF EXISTS t_parallel_replicas;
+CREATE TABLE t_parallel_replicas (a UInt8, c Int32) ENGINE = MergeTree ORDER BY c SETTINGS index_granularity = 1;
+INSERT INTO t_parallel_replicas SELECT number % 2, number FROM numbers(300);
+SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%') > 0
+FROM (EXPLAIN SELECT multiIf(1, 5, c) AS k, count() FROM t_parallel_replicas GROUP BY k)
+{{ parallel_replicas }}, explain_query_plan_default = 'legacy';
+SELECT multiIf(1, 5, c) AS k, count() FROM t_parallel_replicas GROUP BY k
+{{ parallel_replicas }};
+SELECT multiIf(1, 5, c) AS k, count() FROM t_parallel_replicas GROUP BY GROUPING SETS ((k), ()) ORDER BY ALL
+{{ parallel_replicas }};
+DROP TABLE t_parallel_replicas;
+
 SELECT '-- stored definitions are not folded';
 DROP TABLE IF EXISTS t_stored_multiif;
 CREATE TABLE t_stored_multiif
@@ -64,4 +92,7 @@ DROP TABLE t_stored_multiif;
 DROP TABLE IF EXISTS t_default_multiif;
 CREATE TABLE t_default_multiif (a Int32, b Int32, c Int64 DEFAULT multiIf(1, 5, b)) ENGINE = MergeTree ORDER BY a;
 ALTER TABLE t_default_multiif DROP COLUMN b; -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_default_multiif ADD COLUMN d String DEFAULT multiIf(1, 'x', _table); -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_default_multiif;
+CREATE TABLE t_default_multiif (b Int32, c String DEFAULT multiIf(1, 'x', _table)) ENGINE = MergeTree ORDER BY b; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t_default_multiif (b Int32, c String MATERIALIZED multiIf(1, 'x', _table)) ENGINE = MergeTree ORDER BY b; -- { serverError UNKNOWN_IDENTIFIER }
