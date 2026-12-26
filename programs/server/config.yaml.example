@@ -170,9 +170,11 @@ grpc:
     # Supported levels: none, low, medium, high
     compression_level: medium
 
-    # Send/receive message size limits in bytes. -1 means unlimited
+    # Send/receive message size limits in bytes. -1 means unlimited.
+    # The receive limit also bounds the memory of a client before authentication,
+    # because the credentials are inside the first message. It applies to the decompressed size.
     max_send_message_size: -1
-    max_receive_message_size: -1
+    max_receive_message_size: 16777216
 
 # Used with https_port and tcp_port_secure. Full ssl options list: https://github.com/ClickHouse-Extras/poco/blob/master/NetSSL_OpenSSL/include/Poco/Net/SSLManager.h#L71
 openSSL:
