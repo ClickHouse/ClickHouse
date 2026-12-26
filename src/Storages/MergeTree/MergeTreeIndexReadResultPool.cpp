@@ -835,8 +835,8 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
     }
     catch (const Exception & e)
     {
-        /// The filter also runs on rows the query does not read, so a failure only disables the projection index for this part.
-        if (isQueryOuterGuardError(e.code()))
+        /// The filter also runs on rows the query does not read, so only an error evaluating it disables the projection index for this part.
+        if (isQueryOuterGuardError(e.code()) || !task->getReadersChain().prewhereEvaluationFailed())
             throw;
         return nullptr;
     }
@@ -1141,6 +1141,13 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     const NameSet & all_updated_columns,
     const NameSet & value_updated_columns)
 {
+    {
+        std::shared_lock lock(index_read_result_registry_mutex);
+        auto it = index_read_result_registry.find(part_index);
+        if (it != index_read_result_registry.end() && it->second.result)
+            return it->second.result;
+    }
+
     std::unique_lock lock(index_read_result_registry_mutex);
     auto it = index_read_result_registry.find(part_index);
 
@@ -1200,6 +1207,7 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                     res->skip_index_read_result = std::move(skip_index_res);
                 }
                 promise->set_value(res);
+                keepBuiltResult(part_index, promise, res);
                 return res;
             }
 
@@ -1233,6 +1241,7 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                 FailPointInjection::pauseFailPoint(FailPoints::index_read_result_pause_before_runtime_filters);
 
             promise->set_value(res);
+            keepBuiltResult(part_index, promise, res);
             return res;
         }
         catch (...)
@@ -1268,6 +1277,18 @@ MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResu
     auto res = std::make_shared<MergeTreeIndexReadResult>();
     res->skip_index_read_result = std::move(skip_index_res);
     return res;
+}
+
+void MergeTreeIndexReadResultPool::keepBuiltResult(
+    size_t part_index, const std::shared_ptr<std::promise<MergeTreeIndexReadResultPtr>> & promise, const MergeTreeIndexReadResultPtr & result)
+{
+    if (!result || (result->skip_index_read_result && result->skip_index_read_result->built_before_runtime_filters))
+        return;
+
+    std::lock_guard lock(index_read_result_registry_mutex);
+    auto it = index_read_result_registry.find(part_index);
+    if (it != index_read_result_registry.end() && it->second.promise == promise)
+        it->second.result = result;
 }
 
 void MergeTreeIndexReadResultPool::clear(size_t part_index)

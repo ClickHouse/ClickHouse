@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <numeric>
 #include <typeindex>
@@ -749,7 +750,12 @@ Supported predicates: `hasToken`, `hasAllTokens`, `LIKE`, `startsWith`, `endsWit
 
 MergeTreeIndexFactory & MergeTreeIndexFactory::instance()
 {
-    static MergeTreeIndexFactory instance;
+    static MergeTreeIndexFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeIndexFactory();
+    }();
     return instance;
 }
 

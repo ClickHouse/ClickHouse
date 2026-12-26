@@ -488,7 +488,7 @@ std::string_view ColumnString::serializeValueIntoArena(size_t n, Arena & arena, 
 
     auto result_size = sizeof(string_size) + string_size;
     char * pos = arena.allocContinue(result_size, begin);
-    memcpy(pos, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(pos, string_size);
     memcpy(pos + sizeof(string_size), &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
         *(pos + sizeof(string_size) + string_size - 1) = 0;
@@ -501,7 +501,7 @@ ALWAYS_INLINE char * ColumnString::serializeValueIntoMemory(size_t n, char * mem
     size_t string_size = sizeAt(n) + serialize_string_with_zero_byte;
     size_t offset = offsetAt(n);
 
-    memcpy(memory, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(memory, string_size);
     memory += sizeof(string_size);
     memcpy(memory, &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
@@ -519,7 +519,7 @@ void ColumnString::batchSerializeValueIntoMemory(
         size_t string_size = sizeAt(start_row + i) + serialize_string_with_zero_byte;
         size_t offset = offsetAt(start_row + i);
 
-        memcpy(memories[i], &string_size, sizeof(string_size));
+        unalignedStoreLittleEndian<size_t>(memories[i], string_size);
         memories[i] += sizeof(string_size);
         memcpy(memories[i], &chars[offset], string_size - serialize_string_with_zero_byte);
         if (serialize_string_with_zero_byte)
