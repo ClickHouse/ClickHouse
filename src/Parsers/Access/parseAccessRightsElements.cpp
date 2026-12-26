@@ -236,9 +236,6 @@ static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expecte
             Strings unknown_names;
             for (auto & [access_flags, columns, unknown_access_type] : access_and_columns)
             {
-                if ((wildcard || table_name.empty()) && !columns.empty())
-                    return false;
-
                 AccessRightsElement element;
                 element.access_flags = access_flags;
                 element.columns = std::move(columns);
