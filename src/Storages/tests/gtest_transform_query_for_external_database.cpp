@@ -1058,6 +1058,32 @@ TEST(TransformQueryForExternalDatabase, RowValueOutsideComparison)
              LiteralEscapingStyle::PostgreSQL);
 }
 
+TEST(TransformQueryForExternalDatabase, NonBooleanColumnAsConditionForPostgreSQL)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    /// PostgreSQL accepts only a `boolean` as a condition ("argument of WHERE must be type boolean"),
+    /// so a column of another type is applied locally.
+    check(state, 1, {"apply_id"},
+          "SELECT apply_id FROM table WHERE apply_id",
+          R"(SELECT "apply_id" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+    check(state, 1, {"apply_id", "a"},
+          "SELECT apply_id, a FROM table WHERE apply_id AND a = 1",
+          R"(SELECT "apply_id", "a" FROM "test"."table" WHERE "a" = 1)",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+
+    /// A PostgreSQL `boolean` is read as `UInt8`, so such a column is still pushed down.
+    check(state, 1, {"column"},
+          "SELECT column FROM table WHERE column",
+          R"(SELECT "column" FROM "test"."table" WHERE "column")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+}
+
 /// Parse a user-provided `(SELECT ...)` table argument of an external database engine / table
 /// function and re-serialize it for the external database, the way `StorageMySQL`,
 /// `StoragePostgreSQL` and `StorageSQLite` do for a query-backed source.
