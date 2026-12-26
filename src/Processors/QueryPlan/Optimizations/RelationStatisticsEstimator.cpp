@@ -2,6 +2,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
@@ -448,6 +449,44 @@ bool hasLightweightDeletedRows(const RangesInDataParts & parts)
         { return part.data_part->hasLightweightDelete() || (part.parent_part && part.parent_part->hasLightweightDelete()); });
 }
 
+/// Returns the fraction of selected rows in `parts` which are not removed by a lightweight delete.
+/// The deleted rows are assumed to be spread evenly over the ranges of a part, unless `upper_bound` is set: then a part keeps the smaller
+/// of its selected rows and its existing rows.
+Float64 getNotDeletedRowsFractionByLightWeightDelete(const RangesInDataParts & parts, bool upper_bound)
+{
+    Float64 rows = 0;
+    Float64 not_deleted_rows = 0;
+    for (const auto & part : parts)
+    {
+        const auto rows_in_part = static_cast<Float64>(part.getRowsCount());
+        rows += rows_in_part;
+
+        const auto & data_part = *part.data_part;
+        if (!part.parent_part && data_part.rows_count && data_part.existing_rows_count
+            && *data_part.existing_rows_count < data_part.rows_count && data_part.hasLightweightDelete())
+        {
+            const auto existing_rows_in_part = static_cast<Float64>(*data_part.existing_rows_count);
+            not_deleted_rows += upper_bound ? std::min(rows_in_part, existing_rows_in_part)
+                                            : rows_in_part * existing_rows_in_part / static_cast<Float64>(data_part.rows_count);
+        }
+        else
+        {
+            not_deleted_rows += rows_in_part;
+        }
+    }
+    return rows > 0 ? not_deleted_rows / rows
+                    : 1.0;
+}
+
+/// Scales `rows` by `not_deleted_rows_fraction`
+UInt64 scaleByRemovedRowsFromLightWeightDelete(UInt64 rows, Float64 not_deleted_rows_fraction)
+{
+    if (not_deleted_rows_fraction >= 1.0)
+        return rows;
+    /// Round up so that a relation with any live row keeps at least one.
+    return std::min(rows, toUInt64Saturating(std::ceil(static_cast<Float64>(rows) * not_deleted_rows_fraction)));
+}
+
 /// Whether a `UNIQUE KEY` read drops rows of `parts` superseded by later inserts. It drops them through the delete
 /// bitmaps of its snapshot; they are not `_row_exists` deletes and leave no mutation, but the part statistics still
 /// cover them. The bitmap of each part is checked, as the reader does: the analysis has already resolved them to drop
@@ -626,8 +665,9 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 .source = RowEstimateSource::NoStatistics};
         }
 
-        const auto coverage = analyzeReadCoverage(
-            *reading, analyzed_result ? analyzed_result->parts_with_ranges : reading->getParts(), plan_time_filter != nullptr);
+        const RangesInDataParts & parts_to_read = analyzed_result ? analyzed_result->parts_with_ranges : reading->getParts();
+        const auto coverage = analyzeReadCoverage(*reading, parts_to_read, plan_time_filter != nullptr);
+        const Float64 not_deleted_rows_fraction = getNotDeletedRowsFractionByLightWeightDelete(parts_to_read, /*upper_bound=*/options.for_runtime_filter_transport);
 
         const bool use_statistics = reading->getContext()->getSettingsRef()[Setting::use_statistics];
         if (use_statistics)
@@ -635,6 +675,18 @@ std::optional<RelationStats> estimateDirectRelationStats(
             if (auto estimator = reading->getConditionSelectivityEstimator(reading->getAllColumnNames(), analyzed_result))
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
+                if (not_deleted_rows_fraction < 1.0)
+                {
+                    relation_profile.rows = scaleByRemovedRowsFromLightWeightDelete(relation_profile.rows, not_deleted_rows_fraction);
+                    for (auto & [_, column_stats] : relation_profile.column_stats)
+                    {
+                        if (column_stats.num_distinct_values > relation_profile.rows)
+                        {
+                            column_stats.num_distinct_values = relation_profile.rows;
+                            column_stats.ndv_provenance.add(EstimatedRowCountClamp);
+                        }
+                    }
+                }
                 RelationStats stats{
                     .estimated_rows = relation_profile.rows,
                     .column_stats = relation_profile.column_stats,
@@ -666,7 +718,7 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 .source = RowEstimateSource::NoStatistics};
 
         return RelationStats{
-            .estimated_rows = analyzed_result->selected_rows,
+            .estimated_rows = scaleByRemovedRowsFromLightWeightDelete(analyzed_result->selected_rows, not_deleted_rows_fraction),
             .table_name = table_display_name,
             .imprecise_estimate = true,
             .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
