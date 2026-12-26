@@ -1839,6 +1839,8 @@ Renaming columns with dots in their names is partially supported. Dots are reser
 
 There is no support for deleting columns in the primary key or the sampling key (columns that are used in the `ENGINE` expression). Changing the type for columns that are included in the primary key is only possible if this change does not cause the data to be modified (for example, you are allowed to add values to an Enum or to change a type from `DateTime` to `UInt32`).
 
+A column that is in the sorting key but not in the primary key can get only a `DEFAULT` or `MATERIALIZED` expression that keeps the existing data parts sorted. See [MODIFY ORDER BY](/reference/statements/alter/order-by).
+
 If the `ALTER` query is not sufficient to make the table changes you need, you can create a new table, copy the data to it using the [INSERT SELECT](/reference/statements/insert-into#inserting-the-results-of-select) query, then switch the tables using the [RENAME](/reference/statements/rename#rename-table) query and delete the old table.
 
 The `ALTER` query blocks all reads and writes for the table. In other words, if a long `SELECT` is running at the time of the `ALTER` query, the `ALTER` query will wait for it to complete. At the same time, all new queries to the same table will wait while this `ALTER` is running.
@@ -2503,7 +2505,21 @@ ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY ORDER BY new_expression
 
 The command changes the [sorting key](/reference/engines/table-engines/mergetree-family/mergetree) of the table to `new_expression` (an expression or a tuple of expressions). Primary key remains the same.
 
-The command is lightweight in a sense that it only changes metadata. To keep the property that data part rows are ordered by the sorting key expression you cannot add expressions containing existing columns to the sorting key (only columns added by the `ADD COLUMN` command in the same `ALTER` query, without default column value).
+The command is lightweight in a sense that it only changes metadata. The rows of the existing data parts must stay ordered by the new sorting key. So you can add only expressions over the columns that the `ADD COLUMN` command adds in the same `ALTER` query.
+
+Since version 27.1, such a column can have a `DEFAULT` or `MATERIALIZED` expression, if the expression is one of:
+
+- a constant;
+- a deterministic function of the sorting key elements before the column;
+- a monotonic non-decreasing function of the sorting key element right after the column.
+
+For example, for a table with `ORDER BY (user_id, time) PRIMARY KEY user_id`:
+
+```sql
+ALTER TABLE visits ADD COLUMN day Date DEFAULT toDate(time), MODIFY ORDER BY (user_id, day, time);
+```
+
+The same rule applies to a later `MODIFY COLUMN` that changes the expression of a column that is in the sorting key but not in the primary key.
 
 For the same reason you cannot change the sort direction (`ASC` or `DESC`) of a sorting key column that `new_expression` keeps: the existing parts stay physically sorted in the direction the column had when they were written, and no regular data part records that direction. To use a different direction, create a new table with the desired `ORDER BY` and copy the data into it with `INSERT ... SELECT`.
 

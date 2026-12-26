@@ -1,5 +1,7 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- Parts written before a column was added to the sorting key do not store it, so readers compute it from its
--- DEFAULT or MATERIALIZED expression. Changing that expression is allowed only if it keeps those parts sorted.
+-- DEFAULT or MATERIALIZED expression. An ALTER can set only an expression that keeps those parts sorted: a constant,
+-- a function of the sorting key elements before the column, or a non-decreasing function of the element right after it.
 
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS t_expr;
@@ -17,6 +19,13 @@ DROP TABLE IF EXISTS t_c;
 DROP TABLE IF EXISTS t_sub;
 DROP TABLE IF EXISTS t_sub_dst;
 DROP TABLE IF EXISTS t_s;
+DROP TABLE IF EXISTS t_s_dst;
+DROP TABLE IF EXISTS t_m;
+DROP TABLE IF EXISTS t_m4;
+DROP TABLE IF EXISTS t_m_expr;
+DROP TABLE IF EXISTS t_m_desc;
+DROP TABLE IF EXISTS t_m_mixed;
+DROP TABLE IF EXISTS t_add;
 
 CREATE TABLE t (a UInt32, x UInt32, y UInt32) ENGINE = MergeTree ORDER BY a;
 SYSTEM STOP MERGES t;
@@ -27,6 +36,10 @@ ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT x + y; -- { serverError ALTER_OF_CO
 ALTER TABLE t MODIFY COLUMN k UInt32 MATERIALIZED x + y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT rand(); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT a + rand(); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT toUInt32(now()); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT randConstant(); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT arraySum(i -> rand(i), [a]); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 -- A constant, an expression of primary key columns, and a default of a primary key column are allowed.
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT 7;
@@ -52,13 +65,14 @@ ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT x + y, MODIFY COLUMN k REMOVE DEFAU
 ALTER TABLE t MODIFY COLUMN k UInt32 DEFAULT a;
 ALTER TABLE t MODIFY COLUMN k REMOVE DEFAULT;
 
--- `a` is not a primary key column as it is, only through an expression.
+-- Only `intDiv(a, 10)` is in the sorting key, not `a`.
 CREATE TABLE t_expr (a UInt32, x UInt32) ENGINE = MergeTree ORDER BY intDiv(a, 10);
 ALTER TABLE t_expr ADD COLUMN k UInt32, MODIFY ORDER BY (intDiv(a, 10), k);
 ALTER TABLE t_expr MODIFY COLUMN k UInt32 DEFAULT a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_expr MODIFY COLUMN k UInt32 DEFAULT intDiv(a, 10) % 3;
 
 -- A column named like a primary key expression is not that expression.
-CREATE TABLE t_name (a UInt32, `intDiv(a, 10)` UInt32) ENGINE = MergeTree ORDER BY intDiv(a, 10);
+CREATE TABLE t_name (a UInt32, `intDiv(a, 10)` UInt32) ENGINE = MergeTree ORDER BY intDiv(a, 10) SETTINGS allow_suspicious_indices = 1;
 ALTER TABLE t_name ADD COLUMN k UInt32, MODIFY ORDER BY (intDiv(a, 10), k);
 ALTER TABLE t_name MODIFY COLUMN k UInt32 DEFAULT `intDiv(a, 10)`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
@@ -80,7 +94,7 @@ ALTER TABLE t_dep MODIFY COLUMN k UInt32 DEFAULT a * 2;
 ALTER TABLE t_dep MODIFY COLUMN x UInt32 DEFAULT 5;
 ALTER TABLE t_dep MODIFY COLUMN a UInt32 DEFAULT x + 2;
 
--- The sorting key columns before the column can be read too, but no column after it or outside the sorting key.
+-- The sorting key columns before the column can be read too, but no column outside the sorting key.
 CREATE TABLE t_b (a UInt32, x UInt32) ENGINE = MergeTree ORDER BY a;
 SYSTEM STOP MERGES t_b;
 INSERT INTO t_b VALUES (1, 30), (1, 10), (2, 5);
@@ -116,15 +130,23 @@ ALTER TABLE t_r MODIFY COLUMN d UInt8 DEFAULT x % 2; -- { serverError ALTER_OF_C
 CREATE TABLE t_c (a UInt32, x UInt32, p UInt32 ALIAS a, s Int8 DEFAULT if(p > 0, 1, -1)) ENGINE = CollapsingMergeTree(s) ORDER BY (a, s) PRIMARY KEY a;
 ALTER TABLE t_c MODIFY COLUMN p UInt32 ALIAS x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
--- An expression that already breaks the rule, like one from CREATE, can still change.
+-- An expression that breaks the rule can come from CREATE. It can be replaced only with one that does not.
 CREATE TABLE t_s (a UInt32, k UInt32 DEFAULT x, x UInt32) ENGINE = MergeTree ORDER BY (a, k) PRIMARY KEY a;
 INSERT INTO t_s (a, k, x) VALUES (1, 10, 30), (1, 20, 10);
-ALTER TABLE t_s MODIFY COLUMN k UInt32 DEFAULT x + 1;
+ALTER TABLE t_s MODIFY COLUMN k UInt32 DEFAULT x + 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_s MODIFY COLUMN k UInt32 DEFAULT x COMMENT 'the same expression';
 ALTER TABLE t_s MODIFY COLUMN x UInt32 DEFAULT 3;
+INSERT INTO t_s (a) VALUES (1);
+ALTER TABLE t_s MODIFY COLUMN k UInt32 DEFAULT a;
 INSERT INTO t_s (a) VALUES (1);
 SELECT groupArray((a, k)) FROM (SELECT a, k FROM t_s ORDER BY a, k);
 
--- Key elements that are not the bare column, here keeping the order with `t DEFAULT tuple(a, x)` and `k DEFAULT x * 2`.
+-- `x - x` breaks the rule too, but is constant, so the attached part is sorted until the expression changes to `x`.
+CREATE TABLE t_s_dst (a UInt32, x UInt32, v UInt32 DEFAULT x - x, d UInt8) ENGINE = MergeTree ORDER BY (a, v, d) PRIMARY KEY a;
+ALTER TABLE t_s_dst ATTACH PARTITION tuple() FROM t_r_src;
+ALTER TABLE t_s_dst MODIFY COLUMN v UInt32 DEFAULT x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- Key elements that are not the bare column.
 CREATE TABLE t_sub (a UInt32, x UInt32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_sub VALUES (1, 30), (1, 10);
 ALTER TABLE t_sub ADD COLUMN t Tuple(p UInt32, q UInt32), ADD COLUMN k UInt32, MODIFY ORDER BY (a, t.p, k % 2);
@@ -134,6 +156,76 @@ CREATE TABLE t_sub_dst (a UInt32, x UInt32, t Tuple(p UInt32, q UInt32) DEFAULT 
 ALTER TABLE t_sub_dst ATTACH PARTITION tuple() FROM t_sub;
 ALTER TABLE t_sub_dst MODIFY COLUMN t Tuple(p UInt32, q UInt32) DEFAULT tuple(x, x); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_sub_dst MODIFY COLUMN k UInt32 DEFAULT x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- A non-decreasing function of the element right after the column keeps the order.
+CREATE TABLE t_m (a UInt32, c Int32) ENGINE = MergeTree ORDER BY (a, c) PRIMARY KEY a;
+SYSTEM STOP MERGES t_m;
+INSERT INTO t_m SELECT number % 2, number * 7 % 60 - 30 FROM numbers(60);
+ALTER TABLE t_m ADD COLUMN k Int32, MODIFY ORDER BY (a, k, c);
+ALTER TABLE t_m MODIFY COLUMN k Int32 DEFAULT c % 10; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m MODIFY COLUMN k Int32 DEFAULT -c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- Increasing for all values but the minimum of `Int32`, where `-c` overflows.
+ALTER TABLE t_m MODIFY COLUMN k Int32 DEFAULT intDiv(-c, -10); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m MODIFY COLUMN k Int32 DEFAULT intDiv(c, 10);
+INSERT INTO t_m (a, k, c) SELECT number % 2, number % 5 - 2, number FROM numbers(20);
+SELECT 'unsorted', countIf((a, k, c) < prev), uniqExact(k) FROM
+(
+    SELECT a, k, c, lagInFrame((a, k, c), 1, (a, k, c)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_m
+);
+SYSTEM START MERGES t_m;
+OPTIMIZE TABLE t_m FINAL;
+SELECT 'unsorted after merge', countIf((a, k, c) < prev), uniqExact(k), uniqExact(_part) FROM
+(
+    SELECT a, k, c, _part, lagInFrame((a, k, c), 1, (a, k, c)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_m
+);
+
+-- A function of a further element does not.
+CREATE TABLE t_m4 (a UInt32, b UInt32, c UInt32) ENGINE = MergeTree ORDER BY (a, b, c) PRIMARY KEY a;
+ALTER TABLE t_m4 ADD COLUMN k UInt32, MODIFY ORDER BY (a, k, b, c);
+ALTER TABLE t_m4 MODIFY COLUMN k UInt32 DEFAULT c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m4 MODIFY COLUMN k UInt32 DEFAULT b;
+
+-- The element after the column can be an expression.
+CREATE TABLE t_m_expr (a UInt32, ts DateTime('UTC')) ENGINE = MergeTree ORDER BY (a, toStartOfHour(ts)) PRIMARY KEY a;
+ALTER TABLE t_m_expr ADD COLUMN k UInt32, MODIFY ORDER BY (a, k, toStartOfHour(ts));
+ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toHour(ts); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toHour(toStartOfHour(ts)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toYear(toStartOfHour(ts));
+
+-- The two elements have to be sorted in the same direction.
+CREATE TABLE t_m_desc (a UInt32, k Int64, c Int32) ENGINE = MergeTree ORDER BY (a, k DESC, c DESC) PRIMARY KEY a SETTINGS allow_experimental_reverse_key = 1;
+ALTER TABLE t_m_desc MODIFY COLUMN k Int64 DEFAULT -c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m_desc MODIFY COLUMN k Int64 DEFAULT intDiv(c, 10);
+CREATE TABLE t_m_mixed (a UInt32, k Int64, c Int32) ENGINE = MergeTree ORDER BY (a, k DESC, c) PRIMARY KEY a SETTINGS allow_experimental_reverse_key = 1;
+ALTER TABLE t_m_mixed MODIFY COLUMN k Int64 DEFAULT intDiv(c, 10); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_m_mixed MODIFY COLUMN k Int64 DEFAULT -c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- The same rule for a column that the ALTER adds to the table and to the sorting key.
+CREATE TABLE t_add (a UInt32, c UInt32, x UInt32) ENGINE = MergeTree ORDER BY (a, c) PRIMARY KEY a;
+SYSTEM STOP MERGES t_add;
+INSERT INTO t_add SELECT number % 2, number * 7 % 60, number * 11 % 60 FROM numbers(60);
+ALTER TABLE t_add ADD COLUMN k UInt32 DEFAULT x, MODIFY ORDER BY (a, k, c); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_add ADD COLUMN k UInt32 MATERIALIZED c % 10, MODIFY ORDER BY (a, k, c); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_add ADD COLUMN k UInt32 DEFAULT intDiv(c, 10), MODIFY ORDER BY (a, k % 3, c); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_add ADD COLUMN k DateTime DEFAULT now(), MODIFY ORDER BY (a, k, c); -- { serverError BAD_ARGUMENTS }
+-- The conversion to the type of the column can break the order too.
+ALTER TABLE t_add ADD COLUMN k UInt8 DEFAULT c, MODIFY ORDER BY (a, k, c); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_add
+    ADD COLUMN k UInt32 DEFAULT intDiv(c, 10),
+    ADD COLUMN s String DEFAULT 'const',
+    ADD COLUMN m UInt32 MATERIALIZED c % 10 + k,
+    MODIFY ORDER BY (a, s, k, c, m);
+INSERT INTO t_add (a, c, x, k, s) SELECT number % 2, number, number, number % 5, 'other' FROM numbers(20);
+SELECT 'unsorted', countIf((a, s, k, c, m) < prev), uniqExact(k), uniqExact(s), uniqExact(m) FROM
+(
+    SELECT a, s, k, c, m, lagInFrame((a, s, k, c, m), 1, (a, s, k, c, m)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_add
+);
+SYSTEM START MERGES t_add;
+OPTIMIZE TABLE t_add FINAL;
+SELECT 'unsorted after merge', countIf((a, s, k, c, m) < prev), uniqExact(k), uniqExact(s), uniqExact(m), uniqExact(_part) FROM
+(
+    SELECT a, s, k, c, m, _part, lagInFrame((a, s, k, c, m), 1, (a, s, k, c, m)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_add
+);
 
 DROP TABLE t;
 DROP TABLE t_expr;
@@ -151,3 +243,10 @@ DROP TABLE t_c;
 DROP TABLE t_sub;
 DROP TABLE t_sub_dst;
 DROP TABLE t_s;
+DROP TABLE t_s_dst;
+DROP TABLE t_m;
+DROP TABLE t_m4;
+DROP TABLE t_m_expr;
+DROP TABLE t_m_desc;
+DROP TABLE t_m_mixed;
+DROP TABLE t_add;
