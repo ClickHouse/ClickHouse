@@ -56,7 +56,7 @@ Columns DirectDictionary<dictionary_key_type>::getColumns(
     const DataTypes & key_types,
     DefaultsOrFilter defaults_or_filter) const
 {
-    bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
@@ -150,7 +150,7 @@ Columns DirectDictionary<dictionary_key_type>::getColumns(
 
     IColumn::Filter * default_mask = nullptr;
     if (is_short_circuit)
-        default_mask= &std::get<RefFilter>(defaults_or_filter).get();
+        default_mask = &std::get<RefFilters>(defaults_or_filter).get().emplace_back();
 
     bool mask_filled = false;
     for (size_t attribute_index = 0; attribute_index < result_columns.size(); ++attribute_index)
@@ -222,8 +222,10 @@ ColumnPtr DirectDictionary<dictionary_key_type>::getColumn(
 
     if (is_short_circuit)
     {
-        IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
-        return getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_mask).front();
+        Filters default_masks;
+        ColumnPtr result = getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_masks).front();
+        std::get<RefFilter>(default_or_filter).get() = std::move(default_masks.front());
+        return result;
     }
 
     const ColumnPtr & default_values_column = std::get<RefDefault>(default_or_filter).get();
