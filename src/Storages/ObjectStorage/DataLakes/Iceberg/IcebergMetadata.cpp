@@ -753,7 +753,7 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
     }
     if (timestamp_changed)
     {
-        if (!metadata_object->has(f_snapshot_log))
+        if (!metadata_object->has(f_snapshot_log) || metadata_object->isNull(f_snapshot_log))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "No snapshot log found in metadata for iceberg table {} so it is impossible to get relevant snapshot id using timestamp",
@@ -1518,9 +1518,10 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
     std::vector<Iceberg::IcebergHistoryRecord> iceberg_history;
 
     auto snapshots = metadata_object->get(f_snapshots).extract<Poco::JSON::Array::Ptr>();
-    /// snapshot-log is optional; treat an absent log as empty rather than throwing.
-    Poco::JSON::Array::Ptr snapshot_logs
-        = metadata_object->has(f_snapshot_log) ? metadata_object->getArray(f_snapshot_log) : Poco::JSON::Array::Ptr(new Poco::JSON::Array);
+    /// snapshot-log is optional; treat an absent or null log as empty rather than throwing.
+    Poco::JSON::Array::Ptr snapshot_logs = metadata_object->has(f_snapshot_log) && !metadata_object->isNull(f_snapshot_log)
+        ? metadata_object->getArray(f_snapshot_log)
+        : Poco::JSON::Array::Ptr(new Poco::JSON::Array);
 
     std::vector<Int64> ancestors;
     std::map<Int64, Int64> parents_list;
@@ -1641,9 +1642,9 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
     using SnapshotTimestamps = std::vector<std::pair<Int64, Int64>>;
     using SnapshotsById = std::map<Int64, Poco::JSON::Object::Ptr>;
 
-    /// snapshot-log is optional; treat an absent log as empty.
+    /// snapshot-log is optional; treat an absent or null log as empty.
     SnapshotTimestamps snapshot_timestamps;
-    if (metadata_object->has(f_snapshot_log))
+    if (metadata_object->has(f_snapshot_log) && !metadata_object->isNull(f_snapshot_log))
     {
         const auto snapshot_logs = metadata_object->getArray(f_snapshot_log);
         for (size_t i = 0; i < snapshot_logs->size(); ++i)
@@ -1695,7 +1696,7 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
     IcebergMetadataLogEntries metadata_log_entries;
     std::unordered_set<String> metadata_files;
 
-    if (metadata_object->has(f_metadata_log))
+    if (metadata_object->has(f_metadata_log) && !metadata_object->isNull(f_metadata_log))
     {
         const auto metadata_logs = metadata_object->getArray(f_metadata_log);
         for (size_t i = 0; i < metadata_logs->size(); ++i)
