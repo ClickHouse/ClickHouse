@@ -637,6 +637,45 @@ TEST(AIClientFactory, ApplyProvider)
     EXPECT_TRUE(config.aws_region.empty());
 }
 
+TEST(AIClientTransport, ReplyThatWasCutOff)
+{
+    /// The SDK says it with the finish reason, whatever the response is.
+    EXPECT_TRUE(AIClientTransport::replyWasCutOff(ai::kFinishReasonLength, ""));
+    EXPECT_TRUE(AIClientTransport::replyWasCutOff(ai::kFinishReasonLength, R"({"status": "completed"})"));
+
+    /// A reply with complete tool calls before the place where it was cut is reported by the SDK
+    /// as one that ends in tool calls. The response of the provider says how it ended.
+    EXPECT_TRUE(AIClientTransport::replyWasCutOff(
+        ai::kFinishReasonToolCalls,
+        R"({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [{"type": "function_call"}]})"));
+    EXPECT_TRUE(AIClientTransport::replyWasCutOff(
+        ai::kFinishReasonToolCalls, R"({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}]})"));
+    EXPECT_TRUE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"candidates": [{"finishReason": "CONTINUATION"}]})"));
+
+    /// A reply that ends in tool calls because the model meant it to.
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, ""));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"status": "completed", "output": []})"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"candidates": [{"finishReason": "STOP"}]})"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(
+        ai::kFinishReasonToolCalls, R"({"choices": [{"finish_reason": "tool_calls"}], "object": "chat.completion"})"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(
+        ai::kFinishReasonToolCalls, R"({"stop_reason": "tool_use", "content": [{"type": "tool_use"}]})"));
+
+    /// Another reason of an incomplete response is not the limit of the output.
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(
+        ai::kFinishReasonToolCalls, R"({"status": "incomplete", "incomplete_details": {"reason": "content_filter"}})"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"status": "incomplete"})"));
+
+    /// A response that is not what it is expected to be says nothing.
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, "not JSON"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, "[1, 2]"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"status": 5, "candidates": [7]})"));
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonToolCalls, R"({"candidates": []})"));
+
+    /// A reply that is complete.
+    EXPECT_FALSE(AIClientTransport::replyWasCutOff(ai::kFinishReasonStop, R"({"status": "completed"})"));
+}
+
 TEST(AIClientTransport, AuthenticationErrors)
 {
     EXPECT_TRUE(AIClientTransport::isAuthenticationError(

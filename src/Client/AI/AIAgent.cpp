@@ -8,6 +8,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -158,16 +159,20 @@ AIAgent::AIAgent(
     std::shared_ptr<QueryContextBuffer> query_context_,
     WriteBuffer & output_stream,
     bool use_colors,
-    int terminal_fd)
+    int terminal_fd,
+    AISkills skills_)
     : config(config_)
     , transport(std::move(transport_))
     , hooks(hooks_)
+    , skills(std::move(skills_))
     /// The tool set is rebuilt by `refreshToolSet` before the first turn, when the session state
     /// (which requires a query to the server) is known.
-    , tools(buildAIAgentToolSet(hooks, config_.enable_schema_access, /*enable_query_log_access=*/ true))
+    , tools(buildAIAgentToolSet(hooks, config_.enable_schema_access, /*enable_query_log_access=*/ true, skills))
     , query_context(std::move(query_context_))
     , display(output_stream, use_colors, terminal_fd)
 {
+    /// The instructions of a skill reach the model as the result of a tool, and must not be cut there.
+    static_assert(AISkills::max_instructions_bytes <= max_tool_result_bytes);
 }
 
 void AIAgent::refreshToolSet()
@@ -180,12 +185,21 @@ void AIAgent::refreshToolSet()
         return;
 
     query_log_access_enabled = query_log_access;
-    tools = buildAIAgentToolSet(hooks, config.enable_schema_access, query_log_access_enabled);
+    tools = buildAIAgentToolSet(hooks, config.enable_schema_access, query_log_access_enabled, skills);
 }
 
 String AIAgent::systemPrompt() const
 {
     String prompt = config.system_prompt.empty() ? AIPrompts::AGENT_SYSTEM_PROMPT : config.system_prompt;
+
+    /// Which program this is, and how much the model can write in one step: neither can be found
+    /// out by a query, and both decide how a task is done.
+    if (hooks.application)
+    {
+        if (const String application = hooks.application(); !application.empty())
+            prompt += "\n\n" + application;
+    }
+    prompt += "\n\n" + fmt::format(AIPrompts::OUTPUT_LIMIT_NOTE, config.max_tokens, std::max<size_t>(config.max_tokens * 3 / 1024, 1));
 
     /// What the session does not allow is part of the description of the environment, and the
     /// user can change it (a `SET readonly = 1` the model itself asked to run), so it is queried
@@ -195,6 +209,9 @@ String AIAgent::systemPrompt() const
         if (const String restrictions = hooks.session_restrictions(); !restrictions.empty())
             prompt += "\n\n" + restrictions;
     }
+
+    if (reply_was_cut_off)
+        prompt += String("\n\n") + AIPrompts::REPLY_CUT_OFF_NOTE;
 
     return prompt;
 }
@@ -280,6 +297,8 @@ void AIAgent::retry()
 void AIAgent::runTurn()
 {
     last_error.clear();
+    reply_was_cut_off = false;
+    size_t cut_off_replies = 0;
 
     for (size_t step_index = 0; step_index < config.max_steps; ++step_index)
     {
@@ -323,6 +342,33 @@ void AIAgent::runTurn()
 
         used_prompt_tokens += step.usage.prompt_tokens;
         used_completion_tokens += step.usage.completion_tokens;
+
+        if (step.truncated)
+        {
+            /// The reply ends where the limit of the output was reached, not where the model
+            /// meant it to: a statement in the arguments of a tool call is cut in the middle, and
+            /// some providers do not even return such a call. So nothing of the reply is run and
+            /// nothing of it is kept: the model is asked again with the same conversation, and is
+            /// told what happened (see `systemPrompt`). The text is shown, for the user to see
+            /// what the model was doing.
+            display.showAssistantText(step.text, /*final=*/ false);
+
+            if (++cut_off_replies > max_cut_off_replies_per_turn)
+            {
+                display.showNotice(fmt::format(
+                    "The model reached the limit of {} output tokens per reply {} times in this turn, so the turn was stopped. "
+                    "Ask for the work in smaller parts, or raise the limit with the `ai.max_tokens` configuration parameter.",
+                    config.max_tokens, cut_off_replies));
+                return;
+            }
+
+            display.showNotice(fmt::format(
+                "(the reply of the model was cut off at the limit of {} output tokens, the `ai.max_tokens` configuration "
+                "parameter; asking it again for a shorter one)",
+                config.max_tokens));
+            reply_was_cut_off = true;
+            continue;
+        }
 
         if (step.tool_calls.empty())
         {

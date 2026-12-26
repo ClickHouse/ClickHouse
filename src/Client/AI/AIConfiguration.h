@@ -58,8 +58,12 @@ struct AIConfiguration
     /// only sent when explicitly configured via `ai.temperature`.
     std::optional<double> temperature;
 
-    /// Maximum tokens to generate per model call
-    size_t max_tokens = 4096;
+    /// Maximum tokens to generate per model call: the text and the tool calls of one step of the
+    /// agent together. A statement that the agent writes - a table, a query with a long list, the
+    /// page of an application (see `AISkills`) - is the argument of a tool call, so it has to fit.
+    /// The limit is not higher, because a call does not stream: the answer has to be complete
+    /// within the read timeout of the HTTP client of the SDK, which is two minutes.
+    size_t max_tokens = 8192;
 
     /// Custom system prompt (optional)
     std::string system_prompt;
@@ -69,6 +73,10 @@ struct AIConfiguration
 
     /// Enable schema access - allows AI to query database/table information
     bool enable_schema_access = true;
+
+    /// The directory with the skills of the user: `<skills_path>/<name>/SKILL.md` (see `AISkills`).
+    /// When it is not set, it is `skills` in the configuration directory of the client.
+    std::string skills_path;
 
     /// Whether the credential is printed by a command, so it can be asked for again.
     [[nodiscard]] bool hasCredentialCommand() const { return !api_key_command.empty() || !auth_token_command.empty(); }
