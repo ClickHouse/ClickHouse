@@ -1350,11 +1350,8 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
         case ASTAlterCommand::ADD_CONSTRAINT:
         case ASTAlterCommand::MODIFY_CONSTRAINT:
         {
-            /// `ASSUME` is never evaluated.
-            const auto & declaration = command.constraint_decl->as<const ASTConstraintDeclaration &>();
-            if (declaration.type != ASTConstraintDeclaration::Type::CHECK)
-                return {};
-            return {declaration.expr->ptr()};
+            /// Also of `ASSUME`: a query may read another column than it names if a constraint says that they are equal.
+            return {command.constraint_decl->as<const ASTConstraintDeclaration &>().expr->ptr()};
         }
         default:
             return {};
@@ -1424,14 +1421,15 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
 
-            /// A stored definition also reads the columns that are added later, and its subqueries run without the user.
-            const bool stores_expression = command.projection_decl || command.constraint_decl;
+            /// `UPDATE` and `DELETE` are computed once. Other commands store the expression, and it also reads the columns that are added later.
+            const bool stores_expression = command.type != ASTAlterCommand::UPDATE && command.type != ASTAlterCommand::DELETE;
+            /// The subqueries of a projection or a constraint run without the user.
+            const bool has_unchecked_subqueries = (command.projection_decl || command.constraint_decl) && readThroughSubquery(expressions);
             /// Only a projection can have aliases. It is analyzed with the value of the server.
             const bool prefer_column_name_to_alias
                 = command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
-            if ((stores_expression
-                    && (mayReadColumnsAddedLater(expressions, table_id, metadata, nested_added_by_statement, other_table_names, prefer_column_name_to_alias)
-                        || readThroughSubquery(expressions)))
+            if (has_unchecked_subqueries
+                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, metadata, nested_added_by_statement, other_table_names, prefer_column_name_to_alias))
                 || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

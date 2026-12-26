@@ -715,7 +715,7 @@ Examples of how this hierarchy is treated:
 - The `ATTACH` operation needs the [CREATE](#create) privilege.
 - The `DETACH` operation needs the [DROP](#drop) privilege.
 - To stop mutation by the [KILL MUTATION](/reference/statements/kill#kill-mutation) query, you need to have a privilege to start this mutation. For example, if you want to stop the `ALTER UPDATE` query, you need the `ALTER UPDATE`, `ALTER TABLE`, or `ALTER` privilege.
-- Since version 27.1, `ALTER TABLE ... ADD INDEX` (also as `CREATE INDEX`), `ADD PROJECTION`, `ADD CONSTRAINT` and `MODIFY CONSTRAINT` also need the `SELECT` privilege on the columns that the new expression reads. In a projection or a constraint, a `*`, `COLUMNS(...)`, the name of a `Nested`, a subquery or a name after `IN` (a table, a column or an alias) needs it on the whole table. So does an alias in a projection if the server sets `prefer_column_name_to_alias`.
+- Since version 27.1, `ALTER TABLE ... ADD INDEX` (also as `CREATE INDEX`), `ADD PROJECTION`, `ADD CONSTRAINT` and `MODIFY CONSTRAINT` also need the `SELECT` privilege on the columns that the new expression reads. In a projection or a constraint, a `*`, `COLUMNS(...)`, the name of a `Nested`, a subquery or a name after `IN` (a table, a column or an alias) needs it on the whole table. So do the name of a `Nested` in the default expression of a column, and an alias in a projection if the server sets `prefer_column_name_to_alias`.
 - Since version 27.1, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. With `ON CLUSTER`, it needs `SELECT` on the whole table. It is not supported through an `Alias` table: run it on the target table.
 
 ### BACKUP {#backup}

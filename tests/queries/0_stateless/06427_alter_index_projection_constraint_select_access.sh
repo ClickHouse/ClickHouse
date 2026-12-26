@@ -2,9 +2,10 @@
 
 # The server computes the expression of an index, a projection and a `CHECK` constraint over all columns, without the user.
 # So adding one requires `SELECT` on the columns that it reads. Otherwise `intDiv(1, toUInt8(secret = 'guess'))` tells whether
-# the guess is right. A `*`, `COLUMNS(...)` or the name of a `Nested` in a projection or a constraint requires `SELECT` on the
-# whole table, because it also reads the columns that are added later. So does a subquery or a table after `IN`, which can read
-# the same table.
+# the guess is right. An `ASSUME` constraint is not computed, but `ASSUME public = secret` lets a query over `public` read `secret`.
+# A `*`, `COLUMNS(...)` or the name of a `Nested` in a projection, a constraint or a column requires `SELECT` on the whole table,
+# because it also reads the columns that are added later. So does a subquery or a table after `IN` in a projection or a constraint,
+# which can read the same table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -56,17 +57,21 @@ ALTER TABLE $db.t ADD PROJECTION d8 (WITH secret AS s SELECT id, upper(s) AS x O
 ALTER TABLE $db.t ADD PROJECTION d9 (SELECT id, count() GROUP BY id, secret); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD PROJECTION d10 INDEX secret TYPE basic; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD CONSTRAINT d11 CHECK id != 2 OR secret != 'hidden_2'; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD CONSTRAINT d12 ASSUME public = secret; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t MODIFY CONSTRAINT existing ASSUME public = secret; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t MODIFY CONSTRAINT existing CHECK secret != 'hidden_2'; -- { serverError ACCESS_DENIED }
 EOF
 
 # The first user can read every column that `nested` has now.
-echo "-- denied: a matcher or the name of a Nested, which also read the columns that are added later"
+echo "-- denied: a matcher or the name of a Nested in a projection, a constraint or a column, which also read the columns that are added later"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.t ADD PROJECTION m1 (SELECT * ORDER BY public); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD PROJECTION m2 (SELECT toString(tuple(COLUMNS('^sec'))) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD CONSTRAINT m3 CHECK toString(tuple(*)) NOT LIKE '%hidden_2%'; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.nested ADD PROJECTION m5 (SELECT toString(nt) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.nested ADD PROJECTION m6 (SELECT id, toString(nt) AS nt WHERE intDiv(1, toUInt8(nt LIKE '%hidden_1%')) = 1 ORDER BY id); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN m11 String DEFAULT toString(nt); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN m12 String ALIAS toString(nt); -- { serverError ACCESS_DENIED }
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.nested ADD PROJECTION m4 (SELECT toString(tuple(*)) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
@@ -157,7 +162,7 @@ EOF
 done
 rm -r "$dir"
 
-echo "-- allowed: granted columns, count(*), ASSUME, a column of the same statement, IN with a list"
+echo "-- allowed: granted columns, count(*), ASSUME over granted columns, a column of the same statement, IN with a list"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.t ADD INDEX a1 upper(public) TYPE minmax;
 CREATE INDEX a2 ON $db.t (id + 1) TYPE minmax;
@@ -167,10 +172,11 @@ ALTER TABLE $db.t ADD PROJECTION a10 (SELECT id, arrayMap(v -> (v + 1 AS y) * y,
 ALTER TABLE $db.t ADD PROJECTION a11 (SELECT id, id IN (1, 2) AS x ORDER BY id);
 ALTER TABLE $db.t ADD CONSTRAINT a5 CHECK length(public) > 0;
 ALTER TABLE $db.t MODIFY CONSTRAINT existing CHECK id < 1000;
-ALTER TABLE $db.t ADD CONSTRAINT a6 ASSUME secret != '';
+ALTER TABLE $db.t ADD CONSTRAINT a6 ASSUME public != '';
 ALTER TABLE $db.t ADD COLUMN c String, ADD INDEX a7 c TYPE minmax;
 ALTER TABLE $db.nested ADD PROJECTION a12 (SELECT id, length(nt.public) AS x ORDER BY x);
 ALTER TABLE $db.nested ADD COLUMN \`new.x\` Array(String), ADD COLUMN y String, ADD PROJECTION a13 (SELECT id, length(new.x) AS x, upper(y) AS u ORDER BY x);
+ALTER TABLE $db.nested ADD COLUMN a14 String DEFAULT toString(nt.public);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;
@@ -194,6 +200,7 @@ ALTER TABLE $db.plain UPDATE public = concat((public AS w), '_', w) WHERE arrayE
 ALTER TABLE $db.plain DELETE WHERE id NOT IN (SELECT id FROM $db.plain);
 ALTER TABLE $db.plain UPDATE public = 'denied' WHERE (id AS secret) > 0 AND secret < 9; -- { serverError ACCESS_DENIED }
 SELECT public FROM $db.plain;
+ALTER TABLE $db.nested DELETE WHERE toString(nt) = '';
 EOF
 
 echo "-- allowed after GRANT: the columns by name, then the matcher and the subquery with the whole table"

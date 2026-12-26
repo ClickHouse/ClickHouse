@@ -1,5 +1,5 @@
 -- denied: expressions reading columns without SELECT
--- denied: a matcher or the name of a Nested, which also read the columns that are added later
+-- denied: a matcher or the name of a Nested in a projection, a constraint or a column, which also read the columns that are added later
 -- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
 -- denied: a name that can become a SQL function
@@ -7,7 +7,7 @@
 -- an alias of a projection: denied only if the server prefers a column that is added later
 prefer_column_name_to_alias = 1	['l3']
 prefer_column_name_to_alias = 0	['l1','l2','l3','l4']
--- allowed: granted columns, count(*), ASSUME, a column of the same statement, IN with a list
+-- allowed: granted columns, count(*), ASSUME over granted columns, a column of the same statement, IN with a list
 -- allowed: UPDATE that reads a field through a matcher, or a column named one
 (\'s_1\',\'p_1\')
 field_1
@@ -30,5 +30,5 @@ projection	a9
 projection	g3
 projection	g4
 constraint	a5	length(public) > 0
-constraint	a6	secret != \'\'
+constraint	a6	public != \'\'
 constraint	existing	id < 1000
