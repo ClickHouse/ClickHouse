@@ -17,6 +17,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -941,6 +942,8 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<std::unordered_map<String, Int64>> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = column->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse()->convertToFullColumnIfConst();

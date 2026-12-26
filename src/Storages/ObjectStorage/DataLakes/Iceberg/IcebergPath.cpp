@@ -46,6 +46,7 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .type_name = configuration.getTypeName(),
         .namespace_name = configuration.getNamespace(),
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
+        .check_access = configuration.getSourceAccessCheck(),
     };
 }
 
@@ -124,7 +125,7 @@ bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const
 // This function is used to get the file path inside the directory which corresponds to Iceberg table from the full blob path which is written in manifest and metadata files.
 // For example, if the full blob path is s3://bucket/table_name/data/00000-1-1234567890.avro, the function will return table_name/data/00000-1-1234567890.avro
 // Common path should end with "<table_name>" or "<table_name>/".
-String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
+String IcebergPathResolver::resolveImpl(const IcebergPathFromMetadata & metadata_path) const
 {
     auto trim_forward_slash = [](std::string_view str) -> std::string_view
     {
@@ -205,5 +206,19 @@ String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_pat
     {
         throw ::DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Expected to find '{}' in data path: '{}'", table_root, raw_path);
     }
+}
+
+String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
+{
+    auto resolved = resolveImpl(metadata_path);
+    checkAccess(resolved);
+    return resolved;
+}
+
+void IcebergPathResolver::checkAccess(const String & storage_path) const
+{
+    /// Only a path in another namespace keeps its scheme.
+    if (blob_storage.check_access)
+        blob_storage.check_access(storage_path, storage_path.contains("://"));
 }
 }

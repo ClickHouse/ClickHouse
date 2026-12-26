@@ -121,6 +121,7 @@ public:
         const String & path_in_backup,
         const BackupSettings & backup_settings,
         bool make_temporary_hard_links,
+        const std::shared_ptr<const void> & files_holder,
         BackupEntries & backup_entries,
         TemporaryFilesOnDisks * temp_dirs,
         bool is_projection_part,

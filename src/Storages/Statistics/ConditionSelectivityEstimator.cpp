@@ -27,6 +27,7 @@ namespace ProfileEvents
 {
     extern const Event SelectivityEstimatorInSetNotBuilt;
     extern const Event SelectivityEstimatorInSetEstimatedFromSize;
+    extern const Event SelectivityEstimatorMergedStatistics;
 }
 
 namespace DB
@@ -175,12 +176,15 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 {
                     left_element->finalize(column_estimators, metadata);
                     right_element->finalize(column_estimators, metadata);
-                    /// P(c1 and c2) = P(c1) * P(c2)
+                    /// P(c1 and c2) = P(c1) * P(c2), with the unknown conjuncts of both sides counted once.
                     if (element.function == RPNElement::FUNCTION_AND)
+                    {
                         element.selectivity = left_element->selectivity.applyAnd(right_element->selectivity);
+                        element.has_unknown_conjunct = left_element->has_unknown_conjunct || right_element->has_unknown_conjunct;
+                    }
                     /// P(c1 or c2) = 1 - (1 - P(c1)) * (1 - P(c2))
                     else
-                        element.selectivity = left_element->selectivity.applyOr(right_element->selectivity);
+                        element.selectivity = left_element->foldedSelectivity().applyOr(right_element->foldedSelectivity());
                     element.finalized = true;
                     rpn_stack.push(&element);
                 }
@@ -199,7 +203,11 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 if (!last_element->finalized && (last_element->hasAbsorbed() || last_element->isConstantFactor()))
                     last_element->finalize(column_estimators, metadata);
                 if (last_element->finalized)
-                    last_element->selectivity = last_element->selectivity.applyNot();
+                {
+                    /// The negation of a conjunction is not a conjunction, so the factor of its unknown conjuncts is applied first.
+                    last_element->selectivity = last_element->foldedSelectivity().applyNot();
+                    last_element->has_unknown_conjunct = false;
+                }
                 else
                 {
                     std::swap(last_element->column_ranges, last_element->column_not_ranges);
@@ -224,7 +232,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
     auto * final_element = rpn_stack.top();
     final_element->finalize(column_estimators, metadata);
     RelationProfile result;
-    Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
+    Float64 final_rows = final_element->foldedSelectivity().true_sel * static_cast<Float64>(total_rows);
     /// Clamp to [0, total_rows] and handle NaN/Inf to avoid undefined behavior
     /// in the float-to-UInt64 cast below (UBSAN float-cast-overflow).
     if (!std::isfinite(final_rows) || final_rows < 0)
@@ -237,8 +245,10 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
             continue;
 
-        UInt64 cardinality = std::min(result.rows, estimator.estimateCardinality());
-        result.column_stats.emplace(column_name, makeColumnStats(cardinality, estimator.stats));
+        const UInt64 estimated_cardinality = estimator.estimateCardinality();
+        auto column_stats = makeColumnStats(std::min(result.rows, estimated_cardinality), estimator.stats);
+        column_stats.ndv_capped_at_estimated_rows = result.rows < estimated_cardinality;
+        result.column_stats.emplace(column_name, std::move(column_stats));
     }
     return result;
 }
@@ -652,10 +662,12 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
         column_estimator.stats->merge(column_stats);
+        ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     /// else: incompatible statistics (e.g. a concurrent ALTER changed the column type,
     /// shifting the aggregate-function state layout). Skip this part's statistics so the
@@ -926,12 +938,15 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
     {
         /// Carry over what either side absorbed, and absorb a side that is itself only a factor. Both
         /// are conjunctive factors, so they multiply into this clause's own factor. A finalized side
-        /// already knows its selectivity; an unknown atom does not, and `finalize` would give it
-        /// `default_unknown_cond_factor`.
+        /// already knows its selectivity. An unknown atom does not: it only marks the clause, and
+        /// `foldedSelectivity` gives all unknown conjuncts of the clause `default_unknown_cond_factor` once.
         for (const RPNElement * side : {&lhs, &rhs})
         {
             if (side->hasAbsorbed())
+            {
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->absorbed_and_selectivity);
+                has_unknown_conjunct = has_unknown_conjunct || side->has_unknown_conjunct;
+            }
 
             if (!side->isConstantFactor())
                 continue;
@@ -939,7 +954,7 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
             if (side->finalized)
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->selectivity);
             else if (side->function == FUNCTION_UNKNOWN)
-                absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0});
+                has_unknown_conjunct = true;
         }
 
         merge_column_ranges(column_ranges, lhs.column_ranges, rhs.column_ranges, false);
@@ -951,6 +966,11 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         return true;
     }
     return false;
+}
+
+ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::RPNElement::foldedSelectivity() const
+{
+    return has_unknown_conjunct ? selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0}) : selectivity;
 }
 
 /// finalization of a expression means we would calculate the seletivity and no longer analyze ranges further.
@@ -969,9 +989,11 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     const bool had_absorbed = hasAbsorbed();
     absorbed_and_selectivity = Selectivity{1.0, 0.0};
 
+    /// The factor of an unknown atom is not part of `selectivity`, see `has_unknown_conjunct`.
     if (function == FUNCTION_UNKNOWN)
     {
-        selectivity = {default_unknown_cond_factor, 0};
+        selectivity = Selectivity(1.0, 0.0);
+        has_unknown_conjunct = true;
         return;
     }
 

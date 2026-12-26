@@ -136,6 +136,9 @@ public:
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
+
     /// Check the access needed to read the metadata of the objects this function derives from, as
     /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
     /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
@@ -147,11 +150,7 @@ public:
 
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
-    virtual const String & getFunctionURI() const
-    {
-        static const String empty;
-        return empty;
-    }
+    virtual String getFunctionURI() const { return {}; }
 
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
@@ -163,6 +162,10 @@ public:
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
 
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
+    static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
+
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
     static void checkSourceAccessForURI(
         const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri);
@@ -170,6 +173,14 @@ public:
     virtual ~ITableFunction() = default;
 
 protected:
+    /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function
+    /// (e.g. the overrides of a named collection) and so must not resolve to a column or alias: the trailing run of
+    /// `key = value` arguments, and the `wrapper_names` arguments, such as `headers(...)`, at any position. A
+    /// wrapper is removed by the storage parser, so it does not end the run. An `identifier = value` followed by
+    /// a positional argument is an ordinary comparison and is still analyzed.
+    static void appendNamedArgumentIndexes(
+        const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
     /// Check `access_type` on the name the function was given, before that name is resolved.
     void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
 

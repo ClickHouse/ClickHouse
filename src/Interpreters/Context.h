@@ -125,6 +125,7 @@ class TextIndexTokensCache;
 class TextIndexHeaderCache;
 class TextIndexPostingsCache;
 class ProcessList;
+class QueryFoldedConstantsCache;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class Macros;
@@ -617,6 +618,9 @@ protected:
     mutable QueryFactoriesInfo query_factories_info;
     /// Created by `makeQueryContext` and shared by every context copied from the query context.
     DistributedPlanLocalObjectPtr distributed_plan_local_object;
+    /// Set by the interpreter of a query that automatic parallel replicas consider, and shared by every context copied
+    /// from its context.
+    std::shared_ptr<QueryFoldedConstantsCache> query_folded_constants_cache;
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
     mutable std::shared_ptr<AsyncReadCounters> async_read_counters;
@@ -684,7 +688,11 @@ protected:
     /// True while building the plan with parallel replicas that `automatic_parallel_replicas_mode` costs against the
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
+    /// That plan can replace the single-node plan as a whole, so it keeps the query's settings, which `getSetting` and
+    /// the replicas see, and the code that must act differently for it asks this mark instead.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// False in the context a streaming table engine (`Kafka`, `RabbitMQ`, `NATS`, `FileLog`, `S3Queue`, ...)
     /// consumes data with on its own, to push it to the materialized views, and in the context the source of a dictionary
     /// is read with. Such a context is a copy of the global one: it has no user, so nothing in it is checked against
@@ -1256,6 +1264,11 @@ public:
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
 
+    /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
+    /// Null unless automatic parallel replicas consider the query.
+    const std::shared_ptr<QueryFoldedConstantsCache> & getQueryFoldedConstantsCache() const { return query_folded_constants_cache; }
+    void setQueryFoldedConstantsCache(std::shared_ptr<QueryFoldedConstantsCache> cache) { query_folded_constants_cache = std::move(cache); }
+
     /// RAII scope that suppresses calls to addQueryFactoriesInfo() on the current thread.
     /// Use it in introspection paths (e.g. reading system.functions) where instantiating
     /// every function — and the helper functions they construct internally — must not
@@ -1380,8 +1393,10 @@ public:
     void checkSettingsConstraints(SettingsChanges & changes, SettingSource source);
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, SettingSource source);
     /// Clamping counterpart of `checkSettingsConstraintsForSettingsReset`: reduces `names` to the resets
-    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones.
-    void clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source);
+    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones,
+    /// and in `unchanged_names` the allowed resets that keep the current value.
+    void clampSettingsConstraintsForSettingsReset(
+        std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source);
     /// For the resets of a statement that also changes `profile`: `changes_applied_first` decides their constraints.
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, const SettingsChanges & changes_applied_first, SettingSource source);
     void clampToSettingsConstraints(SettingsChanges & changes, SettingSource source);
@@ -2001,6 +2016,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
@@ -2061,6 +2079,9 @@ public:
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
 
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
+
     /// See `allow_expressions_in_input_data`. It can only be turned off, and the copies of the context inherit it.
     [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
     void forbidExpressionsInInputData() { allow_expressions_in_input_data = false; }
@@ -2112,12 +2133,17 @@ public:
     void setQueryMetadataCache(const QueryMetadataCachePtr & query_metadata_cache_);
 
     /// Query parameters for prepared statements.
+    /// The writers below take `mutex`, and so does `createCopy`.
+    /// `getQueryParameters` returns a reference without taking it, so it is only for a context
+    /// that no other thread modifies, such as the context of the current query.
+    /// For a context that is shared between threads (the session context), use `getQueryParametersCopy`.
     bool hasQueryParameters() const;
     const NameToNameMap & getQueryParameters() const;
+    NameToNameMap getQueryParametersCopy() const;
 
     /// Throws if parameter with the given name already set.
     void setQueryParameter(const String & name, const String & value);
-    void setQueryParameters(const NameToNameMap & parameters) { query_parameters = parameters; }
+    void setQueryParameters(const NameToNameMap & parameters);
 
     /// Overrides values of existing parameters.
     void addQueryParameters(const NameToNameMap & parameters);
@@ -2130,10 +2156,13 @@ public:
     void initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing = false);
     /// Returns context of current distributed DDL query or nullptr.
     ZooKeeperMetadataTransactionPtr getZooKeeperMetadataTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query.
+    /// The transaction can be committed only once, so a nested query that must not commit it runs without it.
+    void resetZooKeeperMetadataTransaction();
 
     /// Tells DatabaseReplicated to make this query conditional: it'll only succeed if table with the given UUID exists.
     /// Used by refreshable materialized views to prevent creating inner tables after the MV is dropped.
-    /// Doesn't do anything if not in DatabaseReplicated.
+    /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:
@@ -2155,6 +2184,9 @@ public:
     void initCurrentTransaction(MergeTreeTransactionPtr txn);
     void setCurrentTransaction(MergeTreeTransactionPtr txn);
     MergeTreeTransactionPtr getCurrentTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query: a nested query runs outside of it.
+    /// The transaction itself is owned by the session or query context and is not affected.
+    void resetCurrentTransactionOfCopy();
 
     bool isServerCompletelyStarted() const;
     void setServerCompletelyStarted();
@@ -2216,6 +2248,13 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
+    UInt64 getAutomaticParallelReplicasMode() const;
+    /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
+    /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
+    bool forcesPrimaryKey() const;
     bool canUseTaskBasedParallelReplicas() const;
     /// Whether a cluster engine (`s3`, `url`, a table of a data lake catalog, ...) may be replaced by its `*Cluster`
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.

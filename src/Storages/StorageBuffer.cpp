@@ -461,7 +461,12 @@ void StorageBuffer::read(
 
     if (auto destination = getDestinationTable())
     {
-        local_context->checkAccess(AccessType::SELECT, destination->getStorageID(), column_names);
+        const auto destination_metadata = destination->getInMemoryMetadataPtr(local_context, false);
+        local_context->checkAccess(
+            AccessType::SELECT,
+            destination->getStorageID(),
+            destination_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                column_names, local_context, destination->getStorageID()));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 

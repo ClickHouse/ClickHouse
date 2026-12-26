@@ -211,7 +211,7 @@ void FileCacheSettings::loadFromConfig(
             (*this)[FileCacheSetting::path] = fs::path(cache_path_prefix_if_relative) / (*this)[FileCacheSetting::path].value;
         }
     }
-    else
+    else if (!default_cache_path.empty())
     {
         (*this)[FileCacheSetting::path] = default_cache_path;
     }

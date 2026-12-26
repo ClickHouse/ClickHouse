@@ -97,6 +97,9 @@ public:
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
     /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
     /// A definition that cannot be a table is refused.
@@ -104,6 +107,8 @@ public:
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
+    /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
     static void checkAccessToCopyMaskedDefinition(
         const ContextPtr & query_context, const String & database, const String & table,
         const std::vector<StoragePtr> & storages_read_through_source = {});
@@ -141,6 +146,8 @@ private:
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
+    /// Checks the rights for the tables that the query of a materialized view reads, also when the query cannot be analyzed.
+    void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     AccessRightsElements getRequiredAccess() const;

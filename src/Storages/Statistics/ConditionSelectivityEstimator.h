@@ -21,6 +21,8 @@ struct ColumnStats
     std::optional<Field> max_value = {};
     /// Fraction of NULL values; unset when unknown.
     std::optional<Float64> null_fraction = {};
+    /// `num_distinct_values` was capped at an estimated, not exact, row count.
+    bool ndv_capped_at_estimated_rows = false;
 };
 
 struct RelationProfile
@@ -103,8 +105,20 @@ public:
         /// the same column still merge with the earlier ones. `finalize` applies it at the end.
         /// Only meaningful under `FUNCTION_AND`: `P(a OR unknown)` is not `P(a) * f`.
         Selectivity absorbed_and_selectivity{1.0, 0.0};
+        /// Whether a condition that cannot be analyzed is among the conjuncts of this element. Such conditions are
+        /// guesses, and several guesses say no more than one: together they get `default_unknown_cond_factor` once,
+        /// not once per condition, or a few of them make a large table look smaller than a small one. So the factor
+        /// is kept out of `selectivity` and `absorbed_and_selectivity` while the element can still be a conjunct of
+        /// a larger conjunction, and `foldedSelectivity` applies it. Only meaningful under `FUNCTION_AND`.
+        bool has_unknown_conjunct = false;
 
-        bool hasAbsorbed() const { return absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0; }
+        [[nodiscard]] bool hasAbsorbed() const
+        {
+            return has_unknown_conjunct || absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0;
+        }
+
+        /// The selectivity of a finalized element, with the factor of its unknown conjuncts.
+        [[nodiscard]] Selectivity foldedSelectivity() const;
 
         /// Carries no ranges and no null checks, so it contributes a bare number and nothing a merge
         /// could represent: an unknown atom, a `LIKE` estimated by a default, or a clause already
@@ -131,6 +145,8 @@ public:
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
 
+    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+
     UInt64 getTotalRows() const { return total_rows; }
 
 private:
@@ -145,7 +161,6 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
     /// the share of rows inside the set's bounding range, capped by the share of distinct values the set

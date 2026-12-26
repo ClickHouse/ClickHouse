@@ -157,7 +157,11 @@ ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) c
     Names column_names = storage_join->getKeyNames();
     column_names.push_back(attr_name);
     const auto storage_id = storage_join->getStorageID();
-    context->checkAccess(AccessType::SELECT, storage_id, column_names);
+    auto metadata_snapshot = storage_join->getInMemoryMetadataPtr(context, false);
+    context->checkAccess(
+        AccessType::SELECT,
+        storage_id,
+        metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
 
     /// The hash table is read as is, so a row policy on the table cannot be applied here any more than in a JOIN.
     auto row_policy_filter = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
@@ -221,7 +225,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     }
 
     bool effective_or_null = or_null || storage_join->useNulls();
-    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null);
+    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null, getContext());
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";

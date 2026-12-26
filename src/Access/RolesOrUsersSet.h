@@ -55,6 +55,9 @@ struct RolesOrUsersSet
     bool match(const UUID & id) const;
     bool match(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles) const;
 
+    /// Throws if a name that may denote a user or a role denotes both, counting `new_user_names` as users.
+    static void throwIfAmbiguousNames(const ASTRolesOrUsersSet & ast, const AccessControl & access_control, const Strings & new_user_names = {});
+
     /// Returns a list of matching IDs. The function must not be called if `all` == `true`.
     std::vector<UUID> getMatchingIDs() const;
 
