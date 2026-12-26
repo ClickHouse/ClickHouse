@@ -220,6 +220,9 @@ private:
     const UnorderedSetWithMemoryTracking<UInt64> structs_without_field_ids;
     /// If set, the names the top-level fields are read as, by ORC column id; a field without an entry is not read.
     const std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names;
+    /// With case-insensitive matching, the subcolumns requested of each column that is requested under several spellings,
+    /// by its lower-case name.
+    UnorderedMapWithMemoryTracking<String, NamesAndTypes> requests_by_respelled_root;
 };
 }
 #endif
