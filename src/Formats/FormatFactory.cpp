@@ -572,6 +572,7 @@ constexpr bool is_integer_setting_field = false;
 template <std::integral T>
 constexpr bool is_integer_setting_field<SettingFieldNumber<T>> = true;
 
+/// A name and a string value are each hashed with their length first, so a value cannot absorb the setting after it.
 /// Not inlined, so that the checks of the unchanged settings in `getFormatSettingsHash` stay compact.
 template <typename Field>
 NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view name, const Field & field, const Field & default_value)
@@ -582,6 +583,7 @@ NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view na
     {
         if (field.value != default_value.value)
         {
+            hash.update(name.size());
             hash.update(name);
             hash.update(field.value);
         }
@@ -591,7 +593,9 @@ NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view na
         String value = field.toString();
         if (value != default_value.toString())
         {
+            hash.update(name.size());
             hash.update(name);
+            hash.update(value.size());
             hash.update(value);
         }
     }
