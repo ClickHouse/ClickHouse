@@ -464,7 +464,7 @@ void readStringUntilWhitespaceDelimiter(String & s, ReadBuffer & buf);
   * - if string is unquoted, then:
   *     - If settings.custom_delimiter is not specified, it is read until next settings.delimiter, either until end of line (CR or LF) or until end of stream;
   *     - If settings.custom_delimiter is specified it reads until first occurrences of settings.custom_delimiter in buffer.
-  *       This works only if provided buffer is PeekableReadBuffer.
+  *       This works only with PeekableReadBuffer or a memory buffer, where the end of the data also ends the string.
   *   but spaces and tabs at begin and end of unquoted string are consumed but ignored (note that this behaviour differs from RFC).
   * - if string is in quotes, then it will be read until closing quote,
   *   but sequences of two consecutive quotes are parsed as single quote inside string;
