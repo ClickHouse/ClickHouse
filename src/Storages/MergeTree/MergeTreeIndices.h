@@ -174,6 +174,10 @@ public:
     /// Checks if this index is useful for query.
     [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
 
+    /// True if no granule can be dropped, so the index need not be read.
+    /// Unlike `alwaysUnknownOrTrue`, it does not decide whether the index is used.
+    [[nodiscard]] virtual bool cannotRejectAnyGranule() const { return false; }
+
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
     [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
