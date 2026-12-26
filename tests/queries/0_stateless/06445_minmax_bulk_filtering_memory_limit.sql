@@ -9,7 +9,7 @@ CREATE TABLE t_minmax_bulk_memory
     INDEX idx s TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1, index_granularity_bytes = 0;
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 -- The 6000 granules fit in one block by count, but their string bounds take over 93 MiB.
 INSERT INTO t_minmax_bulk_memory
