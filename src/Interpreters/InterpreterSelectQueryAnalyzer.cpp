@@ -25,6 +25,7 @@
 #include <Storages/IStorage.h>
 
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
+#include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
@@ -468,7 +469,8 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     /// because it can lead to a changed header.
     const bool only_resolve = select_query_options.ignore_ast_optimizations
         || select_query_options.is_create_view
-        || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+        || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        || select_query_options.query_tree_already_optimized;
 
     QueryTreePassManager query_tree_pass_manager(context);
     /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.
@@ -514,6 +516,10 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         addQueryTreeOptimizationPasses(query_tree_pass_manager, query_tree);
         query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
     }
+
+    /// Resolves `_shard_num` of a `Distributed` table in a view body inlined into this query.
+    if (select_query_options.query_tree_already_optimized)
+        ShardNumColumnToFunctionPass().run(query_tree, context);
 
     if (storage)
         replaceStorageInQueryTree(query_tree, context, storage);
