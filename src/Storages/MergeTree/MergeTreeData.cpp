@@ -7201,6 +7201,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    /// Do not fold a `multiIf`: a branch that is never taken still takes part in the type of the result.
+    analysis_context->setSetting("optimize_multiif_to_if", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);

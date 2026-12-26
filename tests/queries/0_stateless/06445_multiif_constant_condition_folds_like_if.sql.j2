@@ -96,3 +96,33 @@ ALTER TABLE t_default_multiif ADD COLUMN d String DEFAULT multiIf(1, 'x', _table
 DROP TABLE t_default_multiif;
 CREATE TABLE t_default_multiif (b Int32, c String DEFAULT multiIf(1, 'x', _table)) ENGINE = MergeTree ORDER BY b; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE TABLE t_default_multiif (b Int32, c String MATERIALIZED multiIf(1, 'x', _table)) ENGINE = MergeTree ORDER BY b; -- { serverError UNKNOWN_IDENTIFIER }
+
+-- The scale of `j.a` is a part of the stored value, so a type change that does not rewrite the parts is refused.
+SET enable_json_lazy_type_hints = 1;
+DROP TABLE IF EXISTS t_json_multiif;
+CREATE TABLE t_json_multiif
+(
+    id UInt64,
+    j JSON(a DateTime64(0)),
+    c String MATERIALIZED multiIf(1, toDateTime64('2020-01-01 00:00:00.123', 3), j.a)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_json_multiif (id, j) VALUES (1, '{"a":"2000-01-01 00:00:00"}');
+ALTER TABLE t_json_multiif MODIFY COLUMN j JSON(a DateTime64(6)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT c, c = toString(multiIf(1, toDateTime64('2020-01-01 00:00:00.123', 3), j.a)) FROM t_json_multiif;
+DROP TABLE t_json_multiif;
+
+CREATE TABLE t_json_multiif (d DateTime, j JSON(a DateTime64(0)))
+ENGINE = MergeTree ORDER BY d TTL d + toIntervalDay(length(toString(multiIf(1, toDateTime64('2020-01-01 00:00:00.123', 3), j.a))));
+ALTER TABLE t_json_multiif MODIFY COLUMN j JSON(a DateTime64(6)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_json_multiif;
+
+CREATE TABLE t_json_multiif
+(
+    id UInt64,
+    j JSON(a DateTime64(0)),
+    PROJECTION p (SELECT id WHERE length(toString(multiIf(1, toDateTime64('2020-01-01 00:00:00.123', 3), j.a))) = 23 ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_json_multiif MODIFY COLUMN j JSON(a DateTime64(6)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t_json_multiif;
