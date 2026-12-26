@@ -1597,7 +1597,11 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         /// are read back faithfully.
         pinCopyFormatSettings(query_context);
         if (copy_query->format == ASTCopyQuery::Formats::CSV)
+        {
             query_context->setSetting("format_csv_null_representation", copy_query->csv_null_marker);
+            /// PostgreSQL preserves spaces and tabs in unquoted CSV fields.
+            query_context->setSetting("input_format_csv_trim_whitespaces", false);
+        }
 
         /// Prepare the emulated `pg_catalog` views before the copy, mirroring `processQuery`, so that the
         /// `COPY` path sees the same catalog surface as ordinary queries on a fresh connection.
