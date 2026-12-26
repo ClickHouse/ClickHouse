@@ -98,7 +98,10 @@ private:
     /// dotted subcolumn names like `t.d`). Passed to the decoder for the recursive `date32` numeric type hint: a
     /// `date32` mapped (at any nesting) to a numeric target is read as the raw `Int32` day number without
     /// the `Date32` range check, matching the Apache Arrow library reader's numeric type-hint behavior.
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> requested_field_target_types;
+    ArrowIPC::RequestedTypes requested_field_target_types;
+    /// The structs whose null maps the decoder keeps only for the post-decode conversion, by the top-level
+    /// schema field they are decoded from (see `RecordBatchDecoder::collectVisibilityOnlyStructs`).
+    ArrowIPC::RecordBatchDecoder::VisibilityOnlyStructs visibility_only_structs;
     /// For each Arrow dictionary id the requested columns reference, the positions of the fields encoding it
     /// with the requested type hint each resolves there (see `RecordBatchDecoder::collectDictionaryUses`),
     /// computed from the requested header before any dictionary batch is decoded. A DictionaryBatch whose id
@@ -136,6 +139,8 @@ namespace ArrowIPC
 /// reinterprets raw bytes and casts to the requested types. A header column absent from the batch is filled
 /// with defaults when `allow_missing_columns`, and an exception otherwise. Used by the native `Arrow` formats and
 /// by the formats that receive Arrow data through the C data interface.
+/// `requested_types` and `visibility_only_structs` are the ones the columns were decoded with: the requested
+/// types the decoder was given, and the result of `RecordBatchDecoder::collectVisibilityOnlyStructs` for them.
 Chunk buildChunk(
     const Block & header,
     RecordBatchDecoder::DecodedColumns & decoded,
@@ -143,7 +148,9 @@ Chunk buildChunk(
     const FormatSettings & format_settings,
     bool allow_missing_columns,
     const UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> & geo_columns,
-    BlockMissingValues * block_missing_values);
+    BlockMissingValues * block_missing_values,
+    const RequestedTypes & requested_types,
+    const RecordBatchDecoder::VisibilityOnlyStructs & visibility_only_structs);
 
 }
 

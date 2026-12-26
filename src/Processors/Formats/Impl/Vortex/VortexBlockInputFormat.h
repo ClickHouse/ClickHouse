@@ -19,6 +19,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
+#include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <mutex>
 #include <optional>
@@ -226,7 +227,7 @@ private:
     /// The GeoParquet geometry columns of the file's schema metadata, when `input_format_parquet_allow_geoparquet_parser` is on.
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
     /// The requested types of the header columns, keyed by `RecordBatchDecoder::bindRequestedTypes`: the hints the decoder reads the batches with.
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> requested_types;
+    ArrowIPC::RequestedTypes requested_types;
     /// The header and then the inputs of `filter_steps` that it does not have.
     Block read_header;
     VectorWithMemoryTracking<Vortex::VortexFilterStep> filter_steps;
@@ -239,6 +240,9 @@ private:
     /// Set before the first task exists and cleared after the last one has stopped, so the tasks
     /// can read it without holding a lock.
     std::shared_ptr<const ArrowIPC::ArrowSchema> scan_schema;
+    /// The structs of `scan_schema` whose null maps the decoder keeps only for the conversion of the decoded
+    /// columns (see `RecordBatchDecoder::collectVisibilityOnlyStructs`). Set and cleared along with `scan_schema`.
+    ArrowIPC::RecordBatchDecoder::VisibilityOnlyStructs visibility_only_structs;
 
     std::mutex delivery_mutex;
     std::condition_variable delivery_cv;
