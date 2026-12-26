@@ -1736,6 +1736,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
         # The hive partitioning of a glob is discovered on first use.
         "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
+        # A table function lists its glob at load, and on first use when that listing fails.
+        "s3_restart_hive_function": f"AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
         "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
     }
     if node1.with_remote_database_disk:
@@ -1779,7 +1781,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         node1.query("RENAME TABLE s3_restart_function TO s3_restart_renamed")
         tables["s3_restart_renamed"] = tables.pop("s3_restart_function")
         error = node1.query_and_get_error("SELECT * FROM s3_restart_renamed")
-        assert "Run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert "run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert node1.query("SELECT x, date FROM s3_restart_hive_function ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
 
         # After the ban is lifted, the formats are detected at the next attach, and the first read lists the hive glob.
         for name in tables:
@@ -1790,6 +1793,67 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
     finally:
         for name in tables:
             node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+SYNC_LOAD_CONFIG_PATH = "/etc/clickhouse-server/config.d/sync_load_databases.xml"
+NO_RETRIES_CONFIG_PATH = "/etc/clickhouse-server/users.d/no_retries.xml"
+
+
+@pytest.mark.parametrize(
+    "engine, collection_arguments, path, expected, is_writable",
+    [
+        pytest.param("S3", "no_sign_request = 1", "data/no_extension/part1", "3\n", True, id="s3"),
+        pytest.param("URL", "compression_method = 'none'", "data/2025/part*", "12\n", False, id="url_wildcard"),
+    ],
+)
+def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
+    engine, collection_arguments, path, expected, is_writable
+):
+    # A stored table whose format cannot be detected because its endpoint is down loads, also when the server waits for it.
+    def write_config(path, config):
+        node1.exec_in_container(["bash", "-c", f"echo '<clickhouse>{config}</clickhouse>' > {path}"])
+
+    collection = f"endpoint_down_{engine}"
+    table = f"endpoint_down_without_format_{engine}"
+    data_url = f"http://resolver:8087/{path}"
+    node1.query(f"DROP TABLE IF EXISTS {table}")
+    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+    node1.query(f"CREATE NAMED COLLECTION {collection} AS url = '{data_url}', {collection_arguments}, format = 'TSV'")
+    try:
+        node1.query(
+            f"CREATE TABLE {table} (x UInt64) ENGINE = {engine}({collection})",
+            settings={"allow_url_wildcard_from_index_pages": 1},
+        )
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+        # Like the definition of a table created before 24.12, which has no format.
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET format = 'auto', url = 'http://127.0.0.1:1/{path}'")
+        # Else the client retries the refused connection for minutes.
+        write_config(
+            NO_RETRIES_CONFIG_PATH,
+            "<profiles><default><s3_retry_attempts>0</s3_retry_attempts><http_max_tries>1</http_max_tries></default></profiles>",
+        )
+        write_config(SYNC_LOAD_CONFIG_PATH, "<async_load_databases>false</async_load_databases>")
+        node1.restart_clickhouse()
+
+        assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table}'") == f"{table}\n"
+        queries = [f"SELECT * FROM {table}"]
+        if is_writable:
+            queries.append(f"INSERT INTO {table} VALUES (3)")
+        for query in queries:
+            error = node1.query_and_get_error(query)
+            assert "Connection refused" in error, error
+
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET url = '{data_url}'")
+        node1.query(f"DETACH TABLE {table}")
+        node1.query(f"ATTACH TABLE {table}")
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+    finally:
+        node1.exec_in_container(["rm", "-f", SYNC_LOAD_CONFIG_PATH])
+        node1.restart_clickhouse()
+        node1.query(f"DROP TABLE IF EXISTS {table}")
+        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+        node1.exec_in_container(["rm", "-f", NO_RETRIES_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")
 
 
 S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
@@ -1893,3 +1957,168 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
         node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH, SERVER_CREDENTIALS_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
+
+
+URL_WILDCARD_AUTH = "headers('Authorization'='Bearer probe')"
+
+
+def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
+    # A stored wildcard `URL` table keeps its headers in its object storage, and its reads check them against the current configuration.
+    table_name = "url_wildcard_reload"
+    definition = f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"CREATE TABLE {table_name} {definition}", settings={"allow_url_wildcard_from_index_pages": 1})
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
+        assert authorization_requests() > 0
+
+        with forbidden_header("Authorization"):
+            reset_index_page_server_stats()
+            assert_header_forbidden(node1.query_and_get_error(f"SELECT sum(x) FROM {table_name}"), definition)
+            assert authorization_requests() == 0
+            # A header that is not forbidden is still sent.
+            assert node1.query(
+                with_url_wildcard_setting(
+                    "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64', headers('X-Allowed'='1'))"
+                )
+            ) == "12\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
+    # Stored wildcard `URL` tables load after a restart with their header forbidden, and their reads are refused.
+    userinfo_tables = ["url_wildcard_restart_userinfo", "url_wildcard_restart_userinfo_first_option"]
+    tables = {
+        "url_wildcard_restart_format": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})",
+        # Without an extension in the path, a load without a format detects it from the data.
+        "url_wildcard_restart_auto": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*', {URL_WILDCARD_AUTH})",
+        # The userinfo of the URL is sent as `Authorization`.
+        userinfo_tables[0]: "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*')",
+        # Every request starts with the first failover option, which sends the userinfo.
+        userinfo_tables[1]: "(x UInt64) ENGINE = URL('http://{user:pass@resolver|resolver}:8087/data/2025/part*')",
+    }
+    without_format = ["url_wildcard_restart_auto", *userinfo_tables]
+
+    def assert_refused(name, error):
+        if name in userinfo_tables:
+            assert_authorization_forbidden(error, secret="user:pass")
+        else:
+            assert_header_forbidden(error, tables[name])
+
+    try:
+        for name, definition in tables.items():
+            node1.query(f"DROP TABLE IF EXISTS {name}")
+            node1.query(f"CREATE TABLE {name} {definition}", settings={"allow_url_wildcard_from_index_pages": 1})
+        # Relative to the database disk, which is remote in the `db disk` configuration.
+        metadata_paths = {
+            name: node1.query(
+                f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{name}'"
+            ).strip()
+            for name in without_format
+        }
+
+        with forbidden_header("Authorization"):
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
+                for name, metadata_path in metadata_paths.items():
+                    replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                    assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+            for attach_again in [False, True]:
+                for name in tables:
+                    if attach_again:
+                        node1.query(f"DETACH TABLE {name}")
+                        node1.query(f"ATTACH TABLE {name}")
+                    assert node1.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{name}'") == "1\n"
+                    assert_refused(name, node1.query_and_get_error(f"SELECT sum(x) FROM {name}"))
+            assert authorization_requests() == 0
+
+        for name in without_format:
+            error = node1.query_and_get_error(f"SELECT sum(x) FROM {name}")
+            assert f"run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
+
+        for name in tables:
+            node1.query(f"DETACH TABLE {name}")
+            node1.query(f"ATTACH TABLE {name}")
+            assert node1.query(f"SELECT sum(x) FROM {name}") == "12\n"
+    finally:
+        for name in tables:
+            node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_stored_url_wildcard_table_restart_with_userinfo_in_later_failover_option():
+    # The first option sends no userinfo, so a stored definition without a format still detects it and reads.
+    table_name = "url_wildcard_userinfo_later_option"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) "
+        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/2025/part*')",
+        settings={"allow_url_wildcard_from_index_pages": 1},
+    )
+    try:
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+
+            assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+@pytest.mark.parametrize(
+    "held_request, path",
+    [
+        pytest.param("GET /data/web_hold/listing/", "/data/web_hold/listing/part*.tsv", id="listing"),
+        pytest.param("HEAD /data/web_hold/probe/held.tsv", "/data/web_hold/probe/held*.tsv", id="probe"),
+        pytest.param("GET /data/web_hold/data/held.tsv", "/data/web_hold/data/held*.tsv", id="data"),
+    ],
+)
+def test_stored_url_wildcard_request_after_forbidden_header(held_request, path):
+    # The header is forbidden while a request of the read waits for a redirect, so the redirect is not followed.
+    table_name = "url_wildcard_held_request"
+    resolver_id = cluster.get_container_id("resolver")
+    markers = ["/tmp/redirect_hold.arrived", "/tmp/redirect_hold.release"]
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    # Without hive partitioning the first read does not list the storage for a sample path before its own requests.
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) ENGINE = URL('http://resolver:8087{path}', 'TSV', {URL_WILDCARD_AUTH})",
+        settings={"allow_url_wildcard_from_index_pages": 1, "use_hive_partitioning": 0},
+    )
+    try:
+        cluster.exec_in_container(resolver_id, ["rm", "-f"] + markers)
+        reset_index_page_server_stats()
+        request = node1.get_query_request(
+            f"SELECT sum(x) FROM {table_name} SETTINGS max_http_get_redirects = 1, http_max_tries = 1, use_hive_partitioning = 0"
+        )
+        # The mock serves nothing else, its stats included, until it is released.
+        cluster.exec_in_container(
+            resolver_id,
+            ["bash", "-c", f"for i in $(seq 600); do [ -f {markers[0]} ] && exit 0; sleep 0.1; done; exit 1"],
+        )
+
+        with forbidden_authorization():
+            cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+            assert_authorization_forbidden(request.get_error(), "Bearer probe")
+        stats = get_index_page_server_stats()
+        requests = {key: count for key, count in stats.items() if key != "Authorization"}
+        assert requests[held_request] == 1, stats
+        assert all(key.split(" ")[1].startswith("/data/web_hold/") for key in requests), stats
+        assert stats["Authorization"] == sum(requests.values()), stats
+    finally:
+        cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")

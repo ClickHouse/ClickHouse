@@ -129,6 +129,15 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         node.query("SELECT toTypeName(s), toTypeName(n) FROM t LIMIT 1")
         == "SimpleAggregateFunction(any, LowCardinality(String))\tSimpleAggregateFunction(max, SimpleAggregateFunction(sum, Nullable(UInt64)))\n"
     )
+    # `SHOW CREATE TABLE` spells the types as they are read, so that its output creates the same table.
+    create = node.query("SHOW CREATE TABLE t FORMAT TSVRaw")
+    assert "Nullable(SimpleAggregateFunction" not in create, create
+    assert "LowCardinality(SimpleAggregateFunction" not in create, create
+    copy = create.replace("CREATE TABLE default.t\n", "CREATE TABLE default.t_copy\n", 1)
+    assert copy != create
+    node.query(copy)
+    assert node.query("DESCRIBE TABLE t_copy") == node.query("DESCRIBE TABLE t")
+    node.query("DROP TABLE t_copy SYNC")
 
     # The parts written by the older version are fetched by a new replica, and their merges apply the function.
     node.query(
