@@ -1,0 +1,78 @@
+---
+slug: /clickstack/observability/ingesting-data/fluent-bit
+title: 'Ingesting with Fluent Bit'
+sidebarTitle: 'Fluent Bit'
+description: 'Add an OpenTelemetry output to the Fluent Bit you already run to send logs, metrics, and traces to ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['Fluent Bit', 'OpenTelemetry output', 'OTLP', 'logs', 'metrics', 'traces', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
+
+Fluent Bit's `opentelemetry` output sends logs, metrics, and traces over OTLP/HTTP. Add it to the Fluent Bit you already run, and ClickHouse Observability receives the records your inputs collect today. Your inputs, filters, and other outputs stay as they are.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Fluent Bit 3.2 or later. The example uses the YAML configuration format. If you use a classic `.conf` file, set the same keys in an `[OUTPUT]` section.
+- **Tested with:** Fluent Bit 5.2.2, December 2026.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`. Set `host` and `port` to its host name and port, and set `tls` to `off` if it uses plain HTTP. If your collector doesn't require authentication, leave out the `header` line. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Add the OpenTelemetry output {#add-output}
+
+Add this entry to the `outputs` list in the `pipeline` section of your Fluent Bit configuration file. Your inputs, filters, and existing outputs stay as they are.
+
+```yaml
+pipeline:
+  outputs:
+    # Your existing outputs stay as they are.
+    - name: opentelemetry
+      match: "*"
+      host: YOUR_OTEL_HOST
+      port: YOUR_OTEL_PORT
+      tls: on
+      header: Authorization Bearer YOUR_API_KEY
+      logs_uri: /v1/logs
+      metrics_uri: /v1/metrics
+      traces_uri: /v1/traces
+      logs_body_key_attributes: true
+```
+
+Fluent Bit takes the host name and port as separate settings. Set `host` to the endpoint's host name, without `https://`, and `port` to its port. Keep `tls` on, because the endpoint accepts HTTPS only. `match: "*"` sends records from every input. To send only some, set `match` to their tags.
+
+The output turns each log record into an OTLP log record. It uses the record's `log` field, which the `tail` input sets, or its `message` field as the log body. `logs_body_key_attributes: true` sends the record's other fields as log attributes. Without it, the output drops them. If your records keep the message under another key, add `logs_body_key` with that key, for example `logs_body_key: $msg`. It replaces the `log` and `message` defaults.
+
+The same output sends metrics from inputs such as `fluentbit_metrics` and `node_exporter_metrics`, and traces that Fluent Bit receives through the `opentelemetry` input. Restart Fluent Bit to apply the change.
+
+## Verify {#verify}
+
+Open **Search** and select your **Logs** source. Fluent Bit doesn't add `service.name` to records from inputs such as `tail`, so these logs arrive without a service name. Search for text from a recent log line instead. The record's other fields appear as log attributes. To set a service name, see [OpenTelemetry envelope](https://docs.fluentbit.io/manual/data-pipeline/processors/opentelemetry-envelope) in the Fluent Bit docs.
+
+Open **Chart Explorer** and select your **Metrics** source. Metrics keep the names your inputs give them, for example `fluentbit_uptime` from the `fluentbit_metrics` input. Traces that Fluent Bit receives over OTLP keep their resource attributes, including `service.name`, and land in your **Traces** source.
+
+## Troubleshooting {#troubleshooting}
+
+- **Fluent Bit logs `could not flush records`.** Check that `host` holds only the host name, without `https://` or a port, that `port` matches the endpoint, and that `tls` is `on`.
+- **Fluent Bit logs `HTTP status=401`.** Check that the `header` line reads `Authorization Bearer` followed by your API key.
+- **Log bodies contain the whole record.** The records have no `log` or `message` field. Set `logs_body_key` to the field that holds the message.
