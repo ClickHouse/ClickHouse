@@ -21,7 +21,7 @@ public:
 
     MutableColumnPtr cloneResized(size_t s_) const override { return cloneDummy(s_); }
     size_t size() const override { return s; }
-    void insertDefault() override { checkSizeCanGrow(1); ++s; }
+    void insertDefault() override { ++s; }
     void popBack(size_t n) override { s -= n; }
     size_t byteSize() const override { return 0; }
     size_t byteSizeAt(size_t) const override { return 0; }
@@ -31,6 +31,10 @@ public:
 #else
     int doCompareAt(size_t, size_t, const IColumn &, int) const override { return 0; }
 #endif
+    void compareColumn(const IColumn &, size_t, PaddedPODArray<UInt64> *, PaddedPODArray<Int8> &, int, int) const override
+    {
+    }
+
     bool hasEqualValues() const override { return true; }
 
     Field operator[](size_t) const override;
@@ -39,7 +43,6 @@ public:
     void insert(const Field &) override;
     bool tryInsert(const Field &) override { return false; }
     bool isDefaultAt(size_t) const override;
-    bool hasOnlyTypeDefaults() const override { return false; }
 
     std::string_view getDataAt(size_t) const override
     {
@@ -48,13 +51,14 @@ public:
 
     void insertData(const char *, size_t) override
     {
-        checkSizeCanGrow(1);
         ++s;
     }
 
     std::string_view serializeValueIntoArena(size_t /*n*/, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
+
+    void skipSerializedInArena(ReadBuffer & in) const override;
 
     void updateHashWithValue(size_t /*n*/, SipHash & /*hash*/) const override
     {
@@ -85,7 +89,6 @@ public:
     void doInsertFrom(const IColumn &, size_t) override
 #endif
     {
-        checkSizeCanGrow(1);
         ++s;
     }
 
@@ -95,17 +98,16 @@ public:
     void doInsertRangeFrom(const IColumn & /*src*/, size_t /*start*/, size_t length) override
 #endif
     {
-        checkSizeCanGrow(length);
         s += length;
     }
 
-    ColumnPtr filter(FilterView filt, ssize_t /*result_size_hint*/) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t /*result_size_hint*/) const override;
 
-    void filter(FilterView filt) override;
+    void filter(const Filter & filt) override;
 
-    void expand(IColumn::FilterView mask, bool inverted) override;
+    void expand(const IColumn::Filter & mask, bool inverted) override;
 
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
@@ -117,9 +119,9 @@ public:
     {
     }
 
-    ColumnPtr replicate(OffsetsView offsets) const override;
+    ColumnPtr replicate(const Offsets & offsets) const override;
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
 
     double getRatioOfDefaultRows(double) const override;
     UInt64 getNumberOfDefaultRows() const override;
@@ -132,7 +134,6 @@ public:
 
     void addSize(size_t delta)
     {
-        checkSizeCanGrow(delta);
         s += delta;
     }
 
@@ -142,10 +143,6 @@ public:
     }
 
 protected:
-    /// A dummy column keeps only a row count, with no element memory to bound it, so the count itself must be
-    /// checked for overflow.
-    void checkSizeCanGrow(size_t delta) const;
-
     size_t s;
 };
 

@@ -8,7 +8,6 @@
 #include <IO/WriteIntText.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -21,6 +20,7 @@
 #include <fmt/core.h>
 #include <cstddef>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -43,9 +43,10 @@ void WriteBufferFromHTTPServerResponse::startSendHeaders()
 
     headers_started_sending = true;
 
-    WriteBufferFromOwnString header;
+    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
     response.writeStatus(header);
-    socketSendStr(header.str());
+    auto header_str = header.str();
+    socketSendBytes(header_str.data(), header_str.size());
 }
 
 void WriteBufferFromHTTPServerResponse::writeHeaderProgressImpl(const char * header_name, Progress::DisplayMode mode)
@@ -113,16 +114,10 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     writeHeaderSummary();
     writeExceptionCode();
 
-    /// Without a length or chunks, only closing the connection ends a body (RFC 9112, 6.3).
-    const auto status = response.getStatus();
-    const bool has_body = !is_http_method_head && status >= 200 && status != Poco::Net::HTTPResponse::HTTP_NO_CONTENT
-        && status != Poco::Net::HTTPResponse::HTTP_NOT_MODIFIED;
-    if (has_body && !response.getChunkedTransferEncoding() && !response.hasContentLength())
-        response.setKeepAlive(false);
-
-    WriteBufferFromOwnString header;
+    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
     response.writeHeaders(header);
-    socketSendStr(header.str());
+    auto header_str = header.str();
+    socketSendBytes(header_str.data(), header_str.size());
 
     headers_finished_sending = true;
 }
@@ -281,12 +276,6 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             // If it is not HEAD request send the message in the body.
             setExceptionCode(exception_code_);
 
-            /// Without a usable compression buffer (e.g. it has been canceled by a compression
-            /// failure before producing any output) the exception message below is written raw, so
-            /// the pending Content-Encoding must not be sent, or the body would be mislabeled.
-            if (!use_compression_buffer)
-                compression_method = CompressionMethod::None;
-
             auto & out = use_compression_buffer ? *compression_buffer : *this;
             writeString(message, out);
             if (!message.ends_with('\n'))
@@ -339,7 +328,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
                 {
                     breakFixedLength();
                     throw Exception(ErrorCodes::CANNOT_WRITE_TO_SOCKET,
-                        "There is no space left in the fixed length HTTP-write buffer to write the exception header. "
+                        "There is no space left in the fixed length HTTP-write buffer to write the exception header."
                         "But the client should notice the broken HTTP protocol.");
                 }
                 else
@@ -398,7 +387,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
 
             LOG_DEBUG(
                 getLogger("WriteBufferFromHTTPServerResponse"),
-                "Write buffer has been canceled with an error. "
+                "Write buffer has been canceled with an error."
                 "Error has been sent at the end of the response. HTTP protocol has been broken by server."
                 " HTTP code: {}, message: <{}>, error code: {}, message: <{}>."
                 " use compression: {}, data has been send through buffers: {}, compression discarded data: {}, discarded data: {}",
@@ -417,8 +406,6 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
     }
     catch (...)
     {
-        /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
-        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         tryLogCurrentException(__PRETTY_FUNCTION__, "Failed to send exception to the response write buffer.");
 
         if (use_compression_buffer)

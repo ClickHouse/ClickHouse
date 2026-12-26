@@ -7,9 +7,9 @@ doc_type: 'guide'
 keywords: ['observability', 'monitoring', 'cloud', 'metrics', 'system health']
 ---
 
+import { Image } from "/snippets/components/Image.jsx";
 import ObservabilityIntegrations from '/snippets/_observability_integration_options.mdx';
 import DirectIntegrations from '/snippets/_direct_observability_integration_options.mdx';
-
 import CommunityMonitoring from '/snippets/_community_monitoring.mdx';
 
 This guide provides enterprise teams evaluating ClickHouse Cloud with comprehensive information on monitoring and observability capabilities for production deployments. Enterprise customers frequently ask about out-of-the-box monitoring features, integration with existing observability stacks including tools like Datadog and AWS CloudWatch, and how ClickHouse’s monitoring compares to self-hosted deployments.
@@ -24,29 +24,13 @@ ClickHouse Cloud provides comprehensive monitoring through built-in dashboard in
 Accessing these metrics doesn't issue a query to the underlying service and won't wake idle services. 
 </Note>
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Advanced dashboard](/images/cloud/manage/monitoring/advanced_dashboard.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/cloud/manage/monitoring/advanced_dashboard.webp" size="lg" alt="Advanced dashboard"/>
 
 Users looking to extend these visualizations can use the dashboards feature in ClickHouse Cloud, querying system tables directly.
 
 - **Native advanced dashboard**: An alternative dashboard interface accessible through "You can still access the native advanced dashboard" within the Monitoring section. This opens in a separate tab with authentication and provides an alternative UI for system and service health monitoring. This dashboard allows advanced analytics, where you can modify the underlying SQL queries.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Advanced dashboard](/images/cloud/manage/monitoring/native_advanced_dashboard.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/cloud/manage/monitoring/native_advanced_dashboard.webp" size="lg" alt="Advanced dashboard"/>
 
 Both dashboards offer immediate visibility into service health and performance without external dependencies, distinguishing them from external debugging-focused tools like ClickStack.
 
@@ -68,8 +52,6 @@ ClickHouse Cloud provides a Prometheus endpoint. This allows you to maintain cur
 The organization-level endpoint federates metrics from all services, while per-service endpoints provide granular monitoring. Key features include:
 - Filtered metrics option: The optional filtered_metrics=true parameter reduces payload from 1000+ available metrics to 125 'mission critical' metrics for cost optimization and easier monitoring focus
 - Cached metric delivery: Uses materialized views refreshed every minute to minimize query load on production systems
-
-The organization-level endpoint is deprecated in favor of [automatic service discovery](/products/cloud/features/monitoring/prometheus#automatic-service-discovery). It is already disabled for new organizations and is disabled on 2027-01-01 for existing ones. See the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus) for the migration details.
 
 <Note>
 This approach respects service idling behavior, allowing for cost optimization when services aren't actively processing queries. This API endpoint relies on ClickHouse Cloud API credentials. For complete endpoint configuration details, see the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus).

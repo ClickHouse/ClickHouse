@@ -6,11 +6,9 @@
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesCache.h>
 #include <Interpreters/Context.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 using namespace DB;
 
@@ -85,30 +83,6 @@ TEST(DataTypesCache, InvalidatedOnQueryContextChange)
         auto query_scope = QueryScope::create(query_context);
 
         ASSERT_EQ(cachedDateTimeTimezone(), "Europe/Amsterdam");
-    }
-}
-
-TEST(DataTypesCache, InvalidatedOnQueryContextChangeForNestedDateTime)
-{
-    ResetCurrentThreadGuard reset_current_thread;
-    ThreadStatus thread_status;
-
-    auto nested_time_zone = []
-    {
-        auto type = getDataTypesCache().getType("Array(DateTime)");
-        return assert_cast<const DataTypeDateTime &>(*assert_cast<const DataTypeArray &>(*type).getNestedType()).getTimeZone().getTimeZone();
-    };
-
-    {
-        auto query_context = makeQueryContext("data_types_cache_test_nested_query_1", "Asia/Tokyo");
-        auto query_scope = QueryScope::create(query_context);
-        ASSERT_EQ(nested_time_zone(), "Asia/Tokyo");
-    }
-
-    {
-        auto query_context = makeQueryContext("data_types_cache_test_nested_query_2", "Europe/Amsterdam");
-        auto query_scope = QueryScope::create(query_context);
-        ASSERT_EQ(nested_time_zone(), "Europe/Amsterdam");
     }
 }
 
