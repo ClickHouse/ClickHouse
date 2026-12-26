@@ -1705,8 +1705,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -2572,7 +2573,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2582,7 +2583,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 
