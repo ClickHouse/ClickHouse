@@ -1,3 +1,9 @@
+#if __has_include(<mysql.h>)
+#include <mysql.h>
+#else
+#include <mysql/mysql.h>
+#endif
+
 #include <mysqlxx/Connection.h>
 #include <mysqlxx/UseQueryResult.h>
 
@@ -5,26 +11,17 @@
 namespace mysqlxx
 {
 
-UseQueryResult::UseQueryResult(Connection * conn_, const Query * query_) : ResultBase(conn_, query_)
+UseQueryResult::UseQueryResult(MYSQL_RES * res_, Connection * conn_, const Query * query_) : ResultBase(res_, conn_, query_)
 {
 }
 
 Row UseQueryResult::fetch()
 {
-    bool has_row = false;
-    try
-    {
-        has_row = conn->fetchRow(values, lengths);
-    }
-    catch (const Exception & e)
-    {
-        throw Exception(conn->describeError(e.message()), e.code());
-    }
+    MYSQL_ROW row = mysql_fetch_row(res);
+    if (!row)
+        checkError(conn->getDriver());
 
-    if (!has_row)
-        return {};
-
-    return Row(values.data(), this, lengths.data());
+    return Row(row, this, mysql_fetch_lengths(res));
 }
 
 }

@@ -31,7 +31,6 @@ namespace DB
 {
 class AsynchronousMetrics;
 class ProtocolServerAdapter;
-class TCPServerThreadPool;
 
 class Server : public BaseDaemon, public IServer
 {
@@ -78,6 +77,8 @@ private:
     ContextMutablePtr global_context;
     /// Updated/recent config, to compare http_handlers
     ConfigurationPtr latest_config;
+    /// The `application.*` properties that `Poco::Util::Application` sets before any file or command-line layer is added.
+    ConfigurationPtr application_properties;
 
     HTTPContextPtr httpContext() const;
 
@@ -117,7 +118,7 @@ private:
         const ServerSettings & server_settings,
         const Strings & listen_hosts,
         bool listen_try,
-        TCPServerThreadPool & server_pool,
+        Poco::ThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         bool start_servers = false,
@@ -129,7 +130,7 @@ private:
         const ServerSettings & server_settings,
         const Strings & interserver_listen_hosts,
         bool listen_try,
-        TCPServerThreadPool & server_pool,
+        Poco::ThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         bool start_servers = false,
@@ -138,7 +139,7 @@ private:
     void updateServers(
         Poco::Util::AbstractConfiguration & config,
         const ServerSettings & server_settings,
-        TCPServerThreadPool & server_pool,
+        Poco::ThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         std::vector<ProtocolServerAdapter> & servers_to_start_before_tables);

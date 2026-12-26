@@ -10,6 +10,7 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
+#include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -1352,10 +1353,8 @@ void ClientCache::clearCache()
 
 ClientCacheRegistry & ClientCacheRegistry::instance()
 {
-    /// Never destroyed: an `S3::Client` owned by a static can outlive static destruction, and
-    /// `~Client` would then unregister from a destroyed registry. Reachable, so not a leak.
-    static ClientCacheRegistry * registry = new ClientCacheRegistry;
-    return *registry;
+    static ClientCacheRegistry registry;
+    return registry;
 }
 
 void ClientCacheRegistry::registerClient(const std::shared_ptr<ClientCache> & client_cache)
@@ -1583,10 +1582,6 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         credentials_configuration.use_environment_credentials =
             credentials_configuration.use_environment_credentials || (credentials.IsEmpty() && !credentials_configuration.role_arn.empty());
 
-    /// The web identity credentials provider calls STS in the region of this S3 client,
-    /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
-    credentials_configuration.s3_client_region = client_configuration.region;
-
     auto credentials_provider = getCredentialsProvider(client_configuration, credentials, credentials_configuration);
 
     /// Only after the credentials providers have taken their copies of the configuration: their
@@ -1633,7 +1628,7 @@ PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
 {
     auto context = Context::getGlobalContextInstance();
     chassert(context);
-    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRefSlow());
+    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRef());
 
     auto per_request_configuration = [=]{ return proxy_configuration_resolver->resolve(); };
     auto error_report = [=](const ProxyConfiguration & req) { proxy_configuration_resolver->errorReport(req); };

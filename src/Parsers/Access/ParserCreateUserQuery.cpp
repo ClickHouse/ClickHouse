@@ -24,8 +24,6 @@
 #include <base/insertAtEnd.h>
 
 #include "config.h"
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -34,7 +32,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int SYNTAX_ERROR;
 }
 
 bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, ASTPtr & valid_until, bool & is_interval)
@@ -91,11 +88,6 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
                     }
                 }
             }
-
-            /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
-            if (!valid_until->tryGetAlias().empty())
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
-
             return true;
         }
 
@@ -347,7 +339,7 @@ namespace
     bool parseIdentifiedWith(
         IParserBase::Pos & pos,
         Expected & expected,
-        VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
+        std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
         bool should_parse_no_password)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -390,7 +382,7 @@ namespace
         });
     }
 
-    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
+    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -606,7 +598,7 @@ namespace
         });
     }
 
-    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
+    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -672,7 +664,7 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
+    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
     boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
@@ -875,9 +867,9 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCreateUserQuery::getDocumentation() const
+std::map<String, Documentation> ParserCreateUserQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CREATE USER"] =
     {
@@ -1010,7 +1002,7 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
+    The work factor must be between 4 and 31, with a default value of 12.
 
 <Warning>
    For applications with high-frequency authentication,
@@ -1066,11 +1058,7 @@ ClickHouse treats `user_name@'address'` as a username as a whole. Thus, technica
 
 ## VALID UNTIL Clause {#valid-until-clause}
 
-Allows you to specify the expiration date and, optionally, the time for an authentication method. It accepts a string as a parameter. By default, this parameter equals `'infinity'`.
-
-- It is recommended to use the `YYYY-MM-DD [hh:mm:ss] [timezone]` format for datetime, where `[timezone]` must be a numeric offset such as `+09:00` or one of `UTC`, `GMT`, `Z`, `MSK`, `MSD`; named IANA zones like `Asia/Tokyo` are not recognized (see the note below).
-- The accepted deadline range is `1900-01-01 00:00:00 UTC` through `9999-12-31 09:59:59 UTC` — the latest instant that stays within year 9999 in every time zone, so the stored instant is never clamped when it is rendered.
-- A deadline in the past means the credentials are already expired. Deadlines before `1970-01-01 00:00:01 UTC` are accepted only as an "already expired" marker: they are canonicalized to the smallest expired instant, one second after the Unix epoch (`1970-01-01 00:00:01 UTC`), so `SHOW CREATE USER` reports that instant instead of the deadline you wrote. Deadlines from that instant onward are stored exactly.
+Allows you to specify the expiration date and, optionally, the time for an authentication method. It accepts a string as a parameter. It is recommended to use the `YYYY-MM-DD [hh:mm:ss] [timezone]` format for datetime, where `[timezone]` must be a numeric offset such as `+09:00` or one of `UTC`, `GMT`, `Z`, `MSK`, `MSD`; named IANA zones like `Asia/Tokyo` are not recognized (see the note below). By default, this parameter equals `'infinity'`. The accepted deadline range is `1900-01-01 00:00:00 UTC` through `9999-12-31 09:59:59 UTC` — the latest instant that stays within year 9999 in every time zone, so the stored instant is never clamped when it is rendered. A deadline in the past means the credentials are already expired. Deadlines before `1970-01-01 00:00:01 UTC` are accepted only as an "already expired" marker: they are canonicalized to the smallest expired instant, one second after the Unix epoch (`1970-01-01 00:00:01 UTC`), so `SHOW CREATE USER` reports that instant instead of the deadline you wrote. Deadlines from that instant onward are stored exactly.
 
 A deadline is stored as an absolute instant, but `SHOW CREATE USER` and [`system.users`](/reference/system-tables/users) render it in the server or session time zone, so the same stored instant appears as different wall-clock text on differently configured servers: the canonicalized expired instant above, for example, renders as `1970-01-01 00:00:01` on a server in `UTC` and as `1970-01-01 14:00:01` on a server in `Pacific/Kiritimati`. Enforcement always uses the stored instant, not its rendering.
 
@@ -1094,11 +1082,7 @@ The datetime string is parsed by `parseDateTimeBestEffort`, which only recognize
 
 ## VALID FOR Clause {#valid-for-clause}
 
-The `VALID FOR` clause is a convenience shorthand for `VALID UNTIL`. Instead of an absolute date and time, it accepts an [interval](/reference/data-types/special-data-types/interval), and the expiration deadline is computed as the current time plus that interval at the moment the query is executed. The result is then stored in the `VALID UNTIL` form, so `SHOW CREATE USER` always displays the resolved absolute deadline.
-
-- It can be used everywhere `VALID UNTIL` can, and it follows the same placement rules: before `IDENTIFIED` (or with no authentication method) it is a user-level deadline that applies to every method, while after an authentication method it applies to that method only.
-- The deadline is stored and enforced with second precision, so sub-second intervals (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) are rejected; the smallest accepted unit is `SECOND`.
-- A negative interval is accepted as a way to mark the credentials as already expired. If the resulting deadline falls before `1970-01-01 00:00:01 UTC`, it is canonicalized to that smallest expired instant, which is what `SHOW CREATE USER` then reports — rendered in the server or session time zone, as described for [`VALID UNTIL`](#valid-until-clause).
+The `VALID FOR` clause is a convenience shorthand for `VALID UNTIL`. Instead of an absolute date and time, it accepts an [interval](/reference/data-types/special-data-types/interval), and the expiration deadline is computed as the current time plus that interval at the moment the query is executed. The result is then stored in the `VALID UNTIL` form, so `SHOW CREATE USER` always displays the resolved absolute deadline. It can be used everywhere `VALID UNTIL` can, and it follows the same placement rules: before `IDENTIFIED` (or with no authentication method) it is a user-level deadline that applies to every method, while after an authentication method it applies to that method only. The deadline is stored and enforced with second precision, so sub-second intervals (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) are rejected; the smallest accepted unit is `SECOND`. A negative interval is accepted as a way to mark the credentials as already expired; if the resulting deadline falls before `1970-01-01 00:00:01 UTC`, it is canonicalized to that smallest expired instant, which is what `SHOW CREATE USER` then reports — rendered in the server or session time zone, as described for [`VALID UNTIL`](#valid-until-clause).
 
 Examples:
 
@@ -1334,11 +1318,7 @@ DEFAULT DATABASE `NONE`
 
 ## VALID UNTIL Clause {#valid-until-clause}
 
-Allows you to specify the expiration date and, optionally, the time for an authentication method. It accepts a string as a parameter. By default, this parameter equals `'infinity'`.
-
-- It is recommended to use the `YYYY-MM-DD [hh:mm:ss] [timezone]` format for datetime.
-- The accepted deadline range is `1900-01-01 00:00:00 UTC` through `9999-12-31 09:59:59 UTC` — the latest instant that stays within year 9999 in every time zone, so the stored instant is never clamped when it is rendered.
-- A deadline in the past means the credentials are already expired. Deadlines before `1970-01-01 00:00:01 UTC` are accepted only as an "already expired" marker: they are canonicalized to the smallest expired instant, one second after the Unix epoch (`1970-01-01 00:00:01 UTC`), so `SHOW CREATE USER` reports that instant instead of the deadline you wrote. Deadlines from that instant onward are stored exactly.
+Allows you to specify the expiration date and, optionally, the time for an authentication method. It accepts a string as a parameter. It is recommended to use the `YYYY-MM-DD [hh:mm:ss] [timezone]` format for datetime. By default, this parameter equals `'infinity'`. The accepted deadline range is `1900-01-01 00:00:00 UTC` through `9999-12-31 09:59:59 UTC` — the latest instant that stays within year 9999 in every time zone, so the stored instant is never clamped when it is rendered. A deadline in the past means the credentials are already expired. Deadlines before `1970-01-01 00:00:01 UTC` are accepted only as an "already expired" marker: they are canonicalized to the smallest expired instant, one second after the Unix epoch (`1970-01-01 00:00:01 UTC`), so `SHOW CREATE USER` reports that instant instead of the deadline you wrote. Deadlines from that instant onward are stored exactly.
 
 A deadline is stored as an absolute instant, but `SHOW CREATE USER` and [`system.users`](/reference/system-tables/users) render it in the server or session time zone, so the same stored instant appears as different wall-clock text on differently configured servers: the canonicalized expired instant above, for example, renders as `1970-01-01 00:00:01` on a server in `UTC` and as `1970-01-01 14:00:01` on a server in `Pacific/Kiritimati`. Enforcement always uses the stored instant, not its rendering.
 
@@ -1366,11 +1346,7 @@ Since the user-level clause is applied before the expired methods are dropped, e
 
 ## VALID FOR Clause {#valid-for-clause}
 
-The `VALID FOR` clause is a convenience shorthand for `VALID UNTIL`. Instead of an absolute date and time it accepts an [interval](/reference/data-types/special-data-types/interval), and the expiration deadline is computed as the current time plus that interval at the moment the query is executed. The result is stored in the `VALID UNTIL` form, so `SHOW CREATE USER` always displays the resolved absolute deadline.
-
-- It follows the same placement rules as `VALID UNTIL`: before `IDENTIFIED` (or with no authentication method) it is a user-level deadline that applies to every method, while after an authentication method it applies to that method only.
-- The deadline is stored and enforced with second precision, so sub-second intervals (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) are rejected; the smallest accepted unit is `SECOND`.
-- A negative interval is accepted as a way to mark the credentials as already expired. If the resulting deadline falls before `1970-01-01 00:00:01 UTC`, it is canonicalized to that smallest expired instant, which is what `SHOW CREATE USER` then reports — rendered in the server or session time zone, as described for [`VALID UNTIL`](#valid-until-clause).
+The `VALID FOR` clause is a convenience shorthand for `VALID UNTIL`. Instead of an absolute date and time it accepts an [interval](/reference/data-types/special-data-types/interval), and the expiration deadline is computed as the current time plus that interval at the moment the query is executed. The result is stored in the `VALID UNTIL` form, so `SHOW CREATE USER` always displays the resolved absolute deadline. It follows the same placement rules as `VALID UNTIL`: before `IDENTIFIED` (or with no authentication method) it is a user-level deadline that applies to every method, while after an authentication method it applies to that method only. The deadline is stored and enforced with second precision, so sub-second intervals (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) are rejected; the smallest accepted unit is `SECOND`. A negative interval is accepted as a way to mark the credentials as already expired; if the resulting deadline falls before `1970-01-01 00:00:01 UTC`, it is canonicalized to that smallest expired instant, which is what `SHOW CREATE USER` then reports — rendered in the server or session time zone, as described for [`VALID UNTIL`](#valid-until-clause).
 
 Examples:
 

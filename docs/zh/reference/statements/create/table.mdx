@@ -321,9 +321,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 ) ENGINE = engine
 ```
 
-`boolean_expr_1` 可以是任意布尔表达式。如果为该表定义了约束，那么在执行 `INSERT` 查询时，每一行都会检查所有约束。如果有任何约束不满足，服务端将抛出异常，并给出约束名称和检查表达式。
-
-`CHECK` 约束表达式中不允许使用子查询和表名，但 `IN` 运算符右侧有两种例外情况：一是直接子查询，例如 `CONSTRAINT c CHECK x IN (SELECT ...)`；二是集合已构建完成的 `Set` 表的名称，例如 `CONSTRAINT c CHECK x IN set_table`。在该位置使用任何其他引擎的表名 (例如 `CONSTRAINT c CHECK x IN other_table`) 均不被允许。该位置上的任何裸标识符都会被视为表名，即使表中存在同名的列也是如此：约束在存储时，该标识符会以当前数据库进行限定，因此 `CONSTRAINT c CHECK x IN arr` 属于基于表的集合，同样会被拒绝 (除非存在同名的 `Set` 表) 。如需检查某个值是否属于数组列，请使用 `CONSTRAINT c CHECK has(arr, x)`。任何其他子查询 (包括诸如 `x = (SELECT 1)` 的标量子查询、嵌套在 `IN` 操作数更深层的子查询，或隐藏在 SQL 用户自定义函数的函数体中的子查询) 在执行 `CREATE TABLE`、完整定义的 `ATTACH TABLE t (...) ENGINE = ...` 以及 `ALTER TABLE ... ADD|MODIFY CONSTRAINT` 时都会被拒绝，并抛出 `BAD_ARGUMENTS` 异常。对于元数据中已包含此类约束的表，仍可正常加载，但在 `INSERT` 时编译该约束会抛出相同的异常。
+`boolean_expr_1` 可以是任意布尔表达式。如果为该表定义了约束，那么在执行 `INSERT` 查询时，每一行都会检查所有约束。如果有任何约束不满足，server 将抛出异常，并给出约束名称和检查表达式。
 
 添加大量约束可能会对大型 `INSERT` 查询的性能产生负面影响。
 
@@ -405,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-默认情况下，ClickHouse 使用 `ZSTD(3)` 压缩数据。对于 `MergeTree` 表，写入时小于 100 MiB 的 parts 会使用速度更快的 `LZ4` 压缩；当这些 parts 在合并中变大后，会使用 `ZSTD(3)` 重新压缩 (参见 [compression](/zh/reference/settings/server-settings/settings/other#compression) 服务端设置) 。您还可以在 `CREATE TABLE` 查询中为每一列指定压缩方法：
+默认情况下，自管理版本的 ClickHouse 使用 `lz4` 压缩，ClickHouse Cloud 则使用 `zstd`。您还可以在 `CREATE TABLE` 查询中为每一列指定压缩方法：
 
 ```sql
 CREATE TABLE codec_example

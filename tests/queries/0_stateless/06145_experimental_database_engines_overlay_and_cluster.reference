@@ -1,0 +1,7 @@
+0
+Overlay	1
+Overlay after ATTACH	1
+Cluster	1
+Cluster after ATTACH	1
+enable_database_cluster	Experimental
+enable_database_overlay	Experimental

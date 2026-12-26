@@ -101,7 +101,7 @@ public:
     {
         Generator::checkArguments(*this, arguments);
 
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -129,8 +129,8 @@ public:
 
         if (col_str)
         {
-            ColumnString::CharsView src_chars = col_str->getChars();
-            ColumnString::OffsetsView src_offsets = col_str->getOffsets();
+            const ColumnString::Chars & src_chars = col_str->getChars();
+            const ColumnString::Offsets & src_offsets = col_str->getOffsets();
 
             res_offsets.reserve(input_rows_count);
             res_strings_offsets.reserve(input_rows_count * 5);    /// Constant 5 - at random.
@@ -215,12 +215,12 @@ static inline void checkArgumentsWithSeparatorAndOptionalMaxSubstrings(
     const IFunction & func, const ColumnsWithTypeAndName & arguments)
 {
     FunctionArgumentDescriptors mandatory_args{
-        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
         {"s", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);
@@ -233,7 +233,7 @@ static inline void checkArgumentsWithOptionalMaxSubstrings(const IFunction & fun
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);

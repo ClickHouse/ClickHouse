@@ -60,7 +60,6 @@ public:
 
     void onStart() override;
     void onFinish() override;
-    void onCancel() noexcept override;
     void onException(std::exception_ptr /* exception */) override;
 
 protected:
@@ -84,8 +83,6 @@ private:
 
     /// Given the full set of input columns, returns the columns used by the formatter.
     Columns extractFormatColumns(const Columns & columns) const;
-
-    void cancelProducing() noexcept;
 };
 
 }

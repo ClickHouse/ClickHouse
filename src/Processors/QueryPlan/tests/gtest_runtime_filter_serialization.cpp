@@ -13,12 +13,14 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
+#include <Common/typeid_cast.h>
 
 #include <gtest/gtest.h>
 
@@ -31,6 +33,12 @@ void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 }
 
 using namespace DB;
+
+namespace DB::ErrorCodes
+{
+extern const int INCORRECT_DATA;
+extern const int SUPPORT_IS_DISABLED;
+}
 
 namespace
 {
@@ -61,7 +69,7 @@ RuntimeFilterConfig makeConfig(const RuntimeFilterGeometry & geometry)
 std::unique_ptr<AdaptiveSetRuntimeFilter> makeFilter()
 {
     auto filter = std::make_unique<AdaptiveSetRuntimeFilter>(
-        make_intrusive<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt64>(),
         makeGeometry(),
         /*distinct_keys_hint_=*/std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/false);
@@ -96,7 +104,7 @@ std::unique_ptr<AdaptiveSetRuntimeFilter> deserializeFromString(const String & d
 {
     ReadBufferFromString in(data);
     return std::make_unique<AdaptiveSetRuntimeFilter>(
-        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
+        AdaptiveSetRuntimeFilter::deserialize(in, std::make_shared<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
 }
 
 std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
@@ -111,7 +119,7 @@ std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
 std::vector<bool> probe(const AdaptiveSetRuntimeFilter & filter, UInt64 from, UInt64 to)
 {
     std::optional<size_t> rows_passed;
-    return maskToVector(filter.find({makeColumn(from, to), make_intrusive<DataTypeUInt64>(), "probe"}, rows_passed), to - from);
+    return maskToVector(filter.find({makeColumn(from, to), std::make_shared<DataTypeUInt64>(), "probe"}, rows_passed), to - from);
 }
 
 /// The second byte of the state is the phase tag: 0 = exact values, 1 = bloom filter.
@@ -254,7 +262,7 @@ namespace
 
 DataTypePtr stringType()
 {
-    return make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 ColumnPtr makeStringColumn(size_t count, size_t value_bytes)
@@ -292,7 +300,7 @@ TEST(RuntimeFilterSerialization, LongTypeNameFitsTheExactStateBound)
     values.reserve(30000);
     for (Int16 i = 0; i < 30000; ++i)
         values.emplace_back("value_padded_to_a_long_name_xxxxxxxxxxxxxxxxxxxx_" + std::to_string(i), i);
-    const auto enum_type = make_intrusive<DataTypeEnum16>(std::move(values));
+    const auto enum_type = std::make_shared<DataTypeEnum16>(std::move(values));
 
     const UInt64 bytes_limit = 1 << 20;
     ASSERT_GT(enum_type->getName().size(), bytes_limit + 64 * 1024);
@@ -355,7 +363,7 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
 TEST(RuntimeFilterSerialization, TransportedPartialOfUInt16KeysSwitchesToBloomFilter)
 {
     /// A local filter would switch to a dense bitset, which the serialized state cannot carry.
-    const auto type = make_intrusive<DataTypeUInt16>();
+    const auto type = std::make_shared<DataTypeUInt16>();
     AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
     filter.boundExactSetByKeyBytes();
     auto keys = ColumnUInt16::create();
@@ -383,18 +391,17 @@ TEST(RuntimeFilterSerialization, OnlyATransportedPartialBoundsTheKeyBytes)
     const auto make = [&](bool transported)
     {
         AdaptiveSetRuntimeFilter filter(
-            make_intrusive<DataTypeUInt64>(), geometry,
+            std::make_shared<DataTypeUInt64>(), geometry,
             /*distinct_keys_hint_=*/std::nullopt,
             /*distinct_keys_hint_matches_filter_key_=*/false);
         if (transported)
             filter.boundExactSetByKeyBytes();
         filter.insert(makeColumn(0, 2000));
-        return filter;
+        return serializeToString(filter);
     };
-    /// A local filter keeps the buffer bound, so it changes to a bloom filter. It is never serialized.
-    EXPECT_EQ(make(/*transported=*/false).describe().kind, RuntimeFilterKind::BloomFilter);
-    auto transported_filter = make(/*transported=*/true);
-    EXPECT_FALSE(isBloomState(serializeToString(transported_filter)));
+    /// A local filter keeps the buffer bound, so it changes to a bloom filter.
+    EXPECT_TRUE(isBloomState(make(/*transported=*/false)));
+    EXPECT_FALSE(isBloomState(make(/*transported=*/true)));
 }
 
 TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
@@ -470,7 +477,7 @@ TEST(RuntimeFilterSerialization, DegradedBloomIsSizedByGeometryNotTheExactByteBo
     /// the estimate-raised row bound needs room for the keys. The bloom filter that the exact phase
     /// degrades to must not follow it: it stays at `bloom_filter_bytes`, the width every node that
     /// merges a partial of this exchange allocates. Blooms of different widths cannot be merged.
-    const auto type = make_intrusive<DataTypeUInt64>();
+    const auto type = std::make_shared<DataTypeUInt64>();
     auto geometry = makeGeometry();
     geometry.exact_bytes_limit = 64 * BLOOM_BYTES;
     geometry.exact_values_limit = 4;
@@ -503,7 +510,7 @@ namespace
 
 SharedHeader serializationHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), type, "x")});
 }
 
@@ -514,7 +521,7 @@ makeBuildStep(bool with_topology, const String & filter_key = "rendezvous-key", 
     BuildRuntimeFilterStep step(
         header,
         "x",
-        make_intrusive<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt64>(),
         "f",
         filter_key,
         RuntimeFilterBuildOptions{
@@ -526,6 +533,17 @@ makeBuildStep(bool with_topology, const String & filter_key = "rendezvous-key", 
     if (with_topology)
         step.setTreeExchange("exchange_7", {"0", "1", "2", "3"}, /*fan_in_=*/2);
     return step;
+}
+
+void expectGeometryMatches(const RuntimeFilterGeometry & actual, const RuntimeFilterGeometry & expected)
+{
+    EXPECT_EQ(actual.exact_values_limit, expected.exact_values_limit);
+    EXPECT_EQ(actual.exact_bytes_limit, expected.exact_bytes_limit);
+    EXPECT_EQ(actual.bloom_filter_bytes, expected.bloom_filter_bytes);
+    EXPECT_EQ(actual.bloom_filter_hash_functions, expected.bloom_filter_hash_functions);
+    EXPECT_DOUBLE_EQ(actual.pass_ratio_threshold_for_disabling, expected.pass_ratio_threshold_for_disabling);
+    EXPECT_EQ(actual.blocks_to_skip_before_reenabling, expected.blocks_to_skip_before_reenabling);
+    EXPECT_DOUBLE_EQ(actual.max_ratio_of_set_bits_in_bloom_filter, expected.max_ratio_of_set_bits_in_bloom_filter);
 }
 
 /// The step version a stream at `plan_version` carries for `BuildRuntimeFilter`, chosen by the
@@ -546,12 +564,131 @@ String serializeBuildStep(
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialize_registry;
     serialize_registry.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization serialization(
-        out, serialize_registry, QueryPlanSerializationVersion(version), buildStepVersionToWrite(version), for_cache_key);
+    IQueryPlanStep::Serialization serialization{
+        .out = out,
+        .registry = serialize_registry,
+        .for_cache_key = for_cache_key,
+        .version = version,
+        .step_version = buildStepVersionToWrite(version),
+    };
     step.serialize(serialization);
     return out.str();
 }
 
+QueryPlanStepPtr roundTripBuildStep(const BuildRuntimeFilterStep & step, UInt64 version)
+{
+    QueryPlanSerializationSettings settings;
+    const String payload = serializeBuildStep(step, version, settings);
+
+    ReadBufferFromString in(payload);
+    DeserializedSetsRegistry deserialize_registry;
+    SharedHeaders input_headers;
+    input_headers.push_back(step.getInputHeaders().front());
+    ContextPtr context = getContext().context;
+    IQueryPlanStep::Deserialization deserialization{
+        .in = in,
+        .registry = deserialize_registry,
+        .storage_holders = {},
+        .context = context,
+        .input_headers = input_headers,
+        .output_header = step.getOutputHeader(),
+        .settings = settings,
+        .version = version,
+        .step_version = buildStepVersionToWrite(version),
+    };
+    return BuildRuntimeFilterStep::deserialize(deserialization);
+}
+
+}
+
+TEST(RuntimeFilterSerialization, BuildStepTopologyRequiresRuntimeFilterExchangesVersion)
+{
+    constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;
+    auto with_topology = makeBuildStep(/*with_topology=*/true);
+    QueryPlanSerializationSettings settings;
+    try
+    {
+        serializeBuildStep(with_topology, pre_exchanges_version, settings);
+        FAIL() << "serializing filter exchanges below the runtime-filter-exchanges version should throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+
+    auto sender_geometry = makeGeometry();
+    sender_geometry.exact_bytes_limit = 2 * BLOOM_BYTES;
+    auto without_topology = makeBuildStep(/*with_topology=*/false, "rendezvous-key", sender_geometry);
+    ASSERT_FALSE(without_topology.hasFilterExchanges());
+    auto restored_ptr = roundTripBuildStep(without_topology, pre_exchanges_version);
+    auto * restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->hasFilterExchanges());
+    EXPECT_TRUE(restored->getFilterKey().empty());
+    EXPECT_EQ(restored->getFilterName(), "f");
+    EXPECT_EQ(restored->getFilterColumnName(), "x");
+    /// A stream below the filter-exchanges version omits `join_runtime_filter_exact_bytes_limit`. The
+    /// reader then bounds the exact phase by the bloom filter size, not by the sender's `2 * BLOOM_BYTES`.
+    expectGeometryMatches(restored->getGeometry(), makeGeometry());
+}
+
+TEST(RuntimeFilterSerialization, MergeStepRequiresRuntimeFilterExchangesVersion)
+{
+    constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;
+    const MergeRuntimeFiltersStep step(
+        "f", std::make_shared<DataTypeUInt64>(), makeGeometry(), "exchange_1", {"0", "1"}, 2, {{"exchange_2", {"0"}}});
+
+    auto serialize_step = [](const IQueryPlanStep & merge_step, UInt64 version, QueryPlanSerializationSettings & settings)
+    {
+        merge_step.serializeSettings(settings, version);
+        WriteBufferFromOwnString out;
+        SerializedSetsRegistry registry;
+        IQueryPlanStep::Serialization serialization{.out = out, .registry = registry, .version = version};
+        merge_step.serialize(serialization);
+        return out.str();
+    };
+    auto deserialize_step = [](const String & payload, const QueryPlanSerializationSettings & settings, UInt64 version)
+    {
+        ReadBufferFromString in(payload);
+        DeserializedSetsRegistry registry;
+        const SharedHeaders input_headers;
+        const SharedHeader output_header = std::make_shared<const Block>();
+        ContextPtr context = getContext().context;
+        IQueryPlanStep::Deserialization deserialization{
+            .in = in,
+            .registry = registry,
+            .storage_holders = {},
+            .context = context,
+            .input_headers = input_headers,
+            .output_header = output_header,
+            .settings = settings,
+            .version = version,
+        };
+        return MergeRuntimeFiltersStep::deserialize(deserialization);
+    };
+
+    QueryPlanSerializationSettings pre_exchanges_settings;
+    try
+    {
+        serialize_step(step, pre_exchanges_version, pre_exchanges_settings);
+        FAIL() << "serializing a merge step below the runtime-filter-exchanges version should throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+
+    QueryPlanSerializationSettings settings;
+    const String payload = serialize_step(step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings);
+    try
+    {
+        deserialize_step(payload, settings, pre_exchanges_version);
+        FAIL() << "deserializing a merge step below the runtime-filter-exchanges version should throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
+    }
 }
 
 TEST(RuntimeFilterSerialization, BuildStepCacheKeyOmitsRendezvousKey)

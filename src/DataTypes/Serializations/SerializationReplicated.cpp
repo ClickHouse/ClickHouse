@@ -2,7 +2,6 @@
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationReplicated.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/SerializationNumber.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnReplicated.h>
@@ -94,7 +93,7 @@ SerializationPtr SerializationReplicated::SubcolumnCreator::create(const Seriali
     return SerializationReplicated::create(prev);
 }
 
-ColumnPtr SerializationReplicated::SubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
+ColumnPtr SerializationReplicated::SubcolumnCreator::create(const ColumnPtr & prev) const
 {
     return ColumnReplicated::create(prev, indexes);
 }

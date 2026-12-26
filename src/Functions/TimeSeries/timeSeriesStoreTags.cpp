@@ -61,7 +61,7 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         return "(I : Any,"
-               " Array(Tuple(String, String)) | Map(String, String) | Nothing,"
+               " Array(Tuple(String, String)) | Nothing,"
                " [T1 : MaybeNullable(StringOrFixedString | IsNothing),"
                " V1 : MaybeNullable(StringOrFixedString | IsNothing)], ...) -> I";
     }
@@ -70,7 +70,7 @@ public:
     /// aren't expressible in the DSL yet (the `id` capture `I : Any` is looser than the
     /// helper-accepted set — any comparable non-`Nothing` type except `Variant` and types with
     /// dynamic subcolumns, plus their `Nullable` / `LowCardinality` wrappers — and the
-    /// `tags_array` matcher is narrower than the helper's `FixedString`-element /
+    /// `tags_array` matcher is narrower than the helper's `Map` / `FixedString`-element /
     /// `Nullable` / `LowCardinality` shapes). The
     /// `ColumnsWithTypeAndName` override below is authoritative (it runs the helpers). Route
     /// the types-only path to it too, so the base `IFunction::getReturnTypeImpl(DataTypes)`
@@ -136,7 +136,7 @@ can be used to access this mapping later during the query execution.
     FunctionDocumentation::Syntax syntax = "timeSeriesStoreTags(id, tags_array, separate_tag_name_1, separate_tag_value_1, ...)";
     FunctionDocumentation::Arguments arguments = {
         {"id", "Identifier of a time series. Can be of any comparable type. Rows with NULL identifiers are skipped.", {"Any"}},
-        {"tags_array", "Array of pairs (tag_name, tag_value) or a map of tag names to tag values.", {"Array(Tuple(String, String))", "Map(String, String)", "NULL"}},
+        {"tags_array", "Array of pairs (tag_name, tag_value).", {"Array(Tuple(String, String))", "NULL"}},
         {"separate_tag_name_i", "The name of a tag.", {"String", "FixedString"}},
         {"separate_tag_value_i", "The value of a tag.", {"String", "FixedString", "Nullable(String)"}}\
     };
@@ -154,9 +154,9 @@ SELECT 8374283493092 AS id,
        timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))
         )",
         R"(
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))──────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
-└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
+└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
         )"
     }
     };

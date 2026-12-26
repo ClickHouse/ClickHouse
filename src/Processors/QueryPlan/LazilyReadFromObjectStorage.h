@@ -8,7 +8,6 @@
 #include <Interpreters/StorageID.h>
 
 #include <optional>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -26,9 +25,9 @@ struct LazyObjectStorageFileRegistry
     /// The global row index of a row is (file_index << ROW_INDEX_BITS) | row_index_in_file.
     /// 2^40 rows per file and 2^24 files per query are both far beyond practical limits.
     static constexpr size_t ROW_INDEX_BITS = 40;
-    static constexpr UInt64 MAX_ROWS_PER_FILE = 1ull << ROW_INDEX_BITS;
+    static constexpr UInt64 MAX_ROWS_PER_FILE = 1ul << ROW_INDEX_BITS;
     static constexpr UInt64 ROW_INDEX_MASK = MAX_ROWS_PER_FILE - 1;
-    static constexpr UInt64 MAX_FILES = 1ull << (64 - ROW_INDEX_BITS);
+    static constexpr UInt64 MAX_FILES = 1ul << (64 - ROW_INDEX_BITS);
 
     std::mutex mutex;
     VectorWithMemoryTracking<ObjectInfoPtr> files;
@@ -61,7 +60,7 @@ struct ObjectStorageLazyMaterializingRows : public ILazyMaterializingRows
 
     explicit ObjectStorageLazyMaterializingRows(LazyObjectStorageFileRegistryPtr file_registry_);
 
-    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
+    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
 };
 
 using ObjectStorageLazyMaterializingRowsPtr = std::shared_ptr<ObjectStorageLazyMaterializingRows>;

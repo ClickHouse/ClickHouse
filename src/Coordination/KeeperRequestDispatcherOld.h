@@ -79,9 +79,6 @@ private:
     /// Thread put responses for subscribed sessions
     void responseThread();
 
-    /// Waits up to `operation_timeout_ms` for a live leader; false on timeout or shutdown.
-    bool waitForLeaderAlive() const;
-
     /// Returns true if response was successfully sent to client, false if session doesn't exist on this node.
     bool setResponse(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response, Coordination::ZooKeeperRequestPtr request = nullptr);
 

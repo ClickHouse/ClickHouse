@@ -31,16 +31,16 @@ extern const SettingsBool database_datalake_require_metadata_access;
 ColumnsDescription StorageSystemIcebergMetadataLogEntries::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"timestamp", make_intrusive<DataTypeDateTime64>(TIME_SCALE), "Date & time when this metadata file was made current."},
-        {"file", make_intrusive<DataTypeString>(), "Path of the metadata file."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"timestamp", std::make_shared<DataTypeDateTime64>(TIME_SCALE), "Date & time when this metadata file was made current."},
+        {"file", std::make_shared<DataTypeString>(), "Path of the metadata file."},
         {"latest_snapshot_id",
-         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
          "Id of the latest snapshot at the time of this metadata file."},
-        {"latest_schema_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "Schema id of the latest snapshot."},
+        {"latest_schema_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "Schema id of the latest snapshot."},
         {"latest_sequence_number",
-         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
          "Sequence number of the latest snapshot."}};
 }
 
@@ -120,7 +120,7 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
                 database_column->insert(name);
 
         Block databases_block{
-            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
+            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, databases_block, context_copy);
         return databases_block;
@@ -151,8 +151,8 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
         }
 
         Block filtered_block{
-            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
-            {std::move(table_column), make_intrusive<DataTypeString>(), "table"},
+            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
+            {std::move(table_column), std::make_shared<DataTypeString>(), "table"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context_copy);
         return filtered_block;
@@ -203,8 +203,8 @@ Block StorageSystemIcebergMetadataLogEntries::getFilterSampleBlock() const
 {
 #if USE_AVRO
     return {
-        {{}, make_intrusive<DataTypeString>(), "database"},
-        {{}, make_intrusive<DataTypeString>(), "table"},
+        {{}, std::make_shared<DataTypeString>(), "database"},
+        {{}, std::make_shared<DataTypeString>(), "table"},
     };
 #else
     return {};

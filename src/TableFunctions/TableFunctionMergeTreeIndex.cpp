@@ -206,7 +206,7 @@ ColumnsDescription TableFunctionMergeTreeIndex::getColumns(const ResolvedSource 
     if (with_minmax)
     {
         for (const auto & column : MergeTreeData::getMinMaxColumns(*metadata_snapshot, merge_tree->getSettings()))
-            columns.add({fmt::format("minmax_{}", column.name), make_intrusive<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)})});
+            columns.add({fmt::format("minmax_{}", column.name), std::make_shared<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)})});
     }
 
     for (const auto & column : metadata_snapshot->getPrimaryKey().sample_block)
@@ -214,8 +214,8 @@ ColumnsDescription TableFunctionMergeTreeIndex::getColumns(const ResolvedSource 
 
     if (with_marks)
     {
-        auto element_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
-        auto mark_type = make_intrusive<DataTypeTuple>(
+        auto element_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+        auto mark_type = std::make_shared<DataTypeTuple>(
             DataTypes{element_type, element_type},
             Names{"offset_in_compressed_file", "offset_in_decompressed_block"});
 

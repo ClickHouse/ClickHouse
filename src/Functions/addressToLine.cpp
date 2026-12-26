@@ -33,9 +33,9 @@ public:
 protected:
     DataTypePtr getDataType() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
-    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
     {
         auto result_column = ColumnString::create();
         for (size_t i = 0; i < input_rows_count; ++i)
