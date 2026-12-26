@@ -4,7 +4,6 @@
 SET use_query_condition_cache = 0, optimize_move_to_prewhere = 0;
 
 DROP TABLE IF EXISTS t_concat_one_argument;
-DROP TABLE IF EXISTS t_tuple_to_json_parser;
 DROP TABLE IF EXISTS t_tuple_to_json_time;
 DROP TABLE IF EXISTS t_aggregate_bool;
 DROP TABLE IF EXISTS t_map_tuple_key;
@@ -21,7 +20,6 @@ DROP TABLE IF EXISTS t_json_bool;
 DROP TABLE IF EXISTS t_json_int;
 DROP TABLE IF EXISTS t_map_as_tuples;
 DROP TABLE IF EXISTS t_folded_conditional_key;
-DROP TABLE IF EXISTS t_json_comparison_parser;
 DROP TABLE IF EXISTS t_json_comparison_duplicates;
 DROP TABLE IF EXISTS t_sample_folded_conditional;
 DROP TABLE IF EXISTS t_fixed_string_to_string;
@@ -46,10 +44,6 @@ SET session_timezone = 'UTC', date_time_output_format = 'simple', allow_simdjson
 CREATE TABLE t_concat_one_argument (dt DateTime('UTC'), INDEX idx concat([dt]) TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO t_concat_one_argument SELECT toDateTime(1704067200 + number * 3600, 'UTC') FROM numbers(48);
-
-CREATE TABLE t_tuple_to_json_parser (v Tuple(a UInt128)) ENGINE = MergeTree ORDER BY toString(CAST(v AS JSON).a)
-SETTINGS index_granularity = 1;
-INSERT INTO t_tuple_to_json_parser VALUES (tuple(18446744073709551616));
 
 CREATE TABLE t_tuple_to_json_time (v Tuple(e DateTime)) ENGINE = MergeTree ORDER BY toString(getSubcolumn(CAST(v AS JSON), 'e'))
 SETTINGS index_granularity = 1;
@@ -83,10 +77,6 @@ SELECT 'concat of one argument expected', count() FROM t_concat_one_argument WHE
 SETTINGS date_time_output_format = 'unix_timestamp', use_skip_indexes = 0;
 SELECT 'concat of one argument', count() FROM t_concat_one_argument WHERE concat([dt]) = '[\'1704067200\']'
 SETTINGS date_time_output_format = 'unix_timestamp';
-SELECT 'tuple to json parser expected', count() FROM t_tuple_to_json_parser WHERE toString(CAST(v AS JSON).a) = '18446744073709552000'
-SETTINGS allow_simdjson = 0, use_primary_key = 0;
-SELECT 'tuple to json parser', count() FROM t_tuple_to_json_parser WHERE toString(CAST(v AS JSON).a) = '18446744073709552000'
-SETTINGS allow_simdjson = 0;
 SELECT 'tuple to json time expected', count() FROM t_tuple_to_json_time
 WHERE toString(getSubcolumn(CAST(v AS JSON), 'e')) = '2024-01-01 01:00:00' SETTINGS session_timezone = 'Europe/Berlin', use_primary_key = 0;
 SELECT 'tuple to json time', count() FROM t_tuple_to_json_time
@@ -156,9 +146,6 @@ SET session_timezone = 'UTC', allow_simdjson = 1, type_json_allow_duplicated_key
 CREATE TABLE t_folded_conditional_key (dt DateTime)
 ENGINE = MergeTree ORDER BY concat('k', if(1, toString([toTimezone(dt, concat('', ''))]), toDateTime())) SETTINGS index_granularity = 1;
 INSERT INTO t_folded_conditional_key SELECT toDateTime(1704067200 + number * 3600, 'UTC') FROM numbers(48);
-CREATE TABLE t_json_comparison_parser (j JSON, INDEX idx 17 + equals(j, '{"a":18446744073709551616}') TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_json_comparison_parser VALUES ('{"a":1.8446744073709552e19}');
 CREATE TABLE t_json_comparison_duplicates (j JSON, INDEX idx 17 + equals(j, '{"a":1.5,"a":{"b":2.5}}') TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_json_comparison_duplicates VALUES ('{"a":1.5}');
@@ -185,10 +172,6 @@ SELECT 'folded conditional expected', count() FROM t_folded_conditional_key WHER
 SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0;
 SELECT 'folded conditional', count() FROM t_folded_conditional_key WHERE dt = toDateTime(1704067200, 'UTC')
 SETTINGS session_timezone = 'Pacific/Kiritimati';
-SELECT 'json comparison parser expected', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18
-SETTINGS allow_simdjson = 0, use_skip_indexes = 0;
-SELECT 'json comparison parser', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18
-SETTINGS allow_simdjson = 0;
 SELECT 'json comparison duplicates expected', count() FROM t_json_comparison_duplicates
 WHERE 17 + equals(j, '{"a":1.5,"a":{"b":2.5}}') = 18
 SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0, type_json_skip_duplicated_paths = 1, use_skip_indexes = 0;
@@ -446,7 +429,6 @@ SELECT 'date trunc of time', count() FROM t_date_trunc_of_time WHERE dateTrunc('
 SETTINGS force_primary_key = 1, function_date_trunc_return_type_behavior = 1;
 
 DROP TABLE t_concat_one_argument;
-DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
 DROP TABLE t_aggregate_bool;
 DROP TABLE t_map_tuple_key;
@@ -463,7 +445,6 @@ DROP TABLE t_json_bool;
 DROP TABLE t_json_int;
 DROP TABLE t_map_as_tuples;
 DROP TABLE t_folded_conditional_key;
-DROP TABLE t_json_comparison_parser;
 DROP TABLE t_json_comparison_duplicates;
 DROP TABLE t_sample_folded_conditional;
 DROP TABLE t_fixed_string_to_string;

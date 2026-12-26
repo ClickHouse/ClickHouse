@@ -1,7 +1,5 @@
 concat of one argument expected	1
 concat of one argument	1
-tuple to json parser expected	1
-tuple to json parser	1
 tuple to json time expected	1
 tuple to json time	1
 aggregate bool expected	1
@@ -29,8 +27,6 @@ json int	1
 null before a constant of another type	\N	\N
 folded conditional expected	1
 folded conditional	1
-json comparison parser expected	1
-json comparison parser	1
 json comparison duplicates expected	1
 json comparison duplicates	1
 sample of a folded conditional expected	45

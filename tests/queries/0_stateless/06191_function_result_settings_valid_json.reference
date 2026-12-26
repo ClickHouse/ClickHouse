@@ -2,3 +2,7 @@ valid json expected	1
 valid json	1
 json cast expected	1
 json cast	1
+tuple to json parser expected	1
+tuple to json parser	1
+json comparison parser expected	1
+json comparison parser	1

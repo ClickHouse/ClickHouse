@@ -853,12 +853,12 @@ bool comparisonResultDependsOnSettingOfConstants(const FunctionResultSetting & s
         const String name = (*literal.column)[0].safeGet<String>();
         if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(other.type.get()))
         {
-            Int8 value;
+            Int8 value = 0;
             return enum8->tryGetValue(value, name);
         }
         if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(other.type.get()))
         {
-            Int16 value;
+            Int16 value = 0;
             return enum16->tryGetValue(value, name);
         }
         return false;

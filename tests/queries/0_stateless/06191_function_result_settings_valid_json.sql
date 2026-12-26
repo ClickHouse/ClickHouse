@@ -23,3 +23,25 @@ SETTINGS use_query_condition_cache = 0;
 
 DROP TABLE t_valid_json;
 DROP TABLE t_json_cast_parser;
+
+SET allow_simdjson = 1, use_query_condition_cache = 0, optimize_move_to_prewhere = 0;
+
+DROP TABLE IF EXISTS t_tuple_to_json_parser;
+DROP TABLE IF EXISTS t_json_comparison_parser;
+CREATE TABLE t_tuple_to_json_parser (v Tuple(a UInt128)) ENGINE = MergeTree ORDER BY toString(CAST(v AS JSON).a)
+SETTINGS index_granularity = 1;
+INSERT INTO t_tuple_to_json_parser VALUES (tuple(18446744073709551616));
+CREATE TABLE t_json_comparison_parser (j JSON, INDEX idx 17 + equals(j, '{"a":18446744073709551616}') TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_comparison_parser VALUES ('{"a":1.8446744073709552e19}');
+
+SET allow_simdjson = 0;
+SELECT 'tuple to json parser expected', count() FROM t_tuple_to_json_parser WHERE toString(CAST(v AS JSON).a) = '18446744073709552000'
+SETTINGS use_primary_key = 0;
+SELECT 'tuple to json parser', count() FROM t_tuple_to_json_parser WHERE toString(CAST(v AS JSON).a) = '18446744073709552000';
+SELECT 'json comparison parser expected', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18
+SETTINGS use_skip_indexes = 0;
+SELECT 'json comparison parser', count() FROM t_json_comparison_parser WHERE 17 + equals(j, '{"a":18446744073709551616}') = 18;
+
+DROP TABLE t_tuple_to_json_parser;
+DROP TABLE t_json_comparison_parser;
