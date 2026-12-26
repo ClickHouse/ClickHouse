@@ -101,4 +101,7 @@ enum class ConversionResultKind : uint8_t
 /// The settings that change what a conversion function returns, by the type it converts to.
 FunctionResultSettings getConversionResultSettings(ConversionResultKind kind);
 
+/// Shared by `CAST` and the accurate casts, including the wrappers that supply a default on failure.
+bool castResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, CastType cast_type);
+
 }

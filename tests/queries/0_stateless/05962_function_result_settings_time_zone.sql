@@ -44,10 +44,7 @@ INSERT INTO t_date_to_time SELECT toDate('2024-01-01') + number FROM numbers(10)
 -- A `Dynamic` value holds text at runtime.
 CREATE TABLE t_dynamic_time (d Dynamic) ENGINE = MergeTree ORDER BY toDateTime(d) SETTINGS index_granularity = 1;
 INSERT INTO t_dynamic_time SELECT CAST(toString(toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600) AS Dynamic) FROM numbers(48);
--- A `DateTime` inferred in `JSON`, and a `DateTime` without a time zone written as text, use the time zone of the session.
-CREATE TABLE t_json_inferred_time (s String) ENGINE = MergeTree
-    ORDER BY assumeNotNull(toUInt32(dynamicElement(getSubcolumn(CAST(s AS JSON), 'a'), 'DateTime'))) SETTINGS index_granularity = 1;
-INSERT INTO t_json_inferred_time SELECT concat('{"a":"2024-01-01 ', leftPad(toString(number), 2, '0'), ':00:00"}') FROM numbers(24);
+-- A `DateTime` without a time zone is written as text in the time zone of the session.
 CREATE TABLE t_time_array_text (dt DateTime) ENGINE = MergeTree ORDER BY toString([dt]) SETTINGS index_granularity = 1;
 INSERT INTO t_time_array_text SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(24);
 CREATE TABLE t_split_ranges (dt DateTime) ENGINE = MergeTree ORDER BY toString([dt]) SETTINGS index_granularity = 1;
@@ -120,10 +117,18 @@ INSERT INTO t_time_as_text_index SELECT * FROM t_time_as_text;
 SELECT 'same time zone key', count() FROM t_time_as_text WHERE toString(toDateTime(n)) = '2024-01-01 05:30:00' SETTINGS force_primary_key = 1;
 SELECT 'same time zone index', count() FROM t_time_as_text_index WHERE toString(toDateTime(n)) = '2024-01-01 05:30:00'
 SETTINGS force_data_skipping_indices = 'idx';
+-- `CAST(s AS JSON)` infers timestamps in the time zone of the captured format settings.
+SET session_timezone = 'Pacific/Kiritimati';
+CREATE TABLE t_json_inferred_time (s String) ENGINE = MergeTree
+    ORDER BY assumeNotNull(toUInt32(dynamicElement(getSubcolumn(CAST(s AS JSON), 'a'), 'DateTime'))) SETTINGS index_granularity = 1;
+INSERT INTO t_json_inferred_time SELECT concat('{"a":"2024-01-01 ', leftPad(toString(number), 2, '0'), ':00:00"}') FROM numbers(24);
 -- Resetting the setting to the server default must not cause either index to skip the first row.
 SET session_timezone = '';
 SELECT 'server time zone key', count() FROM t_time_as_text WHERE toString(toDateTime(n)) = toString(toDateTime(1704067200));
 SELECT 'server time zone index', count() FROM t_time_as_text_index WHERE toString(toDateTime(n)) = toString(toDateTime(1704067200));
+SELECT 'server time zone JSON', count() FROM t_json_inferred_time
+WHERE assumeNotNull(toUInt32(dynamicElement(getSubcolumn(CAST(s AS JSON), 'a'), 'DateTime'))) = toUnixTimestamp(toDateTime('2024-01-01 00:00:00'))
+SETTINGS force_primary_key = 1;
 
 SET session_timezone = 'Pacific/Kiritimati';
 SELECT 'time zone expected', count() FROM t_time_zone WHERE toDateTime(s) = toDateTime('2024-01-01 05:00:00', 'UTC') SETTINGS use_primary_key = 0;

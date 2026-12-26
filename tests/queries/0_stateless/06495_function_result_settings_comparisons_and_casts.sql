@@ -46,6 +46,13 @@ SELECT 'accurate cast', count() FROM t_accurate WHERE accurateCastOrNull(n, 'Dat
 SETTINGS force_primary_key = 1, date_time_overflow_behavior = 'throw';
 DROP TABLE t_accurate;
 
+CREATE TABLE t_accurate_default (n UInt64) ENGINE = MergeTree ORDER BY accurateCastOrDefault(n, 'DateTime(\'UTC\')')
+SETTINGS index_granularity = 1;
+INSERT INTO t_accurate_default VALUES (1), (4294967296);
+SELECT 'accurate cast default', count() FROM t_accurate_default WHERE accurateCastOrDefault(n, 'DateTime(\'UTC\')') = toDateTime(0, 'UTC')
+SETTINGS force_primary_key = 1, date_time_overflow_behavior = 'throw';
+DROP TABLE t_accurate_default;
+
 CREATE TABLE t_cast (n UInt64) ENGINE = MergeTree ORDER BY CAST(n AS DateTime('UTC')) SETTINGS index_granularity = 1;
 INSERT INTO t_cast VALUES (4294967296);
 SELECT count() FROM t_cast WHERE CAST(n AS DateTime('UTC')) = toDateTime(1, 'UTC')

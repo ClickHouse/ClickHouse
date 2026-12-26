@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -653,6 +654,32 @@ FunctionOverloadResolverPtr createCastOverloadResolver(ContextPtr context, CastT
     return CastOverloadResolverImpl::create(context, cast_type, false, std::move(diagnostic));
 }
 
+bool castResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, CastType cast_type)
+{
+    /// An accurate numeric cast checks the range before the date or time transform. It throws or returns `NULL`
+    /// for an unrepresentable value regardless of the overflow mode. See `FunctionCast::createWrapper`.
+    if (cast_type != CastType::nonAccurate && setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
+    {
+        const WhichDataType source(removeLowCardinalityAndNullable(from));
+        const WhichDataType target(removeLowCardinalityAndNullable(to));
+        if ((source.isInteger() || source.isFloat()) && target.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+            return false;
+        if (source.isDecimal() && (target.isDateTime64() || target.isTime64()))
+            return false;
+    }
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        /// `CAST(s AS JSON)` parses both typed and inferred timestamps with the captured `FormatSettings`.
+        /// Nested conversions can also use `DateLUT`, e.g. a cast to `Tuple(JSON, DateTime)`.
+        if (isStringOrFixedString(removeLowCardinalityAndNullable(from)) && isObject(removeLowCardinalityAndNullable(to)))
+            return setting.source == FunctionResultSetting::Source::FormatSettings;
+        if (setting.source == FunctionResultSetting::Source::FormatSettings)
+            return anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); })
+                && anyInTypeTree(*from, [](const IDataType & type) { return isStringOrFixedString(type) || mayHoldAnyType(type); });
+    }
+    return conversionResultDependsOnSetting(setting, from, to);
+}
+
 FunctionResultSettings getConversionResultSettings(ConversionResultKind kind)
 {
     /// `cast_keep_nullable` keeps the result of every conversion of a `Dynamic` or `Variant` value `Nullable`.
@@ -708,7 +735,8 @@ FunctionResultSettings getConversionResultSettings(ConversionResultKind kind)
         Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
         Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
         Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
-        Setting::output_format_trim_fixed_string, Setting::output_format_values_escape_quote_with_quote, Setting::session_timezone,
+        Setting::output_format_trim_fixed_string, Setting::output_format_values_escape_quote_with_quote,
+        Setting::session_timezone, {Setting::session_timezone, FunctionResultSetting::Source::FormatSettings},
         JSON_WRITING_RESULT_SETTINGS(LIST_JSON_WRITING_RESULT_SETTING)
     };
 

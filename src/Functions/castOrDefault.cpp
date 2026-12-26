@@ -65,7 +65,7 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type);
+        return arguments.empty() || castResultDependsOnSetting(setting, arguments[0], result_type, CastType::accurateOrNull);
     }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
@@ -263,7 +263,7 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type);
+        return arguments.empty() || castResultDependsOnSetting(setting, arguments[0], result_type, CastType::accurateOrNull);
     }
 
 private:
