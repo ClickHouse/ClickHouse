@@ -331,6 +331,39 @@ std::vector<const ColumnWithTypeAndName *> getWindowColumns(
     return columns;
 }
 
+/// Functions may evaluate every nested value of a replicated column. Exclude
+/// rows with no output, sharing the filter and indexes across lazy columns.
+struct LazyReplication
+{
+    IColumn::Filter keep;
+    ColumnPtr indexes;
+    size_t kept_rows = 0;
+
+    ColumnPtr apply(ColumnPtr column, IColumn::OffsetsView offsets)
+    {
+        if (!indexes)
+        {
+            IColumn::Offsets compact;
+            if (!offsets.front() || std::adjacent_find(offsets.begin(), offsets.end()) != offsets.end())
+            {
+                keep.resize(offsets.size());
+                for (size_t row = 0; row < offsets.size(); ++row)
+                {
+                    keep[row] = offsets[row] != offsets[static_cast<ssize_t>(row) - 1];
+                    if (keep[row])
+                        compact.push_back(offsets[row]);
+                }
+                kept_rows = compact.size();
+            }
+            /// All-zero offsets also produce empty indexes.
+            indexes = compact.empty() ? convertOffsetsToIndexes(offsets) : convertOffsetsToIndexes(compact);
+        }
+        if (!keep.empty())
+            column = column->filter(keep, kept_rows);
+        return ColumnReplicated::create(column, indexes);
+    }
+};
+
 struct ArrayJoinWindow
 {
     size_t next_row;
@@ -363,8 +396,22 @@ ArrayJoinWindow getArrayJoinWindow(
             continue;
 
         size_t width = 0;
+        size_t string_bytes = 0;
+        size_t max_length = 1;
         for (const auto * column : broadcast_columns)
-            width += column->column->byteSizeAt(next_row);
+        {
+            const size_t bytes = column->column->byteSizeAt(next_row);
+            auto & charge = isString(column->type) ? string_bytes : width;
+            charge += std::min(bytes, broadcast_budget + 1 - charge);
+            if (const auto * array = typeid_cast<const ColumnArray *>(column->column.get()))
+                max_length = std::max(max_length, array->getSize(next_row));
+        }
+        /// A downstream array lambda can replicate captured strings once per
+        /// element. Count the array itself only once per output row.
+        if (string_bytes && max_length > (broadcast_budget + 1 - width) / string_bytes)
+            width = broadcast_budget + 1;
+        else
+            width += string_bytes * max_length;
 
         if (element_offset || (width && count > remaining / width))
         {
@@ -415,7 +462,7 @@ Block ArrayJoinResultIterator::next()
         slice_offsets.push_back(slice_size);
         win_offsets = slice_offsets;
     }
-    ColumnPtr indexes_for_lazy_replication;
+    LazyReplication lazy;
 
     for (size_t i = 0; i < num_columns; ++i)
     {
@@ -439,11 +486,7 @@ Block ArrayJoinResultIterator::next()
             current.type = type->getNestedType();
         }
         else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
-        {
-            if (!indexes_for_lazy_replication)
-                indexes_for_lazy_replication = convertOffsetsToIndexes(win_offsets);
-            current.column = ColumnReplicated::create(current.column->cut(current_row, window_rows), indexes_for_lazy_replication);
-        }
+            current.column = lazy.apply(current.column->cut(current_row, window_rows), win_offsets);
         else
             current.column = current.column->cut(current_row, window_rows)->replicate(win_offsets);
 
@@ -552,8 +595,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Fast path: the filter dropped nothing, so this window expands exactly like the unfiltered next()
         const bool all_survive = survivors == num_elements;
 
-        /// Per-row survivor counts, cumulative - offsets for the non-lazy replicate path. Built lazily on
-        /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
+        /// Build cumulative survivor counts only if a non-joined column needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
         auto get_result_offsets = [&]() -> IColumn::OffsetsView
@@ -576,7 +618,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         };
 
         Block res;
-        ColumnPtr indexes;
+        LazyReplication lazy;
         size_t num_columns = block.columns();
         for (size_t i = 0; i != num_columns; ++i)
         {
@@ -588,15 +630,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
                 current.type = element.type;
             }
             else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
-            {
-                if (!indexes)
-                {
-                    indexes = convertOffsetsToIndexes(win_offsets);
-                    if (!all_survive)
-                        indexes = indexes->filter(mask, survivors);
-                }
-                current.column = ColumnReplicated::create(current.column->cut(current_row, window_rows), indexes);
-            }
+                current.column = lazy.apply(current.column->cut(current_row, window_rows), get_result_offsets());
             else
                 current.column = current.column->cut(current_row, window_rows)->replicate(get_result_offsets());
             res.insert(std::move(current));

@@ -17,3 +17,13 @@ SETTINGS max_memory_usage = '100Mi';
 SELECT if(item = 0, formatDateTime(toDateTime(0), '%F', tz), 'skipped')
 FROM aj_timezones ARRAY JOIN items AS item
 SETTINGS enable_lazy_columns_replication = 1, short_circuit_function_evaluation = 'force_enable'; -- { serverError BAD_ARGUMENTS }
+
+CREATE TEMPORARY TABLE aj_empty_tz (items Array(UInt8), tz String);
+INSERT INTO aj_empty_tz VALUES ([], 'Invalid/Timezone'), ([1], 'UTC');
+SELECT item, formatDateTime(toDateTime(0), '%F', tz)
+FROM aj_empty_tz ARRAY JOIN items AS item
+SETTINGS query_plan_lift_up_array_join = 1, enable_lazy_columns_replication = 1;
+CREATE TEMPORARY TABLE aj_lambda_width (items Array(UInt64), s String);
+INSERT INTO aj_lambda_width SELECT range(1000), repeat('a', 256);
+SELECT sum(length(arrayMap(v -> substring(s, v + 1, 1), items)))
+FROM aj_lambda_width ARRAY JOIN items AS item SETTINGS max_memory_usage = '100Mi';
