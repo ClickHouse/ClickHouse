@@ -1,0 +1,8 @@
+The estimated rows of the join with the estimate from the compressed size, and without it.
+1. statistics of a part of the rows	Cascades	1.00 million	1.00 million
+1. statistics of a part of the rows	regular	1.00 million, selectivity 1e-05	1.00 million, selectivity 1e-05
+2. count lowered to a guess by a join	Cascades	1.00 million	1.00 million
+2. count lowered to a guess by a join	regular	1.00 million, selectivity 1e-05	1.00 million, selectivity 1e-05
+3. count lowered to a guess by INTERSECT	Cascades	1.00 million	1.00 million
+4. measured count	Cascades	1.00 billion	1.00 million
+4. measured count	regular	1.00 billion, selectivity 0.01	1.00 million, selectivity 1e-05
