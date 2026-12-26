@@ -439,10 +439,14 @@ struct AggregateFunctionSumKahanData
 
     void ALWAYS_INLINE add(T value)
     {
+        const T old_sum = sum;
         addImpl(value, sum, compensation);
-        /// A sum that is not finite has no rounding error: the compensation would be `inf - inf`, which is nan.
+        /// `value - compensation` can overflow when `old_sum + value` does not.
         if (!std::isfinite(compensation)) [[unlikely]]
+        {
+            sum = old_sum + value;
             compensation = 0;
+        }
     }
 
     /// Vectorized version

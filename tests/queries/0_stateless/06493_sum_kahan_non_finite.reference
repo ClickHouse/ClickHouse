@@ -27,6 +27,9 @@ GROUP BY UInt8 and UInt64
 0	166833	166833
 1	166167	166167
 2	inf	inf
+GROUP BY, finite values, only the compensated value overflows
+0	1.99584030953472e292	1.99584030953472e292
+1	0	0
 window
 0	inf	inf
 1	inf	inf

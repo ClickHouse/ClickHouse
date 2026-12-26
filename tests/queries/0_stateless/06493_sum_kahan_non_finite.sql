@@ -35,6 +35,11 @@ SELECT 'GROUP BY UInt8 and UInt64';
 SELECT toUInt8(number % 3) AS k, sumKahan(x), sum(x) FROM (SELECT number, if(number = 500, inf, toFloat64(number)) AS x FROM numbers(1000)) GROUP BY k ORDER BY k;
 SELECT number % 3 AS k, sumKahan(x), sum(x) FROM (SELECT number, if(number = 500, inf, toFloat64(number)) AS x FROM numbers(1000)) GROUP BY k ORDER BY k;
 
+SELECT 'GROUP BY, finite values, only the compensated value overflows';
+SELECT k, sumKahan(x), sum(x)
+FROM values('k UInt64, x Float64', (0, -1.7976931348623155e308), (0, 9.9792015476736e291), (0, 1.7976931348623157e308), (0, 0.), (1, 0.))
+GROUP BY k ORDER BY k;
+
 SELECT 'window';
 SELECT number, sumKahan(x) OVER w, sum(x) OVER w FROM (SELECT number, if(number = 0, inf, toFloat64(number)) AS x FROM numbers(4))
 WINDOW w AS (ORDER BY number ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY number;
