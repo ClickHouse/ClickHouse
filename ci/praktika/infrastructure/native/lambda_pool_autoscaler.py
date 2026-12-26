@@ -114,12 +114,12 @@ def _calculate_desired_capacity(
     # backlog that is already being provisioned for and just hasn't been picked up
     # yet.
     #
-    # scale_coefficient is the tuning handle: 0.8 (the default) closes most of
-    # the gap each invocation; 0.3 reproduces the historical gradual ramp; 1.0
-    # closes the whole gap in one invocation — one
-    # instance per queued/in-flight task, capped only by max_size — trading
-    # transient over-provisioning (while the batch boots and the backlog is still
-    # outstanding) for the lowest queue wait time. Clamped to (0, 1].
+    # scale_coefficient is the tuning handle: 1.0 (the default) closes the whole
+    # gap in one invocation — one instance per queued/in-flight task, capped only
+    # by max_size — trading transient over-provisioning (while the batch boots and
+    # the backlog is still outstanding) for the lowest queue wait time. Lower
+    # values ramp more gradually: 0.8 closes most of the gap each invocation, 0.3
+    # reproduces the historical slow ramp. Clamped to (0, 1].
     coefficient = min(1.0, max(0.0, float(scale_coefficient)))
     if coefficient <= 0.0:
         coefficient = DEFAULT_SCALE_COEFFICIENT
