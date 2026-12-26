@@ -408,6 +408,7 @@ public:
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
+        std::atomic<size_t> parts_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
     };
@@ -533,7 +534,7 @@ public:
         const MarkRanges & ranges,
         const KeyCondition & rpn_template_for_eval_result,
         const PartialDisjunctionResult & partial_eval_results,
-        MergeTreeReaderSettings reader_settings,
+        const MergeTreeReaderSettings & reader_settings,
         LoggerPtr log);
 
     /// Orders the useful indices for one part: vector similarity first, then minmax, then coarser granularity, then smaller index files.

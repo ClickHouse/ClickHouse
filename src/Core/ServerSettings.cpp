@@ -40,6 +40,9 @@
 #if USE_PARQUET
 #    include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #endif
+#if USE_VORTEX
+#    include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
+#endif
 #include <Storages/System/ServerSettingColumnsParams.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #    include <Core/DistributedCacheDefines.h>
@@ -455,6 +458,22 @@ See also:
 - [`max_temporary_data_on_disk_size_for_user`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_user)
 - [`max_temporary_data_on_disk_size_for_query`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_query)
 )", 0) \
+    DECLARE(UInt64, max_temporary_data_on_disk_size_for_serialization_spills, 0, R"(
+The maximum compressed bytes of serialized data that all part writes together spill to the temporary storage when they buffer more than `serialization_spill_max_bytes_to_buffer` (the regions of the `SHARED` typed paths of JSON columns written with `object_typed_shared_data_serialization_version = 'v2'`). Data that does not fit is spilled to the part's disk instead.
+
+<Note>
+A value of `0` means that `max_temporary_data_on_disk_ratio_for_serialization_spills` defines the limit.
+</Note>
+
+The limit is within `max_temporary_data_on_disk_size`. The MergeTree setting `serialization_spill_max_temporary_data_size` can lower it for the part writes of a table.
+)", 0) \
+    DECLARE(Double, max_temporary_data_on_disk_ratio_for_serialization_spills, 0.3, R"(
+The limit of `max_temporary_data_on_disk_size_for_serialization_spills`, when it is `0`, as a ratio of `max_temporary_data_on_disk_size` when it is set (or of the total size of the temporary storage if that is smaller), otherwise of the total size of the temporary storage: of the disks of `tmp_path` or `tmp_policy` (a local disk counts its whole filesystem), or of the cache of `temporary_data_in_cache`. The size is taken at the server's start.
+
+<Note>
+A value of `0` means no limit of its own; `max_temporary_data_on_disk_size` still applies.
+</Note>
+)", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
 In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
@@ -796,6 +815,8 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, parquet_metadata_cache_size, DEFAULT_PARQUET_METADATA_CACHE_MAX_SIZE, "Maximum size of parquet metadata cache in bytes. Zero means disabled.", 0) \
     DECLARE(UInt64, parquet_metadata_cache_max_entries, DEFAULT_PARQUET_METADATA_CACHE_MAX_ENTRIES, "Maximum size of parquet metadata files cache in entries. Zero means disabled.", 0) \
     DECLARE(Double, parquet_metadata_cache_size_ratio, DEFAULT_PARQUET_METADATA_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the parquet metadata cache relative to the cache's total size.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_size, DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE, "Maximum size in bytes of the cache of parsed footers of Vortex files, see the setting `use_vortex_metadata_cache`. A footer counts with an estimate of its memory, including the layouts that queries build from it later. Zero means disabled.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_max_entries, DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES, "Maximum number of files in the cache of parsed footers of Vortex files. Zero means no limit.", 0) \
     DECLARE(String, allowed_disks_for_table_engines, "", "List of disks allowed for use with Iceberg", 0) \
     DECLARE(String, vector_similarity_index_cache_policy, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_POLICY, "Vector similarity index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_size, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_SIZE, R"(Size of cache for vector similarity indexes. Zero means disabled.
@@ -810,6 +831,7 @@ In ClickHouse Cloud, the maximum cache size depends on the pod size. The exact s
 )", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_max_entries, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_ENTRIES, "Size of cache for vector similarity index in entries. Zero means disabled.", 0) \
     DECLARE(Double, vector_similarity_index_cache_size_ratio, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the vector similarity index cache relative to the cache's total size.", 0) \
+    DECLARE(Double, vector_similarity_index_cache_prewarm_ratio, 0.95, "Fraction of the vector similarity index cache to fill during prewarming. Loads already in progress may exceed this threshold.", 0) \
     DECLARE(String, text_index_tokens_cache_policy, DEFAULT_TEXT_INDEX_TOKENS_CACHE_POLICY, "Text index tokens cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, text_index_tokens_cache_size, DEFAULT_TEXT_INDEX_TOKENS_CACHE_MAX_SIZE, R"(Size of cache for text index tokens. Zero means disabled.
 
@@ -1027,6 +1049,15 @@ If the number of attached tables exceeds the specified value, clickhouse server 
 
 ```xml
 <max_table_num_to_warn>400</max_table_num_to_warn>
+```
+)", 0) \
+    DECLARE(UInt64, max_replicated_table_num_to_warn, 3000lu, R"(
+If the number of attached replicated tables exceeds the specified value, ClickHouse server will add warning messages to `system.warnings` table.
+
+**Example**
+
+```xml
+<max_replicated_table_num_to_warn>400</max_replicated_table_num_to_warn>
 ```
 )", 0) \
     DECLARE(UInt64, max_pending_mutations_to_warn, 500lu, R"(
@@ -1320,6 +1351,13 @@ Possible values:
 - `0` — Disabled.
 - `1` — Enabled.
 )", 0) \
+    DECLARE(Seconds, http_shutdown_poll_interval, 1, R"(
+How often, in seconds, an idle HTTP connection checks whether the server is shutting down
+while waiting for the first or next request. Smaller intervals let the server stop sooner
+at the cost of more frequent wakeups. This does not change the request or keep-alive timeout.
+
+Set to `0` to disable periodic checks and wait for socket activity or the full timeout.
+)", 0) \
     DECLARE(Seconds, keep_alive_timeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, R"(
 The number of seconds that ClickHouse waits for incoming requests for HTTP protocol before closing the connection.
 
@@ -1505,7 +1543,7 @@ Changeable at runtime. Disabled by default.
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
 When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
-Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
+Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations, `BACKUP` and `RESTORE` never reserve memory from workloads, so their memory is not part of this budget in any case.
 
 Changeable at runtime. Disabled by default.
 
@@ -1844,7 +1882,7 @@ Allows clients connected through `tcp_with_proxy_port` to use the native protoco
 )", 0) \
     DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
-    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
+    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts. Since version 27.1, a LOGICAL_ERROR that another server sends over the native protocol (for example, to a `remote()` query) does not crash the server.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
     DECLARE(UInt64, jemalloc_flush_profile_interval_bytes, 0, R"(Flushing jemalloc profile will be done after global peak memory usage increased by jemalloc_flush_profile_interval_bytes)", 0) \
     DECLARE(Bool, jemalloc_flush_profile_on_memory_exceeded, 0, R"(Flushing jemalloc profile will be done on total memory exceeded errors)", 0) \
@@ -4127,6 +4165,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"max_table_size_to_drop", {std::to_string(context->getMaxTableSizeToDrop()), ChangeableWithoutRestart::Yes}},
             {"max_named_collection_num_to_warn", {std::to_string(context->getMaxNamedCollectionNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_table_num_to_warn", {std::to_string(context->getMaxTableNumToWarn()), ChangeableWithoutRestart::Yes}},
+            {"max_replicated_table_num_to_warn", {std::to_string(context->getMaxReplicatedTableNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_view_num_to_warn", {std::to_string(context->getMaxViewNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_dictionary_num_to_warn", {std::to_string(context->getMaxDictionaryNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_database_num_to_warn", {std::to_string(context->getMaxDatabaseNumToWarn()), ChangeableWithoutRestart::Yes}},
@@ -4375,6 +4414,17 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
         changeable_settings.insert(
             {"parquet_metadata_cache_max_entries",
              {std::to_string(parquet_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
+    }
+#endif
+#if USE_VORTEX
+    if (const auto vortex_metadata_cache = context->tryGetVortexMetadataCache())
+    {
+        changeable_settings.insert(
+            {"vortex_metadata_cache_size",
+             {std::to_string(vortex_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+        changeable_settings.insert(
+            {"vortex_metadata_cache_max_entries",
+             {std::to_string(vortex_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
     }
 #endif
 

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# Tag no-replicated-database: a DDL entry is executed with the `dialect` of the session, so `clickhouse_json` fails to parse the SQL text, https://github.com/ClickHouse/ClickHouse/issues/123323
 # `EXPLAIN AST optimize = 1` analyzes every `SELECT` of the explained query, and the analysis dereferences
 # `ASTFunction::arguments` with no arity check in front of it. Without the boundary screen the server
 # does not fail these payloads, it dies on them (`Assertion 'px != 0' failed`), so the closing liveness
@@ -62,9 +60,8 @@ send "$(bare_payload "EXPLAIN AST optimize = 1 SELECT 1 WHERE 1 IN (2)" "$ARGS_1
 send "$(payload "EXPLAIN AST optimize = 1 SELECT a FROM (SELECT 1 AS a) ARRAY JOIN [a + 7] AS j" "$ARGS_A_7")"
 send "$(payload "EXPLAIN AST optimize = 1 SELECT a FROM (SELECT 1 AS a) ORDER BY a WITH FILL FROM 1 TO 2 INTERPOLATE (a AS a + 8)" "$ARGS_A_8")"
 
-# `ASTColumnsApplyTransformer` keeps both of its AST members out of `IAST::children`, so the recursive
-# walk over the SELECT cannot reach them and each needs the screen at its own slot. `parameters` is
-# parsed with `ParserExpressionList` and holds arbitrary expressions, not only literals.
+# Both AST members of `ASTColumnsApplyTransformer` are children of it, and each slot also carries its own
+# screen. `parameters` is parsed with `ParserExpressionList` and holds arbitrary expressions, not only literals.
 send "$(payload "EXPLAIN AST optimize = 1 SELECT * APPLY(x -> x + 3) FROM (SELECT 1 AS a)" "$ARGS_X_3")"
 send "$(payload "EXPLAIN AST optimize = 1 SELECT * APPLY(quantile(1 IN (6))) FROM (SELECT 1 AS a)" "$ARGS_1_6")"
 
