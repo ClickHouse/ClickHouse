@@ -79,3 +79,34 @@ def test_blob_killer_backs_off_on_slow_down(broken_s3):
     assert event("BlobKillerThreadReducedLoadRounds") == slow_down_rounds + 4
     # A throttled `DeleteObjects` must not be mistaken for an unsupported one.
     assert not node.contains_in_log("Retrying with plain DeleteObject")
+
+
+# Huawei OBS throttles with `GetQosTokenException`, a code the AWS SDK does not know: the HTTP status decides.
+@pytest.mark.parametrize("status", [503, 429])
+def test_blob_killer_backs_off_on_unknown_code(broken_s3, status):
+    node.query(
+        f"CREATE TABLE t_unknown (a UInt64, b String) ENGINE = MergeTree ORDER BY a "
+        f"SETTINGS disk = '{DISK}', min_bytes_for_full_part_storage_on_object_storage = 0"
+    )
+    for _ in range(10):
+        node.query(
+            "INSERT INTO t_unknown SELECT number, randomString(100) FROM numbers(1000)"
+        )
+
+    slow_down_tasks = event("BlobKillerThreadSlowDownTasks")
+    reduced_load_rounds = event("BlobKillerThreadReducedLoadRounds")
+    broken_s3.setup_at_object_delete(
+        count=SLOW_DOWN_COUNT,
+        action="slow_down",
+        action_args=["GetQosTokenException", str(status)],
+    )
+    node.query("DROP TABLE t_unknown SYNC")
+
+    for _ in range(120):
+        if not list_objects():
+            break
+        time.sleep(1)
+    assert list_objects() == []
+
+    assert event("BlobKillerThreadSlowDownTasks") - slow_down_tasks == SLOW_DOWN_COUNT
+    assert event("BlobKillerThreadReducedLoadRounds") > reduced_load_rounds

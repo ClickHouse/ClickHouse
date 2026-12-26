@@ -78,7 +78,7 @@ void deleteFileFromS3(
     else
     {
         const auto & err = outcome.GetError();
-        throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing object with path {} from S3",
+        throw S3Exception(err, "{} (Code: {}) while removing object with path {} from S3",
                           err.GetMessage(), static_cast<size_t>(err.GetErrorType()), key);
     }
 }
@@ -386,7 +386,7 @@ void deleteFilesFromS3(
                 }
                 else
                 {
-                    throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing objects with paths [{}] from S3",
+                    throw S3Exception(err, "{} (Code: {}) while removing objects with paths [{}] from S3",
                                       err.GetMessage(), static_cast<size_t>(err.GetErrorType()), comma_separated_keys);
                 }
             }
