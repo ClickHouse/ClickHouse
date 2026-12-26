@@ -1,0 +1,6 @@
+-- a part with its metadata files in the metadata directory
+10	45
+-- a metadata file that is a symlink to a file outside of the metadata directory
+BAD_ARGUMENTS
+-- a part directory that is a symlink to a directory outside of the metadata directory
+BAD_ARGUMENTS
