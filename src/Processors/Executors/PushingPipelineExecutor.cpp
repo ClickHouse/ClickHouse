@@ -3,6 +3,7 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
+#include <Common/ISlotControl.h>
 
 
 namespace DB
@@ -111,6 +112,7 @@ void PushingPipelineExecutor::push(Chunk chunk)
 
     pushing_source->setData(std::move(chunk));
 
+    unparkCPUSlot();
     if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
 }
@@ -128,6 +130,7 @@ void PushingPipelineExecutor::finish()
 
     if (executor)
     {
+        unparkCPUSlot();
         [[maybe_unused]] auto res = executor->executeUntil(nullptr);
         chassert(!res);
     }
@@ -140,6 +143,24 @@ void PushingPipelineExecutor::cancel()
         executor->cancel(IProcessor::CancelReason::CancelledByUser);
 
     finish();
+}
+
+void PushingPipelineExecutor::parkCPUSlot()
+{
+    if (cpu_slot_parked || !executor)
+        return;
+
+    if (auto * lease = executor->getCPULease())
+        cpu_slot_parked = lease->park();
+}
+
+void PushingPipelineExecutor::unparkCPUSlot() noexcept
+{
+    if (!cpu_slot_parked)
+        return;
+
+    cpu_slot_parked = false;
+    executor->getCPULease()->unpark();
 }
 
 }

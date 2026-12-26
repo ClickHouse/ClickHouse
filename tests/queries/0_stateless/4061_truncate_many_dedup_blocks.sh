@@ -58,7 +58,8 @@ $CLICKHOUSE_CLIENT --query "
     (
         SELECT count() AS removals_per_multi
         FROM system.zookeeper_log
-        WHERE type = 'Request'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+          AND type = 'Request'
           AND op_num = 'Remove'
           AND match(path, '^/clickhouse/tables/' || currentDatabase() || '/test_04061/truncate_many_dedup/(blocks|async_blocks|deduplication_hashes)/')
         GROUP BY session_id, xid

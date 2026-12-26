@@ -1,4 +1,8 @@
 import logging
+import os
+import tempfile
+import uuid
+import zipfile
 
 import pytest
 
@@ -209,3 +213,169 @@ def test_format_detection(started_cluster):
         "select * from fileCluster('my_cluster', 'file_for_format_detection*', auto, 's String, i UInt32', auto) ORDER BY (i, s)"
     )
     assert result == expected_result
+
+
+def test_archive_syntax_disabled_for_cluster_user(started_cluster):
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = os.path.join(tmp, "archive_syntax.zip")
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("member.csv", "a,1\nb,2\n")
+        for node in started_cluster.instances.values():
+            node.copy_file_to_container(
+                archive, "/var/lib/clickhouse/user_files/archive_syntax.zip"
+            )
+
+    node = started_cluster.instances["s0_0_0"]
+    query = "SELECT * FROM {} 'CSV', 's String, i UInt32') ORDER BY i"
+    expected = "a\t1\nb\t2\n"
+    assert (
+        node.query(query.format("file('archive_syntax.zip :: member.csv',")) == expected
+    )
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('my_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+        )
+        == expected
+    )
+    # The user of this cluster holds the archive syntax enabled, as the initiator has it.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('archive_syntax_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+        )
+        == expected
+    )
+    # The user of this cluster cannot enable the archive syntax: a plain path still reads, an archive path fails.
+    assert TSV(
+        node.query(
+            query.format("fileCluster('no_archive_syntax_cluster', 'file{1,2}.csv',")
+        )
+    ) == TSV(node.query(query.format("file('file{1,2}.csv',")))
+    for path in (
+        "archive_syntax.zip :: member.csv",
+        "archive_syntax*.zip :: member.csv",
+    ):
+        error = node.query_and_get_error(
+            query.format(f"fileCluster('no_archive_syntax_cluster', '{path}',")
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )
+    # Both parallel INSERT ... SELECT paths forward the same SELECT: the node refuses it and inserts nothing.
+    worker = started_cluster.instances["s0_1_0"]
+    worker.query("DROP TABLE IF EXISTS archive_syntax_local SYNC")
+    worker.query(
+        "CREATE TABLE archive_syntax_local (s String, i UInt32) ENGINE = MergeTree ORDER BY i"
+    )
+    node.query("DROP TABLE IF EXISTS archive_syntax_distributed SYNC")
+    node.query(
+        "CREATE TABLE archive_syntax_distributed (s String, i UInt32) "
+        "ENGINE = Distributed(no_archive_syntax_cluster, default, archive_syntax_local)"
+    )
+    for instance in (node, worker):
+        instance.query("DROP TABLE IF EXISTS archive_syntax_replicated SYNC")
+        instance.query(
+            "CREATE TABLE archive_syntax_replicated (s String, i UInt32) ENGINE = "
+            "ReplicatedMergeTree('/clickhouse/tables/archive_syntax_replicated', '{replica}') ORDER BY i"
+        )
+    for table in ("archive_syntax_distributed", "archive_syntax_replicated"):
+        query_id = f"{table}_{uuid.uuid4().hex}"
+        error = node.query_and_get_error(
+            f"INSERT INTO {table} SELECT * FROM fileCluster('no_archive_syntax_cluster', "
+            "'archive_syntax.zip :: member.csv', 'CSV', 's String, i UInt32') "
+            "SETTINGS parallel_distributed_insert_select = 2",
+            query_id=query_id,
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )
+        # The node refused the INSERT forwarded by the parallel path, not a SELECT of an ordinary pipeline.
+        worker.query("SYSTEM FLUSH LOGS query_log")
+        assert (
+            worker.query(
+                "SELECT count() FROM system.query_log WHERE initial_query_id = "
+                f"'{query_id}' AND NOT is_initial_query AND query_kind = 'Insert' "
+                "AND type = 'ExceptionBeforeStart' AND exception_code = 452"
+            )
+            == "1\n"
+        )
+    assert worker.query("SELECT count() FROM archive_syntax_local") == "0\n"
+    assert worker.query("SELECT count() FROM archive_syntax_replicated") == "0\n"
+    # Under compatibility 24.4 the node's default is 0, so a reset of the setting must not reach it.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('old_compatibility_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+            + " SETTINGS allow_archive_path_syntax = DEFAULT"
+        )
+        == expected
+    )
+    # Nor may an earlier value of it in the same clause.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('old_compatibility_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+            + " SETTINGS allow_archive_path_syntax = 0, allow_archive_path_syntax = 0, allow_archive_path_syntax = DEFAULT"
+        )
+        == expected
+    )
+
+
+def test_archive_syntax_enabled_for_cluster_user(started_cluster):
+    # A plain file whose name has the archive form.
+    for instance in started_cluster.instances.values():
+        instance.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "printf 'c,3\\n' > '/var/lib/clickhouse/user_files/literal_archive_syntax.zip :: member.csv'",
+            ]
+        )
+
+    node = started_cluster.instances["s0_0_0"]
+    query = "SELECT * FROM {} 'CSV', 's String, i UInt32') ORDER BY i"
+    expected = "c\t3\n"
+    # The initiator reads the path as a plain file because of its session setting, not a SETTINGS clause.
+    no_archive_syntax = {"allow_archive_path_syntax": 0}
+    assert (
+        node.query(
+            query.format("file('literal_archive_syntax.zip :: member.csv',"),
+            settings=no_archive_syntax,
+        )
+        == expected
+    )
+    # A plain path gets no clause, so the user of this cluster reads it whatever the initiator's value.
+    for settings in ({}, no_archive_syntax):
+        assert TSV(
+            node.query(
+                query.format("fileCluster('archive_syntax_cluster', 'file{1,2}.csv',"),
+                settings=settings,
+            )
+        ) == TSV(node.query(query.format("file('file{1,2}.csv',")))
+    for path in (
+        "literal_archive_syntax.zip :: member.csv",
+        "literal_archive_syntax*.zip :: member.csv",
+    ):
+        assert (
+            node.query(
+                query.format(f"fileCluster('my_cluster', '{path}',"),
+                settings=no_archive_syntax,
+            )
+            == expected
+        )
+        # The user of this cluster cannot disable the archive syntax.
+        error = node.query_and_get_error(
+            query.format(f"fileCluster('archive_syntax_cluster', '{path}',"),
+            settings=no_archive_syntax,
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )

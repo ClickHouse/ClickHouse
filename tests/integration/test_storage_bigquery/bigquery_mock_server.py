@@ -271,9 +271,9 @@ GEO_REQUIRED_SCHEMA = [
     f("g", "GEOGRAPHY", "REQUIRED"),
 ]
 
-# GEOMETRYCOLLECTION is a valid GEOGRAPHY shape that the ClickHouse `Geometry` type cannot represent,
-# so reading such a value must raise an error instead of coercing it to another shape.
-GEO_UNSUPPORTED_SCHEMA = [
+# GEOMETRYCOLLECTION is a GEOGRAPHY shape that is read into the `GeometryCollection` alternative of
+# the ClickHouse `Geometry` type.
+GEO_COLLECTION_SCHEMA = [
     f("i", "INTEGER", "REQUIRED"),
     f("g", "GEOGRAPHY"),
 ]
@@ -467,7 +467,7 @@ def reset_tables():
         },
         "test_geo_collection": {
             "type": "TABLE",
-            "schema": GEO_UNSUPPORTED_SCHEMA,
+            "schema": GEO_COLLECTION_SCHEMA,
             "rows": [json.loads(json.dumps(r)) for r in GEO_COLLECTION_ROWS],
         },
         "test_wide": {

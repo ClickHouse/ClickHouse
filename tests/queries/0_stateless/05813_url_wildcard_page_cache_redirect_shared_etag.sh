@@ -104,7 +104,7 @@ for _ in $(seq 1 50); do
 done
 
 base="http://127.0.0.1:${HTTP_PORT}"
-settings="use_page_cache_for_object_storage = 1, allow_url_wildcard_from_index_pages = 1, max_http_get_redirects = 10, http_max_tries = 1"
+settings="use_page_cache_for_object_storage = 1, max_http_get_redirects = 10, http_max_tries = 1"
 
 ${CLICKHOUSE_LOCAL} --path "${work_dir}/db" --config-file "${work_dir}/config.yaml" --query "
     SELECT 'before', x FROM url('${base}/d/*.csv', CSV, 'x UInt64') SETTINGS ${settings};

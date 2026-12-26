@@ -432,7 +432,10 @@ private:
                 return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
             }
             case ActionsDAG::ActionType::FUNCTION:
-                if (query.node->function_base->getName() != index.node->function_base->getName())
+                /// The same structure does not give the same value with other names of the arguments, e.g. for
+                /// `formatRow('JSONEachRow', x, toUInt8(1))` and `formatRow('JSONEachRow', x, 1)`.
+                if (query.node->function_base->getName() != index.node->function_base->getName()
+                    || !haveSameUsedArgumentNames(*query.node->function_base, *index.node->function_base))
                     return false;
                 [[fallthrough]];
             case ActionsDAG::ActionType::ARRAY_JOIN:
