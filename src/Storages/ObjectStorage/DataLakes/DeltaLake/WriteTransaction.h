@@ -61,7 +61,7 @@ private:
     const LoggerPtr log;
     std::string path_prefix;
 
-    KernelExternEngine engine;
+    DeltaLake::KernelEnginePtr engine;
     KernelTransaction transaction;
     KernelWriteContext unpartitioned_write_context;
     DB::NamesAndTypesList write_schema;

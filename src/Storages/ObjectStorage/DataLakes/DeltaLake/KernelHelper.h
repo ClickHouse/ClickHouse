@@ -6,7 +6,10 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <base/defines.h>
 
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +26,8 @@ struct ConnectionParams;
 
 namespace DeltaLake
 {
+
+using KernelEnginePtr = std::shared_ptr<::SharedExternEngine>;
 
 /**
  * A helper class to manage different storage types,
@@ -54,7 +59,11 @@ public:
     /// with object storage layer.
     [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
-    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder(ObjectMetadataCachePtr metadata_cache = {}) const;
+    /// One engine (one connection pool) shared by all users of this helper; rebuilt when `getCredentialsFingerprint` changes.
+    [[nodiscard]] KernelEnginePtr getEngine() const;
+
+    /// The engine for reads: `getEngine`, or a new engine if the table is read through `readThroughObjectStorage`.
+    [[nodiscard]] KernelEnginePtr getReadEngine(ObjectMetadataCachePtr metadata_cache = {}) const;
 
     void readThroughObjectStorage(DB::ObjectStoragePtr object_storage) { read_object_storage = std::move(object_storage); }
 
@@ -75,8 +84,15 @@ public:
 protected:
     [[nodiscard]] virtual std::string getTableDirectoryKey() const { return getDataPath(); }
 
+    /// Throws if the headers that the engine sends with its requests are forbidden.
+    virtual void checkRequestHeaders() const {}
+
 private:
     DB::ObjectStoragePtr read_object_storage;
+
+    mutable std::mutex engine_mutex;
+    mutable KernelEnginePtr engine TSA_GUARDED_BY(engine_mutex);
+    mutable DB::UInt128 engine_credentials_fingerprint TSA_GUARDED_BY(engine_mutex) {};
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;

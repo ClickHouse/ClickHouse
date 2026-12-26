@@ -207,7 +207,7 @@ public:
 
     ::SharedExternEngine * getEngine() const { return getEngine(*kernel_snapshot_state); }
 
-    ::SharedExternEngine * getEngine(const KernelSnapshotState & state) const { return query_engine.get() ? query_engine.get() : state.engine.get(); }
+    ::SharedExternEngine * getEngine(const KernelSnapshotState & state) const { return query_engine ? query_engine.get() : state.engine.get(); }
 
     /// Called on the scanning thread. Under the mutex, so that `next` does not miss the notification between
     /// checking the condition and starting to wait, and reads `scan_exception` after it is set.
@@ -931,7 +931,7 @@ private:
     /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
     /// reflects any refresh the SDK performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
-    KernelExternEngine query_engine;
+    KernelEnginePtr query_engine;
     KernelScan scan;
     KernelScanDataIterator scan_data_iterator;
     std::optional<PartitionPruner> pruner;
@@ -1048,7 +1048,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
 {
     auto state = getKernelSnapshotState();
     const auto query_engine = state->createQueryEngine(*helper);
-    auto * engine = query_engine.get() ? query_engine.get() : state->engine.get();
+    auto * engine = query_engine ? query_engine.get() : state->engine.get();
 
     KernelScan fallback_scan;
     fallback_scan = KernelUtils::unwrapResult(
@@ -1258,7 +1258,7 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     });
 
     object_metadata_cache = createObjectMetadataCache();
-    engine = buildEngine(helper_.createReadBuilder(object_metadata_cache));
+    engine = helper_.getReadEngine(object_metadata_cache);
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
     KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
@@ -1281,11 +1281,11 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
         "scan");
 }
 
-TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQueryEngine(const IKernelHelper & helper_) const
+KernelEnginePtr TableSnapshot::KernelSnapshotState::createQueryEngine(const IKernelHelper & helper_) const
 {
     if (!helper_.readsThroughObjectStorage())
         return {};
-    return KernelExternEngine(buildEngine(helper_.createReadBuilder(object_metadata_cache)));
+    return helper_.getReadEngine(object_metadata_cache);
 }
 
 DB::ObjectIterator TableSnapshot::iterate(

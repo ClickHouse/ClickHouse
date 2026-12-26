@@ -1948,6 +1948,12 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         assert request_payer_requests() > 0
 
         with forbidden_header("x-amz-request-payer"):
+            # The engine of delta-kernel that the table already has was built before the ban.
+            reset_index_page_server_stats()
+            error = node1.query_and_get_error("SELECT * FROM delta_request_payer")
+            assert request_payer_requests() == 0
+            assert 'http header "x-amz-request-payer" is forbidden' in error.lower(), error
+
             reset_index_page_server_stats()
             node1.restart_clickhouse()
             error = node1.query_and_get_error("SELECT * FROM delta_request_payer")

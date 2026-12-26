@@ -15,6 +15,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
@@ -56,6 +57,11 @@ namespace DB::S3AuthSetting
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_credentials_fingerprint_drift[];
+}
+
+namespace ProfileEvents
+{
+    extern const Event DeltaLakeKernelEngineInitializations;
 }
 
 namespace DeltaLake
@@ -102,6 +108,9 @@ void setBuilderOption(BuilderGuard & guard, const std::string & name, std::strin
         "builder_with_option"));
 }
 
+/// The replay of a table checkpointed every 10 commits stays pooled; longer replays are not kept.
+constexpr size_t kernel_max_idle_connections_per_host = 32;
+
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
@@ -123,6 +132,13 @@ std::mutex task_executor_mutex;
 /// idle threads exit after 10 seconds, so the limit bounds only the peak.
 constexpr size_t task_executor_max_blocking_threads = 512;
 
+/// Call the kernel's free function directly rather than through a function pointer stored in the deleter,
+/// which Clang CFI rejects for a Rust function (see `KernelPointerWrapper`).
+KernelEnginePtr toEnginePtr(::SharedExternEngine * engine)
+{
+    return KernelEnginePtr(engine, [](::SharedExternEngine * ptr) { ::free_engine(ptr); });
+}
+
 }
 
 ::SharedExternEngine * buildEngine(::ExclusiveEngineBuilder * builder)
@@ -139,7 +155,9 @@ constexpr size_t task_executor_max_blocking_threads = 512;
         guard.reset(::builder_with_task_executor(guard.release(), task_executor));
     }
     /// `builder_build` consumes the builder.
-    return KernelUtils::unwrapResult(::builder_build(guard.release()), "builder_build");
+    auto * engine = KernelUtils::unwrapResult(::builder_build(guard.release()), "builder_build");
+    ProfileEvents::increment(ProfileEvents::DeltaLakeKernelEngineInitializations);
+    return engine;
 }
 
 void shutdownKernelTaskExecutor()
@@ -154,17 +172,35 @@ void shutdownKernelTaskExecutor()
         ::free_task_executor(executor);
 }
 
-::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
+KernelEnginePtr IKernelHelper::getEngine() const
 {
-    auto * builder = createBuilder();
+    /// A config reload can forbid a header that the engine was built with.
+    checkRequestHeaders();
+    const auto fingerprint = getCredentialsFingerprint();
+    KernelEnginePtr replaced;
+    std::lock_guard lock(engine_mutex);
+    if (engine && engine_credentials_fingerprint == fingerprint)
+        return engine;
+
+    BuilderGuard guard(createBuilder());
+    setBuilderOption(guard, "pool_max_idle_per_host", std::to_string(kernel_max_idle_connections_per_host));
+    replaced = std::exchange(engine, toEnginePtr(buildEngine(guard.release())));
+    engine_credentials_fingerprint = fingerprint;
+    return engine;
+}
+
+KernelEnginePtr IKernelHelper::getReadEngine(ObjectMetadataCachePtr metadata_cache) const
+{
     if (!read_object_storage)
-        return builder;
-    return builderWithObjectStorage(
-        builder,
+        return getEngine();
+
+    /// Not shared: the callbacks of this engine hold the settings and the thread group of the current query.
+    return toEnginePtr(buildEngine(builderWithObjectStorage(
+        createBuilder(),
         read_object_storage,
         getTableLocation(),
         getTableDirectoryKey(),
-        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache())));
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
@@ -227,12 +263,24 @@ public:
         /// Re-fetch the live S3 client. `S3ObjectStorage::applyNewSettings` swaps the
         /// MultiVersion<S3::Client> when catalog / vended credentials rotate; a captured
         /// snapshot would keep returning the original session.
-        const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
+        const auto client = object_storage->getS3StorageClient();
+        const auto & credentials = client->getCredentials();
 
         SipHash hash;
-        hash.update(std::string_view(credentials.GetAWSAccessKeyId()));
-        hash.update(std::string_view(credentials.GetAWSSecretKey()));
-        hash.update(std::string_view(credentials.GetSessionToken()));
+        auto add = [&hash](std::string_view value)
+        {
+            hash.update(value.size());
+            hash.update(value);
+        };
+        add(credentials.GetAWSAccessKeyId());
+        add(credentials.GetAWSSecretKey());
+        add(credentials.GetSessionToken());
+        /// `createBuilder` also takes the SSE-C key and requester pays from these headers.
+        for (const auto & header : client->getClientConfiguration().extra_headers)
+        {
+            add(header.name);
+            add(header.value);
+        }
         auto fp = hash.get128();
         /// Simulates a credentials rotation between consecutive reads of the same cached
         /// snapshot. Deterministic XOR keeps the perturbed value stable while the failpoint
@@ -249,14 +297,20 @@ public:
         return object_storage->tryRefreshCredentialsViaCallback();
     }
 
-    [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
+    /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
+    /// the headers of the client against the current `http_forbid_headers`.
+    void checkRequestHeaders() const override
     {
-        /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
-        /// the headers of the client against the current `http_forbid_headers`.
         const auto client = object_storage->getS3StorageClient();
         const auto & client_configuration = client->getClientConfiguration();
         if (client_configuration.http_header_filter)
             client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+    }
+
+    [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
+    {
+        checkRequestHeaders();
+        const auto client = object_storage->getS3StorageClient();
 
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
@@ -580,8 +634,17 @@ public:
     {
         /// A storage that uses the server's identity follows the restriction of the accessing session
         /// (see `AzureObjectStorage::applyNewSettings`), so a cached engine is rebuilt when it changes.
+        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
         SipHash hash;
-        hash.update(object_storage->getAzureBlobStorageConnectionParams()->forbid_implicit_credentials);
+        hash.update(connection_params->forbid_implicit_credentials);
+        /// A config reload of the table's disk replaces the account key or SAS token passed to the engine.
+        for (const auto & [name, value] : getAzureBuilderOptions(*connection_params))
+        {
+            hash.update(name.size());
+            hash.update(name);
+            hash.update(value.size());
+            hash.update(value);
+        }
         return hash.get128();
     }
 
