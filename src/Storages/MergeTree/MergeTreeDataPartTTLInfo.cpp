@@ -24,7 +24,13 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
     if (time && (!min || time < min))
         min = time;
 
-    max = std::max(time, max);
+    if (!time)
+        has_zero_ttl = true;
+    else if ((!max && !has_zero_ttl) || time > max)
+        max = time;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
 }
 
 void MergeTreeDataPartTTLInfo::updateZeroAsNever(time_t time)
@@ -40,7 +46,16 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    max = std::max(other_info.max, max);
+    /// `ttl.txt` keeps only `min` and `max`, so a zero TTL is seen here only as a `max` of 0 next to a nonzero `min`.
+    /// This way a part loaded from disk merges the same as a freshly written one, whose `has_zero_ttl` is lost on load.
+    if (other_info.min && !other_info.max)
+        has_zero_ttl = true;
+    else if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
+        max = other_info.max;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
+
     if (ttl_finished.has_value())
         ttl_finished = ttl_finished.value() && other_info.finished();
     else
@@ -105,8 +120,9 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto col : columns) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            ttl_info.min = col["min"].getUInt();
-            ttl_info.max = col["max"].getUInt();
+            /// A TTL before 1970 is negative.
+            ttl_info.min = col["min"].getInt();
+            ttl_info.max = col["max"].getInt();
 
             if (col.has("finished"))
                 ttl_info.ttl_finished = col["finished"].getUInt();
@@ -120,8 +136,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     if (json.has("table"))
     {
         const JSON & table = json["table"];
-        table_ttl.min = table["min"].getUInt();
-        table_ttl.max = table["max"].getUInt();
+        table_ttl.min = table["min"].getInt();
+        table_ttl.max = table["max"].getInt();
 
         if (table.has("finished"))
             table_ttl.ttl_finished = table["finished"].getUInt();
@@ -134,8 +150,8 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
         for (auto elem : json_part) // NOLINT
         {
             MergeTreeDataPartTTLInfo ttl_info;
-            ttl_info.min = elem["min"].getUInt();
-            ttl_info.max = elem["max"].getUInt();
+            ttl_info.min = elem["min"].getInt();
+            ttl_info.max = elem["max"].getInt();
 
             if (elem.has("finished"))
                 ttl_info.ttl_finished = elem["finished"].getUInt();
@@ -393,7 +409,7 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
         if (!info.initialized() || info.finished())
             continue;
 
-        /// `max` stays zero when all the TTLs of the part are before 1970: then all of them have expired, as `min` has.
+        /// `max` is zero when the expiring TTLs of the part are all before 1970, so they have expired as `min` has.
         const time_t max_ttl = info.max ? info.max : info.min;
         if (!min_of_max_ttl || max_ttl < min_of_max_ttl)
             min_of_max_ttl = max_ttl;

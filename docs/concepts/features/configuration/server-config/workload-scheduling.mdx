@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Workload Scheduling'
 sidebarTitle: 'Workload scheduling'
-slug: /operations/workload-scheduling
 title: 'Workload scheduling'
 doc_type: 'reference'
 ---
@@ -162,7 +161,7 @@ CREATE WORKLOAD all SETTINGS max_concurrent_threads = 100
 When ClickHouse server executes many concurrent queries with [multiple threads](/reference/settings/session-settings/max-threads#max_threads) and all CPU slots are in use the overload state is reached. In the overload state every released CPU slot is rescheduled to proper workload according to scheduling policies. For queries sharing the same workload, slots are allocated using round-robin. For queries in separate workloads, slots are allocated according to weights, priorities, and limits specified for workloads.
 
 CPU time is consumed by threads when they are not blocked and work on CPU-intensive tasks. For scheduling purpose, two kinds of threads are distinguished:
-* Master thread — the first thread that starts working on a query or background activity like a merge or a mutation.
+* Master thread — the first thread that starts working on a query.
 * Worker thread — the additional threads that master can spawn to work on CPU-intensive tasks.
 
 It may be desirable to use separate resources for master and worker threads to achieve better responsiveness. A high number of worker threads can easily monopolize CPU resource when high `max_threads` query setting values are used. Then incoming queries should block and wait for a CPU slot so their master threads can start execution. To avoid this the following configuration could be used:
@@ -281,7 +280,7 @@ CREATE RESOURCE memory (MEMORY RESERVATION)
 CREATE WORKLOAD all SETTINGS max_memory = '2Gi'
 ```
 
-ClickHouse tracks memory allocations of all queries and background activities. The number of allocated bytes is aggregated through the scheduling hierarchy up to the root. Every query has an associated allocation in the leaf workload it belongs to. If a query has the `reserve_memory` setting greater than zero, then the allocation is created in a pending state. Pending allocation reserves requested amount of memory in the workload hierarchy. If there is not enough memory available, the allocation remains pending until enough memory is freed or other allocations are evicted (killed). When allocation is admitted, it becomes running. Running allocation could increase or decrease its size dynamically according to memory consumption of the query. Allocation life-cycle can be depicted with the following state diagram:
+ClickHouse tracks memory allocations of all queries and background activities. The number of allocated bytes is aggregated through the scheduling hierarchy up to the root. Every query except `BACKUP` and `RESTORE` has an associated allocation in the leaf workload it belongs to. If a query has the `reserve_memory` setting greater than zero, then the allocation is created in a pending state. Pending allocation reserves requested amount of memory in the workload hierarchy. If there is not enough memory available, the allocation remains pending until enough memory is freed or other allocations are evicted (killed). When allocation is admitted, it becomes running. Running allocation could increase or decrease its size dynamically according to memory consumption of the query. Allocation life-cycle can be depicted with the following state diagram:
 
 ```mermaid
 stateDiagram-v2
@@ -364,9 +363,9 @@ When the memory allocated in a workload's subtree exceeds its soft limit, the sc
 
 Crossing the soft limit does not itself block or evict queries: selected operators perform spilling during execution. Configure a gap between the soft and hard limits to leave headroom for spilling. If nothing under the workload is reclaimable, no spill is requested and the hard `max_memory` limit stays the sole backstop. Set the soft limit on a workload that contains all the workloads you want to govern. A limit on the root workload `all` is global only in a single-root hierarchy; sibling roots are outside its scope. Nested workloads can define their own soft limits.
 
-:::note
+<Note>
 Spilling of reclaimable memory is in beta and builds on memory reservation scheduling. Supported operators include external sorting, aggregation, spillable hash joins, external `DISTINCT` and `LIMIT BY`, and subquery `IN` sets. These sets can spill both while they are built and while they are used, even when the per-query external-set thresholds are disabled. How much memory can be reclaimed depends on each operator's current execution phase. Reclaimable estimates below the query setting `min_bytes_to_spill` are ignored. When no reclaimable memory is reported, the soft limit has no effect and behavior is identical to using only the hard `max_memory` limit.
-:::
+</Note>
 
 ## Query slot scheduling {#query_scheduling}
 
@@ -398,7 +397,7 @@ The server settings `workloads_respect_server_cpu_limit` and `workloads_respect_
 With `workloads_respect_server_memory_limit`, the root workload also gets a soft memory limit: its `max_memory_to_spill_ratio` is set to the server setting `workloads_server_memory_to_spill_ratio` (`0.8` by default, `0` disables it). When the memory reserved by all workloads together exceeds this fraction of the budget, queries are asked to spill reclaimable memory to disk, see [Spilling reclaimable memory](#spilling-reclaimable-memory). Workloads can still define their own soft limits.
 
 <Note>
-Enable `implicit_default_workload` together with them, or define a `default` workload. Only queries classified into a workload are limited by these budgets. Without a `default` workload, queries using the default `workload` setting value, and merges and mutations of the default workload, are not CPU-limited at all, because the built-in concurrency control no longer applies once CPU is scheduled by the workload scheduler. Background merges and mutations do not reserve memory from workloads, so their memory is not part of the memory budget.
+Enable `implicit_default_workload` together with them, or define a `default` workload. Only queries classified into a workload are limited by these budgets. Without a `default` workload, queries using the default `workload` setting value are not CPU-limited at all, because the built-in concurrency control no longer applies once CPU is scheduled by the workload scheduler. Merges and mutations do not take CPU slots, so the CPU budget does not limit them. Background merges and mutations, `BACKUP` and `RESTORE` do not reserve memory from workloads, so their memory is not part of the memory budget.
 </Note>
 
 ## Workloads and resources storage {#workload_entity_storage}
@@ -524,12 +523,12 @@ BACKUP TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' TO 
 RESTORE TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' FROM S3('https://...', 'key', 'secret');
 ```
 
-:::note
+<Note>
 The `create_workloads_and_resources` restore setting selects how a workload or resource that already exists is handled while it is being restored (it does not turn restoring these entities on or off). It accepts:
 - `if not exists` (default) — keep an existing entity unchanged and create only the ones that are missing;
 - `create` — fail the restore if any entity being restored already exists;
 - `replace` — overwrite an existing entity with the definition from the backup (this additionally requires the `DROP WORKLOAD` / `DROP RESOURCE` privilege).
-:::
+</Note>
 
 ## See also {#see-also}
 - [CREATE WORKLOAD](/reference/statements/create/workload)

@@ -142,7 +142,7 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
         while (pos < end)
         {
             size_t length = UTF8::seqLength(*pos);
-            if (pos + length > end)
+            if (static_cast<size_t>(end - pos) < length)
                 return false;
 
             if (UTF8::isLegalSequence(reinterpret_cast<const UInt8 *>(pos), length))

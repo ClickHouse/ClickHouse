@@ -1,6 +1,8 @@
 #include <IO/ReadWriteBufferFromHTTP.h>
 
 #include <IO/HTTPCommon.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseHTTPDate.h>
 #include <Common/Base64.h>
@@ -8,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/NetException.h>
+#include <Common/StringUtils.h>
 #include <Common/maskURIPassword.h>
 #include <Poco/Net/NetException.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
@@ -82,6 +85,21 @@ Strings headerCredentialSecrets(const HTTPHeaderEntries & entries)
     for (const auto & [header, value] : entries)
         request.set(header, String(value));
     return requestCredentialSecrets(request);
+}
+
+bool matchesContentRange(std::string_view header, size_t begin, size_t end, size_t size)
+{
+    ReadBufferFromString in(header);
+    auto match_number = [&in](size_t expected)
+    {
+        size_t value = 0;
+        return !in.eof() && isNumericASCII(*in.position()) && tryReadIntText(value, in) && value == expected;
+    };
+
+    return checkStringCaseInsensitive("bytes ", in)
+        && match_number(begin) && checkChar('-', in)
+        && match_number(end) && checkChar('/', in)
+        && match_number(size) && in.eof();
 }
 
 }
@@ -231,6 +249,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     std::optional<std::chrono::steady_clock::time_point> deadline_,
     const Poco::Net::HTTPBasicCredentials & credentials_,
     const RemoteHostFilter * remote_host_filter_,
+    const HTTPHeaderFilter * http_header_filter_,
     size_t buffer_size_,
     size_t max_redirects_,
     bool enable_url_encoding_,
@@ -255,6 +274,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     , deadline(deadline_)
     , credentials(credentials_)
     , remote_host_filter(remote_host_filter_)
+    , http_header_filter(http_header_filter_)
     , buffer_size(buffer_size_)
     , max_redirects(max_redirects_)
     , enable_url_encoding(enable_url_encoding_)
@@ -287,6 +307,10 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
             read_settings.http_settings.retry_initial_backoff_ms,
             read_settings.http_settings.retry_max_backoff_ms);
 
+    /// The default User-Agent below is not user input and is not checked.
+    if (http_header_filter)
+        headers_to_check = http_header_entries;
+
     // Configure User-Agent if it not already set.
     const std::string user_agent = "User-Agent";
     auto iter = std::find_if(http_header_entries.begin(), http_header_entries.end(),
@@ -318,6 +342,12 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
 {
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
+
+    if (http_header_filter)
+    {
+        http_header_filter->checkHeaders(headers_to_check);
+        http_header_filter->checkBasicCredentials(credentials);
+    }
 
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
@@ -761,9 +791,29 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
 
     auto result = callWithRedirects(response, method, range);
 
-    if (range.has_value() && response.getStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_PARTIAL_CONTENT)
+    /// Some servers ignore `Range` and return `200 OK`. Unless the caller requires an exact range, this is
+    /// safe at offset zero. At any other offset we would have to download and discard all preceding bytes.
+    const bool partial = response.getStatus() == Poco::Net::HTTPResponse::HTTP_PARTIAL_CONTENT;
+    if (expected_range_object_size && (partial || (range && require_exact_range)))
     {
-        /// Having `200 OK` instead of `206 Partial Content` is acceptable in case we retried with range.begin == 0.
+        /// Without a `Range` request, a `206` response must cover the entire object.
+        const auto size = *expected_range_object_size;
+        const auto begin = getOffset();
+        if (begin >= size)
+            throw Exception(ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE, "Range starts at {} outside an object of size {}", begin, size);
+
+        /// Both open-ended requests and ranges extending past EOF end at the last byte of the object.
+        const auto end = std::min(read_range.end.value_or(size - 1), size - 1);
+        const bool valid_partial = partial && matchesContentRange(response.get("Content-Range", ""), begin, end, size);
+        const bool valid_whole = response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK
+            && begin == 0 && end == size - 1 && response.hasContentLength() && std::cmp_equal(response.getContentLength64(), size);
+        if (!valid_partial && !valid_whole)
+            throw Exception(
+                ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE,
+                "Object response does not match the requested range bytes {}-{}/{}", begin, end, size);
+    }
+    else if (range && !partial)
+    {
         if (getOffset() != 0)
         {
             /// Retry 200 OK
@@ -800,7 +850,10 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
     }
 
     response.getCookies(cookies);
-    response.getHeaders(response_headers);
+    {
+        std::lock_guard lock(response_headers_mutex);
+        response.getHeaders(response_headers);
+    }
     content_encoding = response.get("Content-Encoding", "");
 
     // Remember file size. It'll be used to report eof in next nextImpl() call.
@@ -911,6 +964,12 @@ size_t ReadWriteBufferFromHTTP::readBigAt(char * to, size_t n, size_t offset, co
                     response.getReason(),
                     explanation,
                     headerCredentialSecrets(http_header_entries));
+            }
+
+            {
+                std::lock_guard lock(response_headers_mutex);
+                if (response_headers.empty())
+                    response.getHeaders(response_headers);
             }
 
             copyFromReadBufferWithProgressCallback(*result, to, n, progress_callback, &bytes_copied, &is_canceled);
@@ -1045,6 +1104,7 @@ std::string ReadWriteBufferFromHTTP::getResponseCookie(const std::string & name,
 
 Map ReadWriteBufferFromHTTP::getResponseHeaders() const
 {
+    std::lock_guard lock(response_headers_mutex);
     Map map;
     for (const auto & header : response_headers)
     {
@@ -1133,10 +1193,13 @@ ReadWriteBufferFromHTTP::HTTPFileInfo ReadWriteBufferFromHTTP::getFileInfo()
         /// (Unless the error in transient. Don't want to nondeterministically sometimes
         /// fall back to slow whole-file reads when HEAD is actually supported; that sounds
         /// like a nightmare to debug.)
-        if (e.getHTTPStatus() >= 400 && e.getHTTPStatus() <= 499 &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_REQUEST_TIMEOUT &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_MISDIRECTED_REQUEST)
+        /// 501 Not Implemented is not transient either: the server does not support HEAD (e.g. Python's
+        /// `BaseHTTPRequestHandler` without `do_HEAD`).
+        if ((e.getHTTPStatus() >= 400 && e.getHTTPStatus() <= 499 &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_REQUEST_TIMEOUT &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_MISDIRECTED_REQUEST)
+            || e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_NOT_IMPLEMENTED)
         {
             /// But a HEAD interrupted by a cancellation must not come out as a file without
             /// metadata: the caller would go on making requests - here, the requests for the
@@ -1244,6 +1307,7 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         deadline,
         bearer_token_.empty() ? fallback_credentials_ : no_credentials,
         remote_host_filter,
+        http_header_filter,
         buffer_size,
         max_redirects,
         enable_url_encoding,
