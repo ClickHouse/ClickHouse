@@ -26,7 +26,6 @@ private:
     SerializationPtr nested_serialization;
     MergeTreeMapSerializationVersion serialization_version;
 
-    /// Whether a key written as a JSON string is read back as the plain text of the key type, not as its JSON value.
     /// Like `key_type`, determined by the nested serialization, so not part of the pool key.
     const bool json_key_is_text;
 
