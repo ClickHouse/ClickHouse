@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-fasttest, no-parallel
-# no-fasttest: the fast test builds without SSL, and the interserver secret handshake
-# (`Connection::sendClusterNameAndSalt` / `TCPHandler::receiveHello`) is compiled out there.
+# no-fasttest: a test that arms a global failpoint must run alone, and such tests are kept out of the fast test.
 # no-parallel: uses a global pauseable failpoint; a cluster update of an unrelated `Replicated`
 # database from a concurrent test could pause on it.
 
@@ -51,7 +50,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DB="rdb_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 DB_RENAMED="${DB}_renamed"
 DB_SECOND="${DB}_r2"
-COLL="coll_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+# Defined in `tests/config/config.d/named_collection.xml`. Only the server config can set `cluster_secret`.
+COLL="replicated_database_cluster_secret"
 ZK_PATH="/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/rdb"
 FAILPOINT="database_replicated_pause_after_database_name_fetch"
 
@@ -79,7 +79,6 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS $DB_SECOND SYNC" 2>/dev/null ||:
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS $DB_RENAMED SYNC" 2>/dev/null ||:
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS $DB SYNC" 2>/dev/null ||:
-    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS $COLL" 2>/dev/null ||:
 }
 trap cleanup EXIT
 
@@ -88,8 +87,6 @@ trap cleanup EXIT
 # cluster build on this server would pause forever, so release it before doing anything else.
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
 
-$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS $COLL"
-$CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION $COLL AS cluster_username = 'default', cluster_secret = 'secret_${CLICKHOUSE_TEST_UNIQUE_NAME}'"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE $DB ENGINE = Replicated('$ZK_PATH', 's1', 'r1') SETTINGS collection_name = '$COLL'"
 
 # This also warms the cache: the cluster object is built on first use and kept in `DatabaseReplicated::cluster`.

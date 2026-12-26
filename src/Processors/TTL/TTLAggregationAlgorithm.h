@@ -32,8 +32,14 @@ private:
     // Calculate aggregates of aggregate_columns into aggregation_result
     void calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length);
 
-    /// Finalize aggregation_result into result_columns
-    void finalizeAggregates(MutableColumns & result_columns);
+    /// Finalize aggregation_result into result_columns, with `deleted_row_of_run` before or after it, or hold that row
+    /// if nothing was aggregated. Returns whether it emitted aggregated rows.
+    bool finalizeAggregates(MutableColumns & result_columns);
+
+    void appendDeletedRowOfRun(MutableColumns & result_columns);
+
+    /// Whether `deleted_row_of_run` is written before `aggregated_rows`: if its sorting key is less, or equal and it was read first.
+    bool isDeletedRowWrittenFirst(const Block & aggregated_rows) const;
 
     /// An aggregated row is emitted at the position of its group in the sorted stream, but `SET` may assign
     /// arbitrary values to the columns the sorting key is calculated from, so the row may be less than the
@@ -41,7 +47,7 @@ private:
     /// the values of the previous row, so its sorting key becomes equal to the sorting key of the previous row
     /// and the output stays sorted. The sorting key columns of the header (they are used for the primary index)
     /// are recalculated from the data, because after `SET` they may hold the values calculated before it.
-    void restoreSortOrder(Block & block);
+    void restoreSortOrder(Block & block, bool has_aggregated_rows);
 
     /// Calculates the sorting key columns from the columns of the block.
     Columns calculateSortingKey(const Block & block) const;
@@ -56,14 +62,24 @@ private:
     ExpressionActionsPtr sorting_key_expression;
     /// The columns of the header the sorting key is calculated from.
     Names sorting_key_required_columns;
+    /// `sorting_key_required_columns` and the columns of the same `Nested` that share array sizes with them.
+    Names columns_to_replace;
+    /// An explicit `SET` assigns a column of `sorting_key_required_columns`.
+    bool set_changes_sorting_key = false;
     /// The full sorting key. The header may lack some of its columns: a mutation calculates only the primary key.
     SortDescription sort_description;
-    /// The sorting key of the last emitted row and the columns it was calculated from, to check the order across blocks.
+    /// The sorting key of the last emitted row and its `columns_to_replace`, to check the order across blocks.
     Columns last_row_sort_key;
     Columns last_row_required_columns;
     std::unique_ptr<Aggregator> aggregator;
     Row current_key_value;
     AggregatedDataVariants aggregation_result;
+    /// A row removed by a lightweight delete that is kept for the current run. Empty if there is none.
+    MutableColumns deleted_row_of_run;
+    /// Whether it was read before the first live row of the run.
+    bool deleted_row_precedes_aggregated_row = false;
+    /// Its run had no live rows, so it waits for the next run or for the next row written as is.
+    bool deleted_row_is_held = false;
     ColumnRawPtrs key_columns;
     Aggregator::AggregateColumns columns_for_aggregator;
     bool no_more_keys = false;

@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas)
 -- The query state of the codes scan is prepared once and shared by all blocks and threads of a query: the shortlist
 -- read in many small blocks by four threads equals the one read in one block, and it still finds the neighbours.
 

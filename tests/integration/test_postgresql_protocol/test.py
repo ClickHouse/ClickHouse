@@ -37,6 +37,7 @@ cluster.add_instance(
     main_configs=[
         "configs/postgresql.xml",
         "configs/postgresql_alt_protocol.xml",
+        "configs/postgresql_own_cert_protocol.xml",
         "configs/log.xml",
         "configs/ssl_conf.xml",
         "configs/dhparam.pem",
@@ -73,6 +74,8 @@ cluster.add_instance(
 server_port = 5433
 # The second PostgreSQL endpoint from `configs/postgresql_alt_protocol.xml`, served by its own listener.
 alt_server_port = 5435
+# The PostgreSQL endpoint with its own certificate from `configs/postgresql_own_cert_protocol.xml`.
+own_cert_server_port = 5436
 
 
 def _read_exact(sock, size):
@@ -140,6 +143,33 @@ def test_malformed_startup_messages_do_not_consume_following_bytes(started_clust
             + b"following message bytes"
         )
         _read_startup_error(sock)
+
+
+def test_tls_session_resumption_with_own_certificate(started_cluster):
+    """https://github.com/ClickHouse/ClickHouse/issues/139519"""
+    node = cluster.instances["node"]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    def connect(session):
+        with socket.create_connection(
+            (node.ip_address, own_cert_server_port), timeout=5
+        ) as sock:
+            sock.sendall(struct.pack("!II", 8, 80877103))
+            assert _read_exact(sock, 1) == b"S"
+            with context.wrap_socket(
+                sock, server_hostname=node.ip_address, session=session
+            ) as tls_sock:
+                tls_sock.sendall(struct.pack("!II", 8, 196608))
+                # Reading the reply also receives the TLS 1.3 session ticket.
+                _read_startup_error(tls_sock)
+                return tls_sock.session, tls_sock.session_reused
+
+    session, reused = connect(None)
+    assert not reused
+    _, reused = connect(session)
+    assert reused
 
 
 def test_psql_client(started_cluster):
@@ -525,7 +555,7 @@ def test_scram_user_with_multiple_auth_methods(started_cluster):
             node.query(f"GRANT SELECT ON system.one TO {name}", password="123")
 
             if name in unsupported_configuration_users:
-                with pytest.raises(py_psql.OperationalError, match="Authentication configuration is not supported"):
+                with pytest.raises(py_psql.OperationalError, match="Invalid user or password"):
                     py_psql.connect(
                         host=node.ip_address,
                         port=server_port,
@@ -567,7 +597,7 @@ def test_scram_user_with_multiple_auth_methods(started_cluster):
                     database="system",
                 )
 
-        with pytest.raises(py_psql.OperationalError, match="Authentication configuration is not supported"):
+        with pytest.raises(py_psql.OperationalError, match="Invalid user or password"):
             py_psql.connect(
                 host=node.ip_address,
                 port=server_port,
@@ -2059,6 +2089,50 @@ def test_copy_options(started_cluster):
     setup.close()
 
 
+def test_copy_options_without_with(started_cluster):
+    # Exercise the PostgreSQL wire protocol, not just ParserCopyQuery.
+    node = started_cluster.instances["node"]
+
+    def connect():
+        c = py_psql.connect(
+            host=node.ip_address,
+            port=server_port,
+            user="default",
+            password="123",
+            database="",
+        )
+        c.autocommit = True
+        return closing(c)
+
+    with connect() as c:
+        c.cursor().execute("DROP TABLE IF EXISTS copy_without_with;")
+        c.cursor().execute("CREATE TABLE copy_without_with (s String) ENGINE = Memory;")
+
+    try:
+        # The legacy syntax must parse CSV and skip the header without WITH.
+        with connect() as c:
+            c.cursor().copy_expert(
+                "COPY copy_without_with (s) FROM STDIN CSV HEADER",
+                StringIO('s\n"hello, world"\n'),
+            )
+
+        with connect() as c:
+            cur = c.cursor()
+            cur.execute("SELECT s FROM copy_without_with;")
+            assert cur.fetchall() == [("hello, world",)]
+
+        # The parenthesized syntax must write CSV, not silently fall back to TSV.
+        out = StringIO()
+        with connect() as c:
+            c.cursor().copy_expert(
+                "COPY copy_without_with TO STDOUT (FORMAT csv)", out
+            )
+        assert out.getvalue() == '"hello, world"\n'
+    finally:
+        with connect() as c:
+            c.cursor().execute("DROP TABLE IF EXISTS copy_without_with;")
+
+
 def test_copy_option_defaults_are_pinned(started_cluster):
     # The option list of a `COPY` is accepted only when it asks for the shape this protocol
     # transfers anyway, which is checked against the defaults of the formats. The session must not
@@ -2945,7 +3019,7 @@ def test_array_type_oids_in_row_description(started_cluster):
         " CAST(['a', 'b'], 'Array(String)') AS text_arr,"
         " CAST([[1], [2]], 'Array(Array(Int64))') AS int8_arr,"
         " CAST([1.5], 'Array(Float64)') AS float8_arr,"
-        " CAST([toDateTime('2020-01-02 03:04:05', 'UTC')], 'Array(DateTime(\\'UTC\\'))') AS datetime_arr"
+        " CAST([toDateTime('2020-01-02 03:04:05', 'UTC')], 'Array(DateTime(''UTC''))') AS datetime_arr"
     )
     assert [d.type_code for d in cur.description] == [1007, 1009, 1016, 1022, 1009]
     assert cur.fetchall() == [

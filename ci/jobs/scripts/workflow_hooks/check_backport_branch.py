@@ -17,9 +17,11 @@ if __name__ == "__main__":
 
         # Ensure base branch is fetched.
         # We use treeless fetch (--filter=tree:0) and no-tags to minimize data transfer.
-        Shell.run(
+        Shell.check(
             f"git fetch --no-tags --prune --no-recurse-submodules --filter=tree:0 origin +{info.base_branch}:{info.base_branch}",
             verbose=True,
+            strict=True,
+            retries=5,
         )
         num_commits = int(
             Shell.get_output_or_raise(

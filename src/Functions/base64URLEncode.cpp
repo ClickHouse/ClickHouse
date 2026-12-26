@@ -1,6 +1,5 @@
 #include <Functions/FunctionBase64Conversion.h>
 
-#if USE_SIMDUTF
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -46,5 +45,3 @@ Encodes a string using [Base64](https://datatracker.ietf.org/doc/html/rfc4648#se
 }
 
 }
-
-#endif

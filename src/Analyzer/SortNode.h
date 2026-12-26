@@ -141,11 +141,6 @@ public:
         return nulls_sort_direction;
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::SORT;
-    }
-
     [[nodiscard]] const std::string & getColumnName() const { return column_name; }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
