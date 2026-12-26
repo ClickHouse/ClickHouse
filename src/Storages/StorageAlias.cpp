@@ -98,7 +98,6 @@ StoragePtr StorageAlias::bindTarget(const StoragePtr & storage, const String & q
 
     const StorageID target_id(alias->target_database, alias->target_table);
     auto lookup = [&] { return DatabaseAndTable{nullptr, DatabaseCatalog::instance().getTable(target_id, alias->getContext())}; };
-    /// Every mention of the target in one query is the same table, also when it is reached through an alias.
     auto target
         = (query_context->hasQueryContext() ? query_context->getQueryContext()->getOrCacheStorage(target_id, lookup) : lookup()).second;
     auto lock = target->lockForShare(query_id, query_context->getSettingsRef()[Setting::lock_acquire_timeout]);

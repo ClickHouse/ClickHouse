@@ -156,11 +156,10 @@ public:
     /// Their row policies apply to reads from this storage as well, so only a wrapper that exposes
     /// the target's schema unchanged and reads it in the caller's context may list one here.
     /// `Merge` is not listed: it resolves the policies of its children itself, per child.
-    /// `storage_id` is the name this storage finds the other one by. The row policies are looked up by it, because
-    /// `EXCHANGE TABLES` or `RENAME TABLE` can change the current name of `storage` while a query reads it.
     struct UnderlyingStorage
     {
         StoragePtr storage;
+        /// The name `storage` was found by. Its current name can differ after `EXCHANGE TABLES` or `RENAME TABLE`.
         StorageID storage_id;
     };
     virtual std::vector<UnderlyingStorage> getUnderlyingStorages() const { return {}; }

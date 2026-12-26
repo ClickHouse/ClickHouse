@@ -3179,8 +3179,7 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         }
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-                        /// The target of an `Alias` can be in a database that asks another server for its tables, so the
-                        /// time limit is checked as above.
+                        /// The target of an `Alias` can be in a database that asks another server for its tables.
                         if (child->as<StorageAlias>() && query_status && !query_status->checkTimeLimit())
                             return res;
                         child = StorageAlias::bindTarget(child, query_context->getCurrentQueryId(), query_context);

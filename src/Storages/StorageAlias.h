@@ -49,8 +49,7 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
-    /// Returns a copy of the `Alias` for one query that holds its target, so everything the query asks of it describes the same table.
-    /// Throws `UNKNOWN_TABLE` if the target does not exist. Returns `storage` itself if it is not an `Alias` or is already bound.
+    /// Returns a copy of the `Alias` that holds its target for one query, or `storage` itself if it is not an `Alias` or is already bound.
     static StoragePtr bindTarget(const StoragePtr & storage, const String & query_id, const ContextPtr & query_context);
 
     /// Get the target storage this alias points to
@@ -390,7 +389,7 @@ protected:
     String target_table;
 
 private:
-    /// Set by `bindTarget`: the target of the query this copy was made for, and the share lock on it.
+    /// Set only in the copies made by `bindTarget`.
     const StoragePtr bound_target;
     const TableLockHolder bound_target_lock;
 };
