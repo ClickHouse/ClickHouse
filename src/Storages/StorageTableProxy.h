@@ -18,9 +18,14 @@ namespace DB
 class StorageTableProxy final : public StorageProxy
 {
 public:
-    StorageTableProxy(const StorageID & table_id_, std::function<StoragePtr()> get_nested_, ColumnsDescription cached_columns)
+    StorageTableProxy(
+        const StorageID & table_id_,
+        std::function<StoragePtr()> get_nested_,
+        ColumnsDescription cached_columns,
+        std::function<void(const String &)> check_database_rename_ = {})
         : StorageProxy(table_id_)
         , get_nested(std::move(get_nested_))
+        , check_database_rename(std::move(check_database_rename_))
         , log(getLogger("StorageTableProxy (" + table_id_.getFullTableName() + ")"))
     {
         StorageInMemoryMetadata cached_metadata;
@@ -91,6 +96,7 @@ public:
             is_loaded.store(true, std::memory_order_release);
         }
         get_nested = {};
+        check_database_rename = {};
         return nested;
     }
 
@@ -221,12 +227,14 @@ public:
             loaded->renameInMemory(new_table_id);
     }
 
-    /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
+    /// A table that is still a stand-in is not loaded to answer: the check built from its `CREATE` query answers.
     void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override
     {
         std::lock_guard lock{nested_mutex};
         if (nested)
             nested->checkTableCanBeRenamedByDatabaseRename(new_database_name);
+        else if (check_database_rename)
+            check_database_rename(new_database_name);
     }
 
     void checkTableCanBeDropped(ContextPtr query_context) const override
@@ -281,8 +289,9 @@ public:
     }
 
 private:
-    mutable std::recursive_mutex nested_mutex; /// Guards both `get_nested` and `nested`.
+    mutable std::recursive_mutex nested_mutex; /// Guards `get_nested`, `check_database_rename` and `nested`.
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
+    mutable std::function<void(const String &)> check_database_rename; /// Answers the rename check until `nested` is set.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
     mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
     /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
