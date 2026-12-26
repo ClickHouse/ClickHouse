@@ -33,7 +33,8 @@ $CLICKHOUSE_CLIENT -q "
     min_bytes_for_wide_part = 0,
     index_granularity = 8192,
     min_compress_block_size = 65536,
-    max_compress_block_size = 65536"
+    max_compress_block_size = 65536,
+    add_minmax_index_for_numeric_columns = 0"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM STOP MERGES t"
 $CLICKHOUSE_CLIENT -q "INSERT INTO t SELECT number, number FROM numbers(1000000)"
@@ -86,11 +87,13 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.filesystem_cache
     WHERE cache_name = '$cache_name' AND state = 'PARTIALLY DOWNLOADED' AND file_segment_range_begin = 0"
 
+# The mark cache is shared with other tests. A read that misses it reloads each mark file through
+# this cache, which can promote the mark file's segment, so mark file loads are subtracted.
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
     SELECT
         replaceOne(query_id, '${qid_prefix}_', '') AS read,
-        ProfileEvents['FilesystemCachePromotedFileSegments'] >= 2 AS promoted,
+        ProfileEvents['FilesystemCachePromotedFileSegments'] - ProfileEvents['LoadedMarksFiles'] >= 2 AS promoted,
         ProfileEvents['CachedReadBufferReadFromSourceBytes'] = 0 AS all_from_cache,
         ProfileEvents['FilesystemCacheEvictedFileSegments'] > 0 AS evicted
     FROM system.query_log

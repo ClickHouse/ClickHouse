@@ -12,25 +12,13 @@
 #include <functional>
 #include <tuple>
 #include <vector>
+#include <base/crc32c.h>
 #include <base/unaligned.h>
 
 #include <city.h>
 
-#if (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#include <vec_crc32.h>
-#endif
-
-#if defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-#include <crc32-s390x.h>
-#endif
-
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int NOT_IMPLEMENTED;
-}
 
 struct BytesRef
 {
@@ -40,66 +28,6 @@ struct BytesRef
 
 struct Hash
 {
-    static UInt64 crc32u64(UInt64 crc [[maybe_unused]], UInt64 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u64(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cd(static_cast<UInt32>(crc), val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u32(UInt32 crc [[maybe_unused]], UInt32 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u32(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cw(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u16(UInt32 crc [[maybe_unused]], UInt16 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u16(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32ch(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u8(UInt32 crc [[maybe_unused]], UInt8 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u8(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cb(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
     template <bool CaseInsensitive>
     static ALWAYS_INLINE inline UInt64 shingleHash(UInt64 crc, const UInt8 * start, size_t size)
     {
@@ -110,43 +38,43 @@ struct Hash
             if constexpr (CaseInsensitive)
                 x |= 0x20u; /// see toLowerIfAlphaASCII from StringUtils.h
 
-            crc = crc32u8(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             --size;
             ++start;
         }
 
         if (size & 2)
         {
-            UInt16 x = unalignedLoad<UInt16>(start);
+            UInt16 x = unalignedLoadLittleEndian<UInt16>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x2020u;
 
-            crc = crc32u16(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             size -= 2;
             start += 2;
         }
 
         if (size & 4)
         {
-            UInt32 x = unalignedLoad<UInt32>(start);
+            UInt32 x = unalignedLoadLittleEndian<UInt32>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x20202020u;
 
-            crc = crc32u32(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             size -= 4;
             start += 4;
         }
 
         while (size)
         {
-            UInt64 x = unalignedLoad<UInt64>(start);
+            UInt64 x = unalignedLoadLittleEndian<UInt64>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x2020202020202020u;
 
-            crc = crc32u64(crc, x);
+            crc = crc32cStep(crc, x);
             size -= 8;
             start += 8;
         }
@@ -157,7 +85,7 @@ struct Hash
     template <bool CaseInsensitive>
     static ALWAYS_INLINE inline UInt64 shingleHash(const VectorWithMemoryTracking<BytesRef> & shingle, size_t offset = 0)
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
 
         for (size_t i = offset; i < shingle.size(); ++i)
             crc = shingleHash<CaseInsensitive>(crc, shingle[i].data, shingle[i].size);
@@ -205,14 +133,14 @@ struct SimHashImpl
     static ALWAYS_INLINE inline UInt64 ngramHashASCII(const UInt8 * data, size_t size, size_t shingle_size)
     {
         if (size < shingle_size)
-            return Hash::shingleHash<CaseInsensitive>(-1ULL, data, size);
+            return Hash::shingleHash<CaseInsensitive>(~0ULL, data, size);
 
         Int64 finger_vec[64] = {};
         const UInt8 * end = data + size;
 
-        for (const UInt8 * pos = data; pos + shingle_size <= end; ++pos)
+        for (const UInt8 * pos = data; static_cast<size_t>(end - pos) >= shingle_size; ++pos)
         {
-            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, pos, shingle_size);
+            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, pos, shingle_size);
             updateFingerVector(finger_vec, hash_value);
         }
 
@@ -230,7 +158,7 @@ struct SimHashImpl
         for (size_t i = 0; i < shingle_size; ++i)
         {
             if (word_end >= end)
-                return Hash::shingleHash<CaseInsensitive>(-1ULL, data, size);
+                return Hash::shingleHash<CaseInsensitive>(~0ULL, data, size);
 
             ExtractStringImpl::readOneUTF8Code(word_end, end);
         }
@@ -243,7 +171,7 @@ struct SimHashImpl
             ExtractStringImpl::readOneUTF8Code(word_end, end);
 
             size_t length = word_end - word_start;
-            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, word_start, length);
+            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, word_start, length);
             updateFingerVector(finger_vec, hash_value);
         }
 
@@ -317,12 +245,12 @@ struct SimHashImpl
         return getSimHash(finger_vec);
     }
 
-    static void apply(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
+    static void apply(ColumnString::CharsView data, ColumnString::OffsetsView offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * one_data = &data[offsets[i - 1]];
-            const size_t data_size = offsets[i] - offsets[i - 1];
+            const UInt8 * one_data = &data[offsets[static_cast<ssize_t>(i) - 1]];
+            const size_t data_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
 
             if constexpr (Ngram)
             {
@@ -412,7 +340,7 @@ struct MinHashImpl
     {
         if (size < shingle_size)
         {
-            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, data, size);
+            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, data, size);
             min_heap.update(hash_value, BytesRef{data, size}, heap_size);
             max_heap.update(hash_value, BytesRef{data, size}, heap_size);
             return;
@@ -420,9 +348,9 @@ struct MinHashImpl
 
         const UInt8 * end = data + size;
 
-        for (const UInt8 * pos = data; pos + shingle_size <= end; ++pos)
+        for (const UInt8 * pos = data; static_cast<size_t>(end - pos) >= shingle_size; ++pos)
         {
-            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, pos, shingle_size);
+            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, pos, shingle_size);
 
             // insert the new hash value into array used to store K minimum value
             // and K maximum value
@@ -449,7 +377,7 @@ struct MinHashImpl
         {
             if (word_end >= end)
             {
-                auto hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, data, size);
+                auto hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, data, size);
                 min_heap.update(hash_value, BytesRef{data, size}, heap_size);
                 max_heap.update(hash_value, BytesRef{data, size}, heap_size);
                 return;
@@ -464,7 +392,7 @@ struct MinHashImpl
             ExtractStringImpl::readOneUTF8Code(word_end, end);
 
             size_t length = word_end - word_start;
-            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(-1ULL, word_start, length);
+            UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, word_start, length);
 
             min_heap.update(hash_value, BytesRef{word_start, length}, heap_size);
             max_heap.update(hash_value, BytesRef{word_start, length}, heap_size);
@@ -538,8 +466,8 @@ struct MinHashImpl
     }
 
     static void apply(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         size_t shingle_size,
         size_t heap_size,
         PaddedPODArray<UInt64> * res1,
@@ -553,8 +481,8 @@ struct MinHashImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * one_data = &data[offsets[i - 1]];
-            const size_t data_size = offsets[i] - offsets[i - 1];
+            const UInt8 * one_data = &data[offsets[static_cast<ssize_t>(i) - 1]];
+            const size_t data_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
 
             min_heap.values.clear();
             max_heap.values.clear();
@@ -773,7 +701,7 @@ using FunctionWordShingleMinHashArgCaseInsensitiveUTF8
 REGISTER_FUNCTION(StringHash)
 {
     FunctionDocumentation::Description ngramSimHash_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and returns the n-gram `simhash`.
+Splits an ASCII string into n-grams of `ngramsize` symbols and returns the n-gram `simhash`.
 
 Can be used for detection of semi-duplicate strings with [`bitHammingDistance`](/reference/functions/regular-functions/bit-functions#bitHammingDistance).
 The smaller the [Hamming distance](https://en.wikipedia.org/wiki/Hamming_distance) of the calculated `simhashes` of two strings, the more likely these strings are the same.
@@ -801,7 +729,7 @@ The smaller the [Hamming distance](https://en.wikipedia.org/wiki/Hamming_distanc
     factory.registerFunction<FunctionNgramSimHash>(ngramSimHash_documentation);
 
     FunctionDocumentation::Description ngramSimHashCaseInsensitive_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and returns the n-gram `simhash`.
+Splits an ASCII string into n-grams of `ngramsize` symbols and returns the n-gram `simhash`.
 It is case insensitive.
 
 Can be used for detection of semi-duplicate strings with [`bitHammingDistance`](/reference/functions/regular-functions/bit-functions#bitHammingDistance).
@@ -887,7 +815,7 @@ Can be used for detection of semi-duplicate strings with [bitHammingDistance](/r
     factory.registerFunction<FunctionNgramSimHashCaseInsensitiveUTF8>(ngramSimHashCaseInsensitiveUTF8_documentation);
 
     FunctionDocumentation::Description wordShingleSimHash_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words and returns the word shingle `simhash`.
+Splits an ASCII string into parts (shingles) of `shinglesize` words and returns the word shingle `simhash`.
 Is is case sensitive.
 
 Can be used for detection of semi-duplicate strings with [`bitHammingDistance`](/reference/functions/regular-functions/bit-functions#bitHammingDistance).
@@ -916,7 +844,7 @@ The smaller the [Hamming distance](https://en.wikipedia.org/wiki/Hamming_distanc
     factory.registerFunction<FunctionWordShingleSimHash>(wordShingleSimHash_documentation);
 
     FunctionDocumentation::Description wordShingleSimHashCaseInsensitive_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words and returns the word shingle `simhash`.
+Splits an ASCII string into parts (shingles) of `shinglesize` words and returns the word shingle `simhash`.
 It is case insensitive.
 
 Can be used for detection of semi-duplicate strings with [`bitHammingDistance`](/reference/functions/regular-functions/bit-functions#bitHammingDistance).
@@ -1003,7 +931,7 @@ The smaller the [Hamming Distance](https://en.wikipedia.org/wiki/Hamming_distanc
     factory.registerFunction<FunctionWordShingleSimHashCaseInsensitiveUTF8>(wordShingleSimHashCaseInsensitiveUTF8_documentation);
 
     FunctionDocumentation::Description ngramMinHash_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and calculates hash values for each n-gram and returns a tuple with these hashes.
+Splits an ASCII string into n-grams of `ngramsize` symbols and calculates hash values for each n-gram and returns a tuple with these hashes.
 Uses `hashnum` minimum hashes to calculate the minimum hash and `hashnum` maximum hashes to calculate the maximum hash.
 It is case sensitive.
 
@@ -1034,7 +962,7 @@ For two strings, if the returned hashes are the same for both strings, then thos
     factory.registerFunction<FunctionNgramMinHash>(ngramMinHash_documentation);
 
     FunctionDocumentation::Description ngramMinHashCaseInsensitive_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and calculates hash values for each n-gram and returns a tuple with these hashes
+Splits an ASCII string into n-grams of `ngramsize` symbols and calculates hash values for each n-gram and returns a tuple with these hashes
 Uses `hashnum` minimum hashes to calculate the minimum hash and `hashnum` maximum hashes to calculate the maximum hash.
 It is case insensitive.
 
@@ -1127,7 +1055,7 @@ For two strings, if the returned hashes are the same for both strings, then thos
     factory.registerFunction<FunctionNgramMinHashCaseInsensitiveUTF8>(ngramMinHashCaseInsensitiveUTF8_documentation);
 
     FunctionDocumentation::Description wordShingleMinHash_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words, calculates hash values for each word shingle and returns a tuple with these hashes.
+Splits an ASCII string into parts (shingles) of `shinglesize` words, calculates hash values for each word shingle and returns a tuple with these hashes.
 Uses `hashnum` minimum hashes to calculate the minimum hash and `hashnum` maximum hashes to calculate the maximum hash.
 It is case sensitive.
 
@@ -1158,7 +1086,7 @@ For two strings, if the returned hashes are the same for both strings, then thos
     factory.registerFunction<FunctionWordShingleMinHash>(wordShingleMinHash_documentation);
 
     FunctionDocumentation::Description wordShingleMinHashCaseInsensitive_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words, calculates hash values for each word shingle and returns a tuple with these hashes.
+Splits an ASCII string into parts (shingles) of `shinglesize` words, calculates hash values for each word shingle and returns a tuple with these hashes.
 Uses `hashnum` minimum hashes to calculate the minimum hash and `hashnum` maximum hashes to calculate the maximum hash.
 It is case insensitive.
 
@@ -1251,7 +1179,7 @@ For two strings, if the returned hashes are the same for both strings, then thos
     factory.registerFunction<FunctionWordShingleMinHashCaseInsensitiveUTF8>(wordShingleMinHashCaseInsensitiveUTF8_documentation);
 
     FunctionDocumentation::Description ngramMinHashArg_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and returns the n-grams with minimum and maximum hashes, calculated by the [`ngramMinHash`](#ngramMinHash) function with the same input.
+Splits an ASCII string into n-grams of `ngramsize` symbols and returns the n-grams with minimum and maximum hashes, calculated by the [`ngramMinHash`](#ngramMinHash) function with the same input.
 It is case sensitive.
 )";
     FunctionDocumentation::Syntax ngramMinHashArg_syntax = "ngramMinHashArg(string[, ngramsize, hashnum])";
@@ -1278,7 +1206,7 @@ It is case sensitive.
     factory.registerFunction<FunctionNgramMinHashArg>(ngramMinHashArg_documentation);
 
     FunctionDocumentation::Description ngramMinHashArgCaseInsensitive_description = R"(
-Splits a ASCII string into n-grams of `ngramsize` symbols and returns the n-grams with minimum and maximum hashes, calculated by the [`ngramMinHashCaseInsensitive`](#ngramMinHashCaseInsensitive) function with the same input.
+Splits an ASCII string into n-grams of `ngramsize` symbols and returns the n-grams with minimum and maximum hashes, calculated by the [`ngramMinHashCaseInsensitive`](#ngramMinHashCaseInsensitive) function with the same input.
 It is case insensitive.
 )";
     FunctionDocumentation::Syntax ngramMinHashArgCaseInsensitive_syntax = "ngramMinHashArgCaseInsensitive(string[, ngramsize, hashnum])";
@@ -1359,7 +1287,7 @@ It is case insensitive.
     factory.registerFunction<FunctionNgramMinHashArgCaseInsensitiveUTF8>(ngramMinHashArgCaseInsensitiveUTF8_documentation);
 
     FunctionDocumentation::Description wordShingleMinHashArg_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words each and returns the shingles with minimum and maximum word hashes, calculated by the wordShingleMinHash function with the same input.
+Splits an ASCII string into parts (shingles) of `shinglesize` words each and returns the shingles with minimum and maximum word hashes, calculated by the wordShingleMinHash function with the same input.
 It is case sensitive.
 )";
     FunctionDocumentation::Syntax wordShingleMinHashArg_syntax = "wordShingleMinHashArg(string[, shinglesize, hashnum])";
@@ -1386,7 +1314,7 @@ It is case sensitive.
     factory.registerFunction<FunctionWordShingleMinHashArg>(wordShingleMinHashArg_documentation);
 
     FunctionDocumentation::Description wordShingleMinHashArgCaseInsensitive_description = R"(
-Splits a ASCII string into parts (shingles) of `shinglesize` words each and returns the shingles with minimum and maximum word hashes, calculated by the [`wordShingleMinHashCaseInsensitive`](#wordShingleMinHashCaseInsensitive) function with the same input.
+Splits an ASCII string into parts (shingles) of `shinglesize` words each and returns the shingles with minimum and maximum word hashes, calculated by the [`wordShingleMinHashCaseInsensitive`](#wordShingleMinHashCaseInsensitive) function with the same input.
 It is case insensitive.
 )";
     FunctionDocumentation::Syntax wordShingleMinHashArgCaseInsensitive_syntax = "wordShingleMinHashArgCaseInsensitive(string[, shinglesize, hashnum])";
