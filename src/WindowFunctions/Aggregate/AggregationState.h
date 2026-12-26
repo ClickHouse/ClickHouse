@@ -10,6 +10,7 @@
 
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
+#include <Common/Stopwatch.h>
 
 #include <base/defines.h>
 #include <base/types.h>
@@ -86,10 +87,21 @@ public:
         if (rows <= 0)
             return;
 
-        /// The size of a variable-size value, e.g. an aggregate function state, is not known here and can be megabytes.
-        const size_t units_per_copy = result.valuesHaveFixedSize()
-            ? 1 + result.sizeOfValueIfFixed() / CancellationBudget::bytes_per_unit
-            : CancellationBudget::units_per_check / 512;
+        size_t units_per_copy = CancellationBudget::units_per_check / 512;
+        if (result.valuesHaveFixedSize())
+        {
+            units_per_copy = 1 + result.sizeOfValueIfFixed() / CancellationBudget::bytes_per_unit;
+        }
+        else if (rows >= min_rows_to_time_copy)
+        {
+            /// The size of other values, e.g. aggregate function states, is not known here and can be megabytes, so the first copy is timed.
+            const Stopwatch watch;
+            result.insertRangeFrom(result, result.size() - 1, 1);
+            units_per_copy = 1 + watch.elapsedNanoseconds() / nanoseconds_per_unit;
+            budget.chargeUnits(units_per_copy);
+            --rows;
+        }
+
         for (Int64 row = 0; row < rows; ++row)
         {
             budget.chargeUnits(units_per_copy);
@@ -105,6 +117,10 @@ public:
 
 private:
     static constexpr size_t arena_replace_bytes = 16 << 20;
+    /// `CancellationBudget::units_per_check` units are then about 30 ms.
+    static constexpr UInt64 nanoseconds_per_unit = 512;
+    /// Reading the clock is too expensive for a few copies of a cheap value.
+    static constexpr Int64 min_rows_to_time_copy = 8;
 
     ALWAYS_INLINE void throwIfNotCreated() const
     {
