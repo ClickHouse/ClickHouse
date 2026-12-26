@@ -1373,7 +1373,7 @@ codecs in the same form, see the example in [Creation](#creation).
 Near-monotonic timestamps barely compress under generic codecs and can otherwise dominate the on-disk size of the samples table. The `bucket`, `min_time` and `max_time` columns the engine
 creates itself get the codec of the timestamps, `CODEC(Delta, T64, Default)`: they dominate the size of the rows with few samples.
 
-`Default` is the default codec of the part: `LZ4` for parts below 100 MiB and `ZSTD(3)` for larger parts.
+`Default` is the default codec of the part: `LZ4` if the part is expected to be smaller than 100 MiB, `ZSTD(3)` otherwise.
 The server setting [compression](/reference/settings/server-settings/settings/other#compression) and the `MergeTree` setting
 `default_compression_codec` of the inner table can change it.
 The engine uses `Default` since ClickHouse version 27.1, for tables of [version](#schema-versioning) )DOCS_MD" + default_codec_of_samples_version + R"DOCS_MD( and later.

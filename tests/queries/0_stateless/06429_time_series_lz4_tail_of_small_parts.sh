@@ -42,7 +42,7 @@ function insert_and_show_codecs() # table
     done
 }
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec"
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"
 
 echo '-- The latest version'
 $CLICKHOUSE_CLIENT -q "
@@ -84,4 +84,12 @@ $CLICKHOUSE_CLIENT -q "
         RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'ZSTD(1)'"
 insert_and_show_codecs ts_default_codec
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec"
+echo '-- The default codec of the inner tables is type-specific'
+$CLICKHOUSE_CLIENT -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE TABLE ts_type_specific_default_codec ENGINE = TimeSeries SETTINGS $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'FirstApplicable(ALP, ZSTD(3))'
+        RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'FirstApplicable(ALP, ZSTD(3))'"
+insert_and_show_codecs ts_type_specific_default_codec
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"
