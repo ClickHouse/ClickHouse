@@ -15,26 +15,25 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 
 ## Authentication {#authentication}
 
-The **Authentication** drop-down in the connection dialog offers:
+The ClickHouse connector uses **Username and Password** by default. **Sign in with SSO** requires connector `0.5.0` or later and Tableau Desktop or Tableau Server `2024.1` or later. If you installed the connector from [Tableau Exchange](https://exchange.tableau.com/products/1064), check the installed version before setting up SSO.
 
-- **Username and Password** (default).
-- **Sign in with SSO** (from connector version 0.5.0, on Tableau Desktop and Tableau Server). Users sign in to ClickHouse Cloud through your organisation's identity provider, such as Okta or Microsoft Entra ID, and don't enter a password. Tableau gets the access token and renews it when it expires, and the connector sends it to ClickHouse Cloud. Each user connects as themselves.
+After [setup](#setting-up-sign-in-with-sso), select **Authentication → Sign in with SSO** and sign in through your organization's identity provider, such as Okta or Microsoft Entra ID. Tableau obtains and refreshes the access token, and the connector sends it to ClickHouse Cloud.
+
+<Note>
+When you [publish a live data source to Tableau Server](https://tableau.github.io/connector-plugin-sdk/docs/oauth#desktop-publish-flow), choose **Prompt** to have each viewer sign in with their own credentials. If the publisher embeds their OAuth credential, ClickHouse runs every viewer's queries with the publisher's identity and permissions.
+</Note>
+
+[Tableau Cloud](/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse) requires a username and password because it doesn't accept the connector's custom OAuth configuration.
 
 ### Setting up Sign in with SSO {#setting-up-sign-in-with-sso}
 
-An administrator sets this up once. Users then only choose **Sign in with SSO** and log in.
+An administrator sets up SSO once for each deployment. See the [connector README](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc#sign-in-with-sso) for the redirect URLs and required scopes.
 
-1. In your identity provider, register an OIDC app for Tableau. Its access tokens must be JWTs.
-2. In ClickHouse Cloud, add a JWT provider for the identity provider, see [JWT authentication setup](/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). Grant permissions through roles listed in the token's roles claim.
-3. Fill in the connector's [OAuth config template](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc/blob/main/oauth/oauth-config-template.xml) and register it:
-    - **Tableau Server:** upload it in **Settings → OAuth Clients Registry**.
-    - **Tableau Desktop:** place it in `My Tableau Repository/OAuthConfigs` on each user's machine. The file contains no secret, so it can be distributed with your usual software-deployment tools.
-
-The full steps are in the [connector README](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc#sign-in-with-sso).
-
-<Note>
-Sign in with SSO isn't available on Tableau Cloud yet, because Tableau Cloud doesn't accept custom OAuth configs. Signing in with a ClickHouse Cloud account is planned for a later release.
-</Note>
+1. Register an OpenID Connect (OIDC) app with your identity provider. Use a web app for Tableau Server and a public app with PKCE and no client secret for Tableau Desktop. Enable the authorization code and refresh token grants. The provider must issue JWT access tokens.
+2. In ClickHouse Cloud, [configure a JWT provider](/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup) for your service. Include the names of existing ClickHouse roles in the token's roles claim to grant access to tables.
+3. Fill in the connector's [OAuth configuration template](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc/blob/main/oauth/oauth-config-template.xml).
+    - On **Tableau Server**, upload the file under **Settings → OAuth Clients Registry** and enter the web app's client ID, client secret, and redirect URL.
+    - For **Tableau Desktop**, distribute the file to `My Tableau Repository/OAuthConfigs` on each user's machine and restart Tableau Desktop.
 
 ## Initial SQL tab {#initial-sql-tab}
 
