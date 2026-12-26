@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -2294,7 +2295,8 @@ ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t r
     const bool carrier_unusable = hasDateOrTimeOutOfRange(*column, *type) || anyInTypeTree(*type, [](const IDataType & nested)
     {
         WhichDataType which(nested);
-        return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit();
+        return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit()
+            || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested.getCustomName());
     });
 
     if (!carrier_unusable)

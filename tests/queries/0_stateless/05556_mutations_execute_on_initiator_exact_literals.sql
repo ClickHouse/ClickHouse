@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS t_exact_literals_join;
 DROP TABLE IF EXISTS t_exact_literals_join_dst;
 DROP TABLE IF EXISTS t_exact_literals_d512;
 DROP TABLE IF EXISTS t_exact_literals_range;
+DROP TABLE IF EXISTS t_exact_literals_saf;
 
 CREATE TABLE t_exact_literals (k UInt8, d DateTime64(3, 'UTC'), n Nullable(DateTime64(9, 'UTC')), t Time64(1), x Decimal(9, 2), y Decimal(76, 0), v UInt64 DEFAULT 0)
     ENGINE = MergeTree ORDER BY k;
@@ -92,6 +93,16 @@ SELECT countIf(command LIKE '%SELECT%') FROM system.mutations WHERE database = c
 -- an array of dates within the range is one literal
 SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_range' AND command LIKE '%UPDATE e =%';
 
+-- timeSeriesGroupArray takes no Decimal timestamp, so its type cannot carry one
+SET allow_experimental_time_series_aggregate_functions = 1;
+CREATE TABLE t_exact_literals_saf (k UInt8, x SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(DateTime64(3, 'UTC'), Float64))))
+    ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_exact_literals_saf VALUES (1, []), (2, [('1950-01-01 00:00:00', 1.5), ('2024-01-01 00:00:00', 2.5)]);
+ALTER TABLE t_exact_literals_saf UPDATE x = (SELECT x FROM t_exact_literals_saf WHERE k = 2) WHERE k = 1;
+SELECT k, x FROM t_exact_literals_saf ORDER BY k;
+SELECT countIf(command LIKE '%SELECT%') FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_saf';
+
+DROP TABLE t_exact_literals_saf;
 DROP TABLE t_exact_literals_range;
 DROP TABLE t_exact_literals_d512;
 DROP TABLE t_exact_literals_join_dst;
