@@ -73,7 +73,13 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
             if (array_join_dags.empty())
             {
                 if (auto rows_to_read = limit_step->getLimitWithOffset())
+                {
                     source_step_with_filter->setLimit(*rows_to_read);
+
+                    if (!limit_step->alwaysReadTillEnd())
+                        if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
+                            read_from_merge_tree->setLimitCanStopReading();
+                }
 
                 /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
                 /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
