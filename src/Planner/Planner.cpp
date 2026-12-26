@@ -1176,7 +1176,7 @@ void Planner::buildPlanForQueryNode()
     /// Custom-key parallel replicas send the whole query to every replica, which cannot read `input()`.
     if (query_context->canUseParallelReplicasCustomKey() && readsInputTableFunction(query_tree))
     {
-        /// Everything that turns a subquery's custom key off looks at this context, so do it before the context changes.
+        /// Must precede the context change: later calls check the same context.
         disableCustomKeyParallelReplicas(query_tree, query_context);
 
         auto & mutable_context = planner_context->getMutableQueryContext();
