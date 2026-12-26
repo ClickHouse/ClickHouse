@@ -253,6 +253,9 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54
 /// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 
+/// Append `query`, `code_name` and `query_id` to `Exception` packets after the handshake.
+static constexpr auto DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO = 54513;
+
 /// Version of ClickHouse TCP protocol.
 ///
 /// Should be incremented manually on protocol changes.
@@ -260,6 +263,6 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54513;
 
 }

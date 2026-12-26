@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <exception>
+#include <memory>
 #include <vector>
 
 #include <fmt/format.h>
@@ -28,6 +29,27 @@ namespace DB
 {
 
 class AtomicLogger;
+
+/// Query metadata carried by native protocol exceptions after revision negotiation.
+struct ExceptionQueryInfo
+{
+    String query;
+    String code_name;
+    String query_id;
+    /// The class name of the exception (e.g. `DB::NetException`), used only for the JSON exception format over HTTP.
+    /// The native protocol carries it in the `Exception` packet itself.
+    String name = "DB::Exception";
+};
+
+/// Format an exception as a JSON object. If `max_size` is not zero and the object would be larger, the longest of
+/// `query`, `formatted_message` and `query_id` are shortened (with a `... (truncated)` suffix) until it fits. The result
+/// can still exceed `max_size` only if the other fields (code, names) alone do not fit.
+String formatExceptionJSON(
+    int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size = 0);
+
+/// The class name of the current exception, as the native protocol reports it: `name` of a `DB::Exception`
+/// (or of a derived class), and `DB::Exception` for any other exception (it is converted to `DB::Exception`).
+const char * getCurrentExceptionName();
 
 /// This flag can be set for testing purposes - to check that no exceptions are thrown.
 extern bool terminate_on_any_exception;
@@ -59,6 +81,7 @@ public:
         message_format_string = o.message_format_string;
         message_format_string_args = o.message_format_string_args;
         capture_thread_frame_pointers = o.capture_thread_frame_pointers;
+        query_info = o.query_info;
     }
 
     Exception(Exception && o) noexcept
@@ -69,6 +92,7 @@ public:
         message_format_string = o.message_format_string;
         message_format_string_args = std::move(o.message_format_string_args);
         capture_thread_frame_pointers = std::move(o.capture_thread_frame_pointers);
+        query_info = std::move(o.query_info);
         Poco::Exception::operator=(std::move(o));
     }
 
@@ -82,6 +106,7 @@ public:
             message_format_string = o.message_format_string;
             message_format_string_args = o.message_format_string_args;
             capture_thread_frame_pointers = o.capture_thread_frame_pointers;
+            query_info = o.query_info;
             Poco::Exception::operator=(o);
         }
         return *this;
@@ -98,6 +123,7 @@ public:
             message_format_string = o.message_format_string;
             message_format_string_args = std::move(o.message_format_string_args);
             capture_thread_frame_pointers = std::move(o.capture_thread_frame_pointers);
+            query_info = std::move(o.query_info);
             Poco::Exception::operator=(std::move(o));
         }
         return *this;
@@ -243,6 +269,16 @@ public:
 
     void addMessage(const MessageMasked & msg_masked);
 
+    void setQueryInfo(std::shared_ptr<const ExceptionQueryInfo> info)
+    {
+        query_info = std::move(info);
+    }
+
+    const ExceptionQueryInfo * getQueryInfo() const
+    {
+        return query_info.get();
+    }
+
     /// Used to distinguish local exceptions from the one that was received from remote node.
     void setRemoteException(bool remote_ = true) { remote = remote_; }
     bool isRemoteException() const { return remote; }
@@ -274,6 +310,7 @@ private:
     static size_t handleErrorCode(
         const std::string & msg, std::string_view format_string, int code, bool remote, const Trace & trace);
 
+    std::shared_ptr<const ExceptionQueryInfo> query_info;
     bool remote = false;
     std::atomic<bool> logged = false;
 
