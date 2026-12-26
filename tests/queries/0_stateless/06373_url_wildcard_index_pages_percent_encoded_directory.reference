@@ -1,0 +1,6 @@
+-- a glob in a percent-encoded directory
+part1.tsv	1
+part1.tsv	1
+-- a recursive glob through a percent-encoded directory
+part1.tsv	1
+part2.tsv	2
