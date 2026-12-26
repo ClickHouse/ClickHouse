@@ -50,13 +50,17 @@ check() {
     # `read_rows` counts the rows of the subquery now: the query has its snapshot, but has not read the table yet.
     for _ in {1..600}
     do
-        [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.processes WHERE query_id = '${query_id}' AND read_rows > 0")" = 1 ] && break
+        [ "$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT count() FROM system.processes WHERE query_id = '${query_id}' AND read_rows > 0")" = 1 ] && break
         kill -0 "${reader}" 2>/dev/null || break
         sleep 0.1
     done
 
-    ${CLICKHOUSE_CLIENT} -q "ALTER TABLE \`${database}\`.${table} ${alter}"
+    # `alter_sync = 0`: returns when the metadata is changed, without waiting for the mutation.
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "ALTER TABLE \`${database}\`.${table} ${alter} SETTINGS alter_sync = 0"
+    local still_running
+    still_running=$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT count() FROM system.processes WHERE query_id = '${query_id}'")
     wait "${reader}"
+    printf '%s\taltered during the query\t%s\n' "${table}" "${still_running}" >> "${OUT}.${table}"
 }
 
 # `toStringCutToZero` gives the same result for either type.

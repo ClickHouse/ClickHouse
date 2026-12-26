@@ -320,10 +320,12 @@ private:
         return std::make_shared<StorageSnapshot>(storage, storage_snapshot->metadata, storage_snapshot->data);
     }
 
-    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes, no current state of a data lake.
+    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes. The metadata of a data lake table without
+    /// a table state is as old: another query has loaded the table, but has not refreshed it yet.
     StorageMetadataPtr resolveMetadata(IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
     {
-        if (base_metadata != metadata_before_load)
+        const bool is_never_refreshed = storage.isDataLake() && !base_metadata->datalake_table_state;
+        if (base_metadata != metadata_before_load && !is_never_refreshed)
             return base_metadata;
         storage.updateExternalDynamicMetadataIfExists(query_context);
         const auto loaded_metadata = storage.getInMemoryMetadataPtr(query_context, false);
