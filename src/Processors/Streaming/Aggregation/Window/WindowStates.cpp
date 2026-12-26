@@ -1,7 +1,5 @@
 #include <Processors/Streaming/Aggregation/Window/WindowStates.h>
 
-#include <Common/Exception.h>
-
 #include <algorithm>
 #include <ranges>
 #include <tuple>
@@ -47,9 +45,14 @@ Chunks mergePanesBefore(const StreamingAggregationParams & params, const ClosedP
 {
     StatesTable window_table(params, std::make_shared<KeysCounter>(params.max_rows_to_group_by));
 
-    for (auto pane = closed_panes.begin(); pane != closed_panes.lower_bound(window_end); ++pane)
-        for (const auto & chunk : pane->second)
+    for (const auto & [pane, chunks] : closed_panes)
+    {
+        if (pane >= window_end)
+            break;
+
+        for (const auto & chunk : chunks)
             window_table.addStates(chunk.getColumns(), chunk.getNumRows());
+    }
 
     return window_table.convertToChunks();
 }

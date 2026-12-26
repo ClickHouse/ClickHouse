@@ -390,14 +390,15 @@ The windows are four seconds long and start every two seconds, so each row is co
 
 ## Limitations {#limitations}
 
-A streaming query does not support:
+The following restrictions apply to unbounded streams:
 
-- `JOIN` and `ARRAY JOIN`;
-- `ORDER BY` and window functions;
-- `WITH TOTALS`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
-- an aggregation without a window.
+- `JOIN` and `ARRAY JOIN` are not supported.
+- `ORDER BY` and window functions are not supported.
+- `WITH TOTALS`, `ROLLUP`, `CUBE` and `GROUPING SETS` are not supported.
+- Aggregation requires a `TUMBLE` or `HOP` window.
 
-With `STREAM BOUNDED`, `ORDER BY` and an aggregation without a window are supported.
+These restrictions do not apply to `STREAM BOUNDED`.
+However, `TUMBLE` and `HOP` are supported only on unbounded streams.
 )DOCS_MD",
         .syntax = R"(
 SELECT ...
