@@ -113,7 +113,7 @@ data/rle_boolean_encoding.parquet	datatype_boolean Nullable(Bool)	68	62561329910
 data/single_nan.parquet	mycol Nullable(Float64)	1	3058753631431002148
 data/sort_columns.parquet	a Nullable(Int64), b Nullable(String)	6	16433448672583504430
 data/uniform_encryption.parquet.encrypted	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
-data/unknown-logical-type.parquet	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
+data/unknown-logical-type.parquet	column with known type Nullable(String), column with unknown type Nullable(String)	3	7359483173948423523
 shredded_variant/case-001.parquet	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 shredded_variant/case-002.parquet	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 shredded_variant/case-004.parquet	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
