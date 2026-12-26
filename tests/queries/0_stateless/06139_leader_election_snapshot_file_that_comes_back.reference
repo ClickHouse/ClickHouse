@@ -1,0 +1,4 @@
+reader after the first insert: 100	4950
+reader after the second insert: 200	19900
+reader after the write of the server that listed the storage before the second insert: 200	19900
+reader after the third insert: 300	44850

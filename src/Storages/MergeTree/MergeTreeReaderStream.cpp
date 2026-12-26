@@ -45,6 +45,7 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     MergeTreeMarksLoaderPtr marks_loader_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
     clockid_t clock_type_,
+    String cache_key_suffix_,
     std::optional<FileView> file_view_)
     : profile_callback(profile_callback_)
     , clock_type(clock_type_)
@@ -53,6 +54,7 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     , path_prefix(path_prefix_)
     , data_file_extension(data_file_extension_)
     , uncompressed_cache(uncompressed_cache_)
+    , cache_key_suffix(std::move(cache_key_suffix_))
     , settings(settings_)
     , marks_count(marks_count_)
     , file_size(file_size_)
@@ -149,7 +151,7 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
+            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name) + cache_key_suffix,
             [this, estimated_sum_mark_range_bytes, read_settings, data_file_name, view_file_name, set_initial_bounds]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {

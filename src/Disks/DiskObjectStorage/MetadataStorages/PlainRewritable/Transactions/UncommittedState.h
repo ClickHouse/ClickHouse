@@ -15,6 +15,10 @@ public:
 
     void useDirectory(const std::string & path) const;
     void useMissingDirectory(const std::string & path) const;
+    /// The transaction can be committed only if the directory that it has found under `path` is the one with this
+    /// remote path. Unlike `useDirectory`, which takes the remote path from the state that the transaction started
+    /// with, this is for a remote path that the caller has seen before the transaction was started.
+    void expectDirectory(const std::string & path, const std::string & remote_path) const;
 
     void createDirectory(const std::string & path);
     void removeDirectory(const std::string & path);

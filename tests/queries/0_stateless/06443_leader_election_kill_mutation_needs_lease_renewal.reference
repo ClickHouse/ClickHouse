@@ -1,0 +1,10 @@
+-- a mutation that does not run while the merges are stopped
+1
+1
+-- the lease is not renewed after the file of the mutation was removed: the cancellation is not confirmed
+TABLE_IS_READ_ONLY
+0
+0
+-- it is not applied, and the next mutation is
+100	5050
+0

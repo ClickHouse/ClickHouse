@@ -1,0 +1,20 @@
+<clickhouse>
+    <storage_configuration>
+        <policies>
+            <!-- A policy with explicit priorities of the volumes. `test_lease_stays_on_its_disk_when_volume_priorities_change`
+                 rewrites this file to swap them, which changes the order of the disks in the policy. -->
+            <s3_volume_priorities>
+                <volumes>
+                    <main>
+                        <disk>s3</disk>
+                        <volume_priority>1</volume_priority>
+                    </main>
+                    <move>
+                        <disk>s3_move</disk>
+                        <volume_priority>2</volume_priority>
+                    </move>
+                </volumes>
+            </s3_volume_priorities>
+        </policies>
+    </storage_configuration>
+</clickhouse>

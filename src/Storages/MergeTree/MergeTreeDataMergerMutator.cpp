@@ -687,6 +687,9 @@ MergeTreeData::DataPartPtr MergeTreeDataMergerMutator::renameMergedTemporaryPart
             "Cancelling merge, because it was done without starting transaction, "
             "but transactions were enabled for this table");
 
+    /// Under `leader_election` the publish of the merged part is final, also when the part is empty.
+    out_transaction.setPublishesResultOfReplacedParts();
+
     /// Rename new part, add to the set and remove original parts.
     auto replaced_parts = data.renameTempPartAndReplace(new_data_part, out_transaction, /*rename_in_transaction=*/true);
 

@@ -3320,28 +3320,48 @@ This setting is not supported for `ReplicatedMergeTree`.
 Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
 When enabled, the table uses conditional writes on the object storage to elect a single leader among
 multiple server instances sharing the same data. Only the leader can perform writes and merges.
-Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
-Follower instances act as read-only replicas. The leader removes a part replaced by a merge
-from storage after `old_parts_lifetime` has passed, and it does not know which parts the queries on the followers
-still read: a query on a follower that still reads such a part can fail with an exception.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) run on the leader as well.
+Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
+object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
+and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge or
+a partition operation from storage only after `old_parts_lifetime` has passed, every follower has refreshed its set
+of parts past the replacement, and no follower reports a query that still reads the part, so a query on a follower
+can run longer than `old_parts_lifetime`. A follower that has not rewritten its object for
+`leader_election_session_timeout` (it was stopped, or it stalled) is ignored: a query that is still running on
+such a follower can fail with an exception after the leader has removed the parts it reads.
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.
-The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
-The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
-because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
-The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
-because the link counts of blobs shared between directories are not coordinated between nodes.
+The lease is kept on one of these disks, and the choice does not depend on the order of the volumes in the policy:
+it is the disk that already has the lease of the table, or, for a table without a lease, the disk whose path in the
+object storage is the least one. So the nodes of the table must have the same disks in the storage policy, while the
+priorities of its volumes may be changed.
+The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
+for the directory of the table, because the lease does not coordinate them between the nodes.
+With `enable_hard_links` (the default), a hard link between two files of the table is a hard link: a mutation links
+the files that it does not change. The links are stored on the object storage, and only the leader changes them.
+A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
+the file on the object storage, because the other file is not written under the lease of the table.
+With `metadata_snapshot_enabled` (the default), a node replaces the snapshot of the disk only with a state that is
+known to be not older than the snapshot. While one node makes all the changes on the disk, it keeps the snapshot up
+to date. When several nodes change the disk at the same time (they lead different tables), the snapshot is marked as
+not up to date most of the time, and the read-only disks list the object storage, as without the snapshot.
+A node with `metadata_snapshot_enabled = false` only marks the snapshot as not up to date after its changes.
 Tables on disks with any other metadata layout, including the default per-replica
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
 This setting is not supported for `ReplicatedMergeTree`: such a table is rejected at create and attach whenever its
 effective value of the setting is on, including when it is only inherited from a server-wide default.
-The setting has to be stated in the `SETTINGS` clause of the table: a table of the `MergeTree` family whose definition
-does not state it is rejected at create and attach when the server-wide `merge_tree` section enables it, because the
-ownership of the data of a table must not change with the configuration of the server. So do not enable the setting
-in the server-wide `merge_tree` section: the tables of the server, the tables of the `system` database included,
-would fail to attach on the next restart.
+The server-wide `merge_tree` section gives the default only for a new table, and the enabled value is then written to
+the definition of the table, so a later change of the configuration does not change who owns the data of the table.
+A table that already exists does not take the setting from the server-wide default: if its definition does not state
+the setting while the default enables it, the table is not attached until `leader_election = 1` or
+`leader_election = 0` is added to its definition. A definition in the deprecated syntax of the engine
+(`MergeTree(date, key, 8192)`) has no `SETTINGS` clause to state the setting, so it is refused whenever the default
+enables it, a new definition and an existing one alike. So do not enable the setting in the server-wide `merge_tree` section
+on a server that already has tables of the `MergeTree` family, the tables of the `system` database included: they
+would fail to attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to
+`0` in the `replicated_merge_tree` section for the `ReplicatedMergeTree` tables).
 )", EXPERIMENTAL, \
         {"27.1", false, false, "New setting to enable leader election for non-replicated MergeTree tables on shared object storage"}) \
     DECLARE(Seconds, leader_election_heartbeat_interval, 10, R"(
@@ -3502,19 +3522,31 @@ void MergeTreeSettingsImpl::loadFromQuery(
 #undef ADD_IF_ABSENT
 
     /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
-    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`, and the cleanup of a
-    /// dropped table whose storage cannot be loaded learns the setting from the stored definition
-    /// (`DatabaseCatalog::enqueueDroppedTableCleanup`). So the definition of the table is the only place that
-    /// enables it: a table does not take the enabled value from the server's `merge_tree` section.
+    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`. So the definition of
+    /// the table is the only place that says it, and the server's `merge_tree` section is only the default for
+    /// a new definition: when a new definition inherits the setting enabled, it is recorded in the definition,
+    /// and later changes of the server default do not change the ownership mode of the existing table.
+    /// Only the enabled value is recorded, so the definitions of all other tables stay as they were.
+    ///
+    /// A stored definition (a restart, `UNDROP TABLE`, `ATTACH TABLE` in the short form) is not written again,
+    /// so there is nowhere to record the inherited value. A table that took it from the server default would
+    /// use leader election only until the default is removed, and after the next restart it would write to
+    /// the data that another node leads. So such a definition is refused until it states the setting, in the
+    /// same way for a table that could use leader election and for a table that could not.
     if ((*this)[MergeTreeSetting::leader_election]
         && std::find_if(changes.begin(), changes.end(), [](const SettingChange & c) { return c.name == "leader_election"; })
             == changes.end())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The definition of the table does not state the `leader_election` setting, while the server-wide "
-            "default (the `merge_tree` section of the configuration) enables it. A table does not take "
-            "this setting from the server-wide default, because the ownership of its data must not change with "
-            "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
-            "of the table definition, or remove the setting from the server-wide default");
+    {
+        if (is_loading_from_existing_metadata || stored_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The stored definition of the table does not state the `leader_election` setting, while the server-wide "
+                "default (the `merge_tree` section of the configuration) enables it. An existing table does not take "
+                "this setting from the server-wide default, because the ownership of its data must not change with "
+                "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
+                "of the table definition, or remove the setting from the server-wide default");
+
+        changes.push_back(SettingChange{"leader_election", Field(true)});
+    }
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const

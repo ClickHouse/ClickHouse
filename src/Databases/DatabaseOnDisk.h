@@ -31,6 +31,34 @@ std::pair<String, StoragePtr> createTableFromAST(
   */
 String getObjectDefinitionFromCreateQuery(const ASTPtr & query);
 
+/** Storage-free answer to "could `IStorage::checkTableCanBeRenamedByDatabaseRename` reject this
+  * table?", resolved from its `CREATE` query and the server-wide `merge_tree` defaults.
+  *
+  * `RENAME DATABASE` asks every table whether it forbids the rename. That hook is overridden only
+  * by `StorageMergeTree`, and there it throws only under `leader_election`, so answering it needs
+  * nothing from the storage object: only the engine name, which says whether the hook is that
+  * override at all, and the effective value of that one `MergeTree` setting. That makes the
+  * question answerable for a table with no storage object — a lazily loaded one, which must not be
+  * materialized just to be asked, and a detached one, whose metadata `RENAME DATABASE` renames too.
+  */
+struct DatabaseRenameGuardHint
+{
+    /// Whether the engine is one that `StorageMergeTree` backs: the `MergeTree` family minus the
+    /// `Replicated` (`StorageReplicatedMergeTree`) and `Shared` (Cloud) variants — the same test
+    /// `DatabaseReplicated` uses to recognize them. For every other engine the hook is `IStorage`'s
+    /// no-op, so the value of `leader_election` says nothing there.
+    bool engine_may_reject = true;
+
+    /// `leader_election` as spelled in the query's own `SETTINGS`, when it is spelled there.
+    std::optional<bool> leader_election_in_query;
+
+    static DatabaseRenameGuardHint fromCreateQuery(const ASTCreateQuery & query);
+
+    /// Reads the server-wide `merge_tree` default at call time, the same way the storage itself
+    /// would read it, so the answer follows a default changed since the hint was built.
+    [[nodiscard]] bool mayNeedGuard(const ContextPtr & context) const;
+};
+
 
 /* Class to provide basic operations with tables when metadata is stored on disk in .sql files.
  */
@@ -132,9 +160,6 @@ protected:
     void markTableDetachedPermanently(ContextPtr query_context, const String & table_name);
 
     virtual void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach);
-
-    /// Whether the database keeps a stand-in for a table instead of loading it at startup (the `lazy_load_tables` setting).
-    [[nodiscard]] virtual bool loadsTablesLazily() const { return false; }
     virtual void setDetachedTableNotInUseForce(const UUID & /*uuid*/) {}
 
     void createDirectories();

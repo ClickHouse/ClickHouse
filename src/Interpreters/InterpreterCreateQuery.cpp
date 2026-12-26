@@ -5466,15 +5466,9 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
             backQuoteIfNeed(create.getTable()));
 
-    /// The other direction: the converted table would take `leader_election` from the server's `merge_tree`
-    /// defaults, which a table is not allowed to do (see `MergeTreeSettingsImpl::loadFromQuery`), so the
-    /// rewritten definition could not be attached.
-    if (!to_replicated && DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext()))
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot attach table {} as not replicated: it would have `leader_election = 1` from the server's `merge_tree` "
-            "defaults, which a table has to state in its own definition.",
-            backQuoteIfNeed(create.getTable()));
+    /// The other direction: keep the source's effective `leader_election = 0`, see the comment of the function.
+    if (!to_replicated)
+        DatabaseOrdinary::keepLeaderElectionDisabledAsNotReplicated(create, getContext());
 
     const bool ordinary_database = database->getEngineName() == "Ordinary";
     const bool temporary_uuid = to_replicated && ordinary_database;

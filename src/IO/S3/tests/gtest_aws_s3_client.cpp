@@ -10,12 +10,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -83,6 +85,7 @@ namespace DB::S3RequestSetting
     extern const S3RequestSettingsUInt64 max_unexpected_write_error_retries;
     extern const S3RequestSettingsString delete_checksum_algorithm;
     extern const S3RequestSettingsUInt64 max_single_operation_copy_size;
+    extern const S3RequestSettingsUInt64 max_single_part_upload_size;
 }
 
 /*
@@ -942,6 +945,221 @@ TEST(IOTestAwsS3Client, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
     EXPECT_EQ(server.getCopyRequestCount(), 1u);
     EXPECT_EQ(server.getRequests(), (std::vector<RequestKind>{RequestKind::CopyObject}));
     EXPECT_GE(watch.elapsedMilliseconds(), static_cast<UInt64>(server_side_copy_delay.count()));
+}
+
+namespace
+{
+
+/// An endpoint where no `PutObject` succeeds in the eyes of the client: it answers with an error, or, if
+/// `answer_delay` is longer than the timeout of the client, it answers after the client has given up, as an object
+/// storage that applies a request late. Counts the requests.
+class UnsuccessfulPutStubServer
+{
+public:
+    UnsuccessfulPutStubServer(Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
+        : state(std::make_shared<State>())
+        , server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , factory(std::make_shared<Factory>(state, status_, answer_delay_))
+        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
+    {
+        server->start();
+    }
+
+    ~UnsuccessfulPutStubServer() { server->stop(); }
+
+    [[nodiscard]] String getUrl() const { return "http://" + server_socket->address().toString(); }
+
+    [[nodiscard]] size_t getRequestCount() const
+    {
+        std::lock_guard lock(state->mutex);
+        return state->received;
+    }
+
+    /// The number of the requests once the server has answered every request that it has received, at least one.
+    /// A request that the client has given up on is among them.
+    [[nodiscard]] size_t getRequestCountAfterAllAreAnswered() const
+    {
+        std::unique_lock lock(state->mutex);
+        state->all_answered.wait_for(
+            lock, std::chrono::seconds(60), [&] { return state->received > 0 && state->answered == state->received; });
+        return state->received;
+    }
+
+private:
+    /// Shared with the handlers: a handler may outlive the server.
+    struct State
+    {
+        std::mutex mutex;
+        std::condition_variable all_answered;
+        size_t received = 0;
+        size_t answered = 0;
+    };
+
+    class Handler : public DB::HTTPRequestHandler
+    {
+    public:
+        Handler(std::shared_ptr<State> state_, Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
+            : state(std::move(state_)), status(status_), answer_delay(answer_delay_)
+        {
+            std::lock_guard lock(state->mutex);
+            ++state->received;
+        }
+
+        void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+        {
+            SCOPE_EXIT({
+                std::lock_guard lock(state->mutex);
+                ++state->answered;
+                state->all_answered.notify_all();
+            });
+
+            std::this_thread::sleep_for(answer_delay);
+
+            response.setStatus(status);
+            if (status == Poco::Net::HTTPResponse::HTTP_OK)
+            {
+                response.set("ETag", "\"etag-of-a-late-write\"");
+                DB::sendResponse(response);
+                return;
+            }
+
+            response.setContentType("application/xml");
+            DB::sendResponse(response, R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                "<Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>");
+        }
+
+    private:
+        const std::shared_ptr<State> state;
+        const Poco::Net::HTTPResponse::HTTPStatus status;
+        const std::chrono::milliseconds answer_delay;
+    };
+
+    class Factory : public DB::HTTPRequestHandlerFactory
+    {
+    public:
+        Factory(std::shared_ptr<State> state_, Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
+            : state(std::move(state_)), status(status_), answer_delay(answer_delay_)
+        {
+        }
+
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+        {
+            return std::make_unique<Handler>(state, status, answer_delay);
+        }
+
+    private:
+        const std::shared_ptr<State> state;
+        const Poco::Net::HTTPResponse::HTTPStatus status;
+        const std::chrono::milliseconds answer_delay;
+    };
+
+    const std::shared_ptr<State> state;
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::shared_ptr<Factory> factory;
+    std::unique_ptr<DB::TestHTTPServer> server;
+};
+
+/// Makes a conditional write through `WriteBufferFromS3` with a client that has retries. Returns whether it failed.
+bool conditionalWriteFails(
+    const UnsuccessfulPutStubServer & server, bool single_request, bool slow_all_threads_after_retryable_error,
+    std::optional<Int64> request_timeout_ms, const DB::S3::S3RequestSettings & request_settings = {})
+{
+    DB::S3::URI uri(server.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [&](DB::S3::PocoHTTPClientConfiguration & configuration)
+    {
+        configuration.retry_strategy.max_retries = 2;
+        configuration.retry_strategy.initial_delay_ms = 1;
+        configuration.retry_strategy.max_delay_ms = 1;
+        configuration.s3_slow_all_threads_after_retryable_error = slow_all_threads_after_retryable_error;
+        if (request_timeout_ms)
+        {
+            configuration.s3_use_adaptive_timeouts = false;
+            configuration.requestTimeoutMs = *request_timeout_ms;
+        }
+    });
+
+    DB::WriteSettings write_settings;
+    write_settings.object_storage_write_if_match = "\"etag-of-a-file-that-can-come-back\"";
+    write_settings.object_storage_write_single_request = single_request;
+
+    DB::WriteBufferFromS3 write_buffer(
+        client, uri.bucket, uri.key, DB::DBMS_DEFAULT_BUFFER_SIZE, request_settings, /*blob_log_=*/ {}, /*object_metadata_=*/ {},
+        /*schedule_=*/ {}, write_settings);
+
+    try
+    {
+        write_buffer.write('x');
+        write_buffer.finalize();
+        return false;
+    }
+    catch (const DB::Exception &)
+    {
+        write_buffer.cancel();
+        return true;
+    }
+}
+
+}
+
+/// See `WriteSettings::object_storage_write_single_request`: a request that the storage has answered with an error
+/// that is otherwise retried is not sent again, whichever of the retries is in charge (the ones of the SDK, or the ones
+/// of `S3::Client` when the retries are coordinated across the threads).
+TEST(IOTestAwsS3Client, SingleRequestWriteIsNotSentAgainAfterAnError)
+{
+    for (bool slow_all_threads_after_retryable_error : {false, true})
+    {
+        SCOPED_TRACE(slow_all_threads_after_retryable_error);
+
+        {
+            UnsuccessfulPutStubServer server(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, std::chrono::milliseconds(0));
+            EXPECT_TRUE(conditionalWriteFails(server, /*single_request=*/ false, slow_all_threads_after_retryable_error, {}));
+            EXPECT_GT(server.getRequestCountAfterAllAreAnswered(), 1u);
+        }
+
+        {
+            UnsuccessfulPutStubServer server(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, std::chrono::milliseconds(0));
+            EXPECT_TRUE(conditionalWriteFails(server, /*single_request=*/ true, slow_all_threads_after_retryable_error, {}));
+            EXPECT_EQ(server.getRequestCountAfterAllAreAnswered(), 1u);
+        }
+    }
+}
+
+/// The case that the setting is for: the client gives up on a request that the storage applies later. Another copy
+/// of the request must not be on its way then.
+TEST(IOTestAwsS3Client, SingleRequestWriteIsNotSentAgainAfterATimeout)
+{
+    constexpr auto answer_delay = std::chrono::milliseconds(700);
+    constexpr Int64 request_timeout_ms = 200;
+
+    for (bool slow_all_threads_after_retryable_error : {false, true})
+    {
+        SCOPED_TRACE(slow_all_threads_after_retryable_error);
+
+        {
+            UnsuccessfulPutStubServer server(Poco::Net::HTTPResponse::HTTP_OK, answer_delay);
+            EXPECT_TRUE(conditionalWriteFails(server, /*single_request=*/ false, slow_all_threads_after_retryable_error, request_timeout_ms));
+            EXPECT_GT(server.getRequestCountAfterAllAreAnswered(), 1u);
+        }
+
+        {
+            UnsuccessfulPutStubServer server(Poco::Net::HTTPResponse::HTTP_OK, answer_delay);
+            EXPECT_TRUE(conditionalWriteFails(server, /*single_request=*/ true, slow_all_threads_after_retryable_error, request_timeout_ms));
+            EXPECT_EQ(server.getRequestCountAfterAllAreAnswered(), 1u);
+        }
+    }
+}
+
+/// A multipart upload is several requests, and only a repeated request completes it after a failure.
+TEST(IOTestAwsS3Client, SingleRequestWriteIsNotMadeAsMultipartUpload)
+{
+    UnsuccessfulPutStubServer server(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, std::chrono::milliseconds(0));
+
+    DB::S3::S3RequestSettings request_settings;
+    request_settings[DB::S3RequestSetting::max_single_part_upload_size] = 0;
+
+    EXPECT_TRUE(conditionalWriteFails(
+        server, /*single_request=*/ true, /*slow_all_threads_after_retryable_error=*/ false, {}, request_settings));
+    EXPECT_EQ(server.getRequestCount(), 0u);
 }
 
 TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)

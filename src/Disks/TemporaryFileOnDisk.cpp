@@ -58,7 +58,7 @@ TemporaryFileOnDisk::~TemporaryFileOnDisk()
     auto component_guard = Coordination::setCurrentComponent("TemporaryFileOnDisk::~TemporaryFileOnDisk");
     try
     {
-        if (!disk || relative_path.empty())
+        if (!disk || relative_path.empty() || keep_in_destructor)
             return;
 
         if (!disk->existsFileOrDirectory(relative_path))

@@ -1,0 +1,9 @@
+-- the lease is not renewed after the file of the mutation was published: the mutation is not accepted
+TABLE_IS_READ_ONLY
+0
+0
+100	4950
+-- the next mutation is accepted and applied
+1
+1
+100	5050
