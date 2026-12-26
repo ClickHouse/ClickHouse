@@ -2500,7 +2500,8 @@ std::vector<QueryPipeline> MergeTask::ExecuteAndFinalizeHorizontalPart::createPi
             /*filtered_rows_count=*/ nullptr,
             /*apply_deleted_mask=*/ false,
             ctx->read_with_direct_io,
-            /*allow_remote_fs_prefetch=*/ false));
+            /*allow_remote_fs_prefetch=*/ false,
+            /*one_granule_per_block=*/ false));
         part_starting_offset += part->rows_count;
     }
     return pipelines;
@@ -2690,6 +2691,7 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
             /*filter=*/ std::nullopt,
             ctx->read_with_direct_io,
             allow_remote_fs_prefetch,
+            /*one_granule_per_block=*/ false,
             global_ctx->context,
             getLogger("VerticalMergeStage"));
 
@@ -4189,6 +4191,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             /*filter=*/ std::nullopt,
             ctx->read_with_direct_io,
             allow_remote_fs_prefetch,
+            /// With `blocks_are_granules_size` every merged block becomes a granule, and it is as large as the source blocks on average.
+            /*one_granule_per_block=*/ ctx->blocks_are_granules_size,
             global_ctx->context,
             ctx->log);
 

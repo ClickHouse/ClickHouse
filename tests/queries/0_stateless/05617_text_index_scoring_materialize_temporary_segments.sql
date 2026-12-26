@@ -17,6 +17,7 @@ SETTINGS
     min_bytes_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0,
     index_granularity = 1000,
+    merge_max_block_size = 1000,
     index_granularity_bytes = '10Mi',
     text_index_max_processed_tokens_before_flush = 1,
     allow_experimental_text_index_scoring = 1;
@@ -28,7 +29,7 @@ OPTIMIZE TABLE tab_scoring_segments FINAL;
 ALTER TABLE tab_scoring_segments ADD INDEX idx_bitpacking(body_bitpacking) TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'bitpacking', scoring = 'bm25');
 ALTER TABLE tab_scoring_segments ADD INDEX idx_pfor(body_pfor) TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'pfor', scoring = 'bm25');
 
--- The mutation of a wide part reads a granule per block, and every block exceeds the limit of processed tokens: a segment per granule and index.
+-- Read one granule per block so each index flushes a separate segment for every 1000 rows.
 ALTER TABLE tab_scoring_segments MATERIALIZE INDEX idx_bitpacking, MATERIALIZE INDEX idx_pfor SETTINGS mutations_sync = 2;
 
 SYSTEM FLUSH LOGS part_log;
