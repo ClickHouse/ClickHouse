@@ -80,6 +80,7 @@ public:
     const char * getFamilyName() const override { return "Array"; }
     TypeIndex getDataType() const override { return TypeIndex::Array; }
     MutableColumnPtr cloneResized(size_t size) const override;
+    ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
     size_t size() const override;
     Field operator[](size_t n) const override;
     void get(size_t n, Field & res) const override;

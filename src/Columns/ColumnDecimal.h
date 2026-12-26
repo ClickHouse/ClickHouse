@@ -53,6 +53,9 @@ public:
     void reserve(size_t n) final { data.reserve_exact(n); }
     [[nodiscard]] size_t capacity() const final { return data.capacity(); }
     void shrinkToFit() final { data.shrink_to_fit(); }
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void copyBorrowedMemory() final { data.makeOwned(); }
+    [[nodiscard]] bool refersToBorrowedMemory() const final { return data.isBorrowed(); }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertFrom(const IColumn & src, size_t n) final
@@ -140,6 +143,9 @@ public:
 
     [[nodiscard]] MutableColumnPtr cloneResized(size_t size) const final;
 
+    /// The result refers to the values of this column instead of copying them.
+    [[nodiscard]] ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const final;
+
     Field operator[](size_t n) const final { return DecimalField<ValueType>(data[n], scale); }
     void get(size_t n, Field & res) const final { res = (*this)[n]; }
     void getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const IColumn::Options &options) const final;
@@ -176,10 +182,23 @@ public:
     [[nodiscard]] ColumnPtr compress(bool force_compression) const final;
 
     void insertValue(const T value) { data.push_back(value); }
-    Container & getData() { return data; }
+
+    /// A column that refers to the memory of another column (see `slice`) is not modified in place:
+    /// `IColumn::mutate` copies that memory, and the non-constant methods only assert that it was done.
+    Container & getData()
+    {
+        data.assertOwned();
+        return data;
+    }
+
     ContainerView getData() const { return data; }
     const T & getElement(size_t n) const { return data[n]; }
-    T & getElement(size_t n) { return data[n]; }
+
+    T & getElement(size_t n)
+    {
+        data.assertOwned();
+        return data[n];
+    }
 
     [[nodiscard]] UInt32 getScale() const { return scale; }
 
