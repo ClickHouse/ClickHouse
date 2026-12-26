@@ -712,6 +712,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
         return false;
 
+    /// A lazy proxy takes the columns from the definition, but `ABR` has none: they are those of its source tables.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "ABR")
+        return false;
+
     /// A lazy proxy would hide the dictionary kind from the access checks of `DROP` and `RENAME`.
     if (query.storage && query.storage->engine && query.storage->engine->name == "Dictionary")
         return false;

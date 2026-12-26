@@ -39,6 +39,7 @@ using StorageActionBlockType = size_t;
 /// `../protected/x` writes to `http://host/protected/x`.
 using PartitionedWriteAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
 
+enum class AccessType : uint16_t;
 class ASTCreateQuery;
 class ASTInsertQuery;
 
@@ -139,11 +140,17 @@ public:
     /// read that rewrites the query per underlying table. Wrappers answer for the table they forward to.
     virtual bool readRequiresAnalyzedQuery() const { return isRemote(); }
 
+    /// Returns true if `read` needs the whole query, filters included. The planner collects the filters of the query for
+    /// such a table before reading it. The table cannot be read from a serialized query plan, which only names the table
+    /// and the columns to read, so a remote server is sent the SQL of a query that reads it, even with `serialize_query_plan`.
+    virtual bool readRequiresFullQuery() const { return false; }
+
     /// Returns true if the storage hands back already-processed, mergeable partial state that
     /// must be combined like a remote shard's output, regardless of data locality.
     /// The planner and interpreter use it to decide how to merge aggregated data.
     /// Covers remote storages and `MergeTree` with parallel replicas (hence the context). A storage that
     /// executes the query itself up to the requested processing stage should return true as well.
+    /// Wrappers answer for the table they forward to.
     virtual bool producesMergeableState(const ContextPtr & /*query_context*/) const { return isRemote(); }
 
     /// Returns true for storages that do not store data themselves but read it from other tables,
@@ -318,6 +325,20 @@ public:
     /// settings of the query does not support, or that change which rows `read` returns when they are read.
     /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
+    /// Whether the user of `query_context` has `access_type` on the tables whose metadata this table shows as its own, e.g. the
+    /// columns of the target of an `Alias`. An empty `column_name` stands for the whole table. Checked on top of the access to
+    /// this table where its metadata is shown (`DESCRIBE`, `system.columns`, `system.tables`).
+    virtual bool isExposedMetadataGranted(const ContextPtr & /*query_context*/, AccessType /*access_type*/, const String & /*column_name*/) const
+    {
+        return true;
+    }
+
+    /// The subset of `column_names` for which `isExposedMetadataGranted` holds, or nullopt if it holds for all of them.
+    virtual std::optional<NameSet> filterColumnsWithExposedMetadataGranted(
+        const ContextPtr & /*query_context*/, AccessType /*access_type*/, const Names & /*column_names*/) const
+    {
+        return std::nullopt;
+    }
 
     /// `columns` without the unreadable ones, unless no other column is left.
     NamesAndTypesList removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const;

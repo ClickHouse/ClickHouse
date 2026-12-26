@@ -515,6 +515,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"YTsaurus", "REMOTE TABLE"},
 
     // Regular tables (MergeTree family and others)
+    {"ABR", "TABLE"},
     {"AggregatingMergeTree", "TABLE"},
     {"Alias", "TABLE"},
     {"CoalescingMergeTree", "TABLE"},

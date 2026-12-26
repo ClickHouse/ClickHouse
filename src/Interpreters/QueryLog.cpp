@@ -1,6 +1,8 @@
 #include <Common/Exception.h>
 #include <Interpreters/QueryLog.h>
 
+#include <limits>
+
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -189,6 +191,11 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
 
         {"stateless_worker_cluster", low_cardinality_string, "The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`."},
+
+        {"abr_duration_ms", make_intrusive<DataTypeUInt64>(), "Total wall-clock time in milliseconds spent by the `ABR` table engine choosing the source table and executing the query on it, across all attempts. 0 for queries that do not read from an `ABR` table."},
+        {"abr_exception_codes", make_intrusive<DataTypeMap>(make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeInt32>()), "Per sample interval, the error code that explains why the `ABR` table engine did not serve the query from that source table: `NO_AVAILABLE_DATA` if, when the table was chosen, its data did not reach back to the lower bound of the query on the time column, or the error that made the attempt on it fail (e.g. `TOO_MANY_ROWS`, `TOO_MANY_BYTES` or `TIMEOUT_EXCEEDED`). Empty if no source table was skipped and no attempt failed, or for queries that do not read from an `ABR` table."},
+        {"abr_interval", make_intrusive<DataTypeUInt64>(), "The sample interval (table suffix) of the source table that ultimately served the query through the `ABR` table engine. 0 for queries that do not read from an `ABR` table."},
+        {"abr_min_date", make_intrusive<DataTypeDateTime>(), "The lower bound of the query on the time column, which the `ABR` table engine used to choose the source table. Zero for queries that do not read from an `ABR` table."},
     };
 }
 
@@ -443,6 +450,27 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
     }
 
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(stateless_worker_cluster.data(), stateless_worker_cluster.size());
+
+    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(abr_duration_ms);
+    {
+        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
+        auto & offsets = column_map.getNestedColumn().getOffsets();
+        auto & tuple_column = column_map.getNestedData();
+        auto & key_column = typeid_cast<ColumnUInt64 &>(tuple_column.getColumn(0));
+        auto & value_column = typeid_cast<ColumnInt32 &>(tuple_column.getColumn(1));
+
+        for (const auto & [interval, code] : abr_exception_codes)
+        {
+            key_column.getData().push_back(interval);
+            value_column.getData().push_back(code);
+        }
+
+        offsets.push_back(offsets.back() + abr_exception_codes.size());
+    }
+    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(abr_interval);
+    /// `DateTime` covers timestamps up to 2106; a later bound (only possible with a `DateTime64` time column) saturates.
+    typeid_cast<ColumnDateTime &>(*columns[i++]).getData().push_back(
+        static_cast<UInt32>(std::min<UInt64>(abr_min_date, std::numeric_limits<UInt32>::max())));
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)

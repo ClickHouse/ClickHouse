@@ -205,6 +205,10 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
             return true;
         if (typeid_cast<const StorageView *>(raw))
             return true;
+        /// A storage that needs the whole query executes the filter itself, so there is no `Filter` step above its read either.
+        /// Wrappers such as `Alias` and lazily loaded tables answer for the table they forward to.
+        if (storage_ptr->readRequiresFullQuery())
+            return true;
         return false;
     };
 

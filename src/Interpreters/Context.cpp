@@ -4939,6 +4939,7 @@ void Context::makeQueryContext()
 {
     query_context = shared_from_this();
     distributed_plan_local_object = std::make_shared<DistributedPlanLocalObject>();
+    abr_query_info = std::make_shared<ABRQueryInfo>();
 
     /// Throttling should not be inherited, otherwise if you will set
     /// throttling for default profile you will not able to overwrite it
