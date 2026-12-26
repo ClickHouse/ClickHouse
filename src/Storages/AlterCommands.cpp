@@ -1472,7 +1472,7 @@ void AlterCommand::apply(
             auto readable = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
             skip_aliases = readable && readable->isSubcolumn();
         }
-        if (skip_aliases && !is_secondary_replay)
+        if (skip_aliases)
         {
             RenameColumnData check_data{column_name, rename_to};
             for (const auto & alias : getAliasesUsedOnInsert(metadata.columns))
@@ -1480,12 +1480,22 @@ void AlterCommand::apply(
                 auto expression = metadata.columns.get(alias).default_desc.expression->clone();
                 const auto hash_before = expression->getTreeHash(/*ignore_aliases=*/ false);
                 RenameColumnVisitor(check_data).visit(expression);
-                if (expression->getTreeHash(/*ignore_aliases=*/ false) != hash_before)
-                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                        "Cannot rename column {} to {}: the ALIAS column {} uses this name and an expression evaluated on insert "
-                        "uses the ALIAS column. On read the name means the subcolumn {}, on insert it means the EPHEMERAL column, "
-                        "and the rename cannot keep both",
-                        backQuote(column_name), backQuote(rename_to), backQuote(alias), backQuote(column_name));
+                if (expression->getTreeHash(/*ignore_aliases=*/ false) == hash_before)
+                    continue;
+
+                /// The initiator of a committed query that is run again has accepted the rename, so it is a version without
+                /// this check, which renames the name in all `ALIAS` columns. The replica has to make the same expressions.
+                if (is_secondary_replay)
+                {
+                    skip_aliases = false;
+                    break;
+                }
+
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot rename column {} to {}: the ALIAS column {} uses this name and an expression evaluated on insert "
+                    "uses the ALIAS column. On read the name means the subcolumn {}, on insert it means the EPHEMERAL column, "
+                    "and the rename cannot keep both",
+                    backQuote(column_name), backQuote(rename_to), backQuote(alias), backQuote(column_name));
             }
         }
 
