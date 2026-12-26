@@ -1272,6 +1272,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
     }
 
     auto query_scope = QueryScope::create(task_context);
+    CurrentThread::attachQuerySecrets(task.query_secrets);
     setThreadName(ThreadName::DISTRIBUTED_QUERY_TASK);
 
     /// A query's log row reports the profile counters of its process-list entry's thread group.
@@ -1371,6 +1372,7 @@ protected:
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         /// The tasks take the formats of their data from the task, as on a worker.
         task_description.settings_changes = {SettingChange("distributed_execution_formats_version", distributed_query_plan.formats_version)};
+        task_description.query_secrets = CurrentThread::getQuerySecrets();
 
         /// All tasks run in this process, as on one worker, so they share one set of payloads.
         if (!stage.worker_payload_builders.empty())

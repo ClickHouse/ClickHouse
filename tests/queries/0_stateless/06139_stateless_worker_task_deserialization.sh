@@ -8,12 +8,13 @@
 #
 # The wire format is defined by the symmetric `serializeTaskBatch` in
 # src/Server/StatelessWorker/StatelessWorkerEndpoint.cpp, and the accepted payload version by
-# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (6),
-# DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES (5) and
-# DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS (6) in src/Core/ProtocolDefines.h.
+# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (7),
+# DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES (5),
+# DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS (6) and
+# DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_QUERY_SECRETS (7) in src/Core/ProtocolDefines.h.
 #
 # Every count and every string length below stays under 128, so each one is a single varuint byte
-# (except the blob count spelled out in its case), and a binary string is its length followed by its bytes: "\0000" is therefore the empty string.
+# (except the two counts spelled out in their cases), and a binary string is its length followed by its bytes: "\0000" is therefore the empty string.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -48,9 +49,9 @@ function start_tasks()
     ${CLICKHOUSE_CLIENT} --query "SELECT errorCodeToName(${code:-0})"
 }
 
-# A payload from a coordinator that is newer than this worker: version 7 is past the last version
+# A payload from a coordinator that is newer than this worker: version 8 is past the last version
 # the worker knows how to read, so nothing after the version byte is even parsed.
-start_tasks "unsupported_version" "\0007"
+start_tasks "unsupported_version" "\0010"
 
 # A payload of a version before batches: version 4 carried one task per request.
 start_tasks "version_without_batches" "\0004"
@@ -91,3 +92,12 @@ start_tasks "duplicate_worker_payload_name" "${BATCH}\0002\0001\0160\0000\0001\0
 # One payload named "p" that claims 10000001 blobs (a four-byte varuint), one more than a batch may hold. The
 # worker refuses the count before it reads a blob.
 start_tasks "too_many_worker_payload_blobs" "${BATCH}\0001\0001\0160\0201\0255\0342\0004"
+
+# From version 7, the values that the messages of the query hide follow the settings changes: a count, then the values.
+# Version 7, an empty initial query id, no exchanges, no settings changes, one value "a" and no stages. The batch is
+# read whole, and the worker then answers without an error code because the query is not open on it: the control for
+# the case below.
+start_tasks "query_secrets_accepted" "\0007\0000\0000\0000\0001\0001\0141\0000"
+
+# 100001 values (a three-byte varuint), one more than a batch may hold. The worker refuses the count before it reads a value.
+start_tasks "too_many_query_secrets" "\0007\0000\0000\0000\0241\0215\0006"
