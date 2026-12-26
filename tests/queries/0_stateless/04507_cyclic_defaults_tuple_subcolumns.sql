@@ -126,6 +126,18 @@ INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (a) VALUES ((8));
 SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 
+-- The defaults of the columns with a TTL are also analysed under temporary names (`<column>_tmp_ttl_default`), which a column
+-- may have: that is not a cycle, at `CREATE`, on `ALTER` and when the table is attached.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (c UInt32 DEFAULT c_tmp_ttl_default + 1, c_tmp_ttl_default UInt32, d Date) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN c TTL d + INTERVAL 1 DAY;
+DETACH TABLE table_with_cyclic_defaults_tuple_subcolumns;
+ATTACH TABLE table_with_cyclic_defaults_tuple_subcolumns;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (c_tmp_ttl_default, d) VALUES (6, '2100-01-01');
+SELECT c FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (c UInt32 DEFAULT c_tmp_ttl_default + 1 TTL d + INTERVAL 1 DAY, c_tmp_ttl_default UInt32, d Date) ENGINE = MergeTree ORDER BY tuple();
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
 
 -- With `flatten_nested`, `ADD COLUMN` of a `Nested` column adds its fields, each with the default: `n.x` reads itself.
 SET flatten_nested = 1;
