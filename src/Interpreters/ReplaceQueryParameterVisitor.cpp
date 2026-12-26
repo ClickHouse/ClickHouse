@@ -172,8 +172,12 @@ namespace
 void replaceFileName(IAST & ast, const IAST * old_ptr, const ASTPtr & new_ptr)
 {
     /// `ASTQueryWithOutput` does not list `out_file` in `forEachPointerToChild`, so it is updated here.
-    auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&ast);
-    if (!query_with_output || query_with_output->out_file.get() != old_ptr)
+    ASTPtr * file_name = nullptr;
+    if (auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&ast))
+        file_name = &query_with_output->out_file;
+    else if (auto * insert_query = ast.as<ASTInsertQuery>())
+        file_name = &insert_query->infile;
+    if (!file_name || file_name->get() != old_ptr)
         return;
 
     /// The file name is read as a string literal. A parameter of any type but `String` becomes a cast, not a literal.
@@ -185,7 +189,7 @@ void replaceFileName(IAST & ast, const IAST * old_ptr, const ASTPtr & new_ptr)
             "Query parameter {{{}:{}}} is a file name, so its type must be String", parameter.name, parameter.type);
     }
 
-    query_with_output->out_file = new_ptr;
+    *file_name = new_ptr;
 }
 
 }
