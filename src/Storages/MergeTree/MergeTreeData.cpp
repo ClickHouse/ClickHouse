@@ -17878,7 +17878,8 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return result;
     };
 
-    /// The `DROP COLUMN` also drops the implicit index of each dropped column. A pending mutation that stores such
+    /// The `DROP COLUMN` also drops the implicit index of each dropped column, including the members of a dropped
+    /// `Nested` group (`DROP COLUMN n` drops `n.x` and its index). A pending mutation that stores such
     /// an index column from its default writes a column that is dropped right after, so it does not count as a read.
     /// Otherwise, every implicitly indexed column with a `DEFAULT` would be read by every mutation, and could not be
     /// dropped while any mutation is unfinished.
@@ -17889,7 +17890,10 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         for (const auto & index : old_metadata.getSecondaryIndices())
         {
             const bool is_dropped_implicit_index = index.isImplicitlyCreated() && !new_metadata.getSecondaryIndices().has(index.name)
-                && std::ranges::all_of(index.expression->getRequiredColumns(), [&](const String & column) { return dropped_columns.contains(column); });
+                && std::ranges::all_of(
+                    index.expression->getRequiredColumns(),
+                    [&](const String & column)
+                    { return std::ranges::any_of(dropped_columns, [&](const String & dropped) { return affects(column, dropped); }); });
             if (!is_dropped_implicit_index)
                 kept_indices.push_back(index);
         }
