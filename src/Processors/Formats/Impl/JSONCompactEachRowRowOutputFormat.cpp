@@ -27,7 +27,10 @@ JSONCompactEachRowRowOutputFormat::JSONCompactEachRowRowOutputFormat(WriteBuffer
 
 void JSONCompactEachRowRowOutputFormat::writeField(const IColumn & column, const ISerialization & serialization, size_t row_num)
 {
-    JSONUtils::writeFieldFromColumn(column, serialization, row_num, settings.json.serialize_as_strings, settings, *ostr);
+    if (settings.json.serialize_as_strings)
+        JSONUtils::writeFieldFromColumn(column, serialization, row_num, /*yield_strings=*/ true, settings, *ostr);
+    else
+        serialization.serializeTextJSON(column, row_num, *ostr, settings);
 }
 
 
