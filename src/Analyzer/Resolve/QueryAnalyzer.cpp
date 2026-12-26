@@ -1844,7 +1844,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context)
 {
-    if (!scope.parent_scope)
+    /// An `ALIAS` expression is stored SQL: the names of the query that reads the column are not visible in it.
+    if (!scope.parent_scope || scope.table_expression_data_for_alias_resolution)
         return {};
 
     bool initial_scope_is_query = scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY;
@@ -3990,7 +3991,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 {
                     if (!node) return;
 
-                    std::function<void(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> void
+                    [&](this const auto& self, QueryTreeNodePtr & current) -> void
                     {
                         if (!current) return;
 
@@ -4008,11 +4009,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
                             for (auto & child : current->getChildren())
-                                replace_recursive(child);
+                                self(child);
                         }
-                    };
-
-                    replace_recursive(node);
+                    }(node);
                 };
 
                 if (query_node->getWhere())
@@ -6466,6 +6465,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 scope_it->second = IdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
             IdentifierResolveScope & alias_column_resolve_scope = scope_it->second;
             alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
+            alias_column_resolve_scope.global_with_aliases = {};
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
             alias_column_resolve_scope.allow_compound_table_identifier_qualification = false;
 
