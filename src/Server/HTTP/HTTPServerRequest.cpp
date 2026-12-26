@@ -20,6 +20,11 @@
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 
+/// Not available on Windows, where `POLLRDHUP` is not defined either.
+#if __has_include(<poll.h>)
+#include <poll.h>
+#endif
+
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/Net/SSLException.h>
@@ -77,6 +82,11 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             /// Writing the error response would start the timed-out TLS handshake over, on the body timeouts.
             if (e.code() != ErrorCodes::SOCKET_TIMEOUT || secureHandshakePending(socket.impl()))
                 throw;
+
+            /// A browser may open a spare TLS connection and mistake an unsolicited 400 for the response to its next request.
+            if (socket_in->count() == 0)
+                throw Poco::Net::NoMessageException();
+
             /// `HTTPServerConnection` answers 400 to this; a `DB` exception escapes its handlers.
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
@@ -123,6 +133,25 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
 
 bool HTTPServerRequest::checkPeerConnected() const
 {
+    /// For TLS connections, `connectionOpen` (a raw `recv` with `MSG_PEEK`) does not work: a graceful
+    /// TLS shutdown sends a `close_notify` alert followed by a TCP FIN, and since nobody consumes the
+    /// `close_notify` record at the TLS layer, the peek keeps returning > 0 although the peer is gone.
+    /// Instead, detect the TCP half-close that follows `close_notify` with `poll` and `POLLRDHUP`.
+    ///
+    /// The TLS-aware `isSocketPeerClosed` (`SSL_peek`) is not used on purpose: this check runs from the
+    /// progress callback on query pipeline threads, concurrently with the thread that writes the response
+    /// into the same TLS socket. `SSL_peek` must hold the socket's SSL lock, which a blocking `sendBytes`
+    /// to a slow client holds for the whole send, so the progress callback would stall behind it.
+    /// Looking only at the file descriptor is safe and never blocks.
+    /// See https://github.com/ClickHouse/ClickHouse/issues/96737
+#ifdef POLLRDHUP
+    if (secure)
+    {
+        pollfd pfd{.fd = socket.impl()->sockfd(), .events = POLLRDHUP, .revents = 0};
+        int rc = poll(&pfd, 1, 0);
+        return !(rc > 0 && (pfd.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)));
+    }
+#endif
     /// The unread bytes are the request body, and a client may half-close its sending side after a complete
     /// request (or end an EOF-delimited body that way) while it still waits for the response.
     return !isSocketPeerClosed(socket, PeerHalfClose::Allowed);

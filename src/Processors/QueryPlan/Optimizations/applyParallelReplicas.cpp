@@ -856,6 +856,7 @@ public:
         {
             auto local_plan_fragment
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
+            moveCreatingSetsAboveFragment(*local_plan_fragment);
             prepareFragment(*local_plan_fragment);
             return local_plan_fragment;
         };
@@ -868,6 +869,41 @@ public:
     }
 
 private:
+    /// A replica builds the sets in one step above the whole fragment, see `QueryPlan::makeSets`. The local plan needs them at the same
+    /// place: an optimization that does not go through the step would otherwise give the coordinated read another filter than on the replicas.
+    static void moveCreatingSetsAboveFragment(QueryPlan & fragment)
+    {
+        PreparedSets::Subqueries sets;
+        SizeLimits limits;
+        PreparedSetsCachePtr cache;
+        const auto take_sets = [&](DelayedCreatingSetsStep & delayed)
+        {
+            limits = delayed.getNetworkTransferLimits();
+            cache = delayed.getPreparedSetsCache();
+            auto step_sets = delayed.detachSets();
+            std::move(step_sets.begin(), step_sets.end(), std::back_inserter(sets));
+        };
+
+        VectorWithMemoryTracking<QueryPlan::Node *> stack{fragment.getRootNode()};
+        while (!stack.empty())
+        {
+            auto * node = stack.back();
+            stack.pop_back();
+            for (auto & child : node->children)
+            {
+                while (auto * delayed = typeid_cast<DelayedCreatingSetsStep *>(child->step.get()))
+                {
+                    take_sets(*delayed);
+                    child = child->children.front();
+                }
+                stack.push_back(child);
+            }
+        }
+
+        if (!sets.empty())
+            fragment.addStep(std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(sets), limits, cache));
+    }
+
     std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
