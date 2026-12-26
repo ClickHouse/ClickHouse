@@ -140,7 +140,17 @@ def _flink_sql(started_cluster, statements):
         ]
     )
     run_and_check(
-        ["docker", "exec", flink, "/opt/flink/bin/sql-client.sh", "-f", "/tmp/stmt.sql"]
+        [
+            "docker",
+            "exec",
+            flink,
+            "/opt/flink/bin/sql-client.sh",
+            "gateway",
+            "--endpoint",
+            "http://localhost:8083",
+            "-f",
+            "/tmp/stmt.sql",
+        ]
     )
 
 
