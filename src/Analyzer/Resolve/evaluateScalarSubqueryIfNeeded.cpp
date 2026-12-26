@@ -419,6 +419,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                     scalar_block = std::move(block);
                 }
             }
+
+            /// An EXISTS plan can be answered without a pipeline or stop after the first row.
+            if (!execute_for_exists)
+                io.pipeline.finalizeWriteInQueryResultCache();
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);

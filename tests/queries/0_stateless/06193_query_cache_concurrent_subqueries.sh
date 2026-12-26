@@ -30,7 +30,7 @@ wait_for_queries()
     return 1
 }
 
-for mode in propagated union takeover; do
+for mode in propagated union takeover scalar; do
     batch="${prefix}_${mode}_"
     outer_settings="$settings"
     case "$mode" in
@@ -41,13 +41,17 @@ for mode in propagated union takeover; do
         union)
             subquery="$inner UNION ALL SELECT toUInt64(1) AS x FROM numbers(1) SETTINGS use_query_cache=1"
             ;;
-        takeover)
+        takeover|scalar)
             subquery="$inner SETTINGS use_query_cache=1"
             ;;
     esac
 
     # Only the subquery is common to the three requests.
-    query="sum(x) FROM ($subquery) SETTINGS $outer_settings"
+    if [[ $mode == scalar ]]; then
+        query="($subquery) SETTINGS $outer_settings"
+    else
+        query="sum(x) FROM ($subquery) SETTINGS $outer_settings"
+    fi
     $CLICKHOUSE_CLIENT --query "SYSTEM CLEAR QUERY CACHE; SYSTEM ENABLE FAILPOINT query_result_cache_before_buffer"
     $CLICKHOUSE_CLIENT --query_id "${batch}owner" --query "SELECT 0, $query" >/dev/null 2>"${CLICKHOUSE_TMP}/${batch}err" &
     owner=$!
