@@ -28,3 +28,6 @@
 -- a read in order with a filter: no lazy read
 0
 66666	3603802925240576987
+-- a join, sorted by a normal projection chosen after lazy materialization
+1	1	0
+2

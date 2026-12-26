@@ -91,5 +91,24 @@ SELECT count(), sum(cityHash64(heavy)) FROM (SELECT heavy FROM t_in_order WHERE 
 SETTINGS optimize_read_in_order = 1, read_in_order_use_buffering = 0;
 DROP TABLE t_in_order;
 
+SELECT '-- a join, sorted by a normal projection chosen after lazy materialization';
+DROP TABLE IF EXISTS t_projection;
+CREATE TABLE t_projection (id UInt64, k UInt64, day Date, heavy String, PROJECTION by_k (SELECT * ORDER BY k, day))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 64;
+INSERT INTO t_projection SELECT number, number % 10, toDate('2026-01-01') + number % 3, repeat(toString(number), 10) FROM numbers(3000);
+
+SELECT countIf(explain LIKE '%ReadFromMergeTree (by_k)%'), countIf(explain LIKE '%Read type: InReverseOrder%'),
+       countIf(explain LIKE '%Lazily read columns:%')
+FROM (EXPLAIN actions = 1 SELECT p.heavy, r.rheavy FROM t_projection AS p LEFT JOIN r ON p.k = r.k
+      WHERE p.k = 1 ORDER BY p.day DESC LIMIT 1 WITH TIES)
+SETTINGS optimize_use_projections = 1, optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1;
+
+-- Without the projection, the same sort is a full sort and can still read lazily.
+SELECT countIf(explain LIKE '%Lazily read columns:%')
+FROM (EXPLAIN actions = 1 SELECT p.heavy, r.rheavy FROM t_projection AS p LEFT JOIN r ON p.k = r.k
+      WHERE p.k = 1 ORDER BY p.day DESC LIMIT 1 WITH TIES)
+SETTINGS optimize_use_projections = 0, optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1;
+DROP TABLE t_projection;
+
 DROP TABLE l;
 DROP TABLE r;
