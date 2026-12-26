@@ -1033,8 +1033,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), delivered_filter_ids);
         }
 
-        /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,
-        /// so both come from the query's settings.
+        /// The thread limit and the concurrency-control flag come from the task's settings, which for
+        /// a local task carry its stage's share of the plan's thread limit.
         query_plan.setMaxThreads(pipeline_settings.max_threads);
         query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -1271,6 +1271,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
         task_context->setClientInfo(client_info);
     }
 
+    task_context->applySettingsChanges(task.settings_changes);
     auto query_scope = QueryScope::create(task_context);
     setThreadName(ThreadName::DISTRIBUTED_QUERY_TASK);
 
@@ -1371,6 +1372,9 @@ protected:
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         /// The tasks take the formats of their data from the task, as on a worker.
         task_description.settings_changes = {SettingChange("distributed_execution_formats_version", distributed_query_plan.formats_version)};
+        /// A task's steps read `max_threads` from its context, some while the fragment is deserialized.
+        if (const UInt64 stamped_max_threads = stage.query_plan_fragment.getMaxThreads())
+            task_description.settings_changes.emplace_back("max_threads", stamped_max_threads);
 
         /// All tasks run in this process, as on one worker, so they share one set of payloads.
         if (!stage.worker_payload_builders.empty())
