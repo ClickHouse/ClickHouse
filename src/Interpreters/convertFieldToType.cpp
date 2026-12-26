@@ -841,6 +841,54 @@ bool containsBool(const IDataType & type)
     return false;
 }
 
+/// The hint of a composite constant may be wrapped, e.g. `Nullable(Tuple(Enum8(...)))` from `toNullable(tuple(...))`.
+/// Look through the wrappers so that the element hints are still found.
+const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
+{
+    while (hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return hint;
+}
+
+bool hasEnum(const IDataType * type)
+{
+    type = unwrapNullableAndLowCardinalityHint(type);
+    if (!type)
+        return false;
+    if (WhichDataType(*type).isEnum())
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
+        return hasEnum(array_type->getNestedType().get());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (hasEnum(element.get()))
+                return true;
+        return false;
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type))
+        return hasEnum(map_type->getKeyType().get()) || hasEnum(map_type->getValueType().get());
+    return false;
+}
+
+/// The hint for an element of a composite constant converted by an exact caller, which gets no hint from
+/// `compositeSourceHint`. An `Enum` element is stored as its number, so it needs its type to be converted by name
+/// (to a `String`, for example). Other elements keep their hint only if it equals the target type, so an already typed
+/// element stays as it is. `UInt8` equals `Bool`, but its value still needs normalizing.
+const IDataType * elementHint(const DataTypePtr & hint_type, const DataTypePtr & element_type)
+{
+    if (hasEnum(hint_type.get()) || (hint_type->equals(*element_type) && isBool(hint_type) == isBool(element_type)))
+        return hint_type.get();
+    return nullptr;
+}
+
 /// Whether a constant of `from_type_hint` is already a value of `type`, so that it is returned as is. A materialization
 /// caller (`convert_inexact_floats`, not `strict`) stores the value, so a type with a `Bool` part is never an identity
 /// for it: the value is normalized to 0 or 1 like `CAST`. This covers a `UInt8` (also as an element of a composite,
@@ -850,6 +898,9 @@ bool containsBool(const IDataType & type)
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
 {
     if (!from_type_hint || !from_type_hint->equals(type))
+        return false;
+    /// A composite hint with an `Enum` inside may equal the target while its elements still need normalizing (`UInt8` to `Bool`).
+    if (!WhichDataType(*from_type_hint).isEnum() && hasEnum(from_type_hint))
         return false;
     if (strict || !convert_inexact_floats)
         return true;
@@ -1609,6 +1660,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const IDataType * element_hint = array_hint
                 ? array_hint->getNestedType().get()
                 : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+            if (!element_hint)
+            {
+                const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+                element_hint = from_type_array ? elementHint(from_type_array->getNestedType(), type_array->getNestedType()) : nullptr;
+            }
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
@@ -1643,6 +1699,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto * tuple_hint = compositeSourceHint<DataTypeTuple>(from_type_hint, strict, convert_inexact_floats);
             if (tuple_hint && tuple_hint->getElements().size() != src_tuple_size)
                 tuple_hint = nullptr;
+            const auto * from_type_tuple = typeid_cast<const DataTypeTuple *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            if (from_type_tuple && from_type_tuple->getElements().size() != src_tuple_size)
+                from_type_tuple = nullptr;
 
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
@@ -1652,6 +1711,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const IDataType * element_hint = tuple_hint
                     ? tuple_hint->getElements()[i].get()
                     : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+                if (!element_hint && from_type_tuple)
+                    element_hint = elementHint(from_type_tuple->getElements()[i], type_tuple->getElements()[i]);
                 res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (isUnconvertibleElement(src_tuple[i], res[i], element_type, strict))
                 {
@@ -1870,6 +1931,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const IDataType * value_hint = map_hint
                 ? map_hint->getValueType().get()
                 : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+            if (const auto * from_type_map = typeid_cast<const DataTypeMap *>(unwrapNullableAndLowCardinalityHint(from_type_hint)))
+            {
+                if (!key_hint)
+                    key_hint = elementHint(from_type_map->getKeyType(), type_map->getKeyType());
+                if (!value_hint)
+                    value_hint = elementHint(from_type_map->getValueType(), type_map->getValueType());
+            }
 
             Map res(map_size);
 

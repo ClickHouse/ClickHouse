@@ -111,6 +111,22 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
+/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
+/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
+/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
+/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
+/// in serialized query plans: never change them.
+enum class AggregationHashVersion : UInt8
+{
+    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
+    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
+    Initial = 0,
+    /// These methods take nullable keys, with a byte of null flags.
+    NullableKeysAndPackedString = 1,
+
+    Latest = NullableKeysAndPackedString,
+};
+
 class Aggregator final
 {
 public:
@@ -247,6 +263,23 @@ public:
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
         }
 
+        /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
+        [[nodiscard]] bool selectsBestGroups(size_t groups) const
+        {
+            if (bucket_top_k)
+                return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
+            return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
+                && valueSelectionPays(groups, result_bucket_top_k);
+        }
+
+        /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
+        /// only one thread (see `AggregatingStep::transformPipeline`).
+        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
+        {
+            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
+                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
+        }
+
         /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
         /// `AdaptiveTopKPruning`). This includes ascending `min`, whose rank is inverted. A throw-mode
         /// group limit still allows pruning because the merge checks the groups it builds (see
@@ -341,10 +374,8 @@ public:
         /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
-        /// False only for a deserialized step whose plan lacks
-        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
-        bool enable_nullable_fixed_and_packed_string_keys = true;
+        /// See `AggregationHashVersion`.
+        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key

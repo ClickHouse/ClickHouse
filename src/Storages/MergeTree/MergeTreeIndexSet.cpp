@@ -27,6 +27,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_QUERY;
+    extern const int CORRUPTED_DATA;
 }
 
 /// 0b11 -- can be true and false at the same time
@@ -101,13 +102,27 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     }
 }
 
+/// The columns allocate memory for all rows of a granule before they read them.
+static UInt64 readNumberOfRows(ReadBuffer & istr)
+{
+    /// The same limit as for the total number of elements in the arrays of a stored column.
+    static constexpr UInt64 max_rows_in_granule = 1ULL << 40;
+
+    UInt64 rows = 0;
+    readBinaryLittleEndian(rows, istr);
+    if (rows > max_rows_in_granule)
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Too many rows in a granule of a skip index of type `set`: {} (maximum: {})", rows, max_rows_in_granule);
+    return rows;
+}
+
 void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
 {
     if (version != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
-    UInt64 rows_to_read = 0;
-    readBinaryLittleEndian(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
     {
         /// Keep the columns: the reader reuses this object for the next granule of the part.
@@ -187,8 +202,7 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
     }
     max_granule = granule_num;
 
-    UInt64 rows_to_read = 0;
-    readBinaryLittleEndian(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
         return;
 
