@@ -271,7 +271,9 @@ protected:
 
     std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
-    AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
+    virtual AccessToken retrieveAccessToken(const CatalogState & catalog_state) const;
+
+    String getClientCredentialsRequestBody(const CatalogState & catalog_state) const;
 
     struct PreparedAuthChanges;
 
@@ -359,6 +361,8 @@ protected:
         std::optional<DB::HTTPHeaderEntries> & new_auth_headers,
         std::unique_ptr<AccessToken> & new_access_token) override;
 
+    AccessToken retrieveAccessToken(const CatalogState & catalog_state) const override;
+
 private:
     /// Cached access token for refresh-token mode; renews it via the refresh token grant
     /// when it is missing, expired, or `force_update` is set.
@@ -367,6 +371,8 @@ private:
     /// Redeems the refresh token from `catalog_state` for an access token
     /// (`grant_type=refresh_token` against the Entra ID token endpoint).
     AccessToken retrieveAccessTokenViaRefreshToken(const CatalogState & catalog_state) const;
+
+    Poco::URI getTokenEndpoint(const CatalogState & catalog_state) const;
 };
 
 class BigLakeCatalog : public RestCatalog
