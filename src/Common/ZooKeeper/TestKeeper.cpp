@@ -992,7 +992,8 @@ TestKeeper::TestKeeper(const zkutil::ZooKeeperArgs & args_)
     keeper_feature_flags.enableFeatureFlag(KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA);
     keeper_feature_flags.enableFeatureFlag(KeeperFeatureFlag::LIST_WITH_OPTIONS);
 
-    processing_thread = ThreadFromGlobalPool([this] { processingThread(); });
+    /// The processing thread runs until the destruction, so it takes a slot for a long-lived thread.
+    processing_thread = ThreadFromGlobalPool(ThreadFromGlobalPoolScheduleMode::ReserveSlot, [this] { processingThread(); });
 }
 
 
