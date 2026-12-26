@@ -32,6 +32,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_DATA;
@@ -39,12 +40,12 @@ namespace ErrorCodes
 }
 
 /// Validate that a discriminator value is within bounds (< num_variants) or is NULL_DISCRIMINATOR.
-/// Throws INCORRECT_DATA in native format (untrusted input) or LOGICAL_ERROR otherwise.
+/// Throws INCORRECT_DATA in native format (untrusted input) or CORRUPTED_DATA otherwise.
 static void checkDiscriminatorValue(ColumnVariant::Discriminator discr, size_t num_variants, bool native_format)
 {
     if (discr != ColumnVariant::NULL_DISCRIMINATOR && discr >= num_variants)
         throw Exception(
-            native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+            native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
             "Invalid discriminator value {} (num_variants = {})",
             static_cast<UInt32>(discr), num_variants);
 }
@@ -666,7 +667,7 @@ void SerializationVariant::deserializeBinaryBulkWithMultipleStreams(
         /// the nested serializer may have just cached this variant column).
         if (std::as_const(col).getVariantByLocalDiscriminator(i).size() < variant_offsets[i] + variant_limits[i])
             throw Exception(
-                settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+                settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
                 "Size of variant {} is expected to be not less than {} according to discriminators, but it is {}",
                 variant_names[i],
                 variant_offsets[i] + variant_limits[i],
