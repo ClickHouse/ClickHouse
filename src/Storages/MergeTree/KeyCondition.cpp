@@ -1840,39 +1840,59 @@ static auto collectNodes(const ActionsDAG::Node & root)
     return nodes;
 }
 
+static Names getInputNames(const auto & nodes)
+{
+    return nodes
+        | std::views::filter([](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT; })
+        | std::views::transform(&ActionsDAG::Node::result_name)
+        | std::ranges::to<Names>();
+}
+
+/// only a column with a name like f(x) can be taken for an expression
+static bool isNamedLikeExpression(const ActionsDAG::Node * node)
+{
+    return node->type == ActionsDAG::ActionType::INPUT && node->result_name.contains('(');
+}
+
+/// the columns read every column of the key node, maybe as a subcolumn
+static bool readColumnsOf(const Names & columns, const ActionsDAG::Node & key_node)
+{
+    auto is_read = [&](const String & key_column)
+    {
+        return std::ranges::any_of(columns, [&](const String & column) { return column == key_column || column.starts_with(key_column + "."); });
+    };
+    return std::ranges::all_of(getInputNames(collectNodes(key_node)), is_read);
+}
+
+static bool hasNameOfOtherKeyNode(const RPNBuilderTreeNode & node, const ActionsDAG & key_dag, ActionsDAGStructuralClasses & classes)
+{
+    const Names names{node.getColumnName(), node.getColumnNameWithModuloLegacy()};
+    return std::ranges::any_of(key_dag.getNodes(), [&](const ActionsDAG::Node & key_node)
+    {
+        if (!std::ranges::contains(names, key_node.result_name))
+            return false;
+
+        const auto key_class = classes.tryGetClass(&key_node);
+        return classes.addSubtree(node.getDAGNode()) != key_class && classes.tryGetSubstituteClass(node.getDAGNode()) != key_class;
+    });
+}
+
 bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key)
 {
     const auto nodes = collectNodes(*atom.getDAGNode());
-    auto inputs = std::views::filter([](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT; })
-        | std::views::transform(&ActionsDAG::Node::result_name);
-    auto columns = nodes | inputs;
-    auto can_collide = [](const String & name) { return name.contains('('); };
-    if (std::ranges::none_of(key_dag.getInputs(), can_collide, &ActionsDAG::Node::result_name)
-        && std::ranges::none_of(columns, can_collide))
+    if (std::ranges::none_of(nodes, isNamedLikeExpression) && std::ranges::none_of(key_dag.getInputs(), isNamedLikeExpression))
         return false;
 
-    /// a derived name like mapKeys(m) from m['key'] has no node in the predicate
-    if (derived_key && !columns.empty())
-        for (const auto & column : collectNodes(*derived_key) | inputs)
-            if (std::ranges::none_of(columns, [&](const String & name) { return name == column || name.starts_with(column + "."); }))
-                return true;
+    /// a derived name like mapKeys(m) from m['key'] has no node in the atom
+    const auto columns = getInputNames(nodes);
+    if (derived_key && !columns.empty() && !readColumnsOf(columns, *derived_key))
+        return true;
 
-    auto classes = classifyKey(key_dag);
-    for (const auto * node : nodes)
+    const auto classes = classifyKey(key_dag);
+    return std::ranges::any_of(nodes, [&](const auto * node)
     {
-        RPNBuilderTreeNode term(node, atom.getContext());
-        const auto name = term.getColumnName();
-        const auto legacy_name = term.getColumnNameWithModuloLegacy();
-        for (const auto & key_node : key_dag.getNodes())
-        {
-            if (key_node.result_name != name && key_node.result_name != legacy_name)
-                continue;
-            const auto key_class = *classes->tryGetClass(&key_node);
-            if (classes->addSubtree(node) != key_class && classes->tryGetSubstituteClass(node) != key_class)
-                return true;
-        }
-    }
-    return false;
+        return hasNameOfOtherKeyNode(RPNBuilderTreeNode(node, atom.getContext()), key_dag, *classes);
+    });
 }
 
 void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
