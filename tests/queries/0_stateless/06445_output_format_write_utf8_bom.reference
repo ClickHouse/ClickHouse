@@ -29,5 +29,8 @@ efbbbf7b2270726f677265737322
 1
 -- the input of an executable script
 610a
+-- the requests of HTTP dictionaries: by id, by key
+310A
+310A
 -- COPY ... TO over the PostgreSQL protocol
 610a

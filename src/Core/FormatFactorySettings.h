@@ -1686,6 +1686,8 @@ Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the
 
 Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
 
+If a client writes the results of several queries to the same stream, every result starts with the mark.
+
 The setting has no effect on:
 
 - Binary formats, `RawBLOB` and `Null`.
@@ -1699,7 +1701,7 @@ RFC 8259 does not allow the mark in JSON sent over a network, so some parsers re
 
 ClickHouse skips the mark when it reads most text formats. The exceptions are:
 
-- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled and the first column is a `String`.
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled, and the structure is not specified or the first column is a `String`.
 - `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
 - `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
 

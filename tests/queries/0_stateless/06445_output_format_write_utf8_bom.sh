@@ -114,6 +114,21 @@ $CLICKHOUSE_LOCAL --config-file="$out/config.xml" --output_format_write_utf8_bom
     SELECT * FROM executable('hex_input.sh', 'TabSeparated', 'input String', (SELECT 'a')) FORMAT RawBLOB"
 echo
 
+echo "-- the requests of HTTP dictionaries: by id, by key"
+# The source is this server. It appends a line feed and the body of the request to the text of the query, which returns the body.
+# (The mark does not break the query, because the parser skips it as a whitespace.)
+source_url="${CLICKHOUSE_URL}&query=SELECT+1,hex(substringIndex(query,%27%0A%27,-2))+FROM+system.processes+WHERE+query_id%3DqueryID()+AND+1%3D"
+for layout in DIRECT COMPLEX_KEY_DIRECT; do
+    $CLICKHOUSE_CLIENT --query "
+        CREATE DICTIONARY dict_${layout} (id UInt64, body String) PRIMARY KEY id
+        SOURCE(HTTP(url '${source_url}' format 'TabSeparated'))
+        LAYOUT(${layout}())
+        SETTINGS(output_format_write_utf8_bom = 1)"
+done
+$CLICKHOUSE_CLIENT --query "SELECT dictGet('dict_DIRECT', 'body', 1::UInt64)"
+$CLICKHOUSE_CLIENT --query "SELECT dictGet('dict_COMPLEX_KEY_DIRECT', 'body', tuple(1::UInt64))"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY dict_DIRECT; DROP DICTIONARY dict_COMPLEX_KEY_DIRECT"
+
 echo "-- COPY ... TO over the PostgreSQL protocol"
 pg_user="postgresql_user_06445_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT --query "
