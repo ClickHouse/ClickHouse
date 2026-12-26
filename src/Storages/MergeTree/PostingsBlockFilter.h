@@ -10,6 +10,7 @@ namespace DB
 
 /// Selects the packed blocks of a posting list segment to decode, see `SegmentedPostingListCodec::decodeSelectedBlocks`:
 /// the blocks that have a row in `ranges` (empty means all rows) and, if `rows` is set, one of `rows`.
+/// Rows here are the stored values of the posting list, which are ids of blocks of rows for a coarse index.
 /// It does not own `ranges`, so they must outlive the filter.
 class PostingsBlockFilter
 {
