@@ -9,12 +9,13 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/scope_guard_safe.h>
@@ -1080,22 +1081,23 @@ private:
     std::optional<String> findLoadingWaitCycle(const String & name, size_t loading_id) const
     {
         UnorderedSetWithMemoryTracking<size_t> visited;
-        const String * next = &name;
-        while (next)
+        VectorWithMemoryTracking<const String *> next{&name};
+        while (!next.empty())
         {
-            const Info * info = getInfo(*next);
-            next = nullptr;
+            const Info * info = getInfo(*next.back());
+            next.pop_back();
             if (!info || !info->isLoading() || !visited.insert(info->loading_id).second)
-                break;
+                continue;
             if (info->loading_id == loading_id)
                 return info->name;
-            auto waited = object_waited_by_loading.find(info->loading_id);
-            if (waited == object_waited_by_loading.end())
-                break;
-            /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
-            const Info * waited_info = getInfo(waited->second.name);
-            if (waited_info && waited_info->state_id < waited->second.min_id)
-                next = &waited->second.name;
+            auto [begin, end] = object_waited_by_loading.equal_range(info->loading_id);
+            for (auto waited = begin; waited != end; ++waited)
+            {
+                /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
+                const Info * waited_info = getInfo(waited->second.name);
+                if (waited_info && waited_info->state_id < waited->second.min_id)
+                    next.push_back(&waited->second.name);
+            }
         }
         return {};
     }
@@ -1143,7 +1145,7 @@ private:
         };
 
         /// A loading thread must not wait for an object whose loading waits, directly or through other loadings, for its own.
-        std::optional<size_t> registered_wait;
+        std::optional<decltype(object_waited_by_loading)::iterator> registered_wait;
         SCOPE_EXIT({
             if (registered_wait)
             {
@@ -1154,10 +1156,9 @@ private:
         });
         if (timeout != NO_WAIT && !pred())
         {
-            if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
+            if (const auto current_loading_id = getCurrentLoadingID())
             {
-                size_t current_loading_id = current.loading_id;
-                if (auto blocked = findLoadingWaitCycle(name, current_loading_id))
+                if (auto blocked = findLoadingWaitCycle(name, *current_loading_id))
                 {
                     if (*blocked == name)
                         throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
@@ -1167,8 +1168,7 @@ private:
                         "Circular dependency detected: {} '{}' cannot be loaded before {} '{}', which is being loaded"
                         " by the current thread, and waiting for it would cause a deadlock", type_name, name, type_name, *blocked);
                 }
-                if (object_waited_by_loading.emplace(current_loading_id, WaitedObject{name, *min_id}).second)
-                    registered_wait = current_loading_id;
+                registered_wait = object_waited_by_loading.emplace(*current_loading_id, WaitedObject{name, *min_id});
             }
         }
 
@@ -1212,6 +1212,37 @@ private:
         waitForLoading(lock, timeout, pred);
     }
 
+    /// The loading and its `min_id` by the group of the loading thread, which is created for that loading
+    /// and which the pipeline threads of its source query are attached to.
+    struct LoadingOfThreadGroup
+    {
+        size_t loading_id;
+        size_t min_id;
+    };
+
+    /// The loading whose group the current thread is attached to: a pipeline thread of its source query runs no loading itself.
+    const LoadingOfThreadGroup * findLoadingOfCurrentThreadGroup() const
+    {
+        if (loadings_by_thread_group.empty())
+            return nullptr;
+        auto thread_group = CurrentThread::getGroup();
+        if (!thread_group)
+            return nullptr;
+        auto it = loadings_by_thread_group.find(thread_group.get());
+        return it == loadings_by_thread_group.end() ? nullptr : &it->second;
+    }
+
+    /// The ID of the loading run by the current thread, or of the loading whose source query it runs in a pipeline thread,
+    /// so that a wait there is a wait of that loading for the cycle check.
+    std::optional<size_t> getCurrentLoadingID() const
+    {
+        if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
+            return current.loading_id;
+        if (const auto * loading = findLoadingOfCurrentThreadGroup())
+            return loading->loading_id;
+        return {};
+    }
+
     /// When state_id >= getMinIDToFinishLoading() the loading is considered as finished.
     size_t getMinIDToFinishLoading(bool forced_to_reload) const
     {
@@ -1231,15 +1262,8 @@ private:
 
         /// The source query of a loading can run in other threads (`dictionary_use_async_executor`), attached to the group
         /// of the loading thread.
-        if (!min_id_to_finish_loading_dependencies_by_group.empty())
-        {
-            if (auto thread_group = CurrentThread::getGroup())
-            {
-                auto group_it = min_id_to_finish_loading_dependencies_by_group.find(thread_group.get());
-                if (group_it != min_id_to_finish_loading_dependencies_by_group.end())
-                    return group_it->second;
-            }
-        }
+        if (const auto * loading = findLoadingOfCurrentThreadGroup())
+            return loading->min_id;
 
         /// We just need the first loading to be finished, that's why we return 1 here
         /// (because info.state_id >= 1 since the first loading is finished, successfully or not).
@@ -1454,7 +1478,7 @@ private:
 
         min_id_to_finish_loading_dependencies[std::this_thread::get_id()] = min_id_to_finish_loading_dependencies_;
         if (loading_thread_group)
-            min_id_to_finish_loading_dependencies_by_group[loading_thread_group] = min_id_to_finish_loading_dependencies_;
+            loadings_by_thread_group[loading_thread_group] = LoadingOfThreadGroup{loading_id, min_id_to_finish_loading_dependencies_};
         return *info;
     }
 
@@ -1574,7 +1598,7 @@ private:
 
         min_id_to_finish_loading_dependencies.erase(std::this_thread::get_id());
         if (loading_thread_group)
-            min_id_to_finish_loading_dependencies_by_group.erase(loading_thread_group);
+            loadings_by_thread_group.erase(loading_thread_group);
 
         /// Add `loading_id` to the list of recently finished loadings.
         /// This list is used to later put the threads which finished loading back to the thread pool.
@@ -1652,15 +1676,16 @@ private:
     std::unordered_map<size_t, ThreadFromGlobalPool> loading_threads;
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
-    /// The same by the group of the loading thread, which is created for that loading.
-    std::unordered_map<const ThreadGroup *, size_t> min_id_to_finish_loading_dependencies_by_group;
-    /// The object a loading thread waits for in `loadImpl` and the `state_id` that ends the wait, by the ID of its loading.
+    /// The same and the loading by the group of the loading thread (see `LoadingOfThreadGroup`).
+    std::unordered_map<const ThreadGroup *, LoadingOfThreadGroup> loadings_by_thread_group;
+    /// The objects the threads of a loading wait for in `loadImpl` and the `state_id` that ends each wait, by the ID of the loading.
+    /// A loading waits in several threads when its source query runs in pipeline threads (`dictionary_use_async_executor`).
     struct WaitedObject
     {
         String name;
         size_t min_id;
     };
-    UnorderedMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
+    MultiMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
     size_t next_id_counter = 1; /// should always be > 0
     mutable pcg64 rnd_engine{randomSeed()};
     ActionBlocker reload_blocker;
