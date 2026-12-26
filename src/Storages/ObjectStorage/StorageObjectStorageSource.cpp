@@ -336,9 +336,9 @@ namespace
                 if (!client)
                     return std::nullopt;
                 const auto & client_configuration = client->getClientConfiguration();
-                /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
-                /// (with a bearer token), so the identity is not known.
-                if (!client_configuration.http_client.empty())
+                /// Both `gcp_oauth` and catalog-vended bearer tokens supply `Authorization` at request time.
+                /// The AWS credentials and static headers alone would give these readers an anonymous identity.
+                if (!client_configuration.http_client.empty() || client->hasVendedBearerToken())
                     return std::nullopt;
                 /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
                 /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
@@ -3625,6 +3625,16 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         metadata_is_fetched_by_this_read = true;
     }
+
+#if USE_AWS_S3
+    /// A catalog-vended bearer token has no stable cache identity. When the manifest already
+    /// supplies the file size, let the `GET` authorize the read instead of adding a `HEAD` per file.
+    if (use_page_cache && !read_is_authorized && !metadata_is_fetched_by_this_read && object_storage->getType() == ObjectStorageType::S3)
+    {
+        if (auto client = object_storage->tryGetS3StorageClient(); client && client->hasVendedBearerToken())
+            use_page_cache = false;
+    }
+#endif
 
     /// A cache serves bytes without a request with this reader's credentials, so it needs an identity scoped to them.
     /// The immutable content id from the table records is such an identity for every cache, so a data file of
