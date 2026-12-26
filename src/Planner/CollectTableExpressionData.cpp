@@ -414,17 +414,17 @@ bool hasWatermarkClause(const TableNode & table_node)
     if (!modifiers || !modifiers->hasStream())
         return false;
 
-    const auto & time_attribute = modifiers->getStreamSettings()->time_attribute;
-    return time_attribute && !time_attribute->proctime;
+    const auto & time_settings = modifiers->getStreamSettings()->time;
+    return time_settings && !time_settings->proctime;
 }
 
 void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
 {
-    const auto & time_attribute = *table_node.getTableExpressionModifiers()->getStreamSettings()->time_attribute;
+    const auto & time_settings = *table_node.getTableExpressionModifiers()->getStreamSettings()->time;
     const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
 
-    table_expression_data.markColumnForAccessCheck(time_attribute.event_time_column);
-    for (const auto & column_name : collectWatermarkSourceColumns(time_attribute.watermark_expression, columns.getAllPhysical(), context))
+    table_expression_data.markColumnForAccessCheck(time_settings.event_time_column);
+    for (const auto & column_name : collectWatermarkSourceColumns(time_settings.watermark_expression, columns.getAllPhysical(), context))
         table_expression_data.markColumnForAccessCheck(column_name);
 }
 

@@ -105,7 +105,7 @@ bool parseInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, Inte
     return true;
 }
 
-std::optional<TimeAttributeSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
+std::optional<TimeSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
 {
     ParserKeyword s_for{Keyword::FOR};
     if (!s_for.ignore(pos, expected))
@@ -125,14 +125,14 @@ std::optional<TimeAttributeSettings> parseWatermarkClause(IParser::Pos & pos, Ex
     if (!expression_p.parse(pos, expression_ast, expected))
         return std::nullopt;
 
-    TimeAttributeSettings time_attribute;
-    time_attribute.event_time_column = getIdentifierName(column_ast);
-    time_attribute.watermark_expression = std::move(expression_ast);
+    TimeSettings time_settings;
+    time_settings.event_time_column = getIdentifierName(column_ast);
+    time_settings.watermark_expression = std::move(expression_ast);
 
-    return time_attribute;
+    return time_settings;
 }
 
-bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeAttributeSettings & time_attribute)
+bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeSettings & time_settings)
 {
     ParserKeyword s_idle_timeout{Keyword::IDLE_TIMEOUT};
     if (!s_idle_timeout.ignore(pos, expected))
@@ -147,7 +147,7 @@ bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeAttribu
     if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
         || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
-    time_attribute.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+    time_settings.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
 
     return true;
 }
@@ -219,23 +219,23 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     /// WATERMARK | PROCTIME
     if (s_watermark.ignore(pos, expected))
     {
-        std::optional<TimeAttributeSettings> time_attribute = parseWatermarkClause(pos, expected);
-        if (!time_attribute.has_value())
+        std::optional<TimeSettings> time_settings = parseWatermarkClause(pos, expected);
+        if (!time_settings.has_value())
             return false;
 
-        if (!parseIdleTimeoutClause(pos, expected, time_attribute.value()))
+        if (!parseIdleTimeoutClause(pos, expected, time_settings.value()))
             return false;
 
-        stream_settings->setTimeAttribute(std::make_shared<TimeAttributeSettings>(std::move(time_attribute.value())));
+        stream_settings->setTime(std::make_shared<TimeSettings>(std::move(time_settings.value())));
     }
     else if (s_proctime.ignore(pos, expected))
     {
-        TimeAttributeSettings time_attribute{ .proctime = true, };
+        TimeSettings time_settings{ .proctime = true, };
 
-        if (!parseIdleTimeoutClause(pos, expected, time_attribute))
+        if (!parseIdleTimeoutClause(pos, expected, time_settings))
             return false;
 
-        stream_settings->setTimeAttribute(std::make_shared<TimeAttributeSettings>(std::move(time_attribute)));
+        stream_settings->setTime(std::make_shared<TimeSettings>(std::move(time_settings)));
     }
 
     /// TUMBLE | HOP

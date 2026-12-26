@@ -1137,31 +1137,31 @@ static void validateStreamColumnNamesOfTable(const StorageSnapshotPtr & storage_
 }
 
 static void validateWatermarkClause(
-    const TimeAttributeSettings & time_attribute,
+    const TimeSettings & time_settings,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
 
     /// Watermark target column must exist in table.
-    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, time_attribute.event_time_column);
+    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, time_settings.event_time_column);
     if (!column)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", time_attribute.event_time_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", time_settings.event_time_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
 
     if (!isDateOrDate32OrDateTimeOrDateTime64(column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", time_attribute.event_time_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", time_settings.event_time_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
-    auto expression_node = buildQueryTree(time_attribute.watermark_expression, scope.context);
+    auto expression_node = buildQueryTree(time_settings.watermark_expression, scope.context);
     if (hasTableExpressionNode(expression_node))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), time_attribute.event_time_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), time_settings.event_time_column, column->type->getName());
 
     /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
     if (hasTableExpressionNode(expression_node))
@@ -1232,15 +1232,15 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                 const auto & stream_settings = table_expression_modifiers->getStreamSettings();
                 const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-                if (stream_settings->time_attribute)
+                if (stream_settings->time)
                 {
                     if (stream_settings->unordered)
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK and PROCTIME are not supported for UNORDERED streams");
 
                     validateStreamColumnNamesOfTable(storage_snapshot);
 
-                    if (!stream_settings->time_attribute->proctime)
-                        validateWatermarkClause(*stream_settings->time_attribute, storage_snapshot, scope);
+                    if (!stream_settings->time->proctime)
+                        validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
                 }
 
                 if (stream_settings->window)

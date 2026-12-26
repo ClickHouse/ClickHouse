@@ -27,12 +27,12 @@ namespace DB
 bool isIdleExpired(
     const std::chrono::steady_clock::time_point & now,
     const std::chrono::steady_clock::time_point & last_active,
-    const TimeAttributeSettingsPtr & time_attribute)
+    const TimeSettingsPtr & time_settings)
 {
-    if (time_attribute->idle_timeout.count() <= 0)
+    if (time_settings->idle_timeout.count() <= 0)
         return false;
 
-    return now > last_active + time_attribute->idle_timeout;
+    return now > last_active + time_settings->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
@@ -74,12 +74,12 @@ Names collectWatermarkSourceColumns(
 
 DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
 {
-    const auto & time_attribute = stream_settings.time_attribute;
-    if (time_attribute && time_attribute->proctime)
+    const auto & time_settings = stream_settings.time;
+    if (time_settings && time_settings->proctime)
         return make_intrusive<DataTypeDateTime64>(3);
 
-    if (time_attribute)
-        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, time_attribute->event_time_column))
+    if (time_settings)
+        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, time_settings->event_time_column))
             return column->type;
 
     return nullptr;

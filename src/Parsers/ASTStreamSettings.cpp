@@ -66,9 +66,9 @@ void updateCursorTreeHash(SipHash & hash_state, const CursorTreeNode & node)
     hash_state.update(static_cast<UInt8>(2));
 }
 
-void formatTimeAttribute(
+void formatTimeSettings(
     WriteBuffer & wb,
-    const TimeAttributeSettings & node,
+    const TimeSettings & node,
     const IAST::FormatSettings & format_settings,
     IAST::FormatState & state,
     IAST::FormatStateStacked frame)
@@ -79,7 +79,7 @@ void formatTimeAttribute(
     }
     else
     {
-        wb << "WATERMARK FOR " << backQuoteIfNeed(node.column) << " AS ";
+        wb << "WATERMARK FOR " << backQuoteIfNeed(node.event_time_column) << " AS ";
         node.watermark_expression->format(wb, format_settings, state, std::move(frame));
     }
 
@@ -107,8 +107,8 @@ ASTPtr ASTStreamSettings::clone() const
     cloned_stream_settings->setTail(tail);
     if (cursor)
         cloned_stream_settings->setCursor(cursor->clone());
-    if (time_attribute)
-        cloned_stream_settings->setTimeAttribute(time_attribute->clone());
+    if (time)
+        cloned_stream_settings->setTime(time->clone());
     if (window)
         cloned_stream_settings->setWindow(window->clone());
 
@@ -123,13 +123,13 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
     hash_state.update(cursor != nullptr);
     if (cursor)
         updateCursorTreeHash(hash_state, *cursor);
-    hash_state.update(time_attribute != nullptr);
-    if (time_attribute)
+    hash_state.update(time != nullptr);
+    if (time)
     {
-        hash_state.update(time_attribute->proctime);
-        hash_state.update(time_attribute->event_time_column.size());
-        hash_state.update(time_attribute->event_time_column);
-        hash_state.update(time_attribute->idle_timeout.count());
+        hash_state.update(time->proctime);
+        hash_state.update(time->event_time_column.size());
+        hash_state.update(time->event_time_column);
+        hash_state.update(time->idle_timeout.count());
     }
     hash_state.update(window != nullptr);
     if (window)
@@ -144,7 +144,7 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
 
 bool ASTStreamSettings::hasTweaks() const
 {
-    return !subscribe_for_updates || unordered || tail || cursor != nullptr || time_attribute != nullptr || window != nullptr;
+    return !subscribe_for_updates || unordered || tail || cursor != nullptr || time != nullptr || window != nullptr;
 }
 
 void ASTStreamSettings::setSubscribeForUpdates(bool subscribe_for_updates_)
@@ -167,11 +167,11 @@ void ASTStreamSettings::setCursor(CursorTreeNodePtr cursor_)
     cursor = std::move(cursor_);
 }
 
-void ASTStreamSettings::setTimeAttribute(TimeAttributeSettingsPtr time_attribute_)
+void ASTStreamSettings::setTime(TimeSettingsPtr time_)
 {
-    time_attribute = std::move(time_attribute_);
-    if (time_attribute->watermark_expression)
-        children.push_back(time_attribute->watermark_expression);
+    time = std::move(time_);
+    if (time->watermark_expression)
+        children.push_back(time->watermark_expression);
 }
 
 void ASTStreamSettings::setWindow(WindowSettingsPtr window_)
@@ -214,11 +214,11 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
         need_space = true;
     }
 
-    if (time_attribute)
+    if (time)
     {
         if (need_space)
             ostr << ' ';
-        formatTimeAttribute(ostr, *time_attribute, format_settings, state, frame);
+        formatTimeSettings(ostr, *time, format_settings, state, frame);
         need_space = true;
     }
 
@@ -232,8 +232,8 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
 
 void ASTStreamSettings::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
 {
-    if (time_attribute && time_attribute->watermark_expression)
-        f(nullptr, &time_attribute->watermark_expression);
+    if (time && time->watermark_expression)
+        f(nullptr, &time->watermark_expression);
 }
 
 void ASTStreamSettings::writeJSON(WriteBuffer & out) const
@@ -252,19 +252,19 @@ void ASTStreamSettings::writeJSON(WriteBuffer & out) const
     if (cursor)
         w.writeFieldValue("cursor_tree", Field(cursorTreeToMap(cursor)));
 
-    if (time_attribute)
+    if (time)
     {
-        if (time_attribute->proctime)
+        if (time->proctime)
         {
             w.writeInt("proctime", 1);
         }
         else
         {
-            w.writeString("watermark_column", time_attribute->event_time_column);
-            w.writeChild("watermark_expression", time_attribute->watermark_expression);
+            w.writeString("watermark_column", time->event_time_column);
+            w.writeChild("watermark_expression", time->watermark_expression);
         }
 
-        w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(time_attribute->idle_timeout.count()));
+        w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(time->idle_timeout.count()));
     }
 
     if (window)
@@ -338,11 +338,11 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
 
     if (r.has("watermark_column") || r.has("proctime"))
     {
-        auto new_time_attribute = std::make_shared<TimeAttributeSettings>();
+        auto new_time_settings = std::make_shared<TimeSettings>();
 
         if (r.has("proctime"))
         {
-            new_time_attribute->proctime = true;
+            new_time_settings->proctime = true;
         }
         else
         {
@@ -356,8 +356,8 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`StreamSettings` 'watermark_expression' must be present when 'watermark_column' is set during AST JSON deserialization");
 
-            new_time_attribute->event_time_column = std::move(column);
-            new_time_attribute->watermark_expression = std::move(expression);
+            new_time_settings->event_time_column = std::move(column);
+            new_time_settings->watermark_expression = std::move(expression);
         }
 
         auto idle_timeout_ms = r.getInt("watermark_idle_timeout_ms");
@@ -365,8 +365,8 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "`StreamSettings` 'watermark_idle_timeout_ms' must be non-negative during AST JSON deserialization");
 
-        new_time_attribute->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
-        setTimeAttribute(std::move(new_time_attribute));
+        new_time_settings->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+        setTime(std::move(new_time_settings));
     }
 
     if (!r.has("window_size") && (r.has("window_size_kind") || r.has("window_slide") || r.has("window_slide_kind")))

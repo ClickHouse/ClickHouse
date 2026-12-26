@@ -23,7 +23,7 @@ using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 bool isIdleExpired(
     const std::chrono::steady_clock::time_point & now,
     const std::chrono::steady_clock::time_point & last_active,
-    const TimeAttributeSettingsPtr & time_attribute);
+    const TimeSettingsPtr & time_settings);
 
 /// Resolves the watermark expression against the header columns and builds an executable DAG for it.
 ActionsDAG buildWatermarkActionsDAG(

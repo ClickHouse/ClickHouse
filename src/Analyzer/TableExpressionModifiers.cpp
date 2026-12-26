@@ -63,13 +63,13 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
             }
         }
 
-        if (stream_settings->time_attribute)
+        if (stream_settings->time)
         {
-            hash_state.update(stream_settings->time_attribute->proctime);
-            hash_state.update(stream_settings->time_attribute->event_time_column);
-            hash_state.update(stream_settings->time_attribute->idle_timeout.count());
-            if (stream_settings->time_attribute->watermark_expression)
-                stream_settings->time_attribute->watermark_expression->updateTreeHash(hash_state, /*ignore_aliases=*/false);
+            hash_state.update(stream_settings->time->proctime);
+            hash_state.update(stream_settings->time->event_time_column);
+            hash_state.update(stream_settings->time->idle_timeout.count());
+            if (stream_settings->time->watermark_expression)
+                stream_settings->time->watermark_expression->updateTreeHash(hash_state, /*ignore_aliases=*/false);
         }
 
         if (stream_settings->window)

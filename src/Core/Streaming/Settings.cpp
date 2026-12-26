@@ -6,16 +6,16 @@ namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-TimeAttributeSettingsPtr TimeAttributeSettings::clone() const
+TimeSettingsPtr TimeSettings::clone() const
 {
-    auto result = std::make_shared<TimeAttributeSettings>(*this);
+    auto result = std::make_shared<TimeSettings>(*this);
     if (result->watermark_expression)
         result->watermark_expression = result->watermark_expression->clone();
 
     return result;
 }
 
-bool TimeAttributeSettings::operator==(const TimeAttributeSettings & rhs) const
+bool TimeSettings::operator==(const TimeSettings & rhs) const
 {
     if (proctime != rhs.proctime)
         return false;
@@ -51,8 +51,8 @@ StreamSettingsPtr StreamSettings::clone() const
     if (result->cursor)
         result->cursor = result->cursor->clone();
 
-    if (result->time_attribute)
-        result->time_attribute = result->time_attribute->clone();
+    if (result->time)
+        result->time = result->time->clone();
 
     if (result->window)
         result->window = result->window->clone();
@@ -81,13 +81,13 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
                 return false;
     }
 
-    /// Compare time attributes
+    /// Compare time settings
     {
-        if ((time_attribute == nullptr) != (rhs.time_attribute == nullptr))
+        if ((time == nullptr) != (rhs.time == nullptr))
             return false;
 
-        if (time_attribute)
-            if (*time_attribute != *rhs.time_attribute)
+        if (time)
+            if (*time != *rhs.time)
                 return false;
     }
 

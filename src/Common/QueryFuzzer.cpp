@@ -8452,14 +8452,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
             return cursor;
         };
-        /// (WATERMARK FOR <col> AS <expr> | PROCTIME) [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setTimeAttribute`
+        /// (WATERMARK FOR <col> AS <expr> | PROCTIME) [IDLE TIMEOUT INTERVAL n MILLISECOND]. `setTime`
         /// registers `watermark_expression` as a child of the ASTStreamSettings node, so any caller that
-        /// clears or replaces an existing time attribute must erase that child itself first.
-        auto make_random_time_attribute = [&]() -> TimeAttributeSettingsPtr
+        /// clears or replaces existing time settings must erase that child itself first.
+        auto make_random_time_settings = [&]() -> TimeSettingsPtr
         {
             if (fuzz_rand() % 4 == 0)
             {
-                auto proctime = std::make_shared<TimeAttributeSettings>();
+                auto proctime = std::make_shared<TimeSettings>();
                 proctime->proctime = true;
                 if (fuzz_rand() % 2 == 0)
                     proctime->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
@@ -8497,12 +8497,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 default:
                     break;
             }
-            auto time_attribute = std::make_shared<TimeAttributeSettings>();
-            time_attribute->event_time_column = getRandomColumnName();
-            time_attribute->watermark_expression = expr;
+            auto time_settings = std::make_shared<TimeSettings>();
+            time_settings->event_time_column = getRandomColumnName();
+            time_settings->watermark_expression = expr;
             if (fuzz_rand() % 2 == 0)
-                time_attribute->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
-            return time_attribute;
+                time_settings->idle_timeout = std::chrono::milliseconds((fuzz_rand() % 1000 + 1) * 1000);
+            return time_settings;
         };
         if (table_expr->stream_settings)
         {
@@ -8541,16 +8541,16 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// UNORDERED only relaxes intra-snapshot ordering, so toggling it is always safe
                 if (fuzz_rand() % 4 == 0)
                     stream.setUnordered(!stream.unordered);
-                if (stream.time_attribute && fuzz_rand() % 10 == 0)
+                if (stream.time && fuzz_rand() % 10 == 0)
                 {
                     auto & wch = stream.children;
-                    wch.erase(std::remove(wch.begin(), wch.end(), stream.time_attribute->watermark_expression), wch.end());
-                    stream.time_attribute.reset();
+                    wch.erase(std::remove(wch.begin(), wch.end(), stream.time->watermark_expression), wch.end());
+                    stream.time.reset();
                 }
-                else if (!stream.time_attribute && fuzz_rand() % 20 == 0)
+                else if (!stream.time && fuzz_rand() % 20 == 0)
                 {
-                    if (auto time_attribute = make_random_time_attribute())
-                        stream.setTimeAttribute(time_attribute);
+                    if (auto time_settings = make_random_time_settings())
+                        stream.setTime(time_settings);
                 }
             }
         }
@@ -8565,8 +8565,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 stream_node->setCursor(buildCursorTree(make_random_cursor()));
             if (fuzz_rand() % 3 == 0)
             {
-                if (auto time_attribute = make_random_time_attribute())
-                    stream_node->setTimeAttribute(time_attribute);
+                if (auto time_settings = make_random_time_settings())
+                    stream_node->setTime(time_settings);
             }
             table_expr->stream_settings = stream_node;
             table_expr->children.push_back(stream_node);

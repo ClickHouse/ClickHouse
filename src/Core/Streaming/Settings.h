@@ -12,7 +12,7 @@ namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-struct TimeAttributeSettings
+struct TimeSettings
 {
     bool proctime = false;
     String event_time_column{};
@@ -20,10 +20,10 @@ struct TimeAttributeSettings
     std::chrono::milliseconds idle_timeout{0};
 
 public:
-    [[nodiscard]] std::shared_ptr<TimeAttributeSettings> clone() const;
-    bool operator==(const TimeAttributeSettings & rhs) const;
+    [[nodiscard]] std::shared_ptr<TimeSettings> clone() const;
+    bool operator==(const TimeSettings & rhs) const;
 };
-using TimeAttributeSettingsPtr = std::shared_ptr<TimeAttributeSettings>;
+using TimeSettingsPtr = std::shared_ptr<TimeSettings>;
 
 ///////////////////////////////////////////////////////////////////////////////////
 struct WindowSettings
@@ -47,7 +47,7 @@ struct StreamSettings
     bool unordered = false;
     bool tail = false;
     CursorTreeNodePtr cursor;
-    TimeAttributeSettingsPtr time_attribute;
+    TimeSettingsPtr time;
     WindowSettingsPtr window;
 
 public:
