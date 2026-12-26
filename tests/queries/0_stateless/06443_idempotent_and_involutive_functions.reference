@@ -12,6 +12,7 @@ upper:               0
 upper_fixed:         0
 initcap:             0
 initcap_fixed:       0
+initcapUTF8:         0
 lowerUTF8:           0
 upperUTF8:           0
 toValidUTF8:         0
@@ -69,6 +70,8 @@ reverse_tuple:    0
 arraySort:        0
 arrayReverseSort: 0
 arrayDistinct:    0
+round:            0
+roundBankers:     0
 toDecimal32:      0
 toDecimal128:     0
 toUUID:           0
@@ -112,6 +115,7 @@ idempotent, 3 calls	1
 idempotent, the inner call is used too	1
 idempotent, in a filter	1
 idempotent, LowCardinality	1
+idempotent, initcapUTF8	1
 idempotent, the type changes	1
 idempotent, a constant	1
 involution	0

@@ -51,6 +51,7 @@ SELECT
     countIf(upper(upper(f)) != upper(f)) AS upper_fixed,
     countIf(initcap(initcap(s)) != initcap(s)) AS initcap,
     countIf(initcap(initcap(f)) != initcap(f)) AS initcap_fixed,
+    countIf(initcapUTF8(initcapUTF8(s)) != initcapUTF8(s)) AS initcapUTF8,
     countIf(lowerUTF8(lowerUTF8(s)) != lowerUTF8(s)) AS lowerUTF8,
     countIf(upperUTF8(upperUTF8(s)) != upperUTF8(s)) AS upperUTF8,
     countIf(toValidUTF8(toValidUTF8(s)) != toValidUTF8(s)) AS toValidUTF8,
@@ -119,6 +120,8 @@ SELECT
     countIf(arraySort(arraySort(a)) != arraySort(a)) AS arraySort,
     countIf(arrayReverseSort(arrayReverseSort(a)) != arrayReverseSort(a)) AS arrayReverseSort,
     countIf(arrayDistinct(arrayDistinct(a)) != arrayDistinct(a)) AS arrayDistinct,
+    countIf(round(round(x, 2), 2) != round(x, 2)) AS round,
+    countIf(roundBankers(roundBankers(x, 2), 2) != roundBankers(x, 2)) AS roundBankers,
     countIf(toDecimal32(toDecimal32(x, 3), 3) != toDecimal32(x, 3)) AS toDecimal32,
     countIf(toDecimal128(toDecimal128(x, 3), 3) != toDecimal128(x, 3)) AS toDecimal128,
     countIf(toUUID(toUUID(uuid)) != toUUID(uuid)) AS toUUID,
@@ -203,6 +206,7 @@ SELECT 'idempotent, 3 calls', count() FROM (EXPLAIN actions = 1 SELECT lower(low
 SELECT 'idempotent, the inner call is used too', count() FROM (EXPLAIN actions = 1 SELECT lower(l), l FROM keys_view) WHERE explain ILIKE '%FUNCTION lower%';
 SELECT 'idempotent, in a filter', count() FROM (EXPLAIN actions = 1 SELECT l FROM keys_view WHERE lower(l) = 'k00123') WHERE explain ILIKE '%FUNCTION lower%';
 SELECT 'idempotent, LowCardinality', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM (SELECT lower(ls) AS l FROM keys)) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'idempotent, initcapUTF8', count() FROM (EXPLAIN actions = 1 SELECT initcapUTF8(i) FROM (SELECT initcapUTF8(s) AS i FROM keys)) WHERE explain ILIKE '%FUNCTION initcapUTF8%';
 SELECT 'idempotent, the type changes', count() FROM (EXPLAIN actions = 1 SELECT abs(a) FROM (SELECT abs(i) AS a FROM keys)) WHERE explain ILIKE '%FUNCTION abs%';
 SELECT 'idempotent, a constant', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, 'k') FROM keys_view) WHERE explain ILIKE '%FUNCTION trimBoth%';
 SELECT 'involution', count() FROM (EXPLAIN actions = 1 SELECT reverse(r) FROM keys_view) WHERE explain ILIKE '%FUNCTION reverse%';
