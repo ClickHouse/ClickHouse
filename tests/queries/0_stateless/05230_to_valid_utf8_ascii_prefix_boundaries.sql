@@ -21,13 +21,22 @@ FROM
             ('\xFF\xEF\xBF\xBD\xFF', '\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD')]) AS sample
 );
 
--- Preserve the current whole-value replacement policy for a nominal sequence that cannot fit in the tail.
+-- Collapse an incomplete sequence into one replacement, keeping any valid characters after it.
 SELECT countIf(
-    toValidUTF8(concat(repeat('a', prefix), tail))
-    != concat(repeat('a', prefix), '\xEF\xBF\xBD'))
+    toValidUTF8(concat(repeat('a', prefix), sample.1))
+    != concat(repeat('a', prefix), '\xEF\xBF\xBD', sample.2))
 FROM
 (
     SELECT
-        arrayJoin([0, 1, 15, 16, 31, 32, 63, 64, 127, 128]) AS prefix,
-        arrayJoin(['\xC2', '\xE2\x82', '\xF0\x9F\x98', '\xE2X', '\xF0XY']) AS tail
+        arrayJoin([0, 1, 15, 16, 31, 32, 63, 64, 125, 127, 128]) AS prefix,
+        arrayJoin([
+            ('\xC2', ''),
+            ('\xE2\x82', ''),
+            ('\xF0\x9F\x98', ''),
+            ('\xE2X', 'X'),
+            ('\xF0XY', 'XY'),
+            ('\xF0\x9FX', 'X'),
+            ('\xF0\xE2X', 'X'),
+            ('\xF0X\xC2', 'X\xEF\xBF\xBD'),
+            ('\xF0é', 'é')]) AS sample
 );
