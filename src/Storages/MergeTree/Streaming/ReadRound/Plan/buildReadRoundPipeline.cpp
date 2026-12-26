@@ -162,7 +162,8 @@ Pipe buildPartitionReadingPipeline(
     if (isProcessingTimeStream(stream_settings))
     {
         const auto & time_attribute_type = output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type;
-        plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, state.getPartitionWatermark(partition_id)));
+        const auto initial_watermark = std::max(state.getPartitionWatermark(partition_id), state.getGlobalWatermark());
+        plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, initial_watermark));
     }
     else if (isEventTimeStream(stream_settings))
     {
