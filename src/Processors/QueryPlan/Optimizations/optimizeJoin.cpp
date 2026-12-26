@@ -1260,6 +1260,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         if (typeid_cast<const JoinStepLogicalLookup *>(query_graph_builder.inputs[i]->step.get()))
             query_graph.prepared_storage_relations.set(i);
     }
+    query_graph.is_constant_column = [inputs = query_graph_builder.inputs, is_constant = makeConstantColumnLookup()](
+                                         size_t relation, const String & column_name)
+    { return relation < inputs.size() && is_constant(*inputs[relation], column_name); };
 
     query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
     {
