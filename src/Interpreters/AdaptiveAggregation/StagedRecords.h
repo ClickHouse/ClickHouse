@@ -22,6 +22,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/KeysAndPackedString.h>
+#include <Common/HashTable/NullableFixedKey.h>
 #include <Common/memcpySmall.h>
 #include <Core/Block_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -511,6 +512,24 @@ struct StagedFixedKey
     Key mask;
 };
 
+/// Records store the narrow form of a `NullableFixedKey` and, in the byte after it, `has_null`.
+template <typename Narrow>
+struct StagedFixedKey<NullableFixedKey<Narrow>>
+{
+    explicit StagedFixedKey(size_t bytes_)
+        : bytes(bytes_)
+    {
+        chassert(bytes == sizeof(Narrow) + 1);
+    }
+
+    NullableFixedKey<Narrow> ALWAYS_INLINE read(const char * pos) const
+    {
+        return {unalignedLoad<Narrow>(pos), static_cast<UInt8>(pos[sizeof(Narrow)])};
+    }
+
+    size_t bytes;
+};
+
 /// The stored width of `Method`'s fixed-width keys (see `StagedFixedKey`), where `packed_key_bytes` is the
 /// sum of the sizes of the key columns and `has_nullable_keys` tells whether one of them is nullable.
 /// `AggregationMethodKeysFixed` packs its keys, and the method is chosen only where they fit in its key
@@ -521,7 +540,9 @@ template <typename Method>
 size_t stagedFixedKeyBytes(size_t packed_key_bytes, bool has_nullable_keys)
 {
     using Key = AdaptiveRecordKey<Method>;
-    if constexpr (requires { Method::has_nullable_keys; })
+    if constexpr (is_nullable_fixed_key<Key>)
+        return sizeof(Key::narrow) + 1;
+    else if constexpr (requires { Method::has_nullable_keys; })
         return packed_key_bytes + (Method::has_nullable_keys ? std::tuple_size_v<KeysNullMap<Key>> : 0);
     else if constexpr (is_keys_and_packed_string<Key>)
         return packed_key_bytes + (has_nullable_keys ? keys_and_packed_string_null_flags_bytes : 0);

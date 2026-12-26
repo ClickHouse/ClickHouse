@@ -773,6 +773,11 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
         return AggregatedDataVariants::Type::key_string_hash64;
     if (AggregatedDataVariants::isKeysAndPackedString(method))
         method = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method, has_nullable_keys);
+    /// The split nullable keys are packed as `nullable_keys256` packs them.
+    if (method == AggregatedDataVariants::Type::nullable_keys128_split)
+        return AggregatedDataVariants::Type::nullable_keys256_hash64;
+    if (method == AggregatedDataVariants::Type::nullable_keys128_split_void)
+        return AggregatedDataVariants::Type::nullable_keys256_void_hash64;
 
 #define APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION(M) \
     M(key64)                          \
