@@ -173,6 +173,9 @@ public:
     /// when the filters of columns with fewer distinct values are mostly zeros, so the codec is chosen per block.
     [[nodiscard]] bool isCompressible() const override { return false; }
 
+    /// The bits of a granule's filter per distinct value of the granule.
+    [[nodiscard]] size_t getBitsPerRow() const { return bits_per_row; }
+
 private:
     size_t bits_per_row;
     size_t hash_functions;

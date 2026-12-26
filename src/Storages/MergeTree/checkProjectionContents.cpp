@@ -29,6 +29,7 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/ProjectionsDescription.h>
@@ -44,6 +45,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 check_query_verify_projection_max_aggregate_groups;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
 }
 
 namespace ErrorCodes
@@ -309,7 +315,9 @@ QueryPipeline readPart(
         /*filtered_rows_count=*/ nullptr,
         /*apply_deleted_mask=*/ false,
         /*read_with_direct_io=*/ false,
-        /*allow_remote_fs_prefetch=*/ false));
+        /*allow_remote_fs_prefetch=*/ false,
+        (*storage.getSettings())[MergeTreeSetting::force_read_through_cache_for_merges],
+        storage.getContext()));
     pipeline.setProcessListElement(context->getProcessListElement());
     return pipeline;
 }
