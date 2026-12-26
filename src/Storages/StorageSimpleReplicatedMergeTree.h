@@ -429,7 +429,10 @@ private:
         MutableDataPartPtr part;
         /// The identifiers of the blocks for deduplication.
         Strings block_ids;
-        /// The part is attached from the `detached` directory: its level and mutation version are not kept.
+        /// The part is attached from the `detached` directory or restored from a backup: its mutation version is not kept.
+        bool reset_mutation = false;
+        /// The part is attached from the `detached` directory: its level is not kept. A restored part keeps its level,
+        /// it is reset before by `MergeTreeData::restorePartsFromBackup` when the merge semantics of the backup are not known to be the same.
         bool reset_level = false;
         /// The part had exactly the data of a part of the common set that the replica did not have, and it is already in the table
         /// under the name of that part, see `ensureDuplicatesAreNotLost`. It is a duplicate as a whole, and it is not a new part anymore:

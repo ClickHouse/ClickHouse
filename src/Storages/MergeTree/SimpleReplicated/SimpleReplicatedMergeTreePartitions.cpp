@@ -205,12 +205,14 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             auto info = parts[i].part->info;
             info.min_block = first_block_number + static_cast<Int64>(i);
             info.max_block = info.min_block;
+            if (parts[i].reset_mutation)
+                info.mutation = 0;
             if (parts[i].reset_level)
             {
-                info.mutation = 0;
                 /// A part attached from `detached` has unknown provenance: for a non-ordinary merging mode a level above zero
                 /// does not guarantee collapsed rows, but `FINAL` takes a single part with such a level as merged. See issue #109674.
                 info.level = 0;
+                info.use_legacy_max_level = false;
             }
             new_infos[i] = info;
             new_names[i] = parts[i].part->getNewName(info);
@@ -983,7 +985,7 @@ void StorageSimpleReplicatedMergeTree::attachRestoredParts(
     /// they have no meaning for this table, so the parts are added as new parts, like the attached ones.
     std::vector<NewPart> new_parts;
     for (auto & part : parts)
-        new_parts.push_back(NewPart{.part = part, .block_ids = {}, .reset_level = true});
+        new_parts.push_back(NewPart{.part = part, .block_ids = {}, .reset_mutation = true});
 
     commitNewParts(new_parts, -1, query_context);
 }
@@ -1023,6 +1025,7 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
         NewPart new_part;
         new_part.part = loaded_parts[i];
         new_part.block_ids.push_back(std::move(block_id));
+        new_part.reset_mutation = true;
         new_part.reset_level = true;
         new_parts.push_back(std::move(new_part));
         indexes.push_back(i);
