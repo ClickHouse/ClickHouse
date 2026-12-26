@@ -189,9 +189,9 @@ SELECT 'json text quote', count() FROM t_json_text_quote WHERE toString(j) = '{"
 SETTINGS output_format_json_quote_64bit_integers = 1, type_json_skip_null_typed_paths = 0;
 SELECT 'keep nullable expected', count() FROM t_keep_nullable WHERE isNull(toUInt64(d)) SETTINGS cast_keep_nullable = 1, use_primary_key = 0;
 SELECT 'keep nullable', count() FROM t_keep_nullable WHERE isNull(toUInt64(d)) SETTINGS cast_keep_nullable = 1;
-SELECT 'json raw time format expected', count() FROM t_json_raw_time_format WHERE JSONExtractRaw(j, 'a') = '"1704067200"'
+SELECT 'json raw time format expected', count() FROM t_json_raw_time_format WHERE JSONExtractRaw(j, 'a') = '1704067200'
 SETTINGS date_time_output_format = 'unix_timestamp', type_json_skip_null_typed_paths = 0, use_primary_key = 0;
-SELECT 'json raw time format', count() FROM t_json_raw_time_format WHERE JSONExtractRaw(j, 'a') = '"1704067200"'
+SELECT 'json raw time format', count() FROM t_json_raw_time_format WHERE JSONExtractRaw(j, 'a') = '1704067200'
 SETTINGS date_time_output_format = 'unix_timestamp', type_json_skip_null_typed_paths = 0;
 SELECT 'json setting keeps array key', x FROM t_array_element WHERE x[1] = 2 SETTINGS json_type_escape_dots_in_keys = 1, force_primary_key = 1;
 SELECT 'json has expected', count() FROM t_json_has WHERE JSONHas(j, 'a') = 0 SETTINGS use_primary_key = 0;
