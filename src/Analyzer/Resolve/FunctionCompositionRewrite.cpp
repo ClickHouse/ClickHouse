@@ -198,13 +198,22 @@ struct BoundNames
 /// The names of the columns a subquery in a join tree exposes to the query that selects from
 /// it. They are bound names at that query level, even though the expressions behind them live
 /// in another scope. Only names that are evident lexically are collected: an explicit alias, or
-/// the column name of a bare identifier projection. A `UNION` exposes the column names of its
+/// the column name of a bare identifier projection. The column aliases of the table expression,
+/// `FROM (SELECT 5 AS z) AS s(y)`, replace these names (`QueryNode::resolveProjectionColumns`),
+/// so they are collected instead when set. A `UNION` exposes the column names of its
 /// first query only (`UnionNode::computeProjectionColumns`), so a name that a later query
 /// aliases is not visible to the query that selects from the union and must not be collected.
 void collectProjectionNames(const QueryTreeNodePtr & node, BoundNames & bound_names)
 {
     if (const auto * query_node = node->as<QueryNode>())
     {
+        const auto & projection_aliases_to_override = query_node->getProjectionAliasesToOverride();
+        if (!projection_aliases_to_override.empty())
+        {
+            bound_names.expressions.insert(projection_aliases_to_override.begin(), projection_aliases_to_override.end());
+            return;
+        }
+
         for (const auto & projection_node : query_node->getProjection().getNodes())
         {
             if (projection_node->hasAlias())
@@ -369,10 +378,12 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             const auto & identifier = node->as<IdentifierNode &>().getIdentifier();
             if (identifier.at(0) != name)
                 return false;
-            if (bound_names.expressions.contains(name))
-                return false;
-            /// A table alias or a CTE name binds `x.a` but not a bare `x`.
-            return !(identifier.isCompound() && bound_names.qualifiers.contains(name));
+            /// A table alias or a CTE name binds `x.a` but not a bare `x`. An expression binding
+            /// does not settle `x.a`: when the local `x` has no member `a`, the analyzer goes on to
+            /// the outer scopes, e.g. with `FROM (SELECT 5 AS z) AS s(x)`, so it stays a reference.
+            if (identifier.isCompound())
+                return !bound_names.qualifiers.contains(name);
+            return !bound_names.expressions.contains(name);
         }
         case QueryTreeNodeType::LAMBDA:
         {
@@ -391,8 +402,6 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
                 return true;
 
             collectNamesBoundAtQueryLevel(node, bound_names, true /*is_root*/);
-            if (bound_names.expressions.contains(name))
-                return false;
             break;
         }
         default:
