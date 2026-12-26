@@ -1,0 +1,51 @@
+-- Tags: no-fasttest
+
+SET enable_analyzer = 1;
+SET optimize_functions_to_subcolumns = 1;
+
+DROP VIEW IF EXISTS v_json_key_subscript;
+DROP TABLE IF EXISTS t_json_key_subscript;
+
+CREATE TABLE t_json_key_subscript
+(
+    id UInt64,
+    j JSON(k UInt64, i UInt64, p UInt64),
+    INDEX idx_i j['i'] TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY j['k'] PARTITION BY j['p']
+SETTINGS index_granularity = 1;
+
+INSERT INTO t_json_key_subscript SELECT number, concat('{"k":', toString(number), ',"i":', toString(number), ',"p":', toString(number % 5), '}')::JSON FROM numbers(100);
+
+CREATE VIEW v_json_key_subscript AS SELECT j['k'] AS k, j['i'] AS i, j['p'] AS p FROM t_json_key_subscript;
+
+-- Key and index pruning survives when j['k'] is read through a view, subquery or CTE
+SELECT count() FROM v_json_key_subscript WHERE k = 42 SETTINGS force_primary_key = 1;
+SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) WHERE k = 42 SETTINGS force_primary_key = 1;
+WITH s AS (SELECT j['k'] AS k FROM t_json_key_subscript) SELECT count() FROM s WHERE k = 42 SETTINGS force_primary_key = 1;
+SELECT count() FROM (SELECT k, count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) GROUP BY k) WHERE k = 42 SETTINGS force_primary_key = 1;
+SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript) HAVING k = 42 SETTINGS force_primary_key = 1;
+SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript) QUALIFY k = 42 SETTINGS force_primary_key = 1;
+SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) AS a INNER JOIN numbers(100) AS b ON a.k = b.number AND a.k = 42 SETTINGS force_primary_key = 1;
+SELECT sum(n) FROM (SELECT j['k'] AS k FROM t_json_key_subscript) AS a INNER JOIN numbers(100) AS b ON a.k = b.number AND a.k = 42 ARRAY JOIN [1, 2] AS n SETTINGS force_primary_key = 1;
+SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) AS a INNER JOIN numbers(100) AS b ON a.k = b.number AND a.k = 42 CROSS JOIN numbers(1) AS c SETTINGS force_primary_key = 1;
+SELECT count() FROM v_json_key_subscript WHERE i = 42 SETTINGS force_data_skipping_indices = 'idx_i';
+SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_date = 1;
+
+DROP VIEW v_json_key_subscript;
+DROP TABLE t_json_key_subscript;
+
+DROP TABLE IF EXISTS t_json_key_subscript_output;
+
+CREATE TABLE t_json_key_subscript_output (id UInt64, j JSON(k UInt64, payload String))
+ENGINE = MergeTree ORDER BY j['k']
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_json_key_subscript_output SELECT number, concat('{"k":', toString(number), ',"payload":"', repeat('x', 1024), '"}')::JSON FROM numbers(1000);
+
+-- A key path used only for output, with no outer filter, still reads its subcolumn and not the whole JSON
+SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) ARRAY JOIN range(k % 3 + 1) AS n SETTINGS max_bytes_to_read = 100000;
+
+DROP TABLE t_json_key_subscript_output;

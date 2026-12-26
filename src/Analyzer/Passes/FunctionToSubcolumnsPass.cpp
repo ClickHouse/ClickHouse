@@ -1813,6 +1813,24 @@ private:
         }
     }
 
+    /// WHERE, PREWHERE, HAVING, QUALIFY and JOIN ON of an outer query can be pushed down to this query.
+    /// A view body is analyzed apart from the query that reads it, so its outer filter is unknown here.
+    [[nodiscard]] bool isBelowOuterFilter() const
+    {
+        if (getContext()->isViewInnerQuery())
+            return true;
+        for (size_t i = 0; i + 1 < query_nodes.size(); ++i)
+        {
+            const auto & outer_query = query_nodes[i]->as<const QueryNode &>();
+            if (outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
+                || std::ranges::any_of(
+                    buildTableExpressionsStack(outer_query.getJoinTreeNode()),
+                    [](const auto & node) { return node->getNodeType() == QueryTreeNodeType::JOIN; }))
+                return true;
+        }
+        return false;
+    }
+
     void enterImpl(const ColumnNode & column_node)
     {
         if (column_node.getColumnName() == "__grouping_set")
@@ -1864,6 +1882,10 @@ private:
                 bool is_index_safe = true;
                 if (column.type->getTypeId() == TypeIndex::Object && function_node.getFunctionName() == "arrayElement")
                 {
+                    /// The projection and WITH are visited before the join tree, so the source may not be entered yet.
+                    /// Enter it here when a filter of an outer query can be pushed down to this use.
+                    if (isBelowOuterFilter())
+                        enterColumnSource(column_source);
                     auto it = key_subscript_keys.find(qualified_name);
                     if (it != key_subscript_keys.end())
                     {
