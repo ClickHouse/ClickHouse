@@ -2934,6 +2934,26 @@ Enable the bulk filtering algorithm for indices. It is expected to be always bet
 )", 0, secondary_indices_enable_bulk_filtering, \
         {"26.10", true, true, "Added an alias for setting `secondary_indices_enable_bulk_filtering`."}, \
         {"25.5", false, true, "A new algorithm for filtering by data skipping indices"}) \
+    DECLARE(Bool, use_minmax_index_bulk_filtering, true, R"(
+Evaluate `minmax` skip indexes in batches. This speeds up index analysis for parts with many granules.
+
+This requires [secondary_indexes_enable_bulk_filtering](#secondary_indexes_enable_bulk_filtering). Unsupported conditions are evaluated one granule at a time.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to evaluate minmax skip indexes in vectorized chunks. Enabled by default."}) \
+    DECLARE(UInt64, minmax_index_bulk_filtering_min_granules, 1024, R"(
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
+)", 0, \
+        {"27.1", 0, 1024, "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}) \
     DECLARE(Float, max_streams_to_max_threads_ratio, 1, R"(
 Allows you to use more sources than the number of threads - to more evenly distribute work across threads. It is assumed that this is a temporary solution since it will be possible in the future to make the number of sources equal to the number of threads, but for each source to dynamically select available work for itself.
 )", 0) \
